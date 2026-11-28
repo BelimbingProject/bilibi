@@ -1026,11 +1026,17 @@
         if (!option || option.getAttribute("aria-disabled") === "true") return
         if (option.hasAttribute("data-create")) this.emit(this.el.dataset.createEvent, {query: this.input.value.trim()})
         else this.emit(this.el.dataset.pickEvent, {value: option.dataset.value})
+        // Close after a pick: an open list floats over the controls below the
+        // field (a dialog's submit button), so the next click hit an option
+        // and toggled the pick off. Typing, ArrowDown or a click on the field reopens it.
+        this.open = false
+        this.quiet = true
         this.active = -1
         this.input.focus()
         this.paint()
       }
       this.onInput = () => {
+        this.quiet = false
         this.open = true
         this.active = -1
         this.paint()
@@ -1038,8 +1044,10 @@
         const query = this.input.value
         this.timer = setTimeout(() => this.emit(this.el.dataset.searchEvent, {query}), 300)
       }
-      this.onFocus = () => { this.open = true; this.paint() }
+      // The reply to a pick re-focuses the field; that focus must not reopen the list.
+      this.onFocus = () => { if (this.quiet) return; this.open = true; this.paint() }
       this.onKey = event => {
+        this.quiet = false
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault()
           this.open = true
@@ -1072,8 +1080,10 @@
         if (remove) { this.emit(this.el.dataset.removeEvent, {value: remove.dataset.remove}); this.input.focus(); return }
         const option = event.target.closest('[role="option"]')
         if (option) this.choose(option)
+        else if (event.target === this.input && !this.open) { this.open = true; this.paint() }
       }
       this.onPointer = event => {
+        this.quiet = false
         if (event.target.closest('[role="option"]')) event.preventDefault()
         else if (!event.target.closest('input, button, a') && event.target.closest('.ui-multi-field')) this.input.focus()
       }
