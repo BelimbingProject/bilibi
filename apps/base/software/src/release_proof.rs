@@ -142,7 +142,7 @@ pub fn review_change(input: &Value) -> Result<Change, (String, String)> {
     if tag_order(minimum_tag).is_none() {
         return field(
             "minimum_tag",
-            "Enter the oldest accepted tag as setup-vX.Y.Z or nightly-YYYY-MM-DD.",
+            "Enter the oldest accepted tag as setup-vX.Y.Z or nightly-YYYY-MM-DD[-HHMM].",
         );
     }
     let public_key = input["public_key"].as_str().map(str::trim);
@@ -259,7 +259,7 @@ impl Policy {
             return Err("The server's trusted release workflow is invalid.".into());
         }
         tag_order(&self.minimum_tag).ok_or_else(|| {
-            "The server's minimum trusted release tag is not setup-vX.Y.Z or nightly-YYYY-MM-DD."
+            "The server's minimum trusted release tag is not setup-vX.Y.Z or nightly-YYYY-MM-DD[-HHMM]."
                 .to_owned()
         })?;
         if self.changed_at.parse::<jiff::Timestamp>().is_err()
@@ -428,8 +428,9 @@ impl Policy {
 /// record keeps one highest tag and digest per channel, so a nightly and a
 /// setup release never raise or lower each other's floor.
 pub fn check_replay(paths: &Paths, tag: &str) -> Result<(), String> {
-    let (channel, wanted) = tag_order(tag)
-        .ok_or_else(|| "The release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD.".to_owned())?;
+    let (channel, wanted) = tag_order(tag).ok_or_else(|| {
+        "The release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD[-HHMM].".to_owned()
+    })?;
     let Some(replay) = load_replay(paths)? else {
         return Ok(());
     };
@@ -540,8 +541,9 @@ fn valid_fingerprint(value: &str) -> bool {
 pub(crate) enum Order {
     /// `setup-vX.Y.Z`, by version.
     Setup(u64, u64, u64),
-    /// `nightly-YYYY-MM-DD`, by date.
-    Nightly(u64, u64, u64),
+    /// `nightly-YYYY-MM-DD[-HHMM]`, by date, then by UTC time. A date-only tag
+    /// (an old build) has no time and orders before any timed tag of its day.
+    Nightly(u64, u64, u64, Option<u64>),
 }
 
 /// Which kind of release tag an installation accepts.
@@ -552,7 +554,7 @@ pub(crate) enum Channel {
 }
 
 /// The channel a canonical tag belongs to, or `None` when it is neither
-/// `setup-vX.Y.Z` nor `nightly-YYYY-MM-DD` (or the date is not real).
+/// `setup-vX.Y.Z` nor `nightly-YYYY-MM-DD[-HHMM]` (or the date or time is not real).
 pub(crate) fn tag_order(tag: &str) -> Option<(Channel, Order)> {
     if let Some(value) = tag.strip_prefix("setup-v") {
         let (major, minor, patch) = canonical_version(value)?;
@@ -568,23 +570,39 @@ pub(crate) fn tag_order(tag: &str) -> Option<(Channel, Order)> {
     };
     let year = parts.next()?;
     let (month, day) = (part(parts.next()), part(parts.next()));
+    let time = match parts.next() {
+        None => None,
+        Some(time) => Some(nightly_time(time)?),
+    };
     if year.len() != 4 || parts.next().is_some() {
         return None;
     }
     let year: u64 = year.parse().ok()?;
     let (month, day) = (month?, day?);
     jiff::civil::Date::new(year.try_into().ok()?, month as i8, day as i8).ok()?;
-    Some((Channel::Nightly, Order::Nightly(year, month, day)))
+    Some((Channel::Nightly, Order::Nightly(year, month, day, time)))
+}
+
+/// `HHMM` of a nightly tag (UTC) as a number that orders by time, or `None`
+/// when it is not four digits of a real time.
+fn nightly_time(value: &str) -> Option<u64> {
+    if value.len() != 4 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let number: u64 = value.parse().ok()?;
+    (number / 100 < 24 && number % 100 < 60).then_some(number)
 }
 
 /// A tag's order under one policy: it must be of the policy's channel.
 /// Comparing across channels would let a nightly pass a setup floor, or the
 /// reverse, so the other channel is refused, never ordered.
 pub(crate) fn policy_order(minimum: &str, tag: &str) -> Result<Order, String> {
-    let (accepted, order) = tag_order(tag)
-        .ok_or_else(|| "The release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD.".to_owned())?;
+    let (accepted, order) = tag_order(tag).ok_or_else(|| {
+        "The release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD[-HHMM].".to_owned()
+    })?;
     let (policy, _) = tag_order(minimum).ok_or_else(|| {
-        "The release trust minimum tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD.".to_owned()
+        "The release trust minimum tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD[-HHMM]."
+            .to_owned()
     })?;
     if accepted != policy {
         return Err(format!(
@@ -599,7 +617,7 @@ pub(crate) fn policy_order(minimum: &str, tag: &str) -> Result<Order, String> {
 fn channel_name(channel: Channel) -> &'static str {
     match channel {
         Channel::Setup => "setup-vX.Y.Z",
-        Channel::Nightly => "nightly-YYYY-MM-DD",
+        Channel::Nightly => "nightly-YYYY-MM-DD[-HHMM]",
     }
 }
 
@@ -636,14 +654,21 @@ fn canonical_version(value: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// `setup-v1.2.3` from a published name like `bilibi-setup-v1.2.3-<target>.tar.gz`,
-/// or `nightly-2026-11-25` from `bilibi-nightly-2026-11-25-<target>.tar.gz`.
+/// or `nightly-2026-11-25-0600` from `bilibi-nightly-2026-11-25-0600-<target>.tar.gz`
+/// (the time is optional).
 pub(crate) fn setup_identity_of(filename: &str) -> Option<(String, String)> {
     let rest = filename.strip_prefix("bilibi-")?;
     if let Some(nightly) = rest.strip_prefix("nightly-") {
         let mut parts = nightly.splitn(4, '-');
-        let (year, month, day, target) =
-            (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-        let tag = format!("nightly-{year}-{month}-{day}");
+        let (year, month, day, rest) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let (time, target) = match rest.split_once('-') {
+            Some((time, target)) if nightly_time(time).is_some() => (Some(time), target),
+            _ => (None, rest),
+        };
+        let tag = match time {
+            Some(time) => format!("nightly-{year}-{month}-{day}-{time}"),
+            None => format!("nightly-{year}-{month}-{day}"),
+        };
         let target = target.strip_suffix(".tar.gz")?;
         return matches!(tag_order(&tag), Some((Channel::Nightly, _)))
             .then(|| (tag, target.to_owned()))

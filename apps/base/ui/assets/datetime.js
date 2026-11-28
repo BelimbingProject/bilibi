@@ -66,6 +66,9 @@
     for (const {type, value: text} of new Intl.DateTimeFormat("en-GB", options).formatToParts(value)) part[type] = text
     const date = `${Number(part.day)} ${MONTHS[Number(part.month) - 1]} ${part.year}`
     const clock = `${part.hour}:${part.minute}${precision === "second" ? `:${part.second}` : ""}`
+    // The status bar's build label: "2911-06:00" and "29 Nov 2026, 06:00".
+    if (format === "build") return `${part.day.padStart(2, "0")}${part.month.padStart(2, "0")}-${clock}`
+    if (format === "build-long") return `${date}, ${clock}`
     if (format === "date") return date
     if (format === "time") return clock
     return `${date}, ${clock}${part.timeZoneName ? ` ${part.timeZoneName}` : ""}`
@@ -115,7 +118,7 @@
       setText(this.el, text)
       if (this.el.dataset.timezone !== timeZone) this.el.dataset.timezone = timeZone
       const title = `Rendered in ${timeZone}`
-      if (this.el.getAttribute("title") !== title) this.el.setAttribute("title", title)
+      if (!("noTitle" in this.el.dataset) && this.el.getAttribute("title") !== title) this.el.setAttribute("title", title)
     },
     showServerText(text) {
       setText(this.el, text)

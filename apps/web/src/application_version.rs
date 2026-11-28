@@ -5,8 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bilibi_base::{datetime::DisplayContext, system::Role};
-use bilibi_ui::VersionBadge;
+use bilibi_base::{
+    datetime::{DisplayContext, Mode},
+    system::Role,
+};
+use bilibi_ui::{BuildTime, VersionBadge};
 
 pub(super) fn application_version(
     role: Role,
@@ -20,7 +23,11 @@ pub(super) fn application_version(
             text.push_str(" *");
             title.push_str(" · uncommitted changes");
         }
-        return Some(VersionBadge { text, title });
+        return Some(VersionBadge {
+            text,
+            title,
+            built: None,
+        });
     }
 
     let exe = std::env::current_exe().ok()?;
@@ -32,18 +39,86 @@ pub(super) fn application_version(
         .as_str()?
         .parse::<jiff::civil::Date>()
         .ok()?;
-    let version = if let Some(nightly) = tag.strip_prefix("nightly-") {
-        let nightly_date = nightly.parse::<jiff::civil::Date>().ok()?;
-        if nightly != nightly_date.to_string() || nightly.len() != 10 {
-            return None;
+    if let Some(nightly) = tag.strip_prefix("nightly-") {
+        return nightly_badge(nightly, display);
+    }
+    Some(VersionBadge {
+        text: tag.strip_prefix("setup-")?.to_owned(),
+        title: format!("{tag} · {}", display.render_date(date)),
+        built: None,
+    })
+}
+
+/// `build ddmm-hh:mm` for `nightly-YYYY-MM-DD-HHMM` (the time is UTC, shown in
+/// the top-bar time zone); an old date-only tag shows `build ddmm`.
+fn nightly_badge(nightly: &str, display: &DisplayContext) -> Option<VersionBadge> {
+    let (day, time) = match nightly.len() {
+        10 => (nightly, None),
+        15 => {
+            let (day, time) = nightly.split_at(10);
+            (day, Some(time.strip_prefix('-')?))
         }
-        format!("Nightly {}", display.render_date(nightly_date))
+        _ => return None,
+    };
+    let date = day.parse::<jiff::civil::Date>().ok()?;
+    if date.to_string() != day {
+        return None;
+    }
+    let Some(time) = time else {
+        return Some(VersionBadge {
+            text: format!("build {}", date.strftime("%d%m")),
+            title: format!("Nightly build, {}", display.render_date(date)),
+            built: None,
+        });
+    };
+    if !time.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let at = jiff::civil::DateTime::new(
+        date.year(),
+        date.month(),
+        date.day(),
+        time[..2].parse().ok()?,
+        time[2..].parse().ok()?,
+        0,
+        0,
+    )
+    .ok()?;
+    let instant = jiff::tz::TimeZone::UTC.to_timestamp(at).ok()?;
+    let write = |zone: &jiff::tz::TimeZone| {
+        let zoned = instant.to_zoned(zone.clone());
+        (
+            zoned.strftime("%d%m-%H:%M").to_string(),
+            zoned.strftime("%-d %b %Y, %H:%M").to_string(),
+        )
+    };
+    let utc = write(&jiff::tz::TimeZone::UTC);
+    let company = jiff::tz::TimeZone::get(&display.timezone)
+        .map(|zone| write(&zone))
+        .unwrap_or_else(|_| utc.clone());
+    let text = if display.mode == Mode::Company {
+        &company
     } else {
-        tag.strip_prefix("setup-")?.to_owned()
+        &utc
     };
     Some(VersionBadge {
-        text: version,
-        title: format!("{tag} · {}", display.render_date(date)),
+        text: format!("build {}", text.0),
+        title: format!("Nightly build, {}", text.1),
+        built: Some(BuildTime {
+            iso: instant.to_string(),
+            mode: match display.mode {
+                Mode::Company => "company",
+                Mode::Local => "local",
+                Mode::Utc => "utc",
+            }
+            .to_owned(),
+            label: "build ".to_owned(),
+            title_label: "Nightly build, ".to_owned(),
+            short_company: company.0,
+            short_utc: utc.0,
+            long_company: company.1,
+            long_utc: utc.1,
+        }),
     })
 }
 

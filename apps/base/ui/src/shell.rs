@@ -308,9 +308,30 @@ impl ShellContext<'_> {
 }
 
 /// The status bar version. `text` is the short form; `title` describes the build.
+/// A `built` time replaces both with one instant that follows the top-bar time
+/// zone, so the badge and its tooltip never show a time in another zone.
 pub struct VersionBadge {
     pub text: String,
     pub title: String,
+    pub built: Option<BuildTime>,
+}
+
+/// A build instant written in each server-decidable zone; the browser formats
+/// the `local` mode (`assets/datetime.js`, formats `build` and `build-long`).
+pub struct BuildTime {
+    pub iso: String,
+    /// `company`, `local` or `utc`.
+    pub mode: String,
+    /// Text before the badge time, e.g. `build `.
+    pub label: String,
+    /// Text before the tooltip time, e.g. `Nightly build, `.
+    pub title_label: String,
+    /// `ddmm-hh:mm` in the company zone and in UTC.
+    pub short_company: String,
+    pub short_utc: String,
+    /// `d Mon yyyy, hh:mm` in the company zone and in UTC.
+    pub long_company: String,
+    pub long_utc: String,
 }
 
 #[derive(Template)]
