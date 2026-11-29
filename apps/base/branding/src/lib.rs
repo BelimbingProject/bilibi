@@ -3,11 +3,18 @@
 //! contract.
 mod email;
 mod operations;
+mod web;
 
 use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::Db;
 use bilibi_media::Media;
-use bilibi_module_registry::{Contribution, Module, Provenance, Service};
+use bilibi_module_registry::{
+    contributions::{
+        Access, CompanyScope, Method, PageSection, PageWrites, Pending, Route, PAGE_SECTIONS,
+        PAGE_WRITES, ROUTES,
+    },
+    Contribution, Module, Provenance, Service,
+};
 use bilibi_settings::{
     Definition, Editor, ScopeKind, Setting, Settings, Validator, ValueType, DEFINITIONS,
 };
@@ -94,7 +101,7 @@ pub(crate) struct Stored {
 
 /// The brand facade: one read for every page, with or without a session.
 pub struct Branding {
-    db: Db,
+    pub(crate) db: Db,
     pub(crate) settings: Arc<Settings>,
     pub(crate) media: Arc<Media>,
 }
@@ -158,7 +165,7 @@ impl Branding {
 
     /// A signed Media link to the logo. The image belongs to the platform
     /// operator's tenant, which is the only one that may set it.
-    async fn logo_url(
+    pub(crate) async fn logo_url(
         &self,
         client: &(impl GenericClient + Sync),
         asset: Option<i64>,
@@ -183,7 +190,7 @@ impl Branding {
 
 inventory::submit! { Module {
     id: "base/branding", layer: bilibi_module_registry::Layer::Base,
-    dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/agent_api", "base/settings", "base/settings_editor", "base/media", "base/mail", "base/labels", "base/ui"],
+    dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/agent_api", "base/settings", "base/settings_editor", "base/media", "base/mail", "base/labels", "base/menu", "base/ui"],
     migrations: &[],
     services: &[Service { id: SERVICE, factory: |services| {
         let branding = Arc::new(Branding {
@@ -194,5 +201,43 @@ inventory::submit! { Module {
         services.get::<bilibi_mail::Mailer>(bilibi_mail::SERVICE)?.bind_brand(branding.clone())?;
         operations::bind(branding.clone())?;
         Ok(branding)
-    }}],
+    }}, Service { id: web::PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
+        branding: services.get(SERVICE)?,
+        contracts: services.get(bilibi_agent_api::page::SERVICE)?,
+    })))) }],
 } }
+
+// The Brand page: the platform operator's, like every change to the brand.
+inventory::submit! { Contribution::new(ROUTES, "base/branding.index", provenance!(), &Route {
+    company_scope: CompanyScope::Tenant, method: Method::Get, path: web::INDEX, service: web::PAGES,
+    operation: "index", access: Access::OperatorCapability(MANAGE), framed: true,
+}) }
+// A name or accent change is a contract agents call; the logo control is the
+// settings editor's own panel, with that module's page writes.
+inventory::submit! { Contribution::new(PAGE_WRITES, web::PAGES, provenance!(), &PageWrites {
+    service: web::PAGES,
+    contracts: &[
+        ("save_field", "base.branding.set"),
+        ("save_field", "base.branding.restore"),
+        ("set_accent", "base.branding.set"),
+        ("set_accent", "base.branding.restore"),
+    ],
+    pending: Pending::None,
+}) }
+// Page search finds the page by its parts, not only by its name.
+inventory::submit! { Contribution::new(PAGE_SECTIONS, "base/branding.identity", provenance!(), &PageSection {
+    route: "base/branding.index", title: "Name and logo", anchor: "brand-identity-card",
+    keywords: &["logo", "display name", "wordmark", "white label", "branding"], query: None,
+}) }
+inventory::submit! { Contribution::new(PAGE_SECTIONS, "base/branding.accent", provenance!(), &PageSection {
+    route: "base/branding.index", title: "Accent colour", anchor: "brand-accent-card",
+    keywords: &["accent", "colour", "color", "theme colour", "branding"], query: None,
+}) }
+bilibi_menu::contribute!(
+    "base/branding",
+    bilibi_menu::MenuItem::page("admin.brand", "Brand", web::INDEX)
+        .icon("swatch")
+        .under("admin.customisations")
+        .requires(bilibi_menu::Requirement::Capability(MANAGE))
+        .order(61)
+);

@@ -3,13 +3,16 @@
 //! See `README.md` for the contract and the running proof.
 mod agent;
 mod form;
+mod image_panel;
 mod reveal;
 mod web;
+
+pub use image_panel::EMBED as IMAGE_EMBED;
 
 use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::{Db, Error};
 use bilibi_module_registry::{
-    contributions::{Access, Method, Route, ROUTES},
+    contributions::{Access, Embed, EmbedContext, Method, Route, EMBEDS, ROUTES},
     Consumer, Contribution, Entry, Module, Provenance, RegistryError, Service,
 };
 use std::sync::Arc;
@@ -95,6 +98,12 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/settings_editor", prove
 inventory::submit! { Contribution::new(ROUTES, "settings.global", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/system/settings", service: "base/settings_editor.pages",
     operation: "global", access: Access::OperatorCapability(GLOBAL_MANAGE), framed: true,
+}) }
+// One Global image setting as a control on another page (see `image_panel`).
+// The same service as the page, so its writes are the System Settings row's.
+inventory::submit! { Contribution::new(EMBEDS, IMAGE_EMBED, provenance!(), &Embed {
+    slot: "settings.image", context: EmbedContext::Record { kind: "setting" },
+    service: "base/settings_editor.pages", operation: "image", access: Access::OperatorCapability(GLOBAL_MANAGE),
 }) }
 // Same id, so pins and the menu inspector keep naming it.
 bilibi_menu::contribute!(

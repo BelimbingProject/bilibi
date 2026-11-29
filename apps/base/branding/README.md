@@ -38,10 +38,12 @@ Set the name and logo independently. A name alone draws a text wordmark. An avai
 | Who | How |
 | --- | --- |
 | An agent | `base.branding.get`, `base.branding.set` (`name`, `accent`, `logo_asset_id`) and `base.branding.restore` (`item`: `name`, `logo` or `accent`). Writes are reviewed first. The guide is `base.branding` |
-| A person | **System Settings → Global**, the Logo row: choose a PNG, JPEG or WebP image of at most 1 MiB in place; Media checks it and the setting stores it |
-| Inspection | **Administration → Customisations → Brand** lets branding managers inspect changed settings, including an unavailable logo |
+| A person | **Administration → Customisations → Brand** (`/admin/brand`): edit the name in place, choose **Change logo** or **Remove logo**, and pick an accent swatch. The page previews the brand in the light and dark themes |
+| A person, logo only | **System Settings → Global**, the Logo row: choose a PNG, JPEG or WebP image of at most 1 MiB in place; Media checks it and the setting stores it |
+| Inspection | The **Brand** rows of **Administration → Customisations** let branding managers inspect changed settings, including an unavailable logo |
 
 - Changing it needs `admin.system.branding.manage`, a platform capability: only the platform operator's administrators hold it. `base.branding.get` is open to every signed-in person, as the brand is on the sign-in page; `can_manage` says whether the caller may change it.
+- **The Brand page saves through the existing checks.** A name or accent change calls `base.branding.set` or `base.branding.restore`. The logo control is the [settings editor's image control](../settings_editor/README.md#image-setting-on-another-page) for `branding.logo`, so it stores the image as the Logo row of System Settings does and opens to people who also hold `base.settings.global.manage`; others see the logo without the control. Each save shows one "Saved." message and reloads, so the top bar, tab and accent show the brand just saved. Page search finds the page by its name, its help line, "Name and logo" and "Accent colour".
 - An agent names a logo already stored in Media; it cannot send image bytes. The image must be the operator workspace's own and must have passed its file check.
 - A replaced logo's file stays in Media until an operator removes it.
 - The Company customisations rows show no change time: the three settings carry no revision of their own. The audit log has each change (kind `base/settings`).

@@ -38,6 +38,25 @@ Values are read with `Settings::resolve_masked`, so an encrypted value is never 
 
 A module can contribute `ImageSetting` under `base/settings_editor.image-settings` with the same ID as one of its settings, in whichever scope that setting has (a company's image, the installation's Global logo). The row shows the current image as a thumbnail; its Value editor becomes a PNG/JPEG/WebP file input backed by Media, with Upload and Remove actions. Real bytes are inspected and the stored setting is the Media asset ID, which the page never shows.
 
+### Image setting on another page
+
+**Mount `IMAGE_EMBED` to put one Global image setting's control on your own page**, beside the thing the image belongs to. Branding's Brand page shows the installation logo this way.
+
+```rust
+PanelSpec {
+    id: "brand-logo-panel".into(),
+    embed: bilibi_settings_editor::IMAGE_EMBED.into(),
+    path: HashMap::from([("panel".into(), "brand-logo-panel".into()), ("key".into(), "branding.logo".into())]),
+    query: HashMap::from([("return".into(), "/admin/brand".into())]),
+}
+```
+
+- Render `LivePanelAnchor { id }` where the control goes and return the spec from `LiveState::panels`. `key` names a Global setting with an `ImageSetting`; `return` is your page's own path.
+- The panel draws the current image, **Add** or **Change** and **Remove**, named after the setting's label. It stores and clears the setting exactly as the row does, after asking `base.settings.global.manage` and the field's capability again.
+- A saved change reloads `return` with one "Saved." message. A refusal stays in the panel. A reader who may not change the setting gets an empty anchor, so show the image yourself for them.
+
+The source is [`src/image_panel.rs`](src/image_panel.rs).
+
 Saved overrides and runtime state live in `base_settings`; inherited module defaults have no stored row.
 
 ## Writes
