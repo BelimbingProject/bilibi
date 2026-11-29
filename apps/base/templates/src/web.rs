@@ -89,8 +89,9 @@ struct Version {
     company: Option<i64>,
     language: String,
     revision: i64,
-    /// A print layout made for an earlier contract version is published but
-    /// not used.
+    /// Published is not always used: a print layout made for an earlier
+    /// contract version, or wording that can no longer be filled in, gives way
+    /// to what it inherits.
     in_use: bool,
     wording: String,
     preview: Option<String>,
@@ -132,14 +133,14 @@ impl Row {
                 .collect::<Vec<_>>()
                 .join("; ")
         };
-        let (current, earlier) = (places(true), places(false));
+        let (current, unused) = (places(true), places(false));
         let mut status = if current.is_empty() {
             "Standard".to_owned()
         } else {
             format!("Customised: {current}")
         };
-        if !earlier.is_empty() {
-            status.push_str(&format!(" (earlier version customised: {earlier})"));
+        if !unused.is_empty() {
+            status.push_str(&format!(" (customised but not in use: {unused})"));
         }
         status
     }
@@ -164,7 +165,7 @@ struct Detail {
 
 /// Every published override in an override read, by template key: the
 /// workspace's first, then each company's by name.
-fn versions(overrides: &Value) -> BTreeMap<String, Vec<Version>> {
+fn versions(overrides: &Value, kind: Kind) -> BTreeMap<String, Vec<Version>> {
     let mut found: BTreeMap<String, Vec<Version>> = BTreeMap::new();
     for row in overrides.as_array().into_iter().flatten() {
         let (Some(key), Some(language), Some(revision)) = (
@@ -179,7 +180,10 @@ fn versions(overrides: &Value) -> BTreeMap<String, Vec<Version>> {
             company: row["company_id"].as_i64(),
             language: language.into(),
             revision,
-            in_use: row["applicable"].as_bool().unwrap_or(true),
+            in_use: match kind {
+                Kind::Wording => !row["preview"].is_null(),
+                Kind::Print => row["applicable"] == true,
+            },
             wording: slot_text(&row["slots"]),
             preview: (!row["preview"].is_null()).then(|| slot_text(&row["preview"])),
         });
@@ -288,8 +292,10 @@ impl Index {
         let print_overridden = self
             .read(scope, "base.templates.print.overrides", &none)
             .await?;
-        let (mut wording_custom, mut print_custom) =
-            (versions(&overridden), versions(&print_overridden));
+        let (mut wording_custom, mut print_custom) = (
+            versions(&overridden, Kind::Wording),
+            versions(&print_overridden, Kind::Print),
+        );
         let mut rows = Vec::new();
         for entry in wording.as_array().into_iter().flatten() {
             let (Some(key), Some(label)) = (entry["key"].as_str(), entry["label"].as_str()) else {
@@ -338,8 +344,18 @@ impl Index {
                 for version in &row.versions {
                     blocks.push(Block {
                         label: version.label(),
+                        note: if version.in_use {
+                            ""
+                        } else {
+                            "This wording can no longer be filled in, so messages use the standard wording."
+                        },
                         wording: version.wording.clone(),
-                        preview: version.preview.clone(),
+                        preview: Some(
+                            version
+                                .preview
+                                .clone()
+                                .unwrap_or_else(|| "Preview unavailable".into()),
+                        ),
                         ..Block::default()
                     });
                 }
