@@ -32,6 +32,8 @@ use std::{
 mod actions;
 use actions::{Deletion, Outcome, Previewing};
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str = "Agreements, brochures and other files, with every revision.";
 const SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -599,7 +601,7 @@ impl Index {
         } else {
             match &self.related {
                 Some(_) => "Linked to one record. Clear the filters to see every document.",
-                None => "Agreements, brochures and other files, with every revision.",
+                None => DESCRIPTION,
             }
         };
         body.push(&render(Header {

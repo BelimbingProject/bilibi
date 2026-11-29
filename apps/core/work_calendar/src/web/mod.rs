@@ -310,6 +310,13 @@ impl Pages {
     }
 }
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        match operation {
+            "calendars" => Some(calendars::DESCRIPTION),
+            "holiday_sets" => Some(holiday_sets::DESCRIPTION),
+            _ => None,
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "calendars" => "Work Calendars",
@@ -501,7 +508,7 @@ fn body(html: String, query: HashMap<String, String>, rows: usize, notice: &str)
 }
 
 /// An inline edit's outcome on its own fact. A forbidden write is the whole
-/// outcome: the page says so and no fact says Saved.
+/// outcome: the page says so and no fact reports a save.
 fn commit_status(
     outcome: Outcome,
     label: &str,

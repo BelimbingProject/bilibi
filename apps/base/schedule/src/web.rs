@@ -48,6 +48,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "See every scheduled task and how its last runs went.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "You do not have permission for that action.";
 const TABS: [(&str, &str); 3] = [
@@ -563,7 +565,7 @@ impl Board {
                 self.time_outcomes.put(editor.task.key, status);
                 if saved {
                     self.time_editor = None;
-                    self.flash(StatusKind::Success, "Task time saved.");
+                    self.flash = None;
                 }
             }
             "run_now" => {
@@ -669,7 +671,7 @@ impl Board {
                     {
                         self.time_editor = None;
                     }
-                    self.time_outcomes.put(task.key, CommitStatus::Saved);
+                    self.time_outcomes.put(task.key, CommitStatus::None);
                 }
                 self.outcome(result, success)?;
             }
@@ -1727,6 +1729,9 @@ fn render(fragment: impl Template) -> Result<Html> {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "board").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "board").then_some("Schedule")
     }

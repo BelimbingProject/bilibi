@@ -448,7 +448,7 @@ impl Requests {
         };
         let header = render(Header {
             title: Html::text("Data-subject requests"),
-            subtitle: "Access, portability and erasure requests, answered in every store.",
+            subtitle: REQUESTS_DESCRIPTION,
             actions,
             ..Header::default()
         })?;
@@ -1871,7 +1871,7 @@ impl Holds {
         };
         let header = render(Header {
             title: Html::text("Legal holds"),
-            subtitle: "People and records erasure and retention sweeps must keep.",
+            subtitle: HOLDS_DESCRIPTION,
             actions,
             ..Header::default()
         })?;
@@ -2421,7 +2421,19 @@ impl LiveState<Scope, Error> for State {
     }
 }
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const REQUESTS_DESCRIPTION: &str =
+    "Access, portability and erasure requests, answered in every store.";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const HOLDS_DESCRIPTION: &str = "People and records erasure and retention sweeps must keep.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        match operation {
+            "requests" => Some(REQUESTS_DESCRIPTION),
+            "holds" => Some(HOLDS_DESCRIPTION),
+            _ => None,
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "requests" => Some("Data-subject requests"),

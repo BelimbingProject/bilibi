@@ -1179,6 +1179,9 @@ struct Mounted {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "shared_layouts").then_some(crate::shared_web::DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "index" => "Workspace",

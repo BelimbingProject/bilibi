@@ -388,7 +388,7 @@ impl State {
         let search = self.list.search.to_lowercase();
         let header = render(Header {
             title: Html::text("Automation access"),
-            subtitle: "Choose which automatic work may run for your organisation.",
+            subtitle: DESCRIPTION,
             ..Header::default()
         })?;
         let form = self.list.filters_form();
@@ -466,7 +466,12 @@ impl LiveState<Scope, Error> for State {
     }
 }
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Choose which automatic work may run for your organisation.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Automation access")
     }

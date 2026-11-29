@@ -41,6 +41,8 @@ use std::{
     time::SystemTime,
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "See what people and systems did in a period, newest first.";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 const ACTOR_TYPES: [&str; 8] = [
     "user",
@@ -523,6 +525,9 @@ fn row(display: &DisplayContext, can_manage: bool, action: &ActionEntry) -> Resu
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "actions").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "actions").then_some("Audit Actions")
     }

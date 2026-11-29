@@ -234,6 +234,9 @@ fn parse(query: &HashMap<String, String>) -> Result<ListState> {
     Ok(state)
 }
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then_some(view::DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Performance")
     }

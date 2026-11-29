@@ -1,6 +1,6 @@
 //! The shell's page search: the top bar's search button (`shell.html`), or `/`
 //! outside a field, opens this dialog, and `assets/shell.js` shows the pages
-//! whose labels match as the person types. Bilibi's own chrome. The host decides which pages the person may open and
+//! whose labels, else description, match as the person types. Bilibi's own chrome. The host decides which pages the person may open and
 //! where each lives; this module only renders them.
 //!
 //! Records come from the module that answers the `shell.search.records` shell
@@ -23,6 +23,9 @@ pub struct SearchPage {
     /// sits in no section.
     pub location: Vec<String>,
     pub href: String,
+    /// The page's own description (`Page::description`); empty for none and
+    /// for a section row. Matched after the labels.
+    pub description: String,
     /// A personal settings page, listed under Account.
     pub account: bool,
     /// Section aliases. `None` identifies a page, whose menu path also matches.

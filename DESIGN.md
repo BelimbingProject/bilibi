@@ -213,8 +213,8 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Text facts:** `InlineEdit`. Enter or leaving commits. Escape cancels.
 - **Long text:** `InlineLongText`. Saves on blur.
 - **Choices:** `InlineChoice`. The read state is the trigger.
-- The field shows "Saving…", then the outcome where the person typed. A refusal is never a silent revert.
-- Outcomes use `CommitStates`. A refused write must not return a fatal error. Contract: `docs/inline-editing.md`.
+- The field shows "Saving…" where the person typed. A refusal is never a silent revert.
+- Outcomes use `CommitStates`. A saved write shows the standard success flash and nothing beside the fact (no "Saved" badge); a refusal or failure stays beside its fact until it is fixed. A refused write must not return a fatal error. Contract: `docs/inline-editing.md`.
 - Back is a plain link (`BackLink`). History is a quiet disclosure, not a button.
 - A quiet action that submits uses `ActionLink` with `href` and `method`.
 
@@ -281,8 +281,8 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
   - Below `lg` the menu is an off-canvas drawer.
 - Pages never render chrome. The host wraps them (`apps/web/src/shell.rs`).
 - The bell has **To do** and **Notifications** tabs, with separate counts for actionable work and unread notifications. To do starts with approvals waiting for the signed-in person; each row links to its record and See all opens the full approvals page. There is no approvals sidebar entry. Opening the bell or marking notifications read never completes a to-do. Notifications continue to follow new deliveries live.
-- Search is the button before the bell, or `/` when not typing in a field. It opens a dialog that finds every page the person may open that has a name (its page title or menu row): menu pages, account pages and pages with no menu row. A query matches a page's name or any place it lives under, ignoring case, and each result shows where it lives (`Administration › Authorization › Roles`, `Account › My Settings › Password`). A section result shows its title and the page path. Opening it goes straight to that section, on the right tab when the page has tabs. Use ↑/↓ and Enter to open a result. Escape or a click outside closes the dialog. On a phone it fills the screen.
-- Complete names and parts of names appear in Pages or Account. Close spellings appear in Close matches, below the other results.
+- Search is the button before the bell, or `/` when not typing in a field. It opens a dialog that finds every page the person may open that has a name (its page title or menu row): menu pages, account pages and pages with no menu row. A query matches a page's name or any place it lives under, ignoring case, or else the words of the help line under the page's title, and each result shows where it lives (`Administration › Authorization › Roles`, `Account › My Settings › Password`). A section result shows its title and the page path. Opening it goes straight to that section, on the right tab when the page has tabs. Use ↑/↓ and Enter to open a result. Escape or a click outside closes the dialog. On a phone it fills the screen.
+- Complete names and parts of names appear in Pages or Account, followed there by pages found by their help line. Close spellings appear in Close matches, below the other results.
 - For a person who may search records, the same dialog lists records between Pages and Account once the query is two characters long: a group per kind (Contacts, Companies, a Domain's kinds), each row the record's name with its facts underneath, a record that is no longer current marked with its state, and "All results" for the `/search` page. Records come from the server (`apps/base/search/README.md`); "Nothing found" waits for them.
 - Theme, clock mode and pins belong to the account. They are not `localStorage`.
 - "Viewing as … · Stop" appears only while impersonating.

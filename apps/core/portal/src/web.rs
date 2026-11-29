@@ -43,6 +43,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Where your customers sign in, and who has been invited.";
 /// The record kind the invite dialog's picker searches (`core/person`).
 const PERSON_KIND: &str = "person";
 /// The drop target of the invite review (`lib.rs`, `bilibi_records::drop_target!`).
@@ -1576,6 +1578,9 @@ impl PortalPage {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "portal").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "portal").then_some("Customer portal")
     }

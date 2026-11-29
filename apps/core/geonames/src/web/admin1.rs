@@ -14,6 +14,8 @@ use bilibi_ui::{
 };
 use std::sync::LazyLock;
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str = "Edit the names of states and provinces.";
 const DENIED: &str = "You do not have permission to update first-level divisions.";
 const NOT_SAVED: &str = "Failed to save division name.";
 const FILTER: &str = "countryIso";
@@ -158,10 +160,7 @@ impl Admin1 {
                     }
                 }
                 self.statuses.put(field, CommitStatus::Saved);
-                self.flash.put(
-                    StatusKind::Success,
-                    format!("First-level division {} updated.", updated.code),
-                );
+                self.flash.clear();
             }
             Err(NameWriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
             Err(NameWriteError::Access(Error::Forbidden)) => {
@@ -199,7 +198,7 @@ impl Admin1 {
         let header = render(Header {
             title_actions: Html::EMPTY,
             title: Html::text("First-level divisions"),
-            subtitle: "Edit the names of states and provinces.",
+            subtitle: DESCRIPTION,
             actions: if can_update {
                 self.update.button()?
             } else {

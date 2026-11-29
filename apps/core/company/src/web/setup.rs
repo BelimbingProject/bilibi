@@ -21,6 +21,8 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str = "Choose or create the company that runs this platform.";
 /// The create form's fields as (name, label, kind, maxlength), in
 /// order: two identity columns, then three contact columns.
 const FIELDS: [(&str, &str, InputKind, &str); 7] = [
@@ -111,7 +113,7 @@ impl Setup {
         let masked = bilibi_authz::restrictions(&**client, scope).await?;
         let header = render(&Header {
             title: Html::text("Set Up Platform Operator"),
-            subtitle: "Choose or create the company that runs this platform.",
+            subtitle: DESCRIPTION,
             actions: render(&BackLink {
                 id: "platform-operator-back",
                 href: "/companies",

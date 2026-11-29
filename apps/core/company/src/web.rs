@@ -236,6 +236,14 @@ impl Pages {
     }
 }
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        Some(match operation {
+            "legal_entity_types" => reference_types::LEGAL_ENTITY_TYPES.subtitle,
+            "department_types" => reference_types::DEPARTMENT_TYPES.subtitle,
+            "platform_operator_setup" => setup::DESCRIPTION,
+            _ => return None,
+        })
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "create" => "Create Company",

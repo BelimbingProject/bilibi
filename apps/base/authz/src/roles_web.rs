@@ -86,6 +86,10 @@ pub(crate) fn principal_columns() -> ListColumns {
 }
 
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(crate) const DESCRIPTION: &str = "Manage roles.";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(crate) const CREATE_DESCRIPTION: &str = "Create a role for one of your companies.";
 
 /// Every column opens ascending; an unrecognised rows-per-page value falls
 /// back to 25 and the URL key stays `page_size`.
@@ -261,7 +265,7 @@ impl Pages {
         };
         let mut html = render(Header {
             title: Html::text("Roles"),
-            subtitle: "Manage roles.",
+            subtitle: DESCRIPTION,
             title_actions: Html::EMPTY,
             actions,
         })?;
@@ -587,7 +591,7 @@ fn render_create(
     })?;
     html.push(&render(Header {
         title: Html::text("Create role"),
-        subtitle: "Create a role for one of your companies.",
+        subtitle: CREATE_DESCRIPTION,
         actions: render(BackLink {
             href: "/authz/roles",
             id: "role-back",

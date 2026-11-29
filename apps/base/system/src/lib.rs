@@ -102,6 +102,16 @@ async fn action_gate(
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        Some(match operation {
+            "instance" => instance_editor::DESCRIPTION,
+            "installation" => installation_editor::DESCRIPTION,
+            "localization" => localization::DESCRIPTION,
+            "inspector" => inspector::DESCRIPTION,
+            "tables" => database_tables::DESCRIPTION,
+            _ => return None,
+        })
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "instance" => "Server Instance",

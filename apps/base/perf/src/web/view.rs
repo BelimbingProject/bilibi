@@ -8,6 +8,8 @@ use bilibi_ui::{
     ListState, PageCounts, Pagination, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str = "See which pages and background jobs are slow.";
 /// Only the selected tab's history is read.
 pub(super) enum Views {
     Slowdowns {
@@ -312,7 +314,7 @@ pub(super) fn page(
 ) -> Result<String> {
     let mut body = render(Header {
         title: Html::text("Performance"),
-        subtitle: "See which pages and background jobs are slow.",
+        subtitle: DESCRIPTION,
         ..Header::default()
     })?;
     body.push(&status(data)?);
