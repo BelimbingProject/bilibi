@@ -147,8 +147,9 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   meanwhile. The drop itself raises `bilibi:dropped` at once, once per drop:
   a hook that carries work across it (the file input) resets on that signal.
   A drop repaired within two seconds is otherwise quiet: `bilibi:disconnected`,
-  the connection banner, the status text and the loading bar appear only when
-  the outage lasts longer. Intents that were in flight when the socket dropped
+  the connection banner and the status text appear only when the outage lasts
+  longer. The remount after a drop never shows the loading bar, however long
+  the outage was. Intents that were in flight when the socket dropped
   cannot be confirmed; the status region reports their count. The page is never
   reloaded, in development or production: the remount patches the existing DOM
   and keeps scroll, focus and drafts, and a dialog the server still renders stays

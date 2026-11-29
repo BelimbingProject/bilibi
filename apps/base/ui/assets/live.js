@@ -21,8 +21,9 @@
 //     navigate, params, Back) show the topbar loading bar after 300ms.
 //   * Reconnect with backoff. A dropped socket reconnects, remounts the current
 //     URL into the existing DOM and then sends the intents raised meanwhile.
-//     A drop the first reconnects repair (two seconds) is not announced and
-//     shows no loading bar, so a proxy closing an idle socket goes unnoticed.
+//     A drop the first reconnects repair (two seconds) is not announced, and
+//     the remount after a drop of any length shows no loading bar, so a proxy
+//     closing an idle socket goes unnoticed.
 //     Intents that were in flight when the socket dropped cannot be confirmed;
 //     the status region says how many, so nothing is discarded silently. The
 //     page is never reloaded: a resumed socket patches the DOM in place, so
@@ -61,9 +62,9 @@
   const holders = new Set(); // hooks holding work only this page carries across a drop (BilibiLive.hold)
   let retryDelay = 500;
   let retryTimer = null;
-  // A drop that the first reconnect or two repair is not announced: the banner,
-  // the status text and the loading bar would flash at someone who did nothing
-  // and make a resumed page look reloaded. Only a longer outage says so.
+  // A drop that the first reconnect or two repair is not announced: the banner
+  // and the status text would flash at someone who did nothing and make a
+  // resumed page look reloaded. Only a longer outage says so.
   const dropGrace = 2000;
   let dropTimer = null;
   let dropShown = false;

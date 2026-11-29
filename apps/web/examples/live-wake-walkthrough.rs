@@ -604,7 +604,18 @@ async fn main() -> Result<()> {
         second.is_some_and(|time| (25..=35).contains(&time.as_secs())),
         format!("next ping after {:?} s", second.map(|time| time.as_secs())),
     );
-    tokio::time::sleep(Duration::from_secs(100).saturating_sub(deaf_opened.elapsed())).await;
+    // The answering page is read the whole time the other is left unread, so
+    // its client goes on answering every ping.
+    let unread = Duration::from_secs(100);
+    while let Some(left) = unread.checked_sub(deaf_opened.elapsed()) {
+        if ping_within(&mut quiet.socket, left.as_secs() + 1)
+            .await
+            .is_none()
+        {
+            break;
+        }
+    }
+    tokio::time::sleep(unread.saturating_sub(deaf_opened.elapsed())).await;
     // Frames the server wrote before it gave up are still in the socket;
     // what counts is that the stream then ends instead of staying open.
     let mut pings = 0;
