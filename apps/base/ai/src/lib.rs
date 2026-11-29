@@ -185,7 +185,7 @@ inventory::submit! { Contribution::new(ROUTES, "base/ai.interaction", provenance
     company_scope: CompanyScope::Tenant, method: Method::Get, path: "/system/ai-interactions/{id}",
     service: PAGES, operation: "interaction", access: Access::Capability(LIST), framed: true,
 }) }
-// Menu item under Security > Audit log, after Verify audit log.
+// Menu item under Security > Audit log.
 bilibi_menu::contribute!(
     "base/ai",
     bilibi_menu::MenuItem::page("admin.system.ai", "AI Interactions", web::INDEX_PATH)

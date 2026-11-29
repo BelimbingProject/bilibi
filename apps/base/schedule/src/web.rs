@@ -265,7 +265,7 @@ impl Command {
         };
         if self == Self::Enable && !task.execution_capabilities.is_empty() {
             format!(
-                "{detail} Runs as “{}”, limited to: {}. Permissions must be granted separately in Authorization.",
+                "{detail} Runs as “{}”, limited to: {}. Permissions must be granted separately in Automation access.",
                 task.execution_principal,
                 task.execution_capabilities.join(", ")
             )
