@@ -13,7 +13,7 @@ Why a module of its own: Authz records its grants through Audit
 Dashboard, which also needs Authz. A screen inside `base/audit` would close that
 cycle. The screens sit above both. The audit capabilities (`admin.audit.log.list`,
 `.manage`, `.view`), the `auditor` and `system_viewer` role grants and the
-"Audit Log" menu branch belong here for the same reason.
+"Audit log" menu branch (under Security) belong here for the same reason.
 
 ## Actions (`/audit/actions`)
 

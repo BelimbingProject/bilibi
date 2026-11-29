@@ -832,14 +832,14 @@ page_route!(
     "field-restrictions",
     restrictions::MANAGE
 );
-// The Authorization menu: items join it as their
+// The Access menu, under Security: items join it as their
 // screens land; the container stays hidden until one is visible.
 bilibi_menu::contribute!(
     "base/authz",
-    bilibi_menu::MenuItem::container("admin.authz", "Authorization")
-        .icon("shield-check")
-        .under("admin")
-        .order(20)
+    bilibi_menu::MenuItem::container("admin.authz", "Access")
+        .icon("key")
+        .under("admin.security")
+        .order(10)
 );
 bilibi_menu::contribute!(
     "base/authz",

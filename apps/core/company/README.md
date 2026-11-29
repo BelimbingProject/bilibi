@@ -595,6 +595,8 @@ the shell's existing account pin API, with a resolved record label and URL. The
 header holds Audit History. Child-owned panels appear below Departments and
 Relationships.
 
+**Time zone.** The detail page's Time zone fact is Base Datetime's `localization.timezone` at Company scope. It reads the zone in force with a Change button; Change opens a `RecordPicker` that searches the IANA zones on the server as the person types (events `time_zone_search`, `pick_time_zone`), so the page never carries the whole list. A search matches any part of a zone name, spaces standing for underscores ("new york" finds America/New_York), offers at most 20 zones with their current UTC offset, and lists the zones whose city starts with the text first. A pick is saved by `CompanyService::set_time_zone` through `Settings::put` in one `settings.company.save` transaction that rechecks `admin.company.update` on the target and validates the zone. System Settings edits the same value. "Use the default" (`clear_time_zone`) deletes the company's own value, and the fact then reads "Asia/Kuala_Lumpur (tenant default)" for the tenant's value, or "UTC (system default)" for the built-in one. Top-bar search finds it as the page section "Company time zone", which lands on the Companies list, because a page section cannot target a page whose address carries an id.
+
 Subsidiaries and Departments keep independent `ListColumns` arrangements, including column re-add suggestions and density controls. Subsidiaries show the Name, Status, Legal Entity Type and masked Jurisdiction columns and workspace-aware record links. The list is bounded to the first 300 direct children in ID order; a truncation notice points to the full Companies directory.
 
 Relationship administration also exposes End separately from Edit dates and Unlink, through `CompanyService::end_relationship`. It holds the opened version, retains the start date and records an inclusive end date; ending today does not make the relationship inactive until tomorrow. Invalid dates and stale writes keep the modal draft.
@@ -649,7 +651,7 @@ cross-tenant refusals and the visibility rule, and the Media and Artifacts
 owners accepting an authorized upload or document and refusing the viewer,
 the archived company, the missing person and the other tenant. In the running
 app, Administration → System → Settings offers the company picker and
-Administration → Authorization → Roles → Create asks for the owning company.
+Administration → Security → Access → Roles → Create asks for the owning company.
 
 Company scalar facts share a record-field schema with Grid. Optional columns include Legal Entity Type, Parent Company, Website and the other visible scalar facts. Related columns project readable names; business activities and metadata remain nested or long content on the record. Default column order is unchanged.
 

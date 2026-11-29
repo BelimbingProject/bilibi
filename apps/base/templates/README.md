@@ -77,7 +77,7 @@ Use the reviewed `base.templates.print.publish` and `base.templates.print.restor
 
 ## Which wording is used?
 
-Set **Wording language** (`templates.language`) through the delegated [tenant settings operations](../settings_editor/README.md#tenant-agent-operations) or choose the company under **System Settings → Settings scope**. Restore the setting to inherit. It accepts a language tag such as `ms-MY` and applies to business email and portal notices. It leaves the interface locale and the language of platform security mail as they are.
+Set **Wording language** (`templates.language`) through the delegated [tenant settings operations](../settings_editor/README.md#tenant-agent-operations) or choose the company under **System Settings → Settings for**. Restore the setting to inherit. It accepts a language tag such as `ms-MY` and applies to business email and portal notices. It leaves the interface locale and the language of platform security mail as they are.
 
 1. Try the record company's preference, the workspace preference, the consumer's requested locale, and finally the template's packaged base language. Try the exact tag and then its base language at each preference.
 2. At each language, try the company override, the workspace override and the packaged text. The first match supplies every slot and reports the language and version or revision.

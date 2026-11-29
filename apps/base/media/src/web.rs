@@ -363,7 +363,7 @@ impl Index {
             self.columns.load(&self.rows, |row| row.id.to_string());
         }
         let header = render(Header {
-            title: Html::text("Quarantined Files"),
+            title: Html::text("Malware scan"),
             subtitle: DESCRIPTION,
             ..Header::default()
         })?;
@@ -611,7 +611,7 @@ impl Page<Scope, Error> for Pages {
         (operation == "index").then_some(DESCRIPTION)
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some("Quarantined Files")
+        (operation == "index").then_some("Malware scan")
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
@@ -655,11 +655,11 @@ inventory::submit! { Contribution::new(ROUTES, "base/media.quarantine", provenan
 }) }
 bilibi_menu::contribute!(
     "base/media",
-    bilibi_menu::MenuItem::page("admin.system.media-quarantine", "Quarantined Files", PATH)
+    bilibi_menu::MenuItem::page("admin.system.media-quarantine", "Malware scan", PATH)
         .icon("shield-exclamation")
-        .under("admin.system")
+        .under("admin.security")
         .requires(bilibi_menu::Requirement::Capability(crate::QUARANTINE_VIEW))
-        .order(25)
+        .order(40)
 );
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
     service: PAGES,

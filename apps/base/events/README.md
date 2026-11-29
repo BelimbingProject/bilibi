@@ -188,7 +188,7 @@ Retries follow the queue's backoff: `min(3600, 2^attempt)` seconds between tries
 
 There are two common reasons. Both leave the event safely recorded, and both are fixed the same way, with a replay.
 
-**The tenant hasn't allowed delivery yet.** Declaring the `domain-events` principal grants it nothing. A tenant administrator grants or withdraws event delivery on Administration → Authorization → **Automation access** (`/authz/automation`), or through `base.authz_agent.automation_consent.set`. Both call Authz's existing `Grants::set_system` contract for `domain-events` and `events.delivery.deliver`. Until the grant exists, deliveries are cancelled with `actor_refused` and stay pending. A replay delivers them after access is granted.
+**The tenant hasn't allowed delivery yet.** Declaring the `domain-events` principal grants it nothing. A tenant administrator grants or withdraws event delivery on Administration → Security → Access → **Automation access** (`/authz/automation`), or through `base.authz_agent.automation_consent.set`. Both call Authz's existing `Grants::set_system` contract for `domain-events` and `events.delivery.deliver`. Until the grant exists, deliveries are cancelled with `actor_refused` and stay pending. A replay delivers them after access is granted.
 
 **The subscriber wasn't mounted.** We create deliveries only for the subscribers mounted when an event is recorded. So an event recorded while a subscriber was unmounted, or before it was ever mounted, has no delivery for it. The pending rows of an unmounted subscriber wait without holding the job up.
 
@@ -218,7 +218,7 @@ A replay creates a delivery only where the subscriber has none (`ON CONFLICT DO 
 
 - **Batches.** One replay looks at no more than `limit` events (1 to 1,000). `next` tells you where the following batch starts.
 - **Audit.** Each replay writes one `base/events.replay` change, attributed to the operator. It names the subscriber, the first and last event, the deliveries created and the deliveries pending. Each delivery then audits as `domain-events`.
-- **Step-up.** The `base.events.replay` step-up is off by default, because a replay only hands over recorded facts, and never twice. A tenant can turn it on at Administration › Authorization › Step-up 2FA.
+- **Step-up.** The `base.events.replay` step-up is off by default, because a replay only hands over recorded facts, and never twice. A tenant can turn it on at Administration › Security › Access › Step-up 2FA.
 - **Mounted subscribers only.** A replay to an unmounted subscriber is refused with `NotFound`. Its pending rows wait for the remount.
 
 ### Replaying from code
