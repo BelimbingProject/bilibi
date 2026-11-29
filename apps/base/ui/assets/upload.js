@@ -23,9 +23,10 @@
 //   * A resumable input (data-resumable) announces
 //     each file's SHA-256, and the server stages its bytes on disk under it.
 //     The hook keeps the files the server still listed when the socket
-//     dropped and, once the page is remounted (`bilibi:remounted`), announces
-//     them again: the server answers with the bytes it already holds, and the
-//     stream carries on from there.
+//     dropped (`bilibi:dropped`, raised at once, unlike the banner's
+//     `bilibi:disconnected`) and, once the page is remounted
+//     (`bilibi:remounted`), announces them again: the server answers with the
+//     bytes it already holds, and the stream carries on from there.
 (() => {
   'use strict';
   let refs = 0;
@@ -129,7 +130,7 @@
       this.el.addEventListener('change', this.onChange);
       this.wrapper.addEventListener('click', this.onClick);
       window.addEventListener('bilibi:upload', this.onAck);
-      window.addEventListener('bilibi:disconnected', this.onDrop);
+      window.addEventListener('bilibi:dropped', this.onDrop);
       window.addEventListener('bilibi:remounted', this.onRemount);
       this.release = null;
       this.form = this.el.form;
@@ -140,7 +141,7 @@
       this.el.removeEventListener('change', this.onChange);
       this.wrapper.removeEventListener('click', this.onClick);
       window.removeEventListener('bilibi:upload', this.onAck);
-      window.removeEventListener('bilibi:disconnected', this.onDrop);
+      window.removeEventListener('bilibi:dropped', this.onDrop);
       window.removeEventListener('bilibi:remounted', this.onRemount);
       if (this.release) this.release();
       if (this.form) this.form.removeEventListener('submit', this.onSubmit, true);
@@ -175,9 +176,9 @@
     // Announces files ({file, sha256?}) and streams each one accepted from
     // the offset the server names.
     announce(chosen) {
-      // A development rebuild keeps the page while files wait to carry on,
-      // through every failed reconnect too (live.js loads after the hooks,
-      // so this registers on first use).
+      // Files waiting to carry on count as a draft the dropped connection's
+      // status line says is kept (live.js loads after the hooks, so this
+      // registers on first use).
       if (this.resumable && !this.release) this.release = window.BilibiLive.hold(() => this.hashing > 0 || this.carried.length > 0 || this.listed().length > 0);
       const held = new Map();
       const digests = {};
@@ -316,7 +317,8 @@
     // The socket dropped: the listed resumable files wait for the remount,
     // and every stream ends.
     reset() {
-      // A failed reconnect drops again; keep what the first drop carried.
+      // A chunk the closing socket refused resets before the drop is
+      // reported; keep what that reset carried.
       const listed = this.listed();
       if (listed.length) this.carried = listed;
       this.files.clear();

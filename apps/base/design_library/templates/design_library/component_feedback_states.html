@@ -58,10 +58,9 @@
               {{ self.table("design-library-empty-table")? }}
             </div>
             <div id="component-connection-banners" class="space-y-2">
-              <p class="text-xs text-ink-muted">Banners the client shows by itself when the connection drops, shown here already open.</p>
+              <p class="text-xs text-ink-muted">The banner the client shows by itself when the connection stays dropped, shown here already open.</p>
               <div class="grid gap-3 lg:grid-cols-2">
-                {% call fb::connection_banners(id="design-library-connection", revealed=bilibi_ui::Revealed::Client) %}{% endcall %}
-                {% call fb::connection_banners(id="design-library-connection", revealed=bilibi_ui::Revealed::Server) %}{% endcall %}
+                {% call fb::connection_banners(id="design-library-connection", revealed=true) %}{% endcall %}
               </div>
             </div>
           </section>
