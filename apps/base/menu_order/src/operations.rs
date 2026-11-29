@@ -103,6 +103,10 @@ impl ReadHandler for Read {
             match self {
                 Self::List => {
                     let stored = service.stored(client, scope).await?;
+                    let labels = service
+                        .labels
+                        .labels(client.sql_client().await?, scope)
+                        .await?;
                     let rows: Vec<_> = sibling_groups(&tree)
                         .into_iter()
                         .map(|(parent, nodes)| {
@@ -110,7 +114,7 @@ impl ReadHandler for Read {
                             let siblings = sibling_ids(nodes);
                             let product: Vec<_> = nodes
                                 .iter()
-                                .map(|n| json!({"id":n.item.item.id,"label":n.item.item.label}))
+                                .map(|n| json!({"id":n.item.item.id,"label":labels.menu(n.item.item.id, n.item.item.label)}))
                                 .collect();
                             let mut effective: Vec<_> =
                                 nodes.iter().map(|node| node.item.item.id).collect();

@@ -8,7 +8,7 @@ A tenant override stores item IDs for one parent (the empty parent is the root).
 
 | Agent operation | Purpose |
 | --- | --- |
-| `base.menu_order.list` | Read visible product siblings, their saved IDs and a version token for each visible group. |
+| `base.menu_order.list` | Read visible product siblings with the labels the tenant shows, their saved IDs and a version token for each visible group. |
 | `base.menu_order.preview` | Read the current reader's visible menu in its saved order, or pass `parent` and `item_ids` to preview a proposed order without saving; an empty array previews product order. |
 | `base.menu_order.set` | Submit a nonempty list of sibling IDs for a parent, using the token just read. |
 | `base.menu_order.restore` | Restore product order for the caller's visible siblings, using the token just read. |
