@@ -4,9 +4,11 @@
 //! (`PageContracts::read`), so each read keeps its own capability checks, and it
 //! has no editor: an AI assistant changes and renders templates. A print
 //! layout's sample PDFs are the module's own downloads, rendered when opened:
-//! one for a published revision and one for the packaged layout, which no read
-//! returns once the workspace has its own. Both authorize the reader
-//! themselves.
+//! one for a published revision and one for the packaged layout. No read
+//! renders a PDF without a write: `base.templates.print.preview` stages an
+//! artifact, which a read-only page event may not do, and previewing a given
+//! layout text needs `base.templates.manage`. Both downloads authorize the
+//! reader themselves.
 use crate::{
     operations::{owner, slot_text, INSPECT},
     print::preview,
@@ -211,34 +213,24 @@ struct View {
     dialog: Html,
 }
 
-/// The feature a template belongs to, read from its owner-prefixed key
-/// (`core.user.password_reset` is the "User" area).
-fn area(key: &str) -> String {
-    let word = key.split('.').nth(1).unwrap_or(key).replace('_', " ");
-    let mut chars = word.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
+/// What the catalogue declares a wording template is for: its audience and,
+/// when it declares one, its portal notice output.
 fn wording_use(entry: &Value) -> String {
-    let outputs = entry["outputs"].as_array().cloned().unwrap_or_default();
-    let what = if outputs.iter().any(|output| output == "portal_notice") {
-        "notice on the customer portal"
-    } else {
-        match entry["audience"].as_str() {
-            Some("staff") => "email to staff",
-            Some("customer") => "email to customers",
-            _ => "email to anyone",
-        }
+    let audience = match entry["audience"].as_str() {
+        Some("staff") => Some("For staff"),
+        Some("customer") => Some("For customers"),
+        Some("anyone") => Some("For anyone"),
+        _ => None,
     };
-    let key = entry["key"].as_str().unwrap_or_default();
-    if entry["editable"] == false {
-        format!("{}: {what} · fixed wording", area(key))
-    } else {
-        format!("{}: {what}", area(key))
-    }
+    let notice = entry["outputs"]
+        .as_array()
+        .is_some_and(|outputs| outputs.iter().any(|output| output == "portal_notice"))
+        .then_some("Portal notice");
+    audience
+        .into_iter()
+        .chain(notice)
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 struct Index {
@@ -322,7 +314,7 @@ impl Index {
                 key: key.into(),
                 kind: Kind::Print,
                 label: label.into(),
-                used_for: format!("{}: printed document", area(key)),
+                used_for: String::new(),
                 fixed: false,
                 versions: print_custom.remove(key).unwrap_or_default(),
             });
