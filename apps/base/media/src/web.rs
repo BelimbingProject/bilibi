@@ -31,7 +31,7 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Alert, Badge, BadgeKind, BuiltinColumn, Card, ColumnType, ColumnsOutcome,
+    params, Alert, Badge, BadgeKind, Brand, BuiltinColumn, Card, ColumnType, ColumnsOutcome,
     FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, IconKind, Instant,
     ListColumns, ListSpec, ListState, PageCounts, Pagination, RowMode, StatusKind, TableEmpty,
     ToolbarControl, NO_FLASH,
@@ -83,6 +83,10 @@ fn builtins() -> Vec<BuiltinColumn> {
         scanned,
     ]
 }
+
+/// `base/branding`'s display name, read by key: Branding keeps its logo in
+/// this module, so Media cannot depend on it. Blank keeps the product's name.
+const INSTALLATION_NAME: &str = "branding.name";
 
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
@@ -360,9 +364,21 @@ impl Index {
         if self.rows_changed {
             self.columns.load(&self.rows, |row| row.id.to_string());
         }
+        let brand = Brand {
+            name: pages
+                .media
+                .settings
+                .get_global(&**client, INSTALLATION_NAME)
+                .await
+                .ok()
+                .and_then(|name| name.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            ..Brand::default()
+        };
+        let subtitle = format!("If a malware scanner is installed in {}, such as ClamAV by Cisco, all uploaded files must pass the scan before they can be accessed. Files that fail are listed here.", brand.product());
         let header = render(Header {
             title: Html::text("Malware scan"),
-            subtitle: DESCRIPTION,
+            subtitle: &subtitle,
             ..Header::default()
         })?;
         let notice = if scanning {
@@ -601,12 +617,7 @@ impl LiveState<Scope, Error> for Index {
     }
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "If a malware scanner is installed in Bilibi, such as ClamAV by Cisco, all uploaded files must pass the scan before they can be accessed. Files that fail are listed here.";
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some(DESCRIPTION)
-    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Malware scan")
     }
