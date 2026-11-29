@@ -43,7 +43,7 @@ pub(crate) fn refusal(error: Error) -> AgentError {
     }
 }
 /// The states a list asks for: `attention` (infected and failed, the
-/// default), one state, or `all` that are not clean.
+/// default), one state (`clean` included), or `all` of them.
 pub(crate) fn states(filter: &str) -> Option<Vec<ScanState>> {
     Some(match filter {
         "" | "attention" => vec![ScanState::Infected, ScanState::Failed],
@@ -51,12 +51,8 @@ pub(crate) fn states(filter: &str) -> Option<Vec<ScanState>> {
         "failed" => vec![ScanState::Failed],
         "pending" => vec![ScanState::Pending],
         "unscanned" => vec![ScanState::Unscanned],
-        "all" => vec![
-            ScanState::Infected,
-            ScanState::Failed,
-            ScanState::Pending,
-            ScanState::Unscanned,
-        ],
+        "clean" => vec![ScanState::Clean],
+        "all" => crate::quarantine::ALL_STATES.to_vec(),
         _ => return None,
     })
 }
@@ -82,7 +78,7 @@ impl ReadHandler for List {
             let states = states(input["state"].as_str().unwrap_or_default()).ok_or_else(|| {
                 bilibi_agent_api::invalid(
                     "state",
-                    "must be attention, infected, failed, pending, unscanned or all",
+                    "must be attention, infected, failed, pending, unscanned, clean or all",
                 )
             })?;
             let media = media()?;
@@ -97,10 +93,12 @@ impl ReadHandler for List {
                 .quarantine(client, scope, query)
                 .await
                 .map_err(refusal)?;
+            let counts = media.scan_counts(client, scope).await.map_err(refusal)?;
             Ok(Output::Data(Data::Json(json!({
                 "scanner_installed": media.scanning(),
                 "total": page.total,
                 "more": page.more,
+                "counts": counts.to_json(),
                 "files": page.files.iter().map(|file| file.to_json()).collect::<Vec<_>>(),
             }))))
         })
@@ -183,7 +181,7 @@ impl WriteHandler for Write {
 
 fn list_schema() -> Value {
     json!({"type":"object","properties":{
-        "state":{"type":"string","enum":["attention","infected","failed","pending","unscanned","all"],"description":"attention (default): infected and failed files; or one state; or all files that are not clean"},
+        "state":{"type":"string","enum":["attention","infected","failed","pending","unscanned","clean","all"],"description":"attention (default): infected and failed files; or one state, clean included; or all files"},
         "search":{"type":"string","maxLength":255,"description":"Part of the file name, any case"},
         "before":{"type":"integer","minimum":1,"description":"Only files with a smaller id: pass the last id of the previous page to read on, also past the first 10,000"},
         "offset":{"type":"integer","minimum":0,"description":"Matching files to skip, newest first; default 0. Files past the first 10,000 are reached with before, not offset"},
@@ -207,7 +205,7 @@ static RESCAN: Write = Write(Act::Rescan);
 static PURGE: Write = Write(Act::Purge);
 inventory::submit! { Contribution::new(DEFINITIONS, "base/media", Provenance { module: "base/media", source: file!(), line: line!() }, &Definitions {
     operations: &[
-        Operation { key:"base.media.quarantine.list", title:"List quarantined files", summary:"This tenant's stored files that are not clean: quarantined (infected), failed to scan, still being scanned or never scanned, newest first.", keywords:&["malware","virus","scan","quarantine","upload","file","infected"], capability:VIEW, input:list_schema, output:list_output, handler:Handler::Read(&LIST), channels:Channels::Every, step_up:&[] },
+        Operation { key:"base.media.quarantine.list", title:"List scanned files", summary:"This tenant's stored files with their scan verdict, scanner and version: quarantined (infected), failed to scan, still being scanned, never scanned or clean, newest first, with a count per state.", keywords:&["malware","virus","scan","quarantine","upload","file","infected"], capability:VIEW, input:list_schema, output:list_output, handler:Handler::Read(&LIST), channels:Channels::Every, step_up:&[] },
         Operation { key:"base.media.quarantine.rescan", title:"Scan a file again", summary:"Queue a new malware scan for a file that failed, was quarantined, was stored unscanned or is stuck pending. It stays unreadable until the scanner calls it clean.", keywords:&["malware","scan","rescan","quarantine","failed"], capability:MANAGE, input:file_schema, output:write_output, handler:Handler::SafeWrite(&RESCAN), channels:Channels::Every, step_up:&[] },
         Operation { key:"base.media.quarantine.purge", title:"Purge a quarantined file", summary:"Remove the contents of a quarantined or failed file for good: from the commit nobody can open or rescan it, and its contents are removed right after. Its record, verdict and audit trail stay as evidence; a repeat does nothing once the contents are gone.", keywords:&["malware","quarantine","purge","delete","infected"], capability:MANAGE, input:file_schema, output:write_output, handler:Handler::SafeWrite(&PURGE), channels:Channels::Every, step_up:&[] },
     ],

@@ -119,6 +119,7 @@ Tenant capabilities `admin.media.quarantine.view` and `admin.media.quarantine.ma
 
 | Call | Agent operation | What it does |
 | --- | --- | --- |
+| `scan_counts(client, scope)` | (in `base.media.quarantine.list` as `counts`) | How many files each scan state holds, each counted up to 10,000 (so clean files the scanner passed are counted, not only held ones) |
 | `quarantine(client, scope, QuarantineQuery)` | `base.media.quarantine.list` | This tenant's files in the given states whose name contains the search (any case), newest first: one window (`before` an id, `offset`, 1–1,000 rows) and the `total` that match, counted up to 10,000 (`more` past that) |
 | `quarantined_file(client, scope, id)` | (the write previews) | One file, whatever its state |
 | `rescan(tx, scope, id)` | `base.media.quarantine.rescan` | A file that is not clean and not purged goes back to `pending` with a new job and scan generation; needs a bound scanner |
@@ -136,7 +137,7 @@ Purge never deletes bytes inside the manager's transaction:
 
 An impersonated session cannot rescan or purge: Queue refuses to enqueue for an impersonator.
 
-The Malware scan page (`/system/media/quarantine`, Administration › Security) lists them by status (Needs attention, Quarantined, Scan failed, Being checked, Not scanned, and Purging or Purged once purged), with Scan again and Purge contents for managers. Purge confirms first, in a dialog that opens with the shared instance banner. A database trigger keeps a purged file's verdict fixed and both purge times final.
+The Malware scan page (`/system/media/quarantine`, Administration › Security) lists every file by status (Needs attention, Quarantined, Scan failed, Being checked, Not scanned, Clean, All, and Purging or Purged once purged), with a count per status above the list that filters it when clicked, and, per row, when it was scanned and which scanner and version decided it. A clean file is listed so a file the scanner let pass is on record, not missed, with Scan again and Purge contents for managers. Purge confirms first, in a dialog that opens with the shared instance banner. A database trigger keeps a purged file's verdict fixed and both purge times final.
 
 ## Resumable uploads
 

@@ -1,6 +1,7 @@
 //! `/system/media/quarantine` (`base/media.pages`, operation `index`): the
-//! tenant's stored files a malware scan held back, with rescan and purge (issue
-//! 141). The list follows the Events page.
+//! tenant's stored files with what each malware scan decided, clean ones
+//! included, with rescan and purge (issue 141). The list follows the Events
+//! page.
 //!
 //! Rescan and purge are the `base.media.quarantine.*` contracts (ADR 01), as
 //! agents call them. Purge confirms through the shared dialog, with the
@@ -33,8 +34,8 @@ use bilibi_ui::{
     },
     params, Alert, Badge, BadgeKind, Brand, BuiltinColumn, Card, ColumnType, ColumnsOutcome,
     FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, IconKind, Instant,
-    ListColumns, ListSpec, ListState, PageCounts, Pagination, RowMode, StatusKind, TableEmpty,
-    ToolbarControl, NO_FLASH,
+    ListColumns, ListSpec, ListState, PageCounts, Pagination, RowMode, StatusKind, Tab, TableEmpty,
+    Tabs, ToolbarControl, NO_FLASH,
 };
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -47,12 +48,13 @@ pub const PATH: &str = "/system/media/quarantine";
 pub(crate) const PAGES: &str = "base/media.pages";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "You do not have permission to manage quarantined files.";
-const STATES: [&str; 6] = [
+const STATES: [&str; 7] = [
     "attention",
     "infected",
     "failed",
     "pending",
     "unscanned",
+    "clean",
     "all",
 ];
 
@@ -78,6 +80,7 @@ fn builtins() -> Vec<BuiltinColumn> {
         BuiltinColumn::new("file", "File"),
         BuiltinColumn::new("state", "Status"),
         BuiltinColumn::new("finding", "Finding"),
+        BuiltinColumn::new("scanner", "Scanned by"),
         BuiltinColumn::new("record", "Attached to"),
         stored,
         scanned,
@@ -231,6 +234,58 @@ impl Index {
                 _ => Error::Internal,
             })
     }
+    /// One tab per status with how many files hold it; each is a link to this
+    /// page filtered to that status, so a count is also the way in.
+    fn status_tabs(&self, current: &str, counts: &crate::ScanCounts) -> Result<Html> {
+        use ScanState::{Clean, Failed, Infected, Pending, Unscanned};
+        let n = |states: &[ScanState]| states.iter().map(|state| counts.of(*state)).sum::<i64>();
+        let tabs = [
+            ("attention", "Needs attention", n(&[Infected, Failed])),
+            ("infected", "Quarantined", n(&[Infected])),
+            ("failed", "Scan failed", n(&[Failed])),
+            ("pending", "Being checked", n(&[Pending])),
+            ("unscanned", "Not scanned", n(&[Unscanned])),
+            ("clean", "Clean", n(&[Clean])),
+            ("all", "All", n(&crate::quarantine::ALL_STATES)),
+        ];
+        let links: Vec<(String, String, &str, String)> = tabs
+            .iter()
+            .map(|(value, label, count)| {
+                let mut query = self.state.to_params();
+                query.remove("page");
+                if *value == "attention" {
+                    query.remove("state");
+                } else {
+                    query.insert("state".into(), (*value).into());
+                }
+                let shown = if *count > crate::QUARANTINE_LIST_CAP {
+                    format!("{}+", grouped(crate::QUARANTINE_LIST_CAP))
+                } else {
+                    grouped(*count)
+                };
+                (
+                    format!("media-quarantine-tab-{value}"),
+                    params::address(PATH, &query),
+                    *label,
+                    shown,
+                )
+            })
+            .collect();
+        render(Tabs {
+            id: "media-quarantine-tabs",
+            label: "Files by scan status",
+            class: "",
+            tabs: links
+                .iter()
+                .zip(tabs.iter())
+                .map(|((id, href, label, count), (value, ..))| Tab {
+                    id,
+                    count: count.clone(),
+                    ..Tab::patch(href, label, *value == current)
+                })
+                .collect(),
+        })
+    }
     fn counts(&self, found: &QuarantinePage) -> PageCounts {
         let total = u64::try_from(found.total).unwrap_or(0);
         PageCounts::new(self.state.page, self.state.page_size, total).or_more(found.more)
@@ -351,6 +406,14 @@ impl Index {
             .await?
             .contains(QUARANTINE_MANAGE);
         let scanning = pages.media.scanning();
+        let scan_counts = pages
+            .media
+            .scan_counts(&**client, scope)
+            .await
+            .map_err(|error| match error {
+                crate::Error::Database(error) => error,
+                _ => Error::Internal,
+            })?;
         let filter = self.state.filters["state"].clone();
         let states = agent::states(&filter).ok_or(Error::Invalid)?;
         let search = self.state.search.trim().to_owned();
@@ -375,7 +438,7 @@ impl Index {
                 .unwrap_or_default(),
             ..Brand::default()
         };
-        let subtitle = format!("If a malware scanner is installed in {}, such as ClamAV by Cisco, all uploaded files must pass the scan before they can be accessed. Files that fail are listed here.", brand.product());
+        let subtitle = format!("If a malware scanner is installed in {}, such as ClamAV by Cisco, every uploaded file is scanned before anyone can open it. This list shows what each scan decided, clean files included, so you can tell a file passed from a file that was never checked.", brand.product());
         let header = render(Header {
             title: Html::text("Malware scan"),
             subtitle: &subtitle,
@@ -415,11 +478,13 @@ impl Index {
                         ("Scan failed", "failed"),
                         ("Being checked", "pending"),
                         ("Not scanned", "unscanned"),
-                        ("All not clean", "all"),
+                        ("Clean", "clean"),
+                        ("All", "all"),
                     ]),
                 ),
             ],
         ))?;
+        let tabs = self.status_tabs(&filter, &scan_counts)?;
         let compact = self.columns.mode() == RowMode::Compact;
         let mut rows = Vec::with_capacity(self.rows.len());
         for file in &self.rows {
@@ -448,15 +513,14 @@ impl Index {
                 _ => None,
             };
             let finding = match (&file.signature, reason(file.reason.as_deref())) {
-                (Some(found), _) => render(TwoLines {
-                    name: found,
-                    detail: scanner.filter(|_| !compact),
-                })?,
-                (None, Some(reason)) => render(TwoLines {
-                    name: reason,
-                    detail: scanner.filter(|_| !compact),
-                })?,
+                (Some(found), _) => Html::text(found),
+                (None, Some(reason)) => Html::text(reason),
                 (None, None) => Html::text("—"),
+            };
+            let scanned_by = match (scanner, file.state) {
+                (Some(scanner), _) => Html::text(&scanner),
+                (None, ScanState::Unscanned) => Html::text("Not scanned"),
+                (None, _) => Html::text("—"),
             };
             let record = match &file.subject {
                 Some((kind, id)) => Html::text(&format!("{kind} {id}")),
@@ -513,6 +577,7 @@ impl Index {
                 )
                 .slot("state", status)
                 .slot("finding", finding)
+                .slot("scanner", scanned_by)
                 .slot("record", record)
                 .slot("stored", stored)
                 .slot("scanned", scanned);
@@ -524,7 +589,7 @@ impl Index {
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
-        table.caption = "Quarantined files";
+        table.caption = "Scanned files";
         table.framed = false;
         table.actions = can_manage;
         if counts.total_entries == 0 {
@@ -571,12 +636,25 @@ impl Index {
         IndexView {
             flash,
             header,
-            parts: vec![notice, toolbar, card],
+            parts: vec![notice, tabs, toolbar, card],
             dialog,
         }
         .render()
         .map_err(|_| Error::Internal)
     }
+}
+
+/// `1240` as `1,240`.
+fn grouped(number: i64) -> String {
+    let digits = number.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 fn display_name(file: &crate::QuarantinedFile) -> &str {
@@ -619,7 +697,7 @@ impl LiveState<Scope, Error> for Index {
 
 /// The line under the page title as page search matches it: without the
 /// installation's name, which `Page::description` cannot carry.
-const DESCRIPTION: &str = "If a malware scanner is installed, such as ClamAV by Cisco, all uploaded files must pass the scan before they can be accessed. Files that fail are listed here.";
+const DESCRIPTION: &str = "If a malware scanner is installed, such as ClamAV by Cisco, every uploaded file is scanned before anyone can open it. This list shows what each scan decided, clean files included, so you can tell a file passed from a file that was never checked.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some(DESCRIPTION)

@@ -1,5 +1,6 @@
-//! The tenant's files that are not clean (issue 141, ADR 12): what the
-//! quarantine page and the `base.media.quarantine.*` agent operations read
+//! The tenant's files with their scan verdicts, clean ones included (issue
+//! 141, ADR 12): what the Malware scan page and the `base.media.quarantine.*`
+//! agent operations read
 //! and act on. Rescan queues a new scan. Purge
 //! commits the request with the `base/media-purge` job, which removes a
 //! quarantined or failed file's bytes once that commit stands and records
@@ -38,10 +39,19 @@ pub const MAX_LISTED: i64 = 1_000;
 pub const LIST_CAP: i64 = 10_000;
 const LISTED: &str = "a.id,a.original_filename,a.mime_type,a.file_size,a.scan_state,a.scanner,a.scanner_version,a.scan_signature,a.scan_reason,floor(extract(epoch FROM a.scanned_at))::bigint AS scanned_at,floor(extract(epoch FROM a.purge_requested_at))::bigint AS purge_requested_at,floor(extract(epoch FROM a.bytes_purged_at))::bigint AS purged_at,floor(extract(epoch FROM a.created_at))::bigint AS created_at,coalesce(t.uploaded_by_id,a.created_by_id) AS uploaded_by_id,coalesce(t.uploaded_by_principal,a.created_by_principal) AS uploaded_by_principal,t.subject_type,t.subject_id";
 const FROM: &str = "FROM base_media_assets a LEFT JOIN base_media_attachments t ON t.media_asset_id=a.id AND t.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.disk<>'external'";
-const MATCHING: &str = " AND a.scan_state=ANY($2) AND ($3::text IS NULL OR a.original_filename ILIKE $3) AND ($4::bigint IS NULL OR a.id<$4)";
+const MATCHING: &str = " AND ($2::text[] IS NULL OR a.scan_state=ANY($2)) AND ($3::text IS NULL OR a.original_filename ILIKE $3) AND ($4::bigint IS NULL OR a.id<$4)";
 
-/// One stored file that is not clean, as a quarantine manager sees it: never
-/// its disk, key or bytes.
+/// Every scan state, in the order the page counts them.
+pub(crate) const ALL_STATES: [ScanState; 5] = [
+    ScanState::Infected,
+    ScanState::Failed,
+    ScanState::Pending,
+    ScanState::Unscanned,
+    ScanState::Clean,
+];
+
+/// One stored file with its scan verdict, as a quarantine manager sees it:
+/// never its disk, key or bytes.
 #[derive(Clone, Debug)]
 pub struct QuarantinedFile {
     pub id: i64,
@@ -109,6 +119,35 @@ pub struct QuarantinePage {
     pub more: bool,
 }
 
+/// How many of the tenant's files each scan state holds, each counted up to
+/// [`LIST_CAP`] and one more (a count above [`LIST_CAP`] reads "10,000+").
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ScanCounts {
+    pub infected: i64,
+    pub failed: i64,
+    pub pending: i64,
+    pub unscanned: i64,
+    pub clean: i64,
+}
+impl ScanCounts {
+    pub fn of(&self, state: ScanState) -> i64 {
+        match state {
+            ScanState::Infected => self.infected,
+            ScanState::Failed => self.failed,
+            ScanState::Pending => self.pending,
+            ScanState::Unscanned => self.unscanned,
+            ScanState::Clean => self.clean,
+        }
+    }
+    pub fn to_json(&self) -> Value {
+        json!({
+            "infected": self.infected.min(LIST_CAP), "failed": self.failed.min(LIST_CAP),
+            "pending": self.pending.min(LIST_CAP), "unscanned": self.unscanned.min(LIST_CAP),
+            "clean": self.clean.min(LIST_CAP), "more": ALL_STATES.iter().any(|state| self.of(*state) > LIST_CAP),
+        })
+    }
+}
+
 fn listed(row: &tokio_postgres::Row) -> QuarantinedFile {
     QuarantinedFile {
         id: row.get("id"),
@@ -164,7 +203,11 @@ impl Media {
         if !(1..=MAX_LISTED).contains(&query.limit) || query.offset < 0 || query.states.is_empty() {
             return Err(Error::InvalidRules);
         }
-        let states: Vec<&str> = query.states.iter().map(|state| state.as_str()).collect();
+        // Every state asks for no state test, so the tenant-wide listing can
+        // read the id index in order instead of sorting.
+        let states: Option<Vec<&str>> =
+            (ALL_STATES.iter().any(|state| !query.states.contains(state)))
+                .then(|| query.states.iter().map(|state| state.as_str()).collect());
         let search = containing(query.search);
         // Counted up to the cap and one more, never every file of the tenant.
         let counted: i64 = client
@@ -202,6 +245,35 @@ impl Media {
             total: counted.min(LIST_CAP),
             more: counted > LIST_CAP,
         })
+    }
+    /// How many files each scan state holds, so a clean file the scanner let
+    /// pass is as visible as one it stopped. Each state is counted up to
+    /// [`LIST_CAP`] and one more, so no read counts every file. Needs
+    /// `admin.media.quarantine.view`.
+    pub async fn scan_counts(&self, client: &dyn ReadClient, scope: &Scope) -> Result<ScanCounts> {
+        authorize_proof(client, scope, VIEW).await?;
+        let names: Vec<&str> = ALL_STATES.iter().map(|state| state.as_str()).collect();
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT s.name, (SELECT count(*) FROM (SELECT 1 FROM base_media_assets a WHERE a.tenant_id=$1 AND a.disk<>'external' AND a.scan_state=s.name LIMIT {}) AS capped) AS n FROM unnest($2::text[]) AS s(name)",
+                    LIST_CAP + 1
+                ),
+                &[&scope.tenant(), &names],
+            )
+            .await?;
+        let mut counts = ScanCounts::default();
+        for row in rows {
+            let n: i64 = row.get("n");
+            match ScanState::parse(row.get("name")) {
+                ScanState::Infected => counts.infected = n,
+                ScanState::Failed => counts.failed = n,
+                ScanState::Pending => counts.pending = n,
+                ScanState::Unscanned => counts.unscanned = n,
+                ScanState::Clean => counts.clean = n,
+            }
+        }
+        Ok(counts)
     }
     /// One stored file of this tenant, whatever its state, for a review
     /// before rescan or purge. Needs `admin.media.quarantine.view`. Reads on
