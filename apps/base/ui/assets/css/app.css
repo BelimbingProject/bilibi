@@ -611,9 +611,8 @@
   cursor: pointer;
 }
 
-.ui-accent-swatch:hover:not(:disabled) { background: var(--color-surface-muted); }
+.ui-accent-swatch:hover { background: var(--color-surface-muted); }
 .ui-accent-swatch:focus-visible { outline: 2px solid var(--color-brand-strong); outline-offset: 1px; }
-.ui-accent-swatch:disabled { cursor: not-allowed; opacity: 0.6; }
 .ui-accent-swatch[aria-pressed='true'] { border-color: var(--color-ink); font-weight: 600; }
 .ui-accent-swatch[aria-pressed='false'] .ui-accent-check { display: none; }
 

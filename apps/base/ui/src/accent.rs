@@ -9,7 +9,7 @@ use askama::Template;
 
 /// One button per accent, the one in effect pressed and ticked. A click raises
 /// `event` with the accent's stored value as `key`; the owner saves it and
-/// answers. `disabled` shows the choice to a reader who may not change it.
+/// answers.
 #[derive(Template, Clone, Copy, Debug)]
 #[template(
     source = r#"{% import "components.html" as ui %}{% call ui::accent_picker(control=self) %}{% endcall %}"#,
@@ -21,31 +21,16 @@ pub struct AccentPicker<'a> {
     pub label: &'a str,
     pub event: &'a str,
     pub value: Accent,
-    pub disabled: bool,
 }
 
 impl AccentPicker<'static> {
-    /// The specimen's picker: a choice, or one shown to a reader who may not
-    /// change it.
-    pub(crate) fn specimen(disabled: bool) -> Self {
+    /// The specimen's picker.
+    pub(crate) fn specimen() -> Self {
         Self {
-            id: if disabled {
-                "specimen-accent-picker-disabled"
-            } else {
-                "specimen-accent-picker"
-            },
-            label: if disabled {
-                "Accent colour, read only"
-            } else {
-                "Accent colour"
-            },
+            id: "specimen-accent-picker",
+            label: "Accent colour",
             event: "specimen_accent",
-            value: if disabled {
-                Accent::Violet
-            } else {
-                Accent::Teal
-            },
-            disabled,
+            value: Accent::Teal,
         }
     }
 }

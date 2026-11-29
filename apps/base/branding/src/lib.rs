@@ -167,7 +167,7 @@ impl Branding {
 
     /// A signed Media link to the logo. The image belongs to the platform
     /// operator's tenant, which is the only one that may set it.
-    pub(crate) async fn logo_url(
+    async fn logo_url(
         &self,
         client: &(impl GenericClient + Sync),
         asset: Option<i64>,

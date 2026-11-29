@@ -14,8 +14,9 @@
 //! message, so the host draws the new image wherever it shows it; a refusal
 //! stays in the panel. The embed opens to the platform operator; the panel
 //! draws only for a holder of its `ImagePanel` capability and each write asks
-//! `authorize_operator` for it again, so a reader who may not change the
-//! setting gets an empty anchor and no control.
+//! `authorize_operator` for it again, before the file is stored and in the
+//! setting's transaction, so a reader who may not change the setting gets an
+//! empty anchor and no control.
 use crate::{
     web::{Core, IMAGE_TYPES, IMAGE_UPLOAD},
     ImagePanel, ImageSetting,
@@ -215,7 +216,8 @@ impl Panel {
         self.write(&mut client, scope, Some(asset.id)).await
     }
 
-    /// Puts `asset` in the setting, or clears it. `true` when saved.
+    /// Puts `asset` in the setting, or clears it, asking the capability again
+    /// in the write's own transaction. `true` when saved.
     async fn write(
         &mut self,
         client: &mut tokio_postgres::Client,
@@ -227,14 +229,18 @@ impl Panel {
             .boundary
             .begin(client, scope.mutation_context("settings.global.save"))
             .await?;
-        let written = match asset {
-            Some(asset) => {
+        let allowed = authorize_operator(tx.sql(), scope, self.setting.capability)
+            .await
+            .map(|_| ());
+        let written = match (allowed, asset) {
+            (Err(error), _) => Err(error),
+            (Ok(()), Some(asset)) => {
                 self.core
                     .settings
                     .put(&mut tx, scope, Target::Global, self.key, json!(asset))
                     .await
             }
-            None => {
+            (Ok(()), None) => {
                 self.core
                     .settings
                     .delete(&mut tx, scope, Target::Global, self.key)

@@ -3,7 +3,6 @@
 {% call ui::card(id="specimen-colours", title="Colour input") %}
 {% for colour in colours %}{% call form::colour_input(control=colour) %}{% endcall %}{% endfor %}
 {% endcall %}
-{% call ui::card(id="specimen-accent", title="Accent picker", inner_class="space-y-3") %}
-<div class="space-y-1"><span class="text-xs text-ink-muted">Every palette, the one in effect pressed</span>{% call ui::accent_picker(control=bilibi_ui::AccentPicker::specimen(false)) %}{% endcall %}</div>
-<div class="space-y-1"><span class="text-xs text-ink-muted">Shown to a reader who may not change it</span>{% call ui::accent_picker(control=bilibi_ui::AccentPicker::specimen(true)) %}{% endcall %}</div>
+{% call ui::card(id="specimen-accent", title="Accent picker") %}
+<div class="space-y-1"><span class="text-xs text-ink-muted">Every palette, the one in effect pressed</span>{% call ui::accent_picker(control=bilibi_ui::AccentPicker::specimen()) %}{% endcall %}</div>
 {% endcall %}

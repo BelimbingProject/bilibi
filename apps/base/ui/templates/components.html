@@ -28,7 +28,7 @@
     name, the one in effect pressed and ticked. A click raises `event` with the
     palette as `key`. The look is `.ui-accent-*` in assets/css/app.css. -#}
 {% macro accent_picker(control) %}
-<div id="{{ control.id }}" role="group" aria-label="{{ control.label }}" class="ui-accent-picker">{% for accent in bilibi_ui::Accent::ALL %}<button type="button" id="{{ control.id }}-{{ accent.as_str() }}" class="ui-accent-swatch" aria-pressed="{% if accent == control.value %}true{% else %}false{% endif %}"{% if control.disabled %} disabled{% else %} data-event="{{ control.event }}" data-value-key="{{ accent.as_str() }}"{% endif %}><span class="ui-accent-dot" data-accent-sample="{{ accent.as_str() }}" aria-hidden="true"></span><span>{{ accent.label() }}</span>{% call icon(name="check", class="ui-accent-check size-4 shrink-0") %}{% endcall %}</button>{% endfor %}</div>
+<div id="{{ control.id }}" role="group" aria-label="{{ control.label }}" class="ui-accent-picker">{% for accent in bilibi_ui::Accent::ALL %}<button type="button" id="{{ control.id }}-{{ accent.as_str() }}" class="ui-accent-swatch" aria-pressed="{% if accent == control.value %}true{% else %}false{% endif %}" data-event="{{ control.event }}" data-value-key="{{ accent.as_str() }}"><span class="ui-accent-dot" data-accent-sample="{{ accent.as_str() }}" aria-hidden="true"></span><span>{{ accent.label() }}</span>{% call icon(name="check", class="ui-accent-check size-4 shrink-0") %}{% endcall %}</button>{% endfor %}</div>
 {% endmacro %}
 
 {#- One fixed-size company mark or account picture. Uploaded raster images and

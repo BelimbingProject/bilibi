@@ -22,9 +22,8 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest, PanelSpec,
     },
-    Accent, AccentPicker, Brand, Card, CommitStates, CommitStatus, Fact, Facts, FlashMap, Header,
-    Html, IdentityImage, InlineEdit, InlineField, LivePanelAnchor, SectionHeading, StatusKind,
-    NO_FLASH, PRODUCT,
+    Accent, AccentPicker, Card, CommitStates, CommitStatus, Fact, Facts, FlashMap, Header, Html,
+    InlineEdit, InlineField, LivePanelAnchor, SectionHeading, StatusKind, NO_FLASH, PRODUCT,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -61,18 +60,6 @@ struct View<'a> {
     sections: Vec<Html>,
 }
 
-/// The Logo fact's value for a reader who may not change the brand: the logo
-/// in effect beside what it is.
-#[derive(Template)]
-#[template(
-    source = r#"<div class="mt-1.5 flex flex-wrap items-center gap-3">{% if !preview.is_empty() %}<span class="shrink-0">{{ preview }}</span>{% endif %}<span>{{ state }}</span></div>"#,
-    ext = "html"
-)]
-struct LogoShown<'a> {
-    preview: Html,
-    state: &'a str,
-}
-
 /// A contract's answer as the page reports it: done, or the sentence to show.
 fn outcome(
     result: std::result::Result<Value, ContractError>,
@@ -101,9 +88,6 @@ struct Editor {
     pages: Pages,
     statuses: CommitStates,
     flash: Option<(StatusKind, String)>,
-    /// Whether the reader may change the brand, as the last render found; it
-    /// decides `panels`.
-    logo_panel: bool,
 }
 
 impl Editor {
@@ -112,7 +96,6 @@ impl Editor {
             pages,
             statuses: CommitStates::default(),
             flash: None,
-            logo_panel: false,
         }
     }
 
@@ -239,52 +222,23 @@ impl Editor {
         })
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        let branding = self.pages.branding.clone();
-        let (brand, logo_set, edits) = {
-            let client = branding.db.get().await?;
-            let stored = branding.stored(&**client).await?;
-            let logo = branding.logo_url(&**client, stored.logo).await?;
-            let edits = operations::may_manage(&client, scope).await?;
-            self.logo_panel = edits;
-            (
-                Brand {
-                    name: stored.name,
-                    logo,
-                    accent: stored.accent,
-                },
-                stored.logo.is_some(),
-                edits,
-            )
+    async fn render(&self) -> Result<String> {
+        let brand = {
+            let client = self.pages.branding.db.get().await?;
+            self.pages.branding.stored(&**client).await?
         };
 
-        let mut name = InlineField::new("brand-name", "name", "Name", &brand.name)
+        let name = InlineField::new("brand-name", "name", "Name", &brand.name)
             .allow_empty()
             .placeholder(PRODUCT)
             .hint(format!(
                 "Up to {NAME_MAX_CHARS} characters. Leave it empty to show {PRODUCT}."
             ))
             .status(self.statuses.get("name"));
-        if !edits {
-            name = name.readonly();
-        }
         let mut identity = render(SectionHeading {
             title: "Name and logo",
             ..SectionHeading::default()
         })?;
-        let logo = if self.logo_panel {
-            render(LivePanelAnchor { id: LOGO_PANEL })?
-        } else {
-            let (preview, state) = match (brand.logo.as_deref(), logo_set) {
-                (Some(url), _) => (
-                    render(IdentityImage::company(Some(url)).preview())?,
-                    "Current logo",
-                ),
-                (None, true) => (Html::EMPTY, "The logo cannot be shown."),
-                (None, false) => (Html::EMPTY, "No logo yet."),
-            };
-            render(LogoShown { preview, state })?
-        };
         identity.push(&render(Facts {
             id: "brand-facts",
             items: vec![
@@ -296,7 +250,7 @@ impl Editor {
                 Fact {
                     title: "Logo",
                     id: "brand-logo",
-                    value: logo,
+                    value: render(LivePanelAnchor { id: LOGO_PANEL })?,
                 },
             ],
         })?);
@@ -311,7 +265,6 @@ impl Editor {
             label: "Accent colour",
             event: "set_accent",
             value: brand.accent,
-            disabled: !edits,
         })?);
 
         let sections = vec![
@@ -362,7 +315,7 @@ impl LiveState<Scope, Error> for Editor {
                     });
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render().await?;
             let notice = match &self.flash {
                 Some((_, message)) if self.flash != before => message.clone(),
                 _ => String::new(),
@@ -376,9 +329,6 @@ impl LiveState<Scope, Error> for Editor {
         })
     }
     fn panels(&self) -> Vec<PanelSpec> {
-        if !self.logo_panel {
-            return Vec::new();
-        }
         vec![PanelSpec {
             id: LOGO_PANEL.into(),
             embed: bilibi_settings_editor::IMAGE_EMBED.into(),
@@ -400,12 +350,12 @@ impl Page<Scope, Error> for Pages {
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
-            let scope = request.scope.ok_or(Error::Unauthorized)?;
+            request.scope.ok_or(Error::Unauthorized)?;
             if request.operation != "index" {
                 return Err(Error::NotFound);
             }
             Ok(PageBody {
-                html: Editor::new(self.clone()).render(scope).await?,
+                html: Editor::new(self.clone()).render().await?,
                 live: true,
                 title: None,
             })
