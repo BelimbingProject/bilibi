@@ -3,13 +3,25 @@
 //! See `docs/inline-editing.md` and the `u5-inline` running-app specimen.
 use crate::Html;
 use askama::Template;
-use std::{cell::RefCell, collections::BTreeMap, future::Future};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    future::Future,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum CommitStatus {
     #[default]
     None,
+    /// What an owner reports for a successful write. It draws nothing beside the fact:
+    /// `CommitStates::put` turns it into `Committed`, which the browser answers with the
+    /// shared success flash.
     Saved,
+    /// A `Saved` recorded by `CommitStates::put`; the number identifies that save so the
+    /// browser flashes it once, however often the page is patched or redrawn.
+    Committed(u64),
     Error(String),
     Conflict {
         label: String,
@@ -20,7 +32,7 @@ impl CommitStatus {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::None => "none",
-            Self::Saved => "saved",
+            Self::Saved | Self::Committed(_) => "saved",
             Self::Error(_) => "error",
             Self::Conflict { .. } => "conflict",
         }
@@ -47,6 +59,18 @@ impl CommitStatus {
     pub fn present(&self) -> bool {
         *self != Self::None
     }
+    /// The save this confirmation belongs to; see [`CommitStatus::Committed`].
+    pub fn sequence(&self) -> Option<u64> {
+        match self {
+            Self::Committed(sequence) => Some(*sequence),
+            _ => None,
+        }
+    }
+    /// A refusal, failure or conflict: it stays beside its fact until the fact is committed
+    /// again, and describes the trigger and editor. A save has no text beside the fact.
+    pub fn lasting(&self) -> bool {
+        matches!(self, Self::Error(_) | Self::Conflict { .. })
+    }
     /// A write refused for a reason the owner has no noun for. Keep fatal live errors for a lost
     /// session or parent; a failed write reports on its fact and keeps the page.
     pub fn failure() -> Self {
@@ -72,7 +96,7 @@ impl CommitStatus {
     }
 }
 
-/// Only the most recent commit may say Saved. Refusals stay on their own fact
+/// Only the most recent commit carries a save. Refusals stay on their own fact
 /// until that fact is committed again; a success elsewhere does not clear them.
 #[derive(Clone, Debug, Default)]
 pub struct CommitStates(BTreeMap<String, CommitStatus>);
@@ -82,6 +106,11 @@ impl CommitStates {
     }
     pub fn put(&mut self, field: impl Into<String>, status: CommitStatus) {
         self.clear_saved();
+        let status = if status == CommitStatus::Saved {
+            CommitStatus::Committed(next_sequence())
+        } else {
+            status
+        };
         self.0.insert(field.into(), status);
     }
     /// A write forbidden by a freshly checked capability is the whole outcome:
@@ -89,8 +118,21 @@ impl CommitStates {
     /// re-rendered readonly and its own wording as the `LiveBody` notice.
     /// `Error::Forbidden` would clear the whole live page instead.
     pub fn clear_saved(&mut self) {
-        self.0.retain(|_, status| *status != CommitStatus::Saved);
+        self.0.retain(|_, status| status.kind() != "saved");
     }
+}
+
+/// Unique across pages, sessions and restarts (a browser tab outlives a server), so the
+/// browser can tell a new save from one it has already flashed.
+fn next_sequence() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64);
+    let update = LAST.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+        Some(now.max(last + 1))
+    });
+    update.map_or(now, |last| now.max(last + 1))
 }
 
 #[derive(Template, Clone, Debug)]
@@ -272,13 +314,20 @@ impl InlineField {
             .unwrap_or_else(|_| self.status.clone())
     }
 
+    /// What the fact is, for the success flash: the label without its "Edit " or "Add ".
+    pub fn noun(&self) -> &str {
+        self.label
+            .strip_prefix("Edit ")
+            .or_else(|| self.label.strip_prefix("Add "))
+            .unwrap_or(&self.label)
+    }
     /// The trigger's `aria-describedby`: the hint, then the outcome.
     pub fn described_by(&self, status: &CommitStatus) -> String {
         let mut ids = Vec::new();
         if !self.hint.is_empty() {
             ids.push(format!("{}-hint", self.id));
         }
-        if status.present() {
+        if status.lasting() {
             ids.push(format!("{}-status", self.id));
         }
         ids.join(" ")

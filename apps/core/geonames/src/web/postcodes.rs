@@ -492,10 +492,6 @@ impl Postcodes {
                     }
                 }
                 self.statuses.put(field, CommitStatus::Saved);
-                self.flash.put(
-                    StatusKind::Success,
-                    format!("Postcode {} updated.", postcode.postcode),
-                );
                 Ok(false)
             }
             Err(PostcodeWriteError::Invalid(errors)) => {
