@@ -672,8 +672,8 @@ impl LiveState<Scope, Error> for Index {
 impl Pages {
     /// The line under the page title, shared with `Page::description` so page
     /// search matches it: the help line and what customisations are, naming
-    /// every registered company section so page search finds the page by any
-    /// of them. Built once; the registered sections are fixed at boot.
+    /// every registered company section, so a new section is named without a
+    /// change here. Built once; the registered sections are fixed at boot.
     fn description(&self) -> &'static str {
         static LINE: OnceLock<String> = OnceLock::new();
         LINE.get_or_init(|| {

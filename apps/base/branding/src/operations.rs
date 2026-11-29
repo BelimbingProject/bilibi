@@ -1,7 +1,8 @@
 //! The brand's operation contracts, its inspection-only rows on the
-//! Customisations page and its entry in "what can I change here?". Only the
+//! Company customisations page and its entry in "what can I change here?". Only the
 //! reviewed set and restore operations write the three installation settings:
-//! System Settings stages a logo and the Customisations page offers no action.
+//! System Settings stages a logo and the Company customisations page offers no
+//! action.
 use crate::{valid_name, Branding, Stored, ACCENT_KEY, LOGO_KEY, MANAGE, NAME_KEY, NAME_MAX_CHARS};
 use bilibi_agent_api::{
     json::Output, Channels, Definitions, Guide, Handler, Operation, OperationClient,
@@ -494,8 +495,8 @@ fn customised_items(value: &Value) -> impl Iterator<Item = (Item, &Value)> {
         .filter_map(|row| Some((Item::parse(row["item"].as_str()?)?, row)))
 }
 
-/// The Customisations page's rows: each part this installation changed, for
-/// the people who may change the brand.
+/// The Company customisations page's rows: each part this installation
+/// changed, for the people who may change the brand.
 fn rows(value: &Value) -> Vec<bilibi_labels::CustomisationRow> {
     customised_items(value)
         .filter(|(_, row)| row["customised"] == true)

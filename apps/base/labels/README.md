@@ -1,6 +1,6 @@
 # Tenant labels
 
-**Use it for:** a tenant renaming the words a module shows for a menu item, a record type or a field ("Companies" as "Clients"), stored as plain text against the stable ID; and contributing your module's own tenant customisation to the Customisations page and to the agents' "what can I change here?" read.
+**Use it for:** a tenant renaming the words a module shows for a menu item, a record type or a field ("Companies" as "Clients"), stored as plain text against the stable ID; and contributing your module's own tenant customisation to the Customisations pages and to the agents' "what can I change here?" read.
 
 **Not for:** renaming operation keys, routes or permission keys, translating a language (use `base/locale`), or a tenant's own value lists (use `base/picklists`).
 
