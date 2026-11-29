@@ -22,8 +22,8 @@ pub(crate) struct TimeZone {
     pub unreadable: bool,
 }
 impl TimeZone {
-    /// "Asia/Kuala_Lumpur", or "Asia/Kuala_Lumpur (default for all your
-    /// companies)" when the company sets none of its own.
+    /// "Asia/Kuala_Lumpur", or "Asia/Kuala_Lumpur (tenant default)" when the
+    /// company sets none of its own.
     pub fn text(&self) -> String {
         if self.unreadable {
             "Not a valid time zone".into()
@@ -53,8 +53,8 @@ pub(crate) async fn read(
             },
             effective: found.value.as_str().unwrap_or_default().to_owned(),
             inherited_from: match found.source.map(|source| source.kind) {
-                Some(ScopeKind::Tenant) => "default for all your companies",
-                _ => "default",
+                Some(ScopeKind::Tenant) => "tenant default",
+                _ => "system default",
             },
             unreadable: false,
         }),
@@ -63,7 +63,7 @@ pub(crate) async fn read(
         Err(Error::Invalid) => Ok(TimeZone {
             own: String::new(),
             effective: String::new(),
-            inherited_from: "default",
+            inherited_from: "system default",
             unreadable: true,
         }),
         Err(error) => Err(error),
