@@ -1,5 +1,5 @@
 //! Embedded public assets, with Phoenix-style digest URLs. Hash the final served bytes, including local references
-//! and the build-specific live reload switch; never hash request input.
+//! and the live transport's limits; never hash request input.
 use askama::Template;
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError};
 use sha2::{Digest, Sha256};
@@ -206,14 +206,6 @@ fn catalogue() -> &'static [StaticAsset] {
             );
         }
         let live = JS
-            .replace(
-                "__BILIBI_DEV_RELOAD__",
-                if cfg!(debug_assertions) {
-                    "true"
-                } else {
-                    "false"
-                },
-            )
             .replace(
                 "__BILIBI_EVENT_LIMIT__",
                 &crate::LIVE_EVENT_LIMIT.to_string(),

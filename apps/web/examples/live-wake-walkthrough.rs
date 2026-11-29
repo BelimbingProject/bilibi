@@ -28,6 +28,10 @@
 //! - back in view it is refreshed at once and answered with the page;
 //! - in view, the timer renders it and still sends nothing.
 //!
+//! Last, the keep-alive (idle sockets behind a proxy that drops a quiet
+//! WebSocket): an open page receives a ping on its own about every 30 seconds,
+//! and a page that never answers one is closed by the server.
+//!
 //! Each line says what was announced and what was counted; a line starting
 //! `FAIL` makes the run exit non-zero.
 //!
@@ -304,6 +308,20 @@ async fn next(socket: &mut Socket, seconds: u64) -> Option<Value> {
         }
     }
 }
+/// How long until the next ping frame, `None` when none came within `seconds`
+/// or the socket closed first. Answering is the client library's own work, as
+/// a browser's, whenever the socket is read.
+async fn ping_within(socket: &mut Socket, seconds: u64) -> Option<Duration> {
+    let started = Instant::now();
+    loop {
+        let left = Duration::from_secs(seconds).checked_sub(started.elapsed())?;
+        match tokio::time::timeout(left, socket.next()).await {
+            Ok(Some(Ok(Message::Ping(_)))) => return Some(started.elapsed()),
+            Ok(Some(Ok(_))) => continue,
+            _ => return None,
+        }
+    }
+}
 /// Waits until no page has been refreshed for half a second.
 async fn settle() {
     let total = || wakes().refreshes.lock().unwrap().values().sum::<u64>();
@@ -558,6 +576,65 @@ async fn main() -> Result<()> {
         format!(
             "renders in 17 s {rendered}, frame {:?}",
             frame.as_ref().map(|frame| frame["type"].clone())
+        ),
+    );
+
+    println!("== keep-alive");
+    // Opened first and never read: it cannot answer a ping.
+    let mut deaf = open(
+        &db,
+        &addr,
+        &host,
+        "Other, a page that never answers",
+        2,
+        5,
+        STILL_PATH,
+    )
+    .await?;
+    let deaf_opened = Instant::now();
+    let first = ping_within(&mut quiet.socket, 35).await;
+    run.expect(
+        "an open page is pinged within 35 seconds without sending anything",
+        first.is_some(),
+        format!("first ping after {:?}", first.map(|time| time.as_secs())),
+    );
+    let second = ping_within(&mut quiet.socket, 35).await;
+    run.expect(
+        "and pinged again, about 30 seconds later",
+        second.is_some_and(|time| (25..=35).contains(&time.as_secs())),
+        format!("next ping after {:?} s", second.map(|time| time.as_secs())),
+    );
+    tokio::time::sleep(Duration::from_secs(100).saturating_sub(deaf_opened.elapsed())).await;
+    // Frames the server wrote before it gave up are still in the socket;
+    // what counts is that the stream then ends instead of staying open.
+    let mut pings = 0;
+    let ended = loop {
+        match tokio::time::timeout(Duration::from_secs(5), deaf.socket.next()).await {
+            Ok(Some(Ok(Message::Ping(_)))) => pings += 1,
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_)) | None) => break true,
+            Err(_) => break false,
+        }
+    };
+    run.expect(
+        "a page that answers no ping is closed by the server at the third",
+        ended && pings >= 2,
+        format!("pings it was sent {pings}, closed {ended}"),
+    );
+    quiet
+        .socket
+        .send(visibility(true, 9))
+        .await
+        .map_err(internal)?;
+    let answer = next(&mut quiet.socket, 5).await;
+    run.expect(
+        "the page that answers every ping is still open and answers",
+        answer
+            .as_ref()
+            .is_some_and(|frame| frame["type"] == "ack" && frame["request_id"] == 9),
+        format!(
+            "answer {:?}",
+            answer.as_ref().map(|frame| frame["type"].clone())
         ),
     );
 
