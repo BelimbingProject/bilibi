@@ -602,7 +602,7 @@ impl LiveState<Scope, Error> for Index {
 }
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Uploaded files that the malware scan blocked. Nobody can open them until a new scan finds them clean.";
+const DESCRIPTION: &str = "If a malware scanner is installed in Bilibi, such as ClamAV by Cisco, all uploaded files must pass the scan before they can be accessed. Files that fail are listed here.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some(DESCRIPTION)
