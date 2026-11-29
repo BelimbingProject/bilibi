@@ -591,31 +591,3 @@ pub async fn subject_history(
         .map(MutationEntry::from_row)
         .collect())
 }
-
-/// The tenant's latest mutations of these kinds, whatever the record, newest first.
-pub async fn kind_history(
-    client: &impl GenericClient,
-    scope: &Scope,
-    kinds: &[String],
-    limit: i64,
-) -> Result<Vec<MutationEntry>> {
-    if kinds.is_empty() || kinds.iter().any(String::is_empty) {
-        return Err(Error::Invalid);
-    }
-    if !(1..=200).contains(&limit) {
-        return Err(Error::Invalid);
-    }
-    Ok(client
-        .query(
-            &format!(
-                "SELECT {MUTATION_COLUMNS} FROM base_audit_mutations m \
-                 WHERE m.tenant_id=$1 AND m.auditable_type=ANY($2) \
-                 ORDER BY m.occurred_at DESC, m.id DESC LIMIT $3"
-            ),
-            &[&scope.tenant(), &kinds, &limit],
-        )
-        .await?
-        .iter()
-        .map(MutationEntry::from_row)
-        .collect())
-}

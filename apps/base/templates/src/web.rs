@@ -2,10 +2,11 @@
 //! template and print layout in the system, so a company can see which ones it
 //! has not customised yet. It reads the template operations agents call
 //! (`PageContracts::read`), so each read keeps its own capability checks, and it
-//! has no editor: an AI assistant changes and renders templates. The one
-//! exception is the sample PDF of a packaged print layout, which no read
-//! returns once the workspace has its own: the module's preview service stages
-//! it and authorizes the reader itself.
+//! has no editor: an AI assistant changes and renders templates. A print
+//! layout's sample PDFs are the module's own: a customised version links to
+//! the download of its published revision, and the preview service stages the
+//! packaged layout, which no read returns once the workspace has its own. Both
+//! authorize the reader themselves.
 use crate::{
     operations::{owner, slot_text, INSPECT},
     print::preview,
@@ -20,12 +21,11 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-        PageFuture, PageRequest, PanelSpec,
+        PageFuture, PageRequest,
     },
     params, ActionLink, Alert, BuiltinColumn, Button, Card, Choice, ColumnsOutcome, Fact, Facts,
-    FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, ListColumns, ListSpec,
-    ListState, LivePanelAnchor, Modal, ModalWidth, Pagination, SectionHeading, StatusKind,
-    TableEmpty, ToolbarControl, NO_FLASH,
+    FilterToolbar, FlexRow, FlexTable, Header, Html, IconButton, ListColumns, ListSpec, ListState,
+    Modal, ModalWidth, Pagination, SectionHeading, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -35,9 +35,6 @@ use std::{
 
 pub(crate) const INDEX: &str = "/admin/templates";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-/// The header's History panel and the audit kinds template changes are written under.
-const HISTORY: &str = "templates-history";
-const AUDIT_KINDS: &str = "base/templates.revision,base/templates.print_revision";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -89,6 +86,7 @@ struct Version {
     place: String,
     company: Option<i64>,
     language: String,
+    revision: i64,
     /// A print layout made for an earlier contract version is published but
     /// not used.
     in_use: bool,
@@ -127,7 +125,7 @@ impl Row {
 #[derive(Default)]
 struct Block {
     label: String,
-    note: &'static str,
+    note: String,
     wording: String,
     preview: Option<String>,
     sample_pdf: Option<String>,
@@ -145,13 +143,18 @@ struct Detail {
 fn versions(overrides: &Value) -> BTreeMap<String, Vec<Version>> {
     let mut found: BTreeMap<String, Vec<Version>> = BTreeMap::new();
     for row in overrides.as_array().into_iter().flatten() {
-        let (Some(key), Some(language)) = (row["key"].as_str(), row["language"].as_str()) else {
+        let (Some(key), Some(language), Some(revision)) = (
+            row["key"].as_str(),
+            row["language"].as_str(),
+            row["revision"].as_i64(),
+        ) else {
             continue;
         };
         found.entry(key.into()).or_default().push(Version {
             place: row["company_name"].as_str().unwrap_or("Workspace").into(),
             company: row["company_id"].as_i64(),
             language: language.into(),
+            revision,
             in_use: row["applicable"].as_bool().unwrap_or(true),
             wording: slot_text(&row["slots"]),
             preview: (!row["preview"].is_null()).then(|| slot_text(&row["preview"])),
@@ -175,11 +178,10 @@ fn render(fragment: impl Template) -> Result<Html> {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}<div data-shared-ui>{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(id="templates-page") %}{{ header }}{{ help }}{{ toolbar }}{{ card }}{{ dialog }}{% endcall %}</div>"#,
+    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}<div data-shared-ui>{% call feedback::flash_group() %}{% endcall %}{% call ui::page(id="templates-page") %}{{ header }}{{ help }}{{ toolbar }}{{ card }}{{ dialog }}{% endcall %}</div>"#,
     ext = "html"
 )]
-struct View<'a> {
-    flash: FlashMap<'a>,
+struct View {
     header: Html,
     help: Html,
     toolbar: Html,
@@ -225,7 +227,6 @@ struct Index {
     detail: Option<Detail>,
     rows_changed: bool,
     shown: usize,
-    flash: Option<String>,
 }
 
 impl Index {
@@ -247,7 +248,6 @@ impl Index {
             detail: None,
             rows_changed: true,
             shown: 0,
-            flash: None,
         })
     }
 
@@ -351,30 +351,30 @@ impl Index {
                         ..Block::default()
                     };
                     if version.in_use {
-                        let input = json!({
-                            "key": row.key, "language": version.language,
-                            "company_id": version.company,
-                        });
-                        let reply = self
-                            .read(scope, "base.templates.print.preview", &input)
-                            .await?;
-                        block.sample_pdf = reply["preview_path"].as_str().map(str::to_owned);
+                        block.sample_pdf = Some(preview::published_path(version.revision));
                     } else {
-                        block.note = "Made for an earlier version of this document, so new documents do not use it.";
+                        block.note = "Made for an earlier version of this document, so new documents do not use it.".into();
                     }
                     blocks.push(block);
                 }
-                let packaged = contract
-                    .packaged(contract.base_language, None)
-                    .map_err(|problem| Error::refused(problem.to_string()))?;
-                let staged = preview::service()?
-                    .stage(scope, None, contract, &packaged.language, &packaged.layout)
-                    .await?;
-                blocks.push(Block {
-                    label: format!("Standard, {}", packaged.language),
-                    sample_pdf: Some(staged.path()),
+                let mut standard = Block {
+                    label: format!("Standard, {}", contract.base_language),
                     ..Block::default()
-                });
+                };
+                let staged = match contract.packaged(contract.base_language, None) {
+                    Ok(packaged) => {
+                        preview::service()?
+                            .stage(scope, None, contract, &packaged.language, &packaged.layout)
+                            .await
+                    }
+                    Err(problem) => Err(Error::refused(problem.to_string())),
+                };
+                match staged {
+                    Ok(staged) => standard.sample_pdf = Some(staged.path()),
+                    Err(Error::Refused(reason)) => standard.note = reason,
+                    Err(error) => return Err(error),
+                }
+                blocks.push(standard);
             }
         }
         self.detail = Some(Detail {
@@ -402,13 +402,9 @@ impl Index {
             "view" => {
                 let id = get("key").ok_or(Error::Invalid)?.to_owned();
                 self.detail = None;
-                match self.inspect(scope, &id).await {
-                    Err(Error::Refused(reason)) => self.flash = Some(reason),
-                    result => result?,
-                }
+                self.inspect(scope, &id).await?;
             }
             "close_view" => self.detail = None,
-            "clear-flash" => self.flash = None,
             _ => return Err(Error::Invalid),
         }
         Ok(())
@@ -440,7 +436,6 @@ impl Index {
             title: Html::text("Templates"),
             subtitle:
                 "Email and message wording, and print layouts such as invoices and delivery orders.",
-            actions: render(LivePanelAnchor { id: HISTORY })?,
             ..Header::default()
         })?;
         let mut line = Html::text("Change a template with your AI app. Set it up in ");
@@ -524,7 +519,7 @@ impl Index {
                     body.push(&render(SectionHeading {
                         title: &block.label,
                         id: &format!("{id}-heading"),
-                        description: block.note,
+                        description: &block.note,
                         actions: match &block.sample_pdf {
                             Some(path) => render(Button {
                                 id: &format!("{id}-pdf"),
@@ -571,12 +566,7 @@ impl Index {
             }
             None => Html::EMPTY,
         };
-        let mut flash = NO_FLASH;
-        if let Some(message) = &self.flash {
-            flash.error = message;
-        }
         View {
-            flash,
             header,
             help,
             toolbar,
@@ -589,18 +579,6 @@ impl Index {
 }
 
 impl LiveState<Scope, Error> for Index {
-    fn panels(&self) -> Vec<PanelSpec> {
-        vec![PanelSpec {
-            id: HISTORY.into(),
-            embed: "audit.record-history".into(),
-            path: [
-                ("panel".into(), HISTORY.into()),
-                ("kinds".into(), AUDIT_KINDS.into()),
-            ]
-            .into(),
-            query: [("title".into(), "Template changes".into())].into(),
-        }]
-    }
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             self.rows_changed = true;

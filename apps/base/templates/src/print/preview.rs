@@ -144,6 +144,11 @@ impl Previews {
     }
 }
 
+/// Where the `published` download serves the PDF of one published revision.
+pub(crate) fn published_path(revision: i64) -> String {
+    format!("/admin/customisations/print-layouts/{revision}/preview")
+}
+
 fn pdf(bytes: Vec<u8>) -> FileBody {
     FileBody::inline(bytes, "application/pdf", "print-preview.pdf")
 }

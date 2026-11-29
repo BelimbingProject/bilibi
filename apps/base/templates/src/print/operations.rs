@@ -286,10 +286,7 @@ fn override_rows() -> Value {
     json!({})
 }
 fn preview_path(row: &bilibi_labels::CustomisationRow) -> Option<String> {
-    Some(format!(
-        "/admin/customisations/print-layouts/{}/preview",
-        row.revision
-    ))
+    Some(preview::published_path(row.revision))
 }
 
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/templates.print-layouts", crate::provenance!(), &bilibi_labels::CustomisationSection {

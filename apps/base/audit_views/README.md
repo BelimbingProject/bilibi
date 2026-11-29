@@ -92,8 +92,6 @@ PanelSpec { id: "company-record-history".into(), embed: "audit.record-history".i
 
 `kinds` is the comma-separated list of audit kinds the record uses (its current one and a legacy one). `panel` is the spec's own element ID. The optional `title` query renames the heading.
 
-**A page that lists records leaves `id` out.** The panel then shows the tenant's latest five mutations of those kinds, whatever the record. The Templates page does this with `kinds` set to `base/templates.revision,base/templates.print_revision`.
-
 The Company detail page hosts the disclosure. Place it with the [standalone live panel anchor](../../../docs/live-pages.md#server-declared-panels-and-background-updates) using the spec's ID. A reader without `admin.audit.log.list` keeps the empty anchor.
 
 The shared `DisclosureDismiss` hook writes the open state to the trigger's `aria-expanded`, which the wrapper's `data-live-expanded` preserves across patches. A click toggles the disclosure. Escape, a click outside or focus leaving closes it. The server reads the trail on every click and host update, so an open panel follows an in-page edit.
