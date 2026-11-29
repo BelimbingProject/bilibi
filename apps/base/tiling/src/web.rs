@@ -183,7 +183,8 @@ impl Core {
         }
     }
 
-    /// Every leaf of the navigation this account sees, minus the workspace.
+    /// Every page in the navigation this account may open, minus the
+    /// workspace. A page that is also a parent is one of them.
     fn pages(&self, standing: &Standing) -> Vec<PickerPage> {
         fn walk(nodes: &[bilibi_menu::Node], trail: &[&str], out: &mut Vec<PickerPage>) {
             for node in nodes {
