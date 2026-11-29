@@ -1340,7 +1340,9 @@
     "vendor/product-icons/CLARITY-LICENSE": "144757b53192e700f7fd7d7de1ef2d2e97f968556d4fbd3e7ca9bfce90a4482e",
     "vendor/product-icons/hugeicons-move-02.svg": "a19e0aa630b38c01254c32905cad5e091de25afd27ff27787d8fab6fd393131d",
     "vendor/product-icons/HUGEICONS-LICENSE": "6e2dddec58190205b66a1ac9fa7555f3cfb3fcde332e9cfad81b153283a25c28",
-    "vendor/product-icons/iconoir-flip.svg": "ff94c83091dc59a8380a48b06596198b1e6319f789808d75928b4e6f049172f9"
+    "vendor/product-icons/iconoir-flip.svg": "ff94c83091dc59a8380a48b06596198b1e6319f789808d75928b4e6f049172f9",
+    "vendor/product-icons/remix-user-settings-line.svg": "4a32a7eb48dd62f90842f2663f8e2119db6f50ad1f96729ede1e8623eb22a0f4",
+    "vendor/product-icons/REMIX-LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
   },
   "domain_sources": {
     "supply_chain": "4b4f95c8effbd719077b35b9f792f3de413d8dba",

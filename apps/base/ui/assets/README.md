@@ -50,3 +50,5 @@ For a quick theme inspection, open the specimen and use browser emulation for `p
 - Clarity `pinboard-line`: original SVG from [Blade Clarity Icons](https://github.com/codeat3/blade-clarity-icons), from [VMware Clarity Assets](https://github.com/vmware/clarity-assets), MIT (`vendor/product-icons/CLARITY-LICENSE`).
 
 - `hugeicons-move-02` is from [Hugeicons Free](https://github.com/afatmustafa/blade-hugeicons), MIT (`vendor/product-icons/HUGEICONS-LICENSE`); `iconoir-flip` is the original [Iconoir](https://github.com/iconoir-icons/iconoir) regular icon, MIT (`vendor/product-icons/ICONOIR-LICENSE`).
+
+- `remix-user-settings-line` (the shell's My settings icon) is Remix Icon `user-settings-line`, unchanged, from the official [Remix Icon](https://github.com/Remix-Design/RemixIcon) repository at tag v4.6.0, Apache 2.0 (`vendor/product-icons/REMIX-LICENSE`). Later Remix Icon releases use a custom licence; the glyph is byte-identical in v4.6.0, so the Apache 2.0 text applies to this file.
