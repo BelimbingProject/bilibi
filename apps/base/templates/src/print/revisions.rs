@@ -175,9 +175,8 @@ impl Templates {
             };
             for head in &heads {
                 let company = head.company;
-                let name = company
-                    .and_then(|id| names.get(&id))
-                    .map_or("Workspace", String::as_str);
+                let company_name = company.and_then(|id| names.get(&id));
+                let name = company_name.map_or("Workspace", String::as_str);
                 let language = &head.language;
                 let revision = head.id;
                 let languages = languages(contract, language, None)?;
@@ -188,7 +187,8 @@ impl Templates {
                     Origin::Packaged { .. } => "packaged layout",
                 };
                 overrides.push(json!({
-                    "key": key, "company_id": company, "language": language, "revision": revision,
+                    "key": key, "company_id": company, "company_name": company_name,
+                    "language": language, "revision": revision,
                     "review": edit.review,
                     "applicable": contract.version == head.contract_version,
                     "description": format!("{} · {name} · {language} · Revision {revision} · Inherits {inherited}", contract.label),

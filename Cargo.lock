@@ -2060,6 +2060,7 @@ dependencies = [
 name = "bilibi-templates"
 version = "0.2.1"
 dependencies = [
+ "askama",
  "base64 0.23.1",
  "bilibi-agent-api",
  "bilibi-artifacts",
@@ -2068,6 +2069,7 @@ dependencies = [
  "bilibi-database",
  "bilibi-datetime",
  "bilibi-labels",
+ "bilibi-menu",
  "bilibi-module-registry",
  "bilibi-party-ids",
  "bilibi-queue",
