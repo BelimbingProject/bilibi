@@ -22,18 +22,13 @@
     group.prepend(fragment(`tpl-flash-${kind}`));
   }
 
-  function drop(kind) {
-    window.dispatchEvent(new CustomEvent('bilibi:disconnected', {detail: {kind}}));
-  }
-
   const handlers = {
     'show-flash-success': () => flash('success'),
     'show-flash-info': () => flash('info'),
     'show-flash-warning': () => flash('warning'),
     'show-flash-error': () => flash('error'),
     'dismiss-notice': (el) => { el.closest('[data-kind]').hidden = true; },
-    'simulate-client-drop': () => drop('client'),
-    'simulate-server-drop': () => drop('server'),
+    'simulate-drop': () => window.dispatchEvent(new CustomEvent('bilibi:disconnected')),
     'simulate-reconnect': () => window.dispatchEvent(new CustomEvent('bilibi:connected')),
     'open-modal': () => openIn('#modal-host', 'tpl-modal'),
     'open-wide-modal': () => openIn('#modal-host', 'tpl-wide-modal'),

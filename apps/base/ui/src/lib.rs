@@ -105,8 +105,8 @@ pub use error_page::{
 };
 pub use feedback::{
     Alert, ConfirmDialog, ConnectionBanners, ErrorSummary, Flash, FlashGroup, FlashMap,
-    FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice, Revealed, StatusKind,
-    SummaryItem, Tab, Tabs, AUTO_DISMISS_MS, NO_FLASH,
+    FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice, StatusKind, SummaryItem, Tab,
+    Tabs, AUTO_DISMISS_MS, NO_FLASH,
 };
 pub use feedback_specimen::FeedbackSpecimen;
 pub use flex_table::{

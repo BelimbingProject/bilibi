@@ -14,15 +14,15 @@
 //     into a server event. The server stays the one source of truth: a dialog
 //     stays open until the server stops rendering it.
 //
-// The transport reports the socket by dispatching `bilibi:disconnected`
-// (detail.kind "client" or "server") and `bilibi:connected` on window; the
-// banners render hidden and this file reveals the matching pair.
+// The transport reports the socket by dispatching `bilibi:disconnected` and
+// `bilibi:connected` on window; the connection banners render hidden and this
+// file reveals them while the connection is down.
 (() => {
   'use strict';
 
   const hooks = {};
   const instances = new Map();
-  let connection = null;
+  let disconnected = false;
 
   const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -55,19 +55,19 @@
     transition(el, false).then(() => { el.hidden = true; });
   }
 
-  // Connection banners are bound to one kind of drop; a banner that appears
-  // while the drop is on (a dialog opened during an outage) shows at once.
+  // A connection banner that appears while the drop is on (a dialog opened
+  // during an outage) shows at once.
   function applyConnection(el) {
-    if (connection !== null && el.dataset.connection === connection) reveal(el);
+    if (disconnected) reveal(el);
     else conceal(el);
   }
 
-  window.addEventListener('bilibi:disconnected', (event) => {
-    connection = event.detail?.kind === 'server' ? 'server' : 'client';
+  window.addEventListener('bilibi:disconnected', () => {
+    disconnected = true;
     document.querySelectorAll('[data-connection]').forEach(applyConnection);
   });
   window.addEventListener('bilibi:connected', () => {
-    connection = null;
+    disconnected = false;
     document.querySelectorAll('[data-connection]').forEach(applyConnection);
   });
 

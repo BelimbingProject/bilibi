@@ -160,15 +160,18 @@
     unconfirmed += inflight.size;
     inflight.clear();
     loading();
+    // Hooks that carry work across the drop (upload.js) hear of it at once,
+    // and once: a failed reconnect closes again without being a new drop.
+    if (!reconnecting) window.dispatchEvent(new CustomEvent('bilibi:dropped'));
     reconnecting = true;
-    // The shared connection banners reveal themselves from this event, once
-    // the drop has outlasted the grace.
+    // The shared connection banner reveals itself from `bilibi:disconnected`,
+    // once the drop has outlasted the grace.
     // A failed attempt closes again; the clock of the drop is not restarted.
     if (!dropTimer && !dropShown) {
       dropTimer = setTimeout(() => {
         dropTimer = null;
         dropShown = true;
-        window.dispatchEvent(new CustomEvent('bilibi:disconnected', {detail: {kind: 'client'}}));
+        window.dispatchEvent(new CustomEvent('bilibi:disconnected'));
         feedback.textContent = `Live connection lost. Reconnecting…${hasDraft ? ' Your draft is kept.' : ''}`;
       }, dropGrace);
     }

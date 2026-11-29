@@ -144,7 +144,9 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
 - **Reconnect.** A closed socket retries with
   backoff (500ms doubling to 5s; `online` and window focus retry at once), then
   remounts the current URL into the existing DOM and sends the intents raised
-  meanwhile. A drop repaired within two seconds is quiet: `bilibi:disconnected`,
+  meanwhile. The drop itself raises `bilibi:dropped` at once, once per drop:
+  a hook that carries work across it (the file input) resets on that signal.
+  A drop repaired within two seconds is otherwise quiet: `bilibi:disconnected`,
   the connection banner, the status text and the loading bar appear only when
   the outage lasts longer. Intents that were in flight when the socket dropped
   cannot be confirmed; the status region reports their count. The page is never
@@ -233,7 +235,7 @@ A spec declared with `UploadSpec::resumable(name, max_file_size)` (issue 141) su
 - The size limit is the spec's own, at most `MAX_RESUMABLE_FILE_SIZE` (512 MiB) and Media's `Staging::limit`: `media.max_bytes`, never below `MAX_FILE_SIZE` (64 MiB). `Uploads::place` refuses a larger file before any byte is sent, by the same figure the staging file checks. Without a staging disk the spec acts as `UploadSpec::new`: bytes in the state, at most 64 MiB.
 - When the last byte arrives the host checks the hash, then hands the bytes to the entry, which holds them in memory until the owner consumes them with `Uploads::consume`, like any other; they count against `session.live.upload_buffer_bytes` from then, and a file the budget has no room for is marked `interrupted`. A first mismatch empties the file and answers `received: 0`, so the browser sends it again; a second marks the entry `interrupted`.
 - A submit raised while files are being hashed, or while resumable files wait for the remount, is held like one raised mid-stream. A one-file input announces only its latest choice, and a file over the input's limit is not hashed.
-- After a drop, the hook keeps the files the server still listed. Once the page is remounted, `live.js` raises `bilibi:remounted` right behind the mount intent, and the hook announces them again, which picks up their staged bytes. Choosing the same file again later finds them too, until `media.upload.staging_hours` passes.
+- After a drop (`bilibi:dropped`, raised the moment the socket closes), the hook keeps the files the server still listed. Once the page is remounted, `live.js` raises `bilibi:remounted` right behind the mount intent, and the hook announces them again, which picks up their staged bytes. Choosing the same file again later finds them too, until `media.upload.staging_hours` passes.
 - The staging file goes when its entry does (consumed, removed, replaced, or its state dropped on this socket) and stays when the socket closes. An account keeps at most 20, and its files nobody wrote to within `media.upload.staging_hours` are removed when it stages another and by the `base/media-staging-sweep` schedule.
 - Files waiting to resume count as a draft when the connection drops, so the status line says the draft is kept (`BilibiLive.hold`).
 - A resumable input in a panel resumes only when that panel is mounted with the page; otherwise the person chooses the file again, which still continues from the staged bytes.

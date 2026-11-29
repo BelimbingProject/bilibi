@@ -22,7 +22,7 @@ Use `bilibi_ui::Assets::url("/assets/app.css")` in shared templates to link an e
 
 - `src/assets.rs` owns the bounded catalogue, with digested URLs. It never resolves a request path on disk.
 - Each URL carries `?v=<sha256>` of the final served bytes. Fonts are versioned before CSS, and CSS before the static specimen, so a dependency change also changes the referring asset's URL.
-- The live script's version includes its debug/release reload switch. Rust assembles the hook bundle before hashing it.
+- The live script's version includes the event limit and refusal text Rust writes into it. Rust assembles the hook bundle before hashing it.
 - Matching versioned CSS, JavaScript, fonts and icons receive `public, max-age=31536000, immutable`. Unversioned URLs remain available with `no-store`; an incorrect version returns 404 with `no-store`.
 - HTML pages, including specimens, retain `no-store`. The host negotiates gzip or Brotli for compressible responses and sends `Vary: Accept-Encoding`.
 - `build.cjs` already minifies the generated CSS with Tailwind's `--minify`; Cargo needs no Node process at runtime.
