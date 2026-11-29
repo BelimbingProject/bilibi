@@ -219,7 +219,8 @@ impl DisplayPolicy {
     /// `locale` is what the caller already resolved (once per request), so it
     /// is not resolved again here. `company` is a request, not a proof: the
     /// Settings company provider reproves it on this connection, and a missing
-    /// provider or ineligible company refuses.
+    /// provider or ineligible company refuses. `None` means the session's
+    /// current company, if it has one.
     pub async fn display(
         &self,
         client: &(impl GenericClient + Sync),
@@ -227,12 +228,23 @@ impl DisplayPolicy {
         company: Option<OrganisationId>,
         locale: &'static str,
     ) -> Result<DisplayContext> {
-        let target = Target::User { company };
-        let (mode, timezone) = match self
+        // No named company means the session's own: a company's zone must
+        // reach every page the signed-in person reads, not only those whose
+        // owner remembered to pass it. A session company that can no longer be
+        // proven reads as no company instead of breaking the page.
+        let keys = [MODE_KEY, TIMEZONE_KEY];
+        let company = company.or_else(|| actor.current_company());
+        let mut read = self
             .settings
-            .resolve_many(client, actor, target, &[MODE_KEY, TIMEZONE_KEY])
-            .await
-        {
+            .resolve_many(client, actor, Target::User { company }, &keys)
+            .await;
+        if company.is_some() && matches!(read, Err(Error::Forbidden | Error::NotFound)) {
+            read = self
+                .settings
+                .resolve_many(client, actor, Target::User { company: None }, &keys)
+                .await;
+        }
+        let (mode, timezone) = match read {
             Ok(found) => (
                 found
                     .get(MODE_KEY)

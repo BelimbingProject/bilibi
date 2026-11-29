@@ -851,6 +851,45 @@ fn choice(
         editor,
     })
 }
+/// The company's own time zone, picked in place from every IANA zone. Leaving
+/// it empty makes the company follow the tenant's, which the read text says.
+fn time_zone_fact(
+    zone: &crate::time_zone::TimeZone,
+    company: &Company,
+    editable: bool,
+    status: CommitStatus,
+) -> Result<Html> {
+    let editor = render(
+        &Combobox::new("company-time-zone-input", "time_zone")
+            .value(&zone.own)
+            .options(
+                bilibi_datetime::timezones()
+                    .into_iter()
+                    .map(|name| Choice::new(name.clone(), name))
+                    .collect(),
+            )
+            .placeholder("Search time zones")
+            .wrapper_class("mb-0"),
+    )?;
+    let mut field = InlineField::new(
+        "company-time-zone",
+        "time_zone",
+        "Edit Time zone",
+        &zone.own,
+    )
+    .version(company.version)
+    .status(status)
+    .allow_empty()
+    .hint("Choose the time zone this company works in.");
+    field.save_event = "save_time_zone".into();
+    field.id_value = company.id.to_string();
+    field.editable = editable;
+    render(&InlineChoice {
+        field,
+        display: Html::text(&zone.text()),
+        editor,
+    })
+}
 #[derive(Template)]
 #[template(path = "detail.html")]
 struct DetailBody {
@@ -895,6 +934,7 @@ pub(super) struct DetailState<'a> {
     pub children_columns: &'a ListColumns,
     pub workspace: bool,
     pub display: &'a bilibi_datetime::DisplayContext,
+    pub time_zone: &'a crate::time_zone::TimeZone,
     /// Anchors of the contributed record panels the reader may mount.
     pub panels: &'a [&'a str],
     pub parent: ParentPicker<'a>,
@@ -917,6 +957,7 @@ pub(super) async fn detail(
         children_columns,
         workspace,
         display,
+        time_zone,
         panels,
         parent,
         custom,
@@ -1125,6 +1166,11 @@ pub(super) async fn detail(
                 editable,
             )?
         },
+    });
+    facts.push(Fact {
+        title: "Time zone",
+        id: "detail-time-zone",
+        value: time_zone_fact(time_zone, &company, editable, statuses.get("time_zone"))?,
     });
     for (name, value) in [
         ("email", company.email.as_str()),

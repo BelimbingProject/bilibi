@@ -976,6 +976,7 @@ impl CompanyPage {
                     .datetime
                     .display(&**client, scope, None, locale.locale)
                     .await?;
+                let time_zone = self.company.time_zone(&**client, scope, id).await?;
                 self.active_panels = self.allowed_panels(&**client, scope, id).await?;
                 let anchors: Vec<_> = std::iter::once("company-relationships")
                     .chain(self.active_panels.iter().map(|panel| panel.id.as_str()))
@@ -1000,6 +1001,7 @@ impl CompanyPage {
                         children_columns: &self.children_columns,
                         workspace: self.framed,
                         display: &display,
+                        time_zone: &time_zone,
                         panels: &anchors,
                         parent: views::ParentPicker {
                             query: &self.parent_query,
@@ -1289,6 +1291,32 @@ impl CompanyPage {
                 } else {
                     self.custom_pickers.chosen.remove(&name);
                 }
+            }
+            "save_time_zone" if self.operation == "detail" => {
+                let id = get("id").parse().map_err(|_| Error::Invalid)?;
+                if self.id != Some(id) || get("field") != "time_zone" {
+                    return Err(Error::Invalid);
+                }
+                let submitted = get("value").trim();
+                let result = self
+                    .company
+                    .set_time_zone(scope, id, (!submitted.is_empty()).then_some(submitted))
+                    .await;
+                let status = match result {
+                    Ok(()) => CommitStatus::Saved,
+                    Err(crate::WriteError::Access(Error::Unauthorized)) => {
+                        return Err(Error::Unauthorized);
+                    }
+                    Err(crate::WriteError::Access(Error::Forbidden | Error::NotFound)) => {
+                        self.notice = "You no longer have permission to change this company, or the company is archived.".into();
+                        CommitStatus::Error(self.notice.clone())
+                    }
+                    Err(crate::WriteError::Access(Error::Invalid)) => {
+                        CommitStatus::Error("Choose a time zone from the list.".into())
+                    }
+                    Err(_) => CommitStatus::failure(),
+                };
+                self.statuses.put("time_zone", status);
             }
             "save_field" if self.operation == "detail" => {
                 let id = get("id").parse().map_err(|_| Error::Invalid)?;

@@ -21,6 +21,7 @@ mod page_data;
 mod policy;
 mod privacy;
 mod tenant_provisioning;
+mod time_zone;
 pub use tenant_provisioning::TenantCompanyErrors;
 mod primary;
 mod records;
@@ -516,6 +517,34 @@ impl CompanyService {
             }
         }
         result
+    }
+    /// The company's time zone as its page shows it: its own, or the inherited
+    /// one with where it comes from.
+    pub(crate) async fn time_zone(
+        &self,
+        client: &dyn bilibi_tenancy::ReadClient,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<time_zone::TimeZone> {
+        time_zone::read(&self.settings, client, scope, company_id).await
+    }
+    /// Sets the company's own time zone, or clears it (`None`) so it follows the
+    /// tenant again: the `localization.timezone` setting at Company scope, in
+    /// one audited `settings.company.save` transaction.
+    pub async fn set_time_zone(
+        &self,
+        scope: &Scope,
+        company_id: i64,
+        zone: Option<&str>,
+    ) -> std::result::Result<(), WriteError> {
+        let mut client = self.db.get().await.map_err(Error::from)?;
+        let mut tx = self
+            .mutations
+            .begin(&mut client, scope.mutation_context("settings.company.save"))
+            .await?;
+        time_zone::write(&self.settings, &mut tx, scope, company_id, zone).await?;
+        tx.commit().await?;
+        Ok(())
     }
     pub async fn save_as(&self, scope: &Scope, edit: &Edit) -> Result<()> {
         save_as(&self.db, scope, edit, &self.mutations).await
@@ -1062,7 +1091,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     service: "core/company.pages",
     contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update")],
     pending: bilibi_module_registry::contributions::Pending::Events {
-        events: &["save_field", "pick_parent", "remove_parent", "add_activity", "remove_activity", "apply_lifecycle", "create_company", "confirm_create_anyway"],
+        events: &["save_field", "save_time_zone", "pick_parent", "remove_parent", "add_activity", "remove_activity", "apply_lifecycle", "create_company", "confirm_create_anyway"],
         reason: "Built-in facts (the parent picker included), activities, lifecycle and Company create still write through their owner facade.",
     },
 }) }

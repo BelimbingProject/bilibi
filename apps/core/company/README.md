@@ -595,6 +595,8 @@ the shell's existing account pin API, with a resolved record label and URL. The
 header holds Audit History. Child-owned panels appear below Departments and
 Relationships.
 
+**Time zone.** The detail page's Time zone fact is Base Datetime's `localization.timezone` at Company scope: a searchable pick of every IANA zone, saved by `CompanyService::set_time_zone` (event `save_time_zone`) through `Settings::put` in one `settings.company.save` transaction that rechecks `admin.company.update` on the target. System Settings edits the same value. Clearing the pick deletes the company's own value, and the fact then reads "Asia/Kuala_Lumpur (tenant default)" (or "(system default)"). Top-bar search finds it as the page section "Company time zone" on the Companies list, because search skips pages whose address carries an id.
+
 Subsidiaries and Departments keep independent `ListColumns` arrangements, including column re-add suggestions and density controls. Subsidiaries show the Name, Status, Legal Entity Type and masked Jurisdiction columns and workspace-aware record links. The list is bounded to the first 300 direct children in ID order; a truncation notice points to the full Companies directory.
 
 Relationship administration also exposes End separately from Edit dates and Unlink, through `CompanyService::end_relationship`. It holds the opened version, retains the start date and records an inclusive end date; ending today does not make the relationship inactive until tomorrow. Invalid dates and stale writes keep the modal draft.
