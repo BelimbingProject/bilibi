@@ -8,7 +8,7 @@ use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const HISTORY_KINDS: &str = "base/audit_views.history_kinds";
-/// The most kinds other modules add to one record kind: the embed takes 8,
+/// The most kinds other modules add to one record kind: the embed takes 16,
 /// and a page passes its own kind and perhaps a legacy one.
 pub const HISTORY_KINDS_PER_RECORD: usize = 6;
 

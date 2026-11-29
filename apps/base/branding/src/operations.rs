@@ -1,8 +1,8 @@
 //! The brand's operation contracts, its inspection-only rows on the
-//! Customisations page and its entry in "what can I change here?". An agent
-//! writes the three installation settings only through the reviewed set and
-//! restore operations; a person changes the logo in its System Settings row
-//! and the Customisations page offers no action.
+//! Company customisations page and its entry in "what can I change here?". An
+//! agent writes the three installation settings only through the reviewed set
+//! and restore operations; a person changes the logo in its System Settings row
+//! and the Company customisations page offers no action.
 use crate::{valid_name, Branding, Stored, ACCENT_KEY, LOGO_KEY, MANAGE, NAME_KEY, NAME_MAX_CHARS};
 use bilibi_agent_api::{
     json::Output, Channels, Definitions, Guide, Handler, Operation, OperationClient,
@@ -495,8 +495,8 @@ fn customised_items(value: &Value) -> impl Iterator<Item = (Item, &Value)> {
         .filter_map(|row| Some((Item::parse(row["item"].as_str()?)?, row)))
 }
 
-/// The Customisations page's rows: each part this installation changed, for
-/// the people who may change the brand.
+/// The Company customisations page's rows: each part this installation
+/// changed, for the people who may change the brand.
 fn rows(value: &Value) -> Vec<bilibi_labels::CustomisationRow> {
     customised_items(value)
         .filter(|(_, row)| row["customised"] == true)
@@ -544,6 +544,12 @@ fn choices(reads: &[Value]) -> Vec<bilibi_labels::Choice> {
 
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/branding.customisations", provenance(line!()), &bilibi_labels::CustomisationSection {
     title: "Brand",
+    personal: false,
+    audit_kinds: &[
+        bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", NAME_KEY)], name: &["key"] },
+        bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", LOGO_KEY)], name: &["key"] },
+        bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", ACCENT_KEY)], name: &["key"] },
+    ],
     undo: Some(bilibi_labels::Undo { read: "base.branding.get", read_input: empty_input_value, action: None, rows }),
     changes: Some(bilibi_labels::Changes {
         purpose: "Show this installation's own name, logo and accent colour.",

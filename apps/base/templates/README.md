@@ -4,18 +4,18 @@
 
 **Not for:** choosing recipients, building attachments or sending messages.
 
-Ask an AI assistant to draft and preview wording through the template operations, then review and approve the change. **Administration → Customisations → Templates** lists every template and whether it is customised; see [See every template](#see-every-template). **Administration → Customisations** shows each override’s current text and sample preview and offers **Restore inherited wording**.
+Ask an AI assistant to draft and preview wording through the template operations, then review and approve the change. **Administration → Company customisations → Templates** lists every template and whether it is customised; see [See every template](#see-every-template). **Administration → Company customisations** shows each override’s current text and sample preview and offers **Restore inherited wording**.
 
 ## See every template
 
-**Administration → Customisations → Templates** (`/admin/templates`, `base.templates.view`) lists every wording template and print layout. It is read only and holds no editor.
+**Administration → Company customisations → Templates** (`/admin/templates`, `base.templates.view`) lists every wording template and print layout. It is read only and holds no editor.
 
 - **Status:** Standard, or Customised with each place it is customised: the company or Workspace, then the language. Wording the platform controls reads Fixed and is left out of the Standard filter.
 - **Published but not in use:** a print layout made for an earlier version of its document, or wording that can no longer be filled in, does not count as customised. Such a template reads Standard and names the unused customisation, because new documents and messages use the standard version.
 - **Used for:** only what a template declares: its audience and, when it has one, its portal notice output. A print layout declares neither, so the cell is empty.
 - **View:** the view action opens one block per customised version and one for the standard version in the base language: wording with its sample preview, or a sample PDF for a print layout.
 - **Reads:** the page calls the same reads an assistant does: `base.templates.catalogue.list`, `base.templates.override.list`, `base.templates.print.list`, `base.templates.print.overrides` and `base.templates.template.get`.
-- **Sample PDFs:** on-demand downloads, rendered when opened and not stored. A customised version uses the one **Administration → Customisations** links to. The standard layout has its own, because no read renders its PDF without a write: `base.templates.print.preview` stages an artifact, which a read-only page event may not do, and previewing a given layout text needs `base.templates.manage`.
+- **Sample PDFs:** on-demand downloads, rendered when opened and not stored. A customised version uses the one **Administration → Company customisations** links to. The standard layout has its own, because no read renders its PDF without a write: `base.templates.print.preview` stages an artifact, which a read-only page event may not do, and previewing a given layout text needs `base.templates.manage`.
 
 ## Declare a template
 
@@ -84,7 +84,7 @@ The first tenant owner's invitation (`bilibi tenant-owner`) keeps fixed text: it
 
 Read `base.templates.print.list` and `base.templates.print.get` for the contract, sample facts, current and inherited layout, and the exact revision. Use `base.templates.print.preview` to open a private sample PDF for either the effective layout or a proposed draft. It expires within a day. The owner can resolve a published layout for an authorised record with `Templates::resolve_print`.
 
-Use the reviewed `base.templates.print.publish` and `base.templates.print.restore` operations. Pass the `review` token from the print read when publishing or restoring. Each change appends an audited revision, and approval is refused if the current or inherited layout has changed. **Administration › Customisations** shows current overrides, their inheritance source, a **Preview PDF** action and **Restore inherited layout**.
+Use the reviewed `base.templates.print.publish` and `base.templates.print.restore` operations. Pass the `review` token from the print read when publishing or restoring. Each change appends an audited revision, and approval is refused if the current or inherited layout has changed. **Administration › Company customisations** shows current overrides, their inheritance source, a **Preview PDF** action and **Restore inherited layout**.
 
 ## Which wording is used?
 
@@ -99,7 +99,7 @@ Template inspection and publication still address the scope and language given e
 
 Use `base.templates.catalogue.list` and `base.templates.template.get` to find slots, allowed variables, current wording and revision. An agent uses `base.templates.template.publish` and `base.templates.template.restore`. They append audited revisions and require the exact revision the editor read. A restore appends a marker so an author holding a draft from before a restore cannot overwrite a later change.
 
-Company changes require access to that company. The shared Customisations page lists published overrides and can restore them through the same operation.
+Company changes require access to that company. The Company customisations page lists published overrides and can restore them through the same operation.
 
 ## Check the statement cover
 

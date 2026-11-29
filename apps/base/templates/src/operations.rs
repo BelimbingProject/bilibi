@@ -359,6 +359,8 @@ fn choices(reads: &[Value]) -> Vec<bilibi_labels::Choice> {
 
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/templates.customisations", crate::provenance!(), &bilibi_labels::CustomisationSection {
     title: "Templates",
+    personal: false,
+    audit_kinds: &[bilibi_labels::AuditKind::every("base/templates.revision", &["key", "language"])],
     undo: Some(bilibi_labels::Undo { read:OVERRIDES, read_input:empty_input, action: Some(bilibi_labels::UndoAction { operation:RESTORE, event:UNDO_EVENT,
         label:"Restore inherited wording", detail:"This template will use inherited wording again." }), rows }),
     changes: Some(bilibi_labels::Changes {

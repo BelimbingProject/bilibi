@@ -21,8 +21,8 @@ pub const GLOBAL_MANAGE: &str = "base.settings.global.manage";
 pub const COMPANY_MANAGE: &str = "base.settings.company.manage";
 pub const USER_MANAGE: &str = "base.settings.user.manage";
 pub const SUPPORT_OVERRIDE_MANAGE: &str = "base.settings.support-override.manage";
-/// Opens the delegated-setting list operation. The shared read-only
-/// Customisations page uses the same key when its contribution contract lands.
+/// Opens the delegated-setting list operation, which also feeds the Company
+/// settings rows of the Company customisations page.
 pub const TENANT_VIEW: &str = "base.settings.tenant.view";
 /// Set or restore settings their owning modules explicitly delegated to tenant
 /// administrators. Individual setting capabilities are rechecked on writes.

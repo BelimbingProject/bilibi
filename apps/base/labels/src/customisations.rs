@@ -1,6 +1,7 @@
-//! Registered sections of tenant customisation: the rows the Customisations
-//! page lists with their undo action, and what an agent may change
-//! (`base.labels.customisations.discover`). One contribution feeds both.
+//! Registered sections of customisation: the rows the Company customisations
+//! page and My settings › Customisations list with their undo action, and what
+//! an agent may change (`base.labels.customisations.discover`). One
+//! contribution feeds both.
 use crate::Kind;
 use serde_json::Value;
 
@@ -29,13 +30,45 @@ pub struct CustomisationRow {
     pub input: Value,
 }
 
-/// One owner's kind of customisation. `undo` puts its rows on the
-/// Customisations page; `changes` tells agents what may be changed. A section
-/// declares at least one. Every operation keeps its own authorisation checks.
+/// One owner's kind of customisation. `undo` puts its rows on a page;
+/// `changes` tells agents what may be changed. A section declares at least
+/// one. Every operation keeps its own authorisation checks.
 pub struct CustomisationSection {
     pub title: &'static str,
+    /// The rows are the signed-in person's own preferences (pins, landing
+    /// page, dashboard). They show on My settings › Customisations, where each
+    /// person reviews and undoes their own; every other section shows on the
+    /// Company customisations page.
+    pub personal: bool,
+    /// The audit kinds this section's changes are recorded under, so the
+    /// company page's History control lists them under the section's title.
+    /// Empty for a personal section, and for a section whose changes another
+    /// section already declares (Archived custom fields).
+    pub audit_kinds: &'static [AuditKind],
     pub undo: Option<Undo>,
     pub changes: Option<Changes>,
+}
+
+/// An audit kind a section's changes are recorded under. `filter` narrows a
+/// kind its owner shares with other records (every setting at every scope is
+/// `base/settings`) to the section's own changes: the field values a change
+/// holds before or after it. Empty takes every change of the kind. `name`
+/// lists the fields of a recorded change that say which record it changed (a
+/// setting's `key`), so a History entry names it.
+pub struct AuditKind {
+    pub kind: &'static str,
+    pub filter: &'static [(&'static str, &'static str)],
+    pub name: &'static [&'static str],
+}
+impl AuditKind {
+    /// Every change recorded under `kind`.
+    pub const fn every(kind: &'static str, name: &'static [&'static str]) -> Self {
+        Self {
+            kind,
+            filter: &[],
+            name,
+        }
+    }
 }
 
 /// The owner's read contract for the page, its projection of the read result
@@ -167,6 +200,8 @@ fn label_choices(reads: &[Value]) -> Vec<Choice> {
 
 inventory::submit! { bilibi_module_registry::Contribution::new(SECTIONS, "base/labels.customisations", bilibi_module_registry::Provenance { module: "base/labels", source: file!(), line: line!() }, &CustomisationSection {
     title: "Labels",
+    personal: false,
+    audit_kinds: &[AuditKind::every("label", &["kind", "subject"])],
     undo: Some(Undo { read: "base.labels.list", read_input: empty_input, action: Some(UndoAction { operation: "base.labels.clear", event: "customisation.labels", label: "Restore default", detail: "The module's original word will be shown again." }), rows: label_rows }),
     changes: Some(Changes {
         purpose: "Show your own word for a menu item, a record type or a field.",
@@ -267,21 +302,16 @@ fn project_label<'a>(
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReceiptCorrection {
     pub contract: &'static str,
-    pub event: &'static str,
     pub input: Value,
 }
 fn label_correction(change: &Value, current: &Value) -> Option<ReceiptCorrection> {
     let old = &change["before"];
     let mut input = serde_json::json!({"kind": current["kind"], "subject": current["subject"], "version": current["version"], "receipt": change["mutation_id"]});
-    let (contract, event) = if let Some(label) = old["label"].as_str() {
+    let contract = if let Some(label) = old["label"].as_str() {
         input["label"] = Value::String(label.to_owned());
-        ("base.labels.set", "customisation.receipt_label_set")
+        "base.labels.set"
     } else {
-        ("base.labels.clear", "customisation.receipt_label_clear")
+        "base.labels.clear"
     };
-    Some(ReceiptCorrection {
-        contract,
-        event,
-        input,
-    })
+    Some(ReceiptCorrection { contract, input })
 }

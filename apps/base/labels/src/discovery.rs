@@ -1,5 +1,5 @@
 //! "What can I change here?" for agents: one paged read over the sections
-//! owners contribute for the Customisations page. Each section is read
+//! owners contribute for the Customisations pages. Each section is read
 //! through its owner's operation on the caller's connection, so the owner's
 //! permission checks, field restrictions and tenant scope decide what shows.
 use crate::{Changes, Choice, CustomisationSection};
