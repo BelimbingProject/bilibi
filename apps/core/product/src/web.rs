@@ -14,6 +14,8 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Goods and services shared across your work.";
 const SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -117,6 +119,9 @@ impl Pages {
     }
 }
 impl bilibi_ui::page::Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "list").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(if operation == "list" {
             "Products"
@@ -952,7 +957,7 @@ impl State {
             };
             render(Header {
                 title: Html::text("Products"),
-                subtitle: "Goods and services shared across your work.",
+                subtitle: DESCRIPTION,
                 actions,
                 ..Header::default()
             })?

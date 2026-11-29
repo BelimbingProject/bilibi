@@ -226,14 +226,7 @@ impl View<'_> {
         }
     }
     fn description(&self) -> &str {
-        match self.state.area.as_str() {
-            "components" => {
-                "Choose a component family, then review its current behaviour and states."
-            }
-            "graphic" => "Find an icon and copy its name.",
-            "theme" => "The colours, type and spacing every page uses.",
-            _ => "The design decisions every page follows.",
-        }
+        area_description(&self.state.area)
     }
     fn stage(&self) -> askama::Result<Html> {
         let icon = render(bilibi_ui::Icon {
@@ -753,5 +746,15 @@ impl View<'_> {
         }
         html.push(&Html::raw("</div></div>"));
         Ok(html)
+    }
+}
+
+/// The line under an area's title, shared with `Page::description` so page search matches it.
+pub(crate) fn area_description(area: &str) -> &'static str {
+    match area {
+        "components" => "Choose a component family, then review its current behaviour and states.",
+        "graphic" => "Find an icon and copy its name.",
+        "theme" => "The colours, type and spacing every page uses.",
+        _ => "The design decisions every page follows.",
     }
 }

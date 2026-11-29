@@ -10,7 +10,7 @@
 {%- import "dialog.html" as dialog -%}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="customer-portal-page", variant=bilibi_ui::PageVariant::List) %}
-{% call ui::header(subtitle="Where your customers sign in, and who has been invited.", actions=actions) %}Customer portal{% endcall %}
+{% call ui::header(subtitle=crate::web::DESCRIPTION, actions=actions) %}Customer portal{% endcall %}
 {% call ui::card(id="customer-portal-site", title="Portal", class="mb-4") %}
 {% if let Some(edit) = options_form %}
 <form id="customer-options-form" data-event="refresh_options" data-change data-submit-event="save_options" class="space-y-4">

@@ -296,7 +296,7 @@ impl Integrity {
         };
         let header = render(Header {
             title: Html::text("Verify audit log"),
-            subtitle: "Approved erasures and removals preserve this check; changes to saved values are not detected.",
+            subtitle: DESCRIPTION,
             actions: render(Button {
                 variant: ButtonVariant::Primary,
                 event: "verify",
@@ -340,7 +340,13 @@ impl LiveState<Scope, Error> for Integrity {
         })
     }
 }
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str =
+    "Approved erasures and removals preserve this check; changes to saved values are not detected.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, _operation: &str) -> Option<&'static str> {
+        Some(DESCRIPTION)
+    }
     fn title(&self, _operation: &str) -> Option<&'static str> {
         Some("Verify audit log")
     }

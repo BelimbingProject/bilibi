@@ -10,7 +10,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="shared-workspaces-page") %}
-{% call ui::header(subtitle="You can tile several pages side by side in one tab; that is a workspace. Save its layout here to share it with the whole company, or only with selected roles.") %}Shared workspaces{% endcall %}
+{% call ui::header(subtitle=crate::shared_web::DESCRIPTION) %}Shared workspaces{% endcall %}
 {%- if tree.is_empty() %}
 <a id="shared-workspace-start" href="/workspace" class="inline-block text-sm text-link underline">Open a workspace to share its current tiles</a>
 {%- else %}

@@ -22,6 +22,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str =
+    "Saved questions about your records. Each person who runs one sees only what they may see.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "You do not have permission to build reports.";
 /// Own columns a new rows report starts with.
@@ -352,7 +355,7 @@ impl Index {
         };
         let header = render(Header {
             title: Html::text("Reports"),
-            subtitle: "Saved questions about your records. Each person who runs one sees only what they may see.",
+            subtitle: DESCRIPTION,
             actions,
             ..Header::default()
         })?;

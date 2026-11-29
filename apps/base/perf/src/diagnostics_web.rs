@@ -210,7 +210,7 @@ impl State {
         }
         let mut body = Html::render(&Header {
             title: Html::text("Diagnostics"),
-            subtitle: "Review recent server errors and warnings.",
+            subtitle: DESCRIPTION,
             ..Header::default()
         })
         .map_err(|_| Error::Internal)?;
@@ -256,7 +256,12 @@ impl State {
         Ok(body.to_string())
     }
 }
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Review recent server errors and warnings.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Diagnostics")
     }

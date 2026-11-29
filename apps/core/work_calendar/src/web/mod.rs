@@ -310,6 +310,13 @@ impl Pages {
     }
 }
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        match operation {
+            "calendars" => Some(calendars::DESCRIPTION),
+            "holiday_sets" => Some(holiday_sets::DESCRIPTION),
+            _ => None,
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "calendars" => "Work Calendars",

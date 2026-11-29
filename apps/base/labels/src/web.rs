@@ -313,7 +313,7 @@ impl Index {
         }
         let header = render(Header {
             title: Html::text("Labels"),
-            subtitle: "Customise labels for menu items, record types and fields.",
+            subtitle: DESCRIPTION,
             ..Header::default()
         })?;
         let form = self.state.filters_form();
@@ -457,7 +457,12 @@ impl LiveState<Scope, Error> for Index {
     }
 }
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Customise labels for menu items, record types and fields.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Labels")
     }

@@ -34,6 +34,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Each tenant is a separate customer with its own data.";
 const DENIED: &str = "You do not have permission to create a tenant.";
 const MOVE_DENIED: &str = "You do not have permission to change a tenant's status.";
 
@@ -1109,6 +1111,9 @@ impl TenantsPage {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "tenants").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "tenants").then_some("Tenants")
     }

@@ -316,7 +316,7 @@ fn render_page(
 ) -> Result<String> {
     let mut html = render(Header {
         title: Html::text("Decision Logs"),
-        subtitle: "See who was allowed or refused access, newest first.",
+        subtitle: DECISION_LOGS_DESCRIPTION,
         ..Header::default()
     })?;
     let form = state.filters_form();
@@ -399,7 +399,19 @@ fn role_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
     params::positive_id(request.path.get("id").map(String::as_str)).ok_or(Error::NotFound)
 }
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DECISION_LOGS_DESCRIPTION: &str = "See who was allowed or refused access, newest first.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        Some(match operation {
+            "decision-logs" => DECISION_LOGS_DESCRIPTION,
+            "roles" => crate::roles_web::DESCRIPTION,
+            "role-create" => crate::roles_web::CREATE_DESCRIPTION,
+            restrictions_web::OPERATION => restrictions_web::DESCRIPTION,
+            crate::step_up_web::OPERATION => crate::step_up_web::DESCRIPTION,
+            _ => return None,
+        })
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "decision-logs" => "Decision Logs",

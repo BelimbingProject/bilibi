@@ -16,6 +16,9 @@ use std::{
 };
 
 pub(super) const PAGES: &str = "core/tenant.oversight_pages";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str =
+    "Only access granted by each child is available to its parent. Unclassified sources, including Core Contacts, accounts, affiliations, addresses and companies, are unavailable until their owners complete field classification and required privacy/store contracts. Existing grants cannot enable them.";
 const PATH: &str = "/tenancy/oversight";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -653,6 +656,9 @@ impl State {
     }
 }
 impl Page<Scope, Error> for Pages {
+    fn description(&self, _operation: &str) -> Option<&'static str> {
+        Some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(if operation == "received" {
             "Oversight received"

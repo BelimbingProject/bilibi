@@ -805,7 +805,7 @@ impl Index {
             restricted,
             header: render(Header {
                 title: Html::text("Customisations"),
-                subtitle: "Review and undo shared changes and your own preferences.",
+                subtitle: DESCRIPTION,
                 ..Header::default()
             })?,
             card,
@@ -843,7 +843,12 @@ impl LiveState<Scope, Error> for Index {
         })
     }
 }
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Review and undo shared changes and your own preferences.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then_some(DESCRIPTION)
+    }
     fn title(&self, op: &str) -> Option<&'static str> {
         (op == "index").then_some("Customisations")
     }

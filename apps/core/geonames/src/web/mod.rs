@@ -254,6 +254,9 @@ pub(crate) fn query(state: &ListState, extra: BTreeMap<String, String>) -> HashM
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "admin1").then_some(admin1::DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "countries" => "Countries",

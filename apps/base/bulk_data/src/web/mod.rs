@@ -182,6 +182,13 @@ fn status(run: &Run) -> Result<Html> {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        match operation {
+            "index" => Some(index::DESCRIPTION),
+            "new" => Some(new::DESCRIPTION),
+            _ => None,
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "index" => Some("Imports"),

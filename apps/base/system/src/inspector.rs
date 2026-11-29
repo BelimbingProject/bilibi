@@ -18,6 +18,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str = "See every menu item and whether you can use it.";
 const SIZES: [u64; 4] = [25, 50, 100, 300];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -164,7 +166,7 @@ impl Inspector {
         }
         let mut body = render(Header {
             title: Html::text("Menu Inspector"),
-            subtitle: "See every menu item and whether you can use it.",
+            subtitle: DESCRIPTION,
             ..Header::default()
         })?;
         let mut options = vec![Choice::new("All sources", "")];

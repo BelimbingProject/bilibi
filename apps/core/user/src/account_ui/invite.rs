@@ -149,7 +149,7 @@ impl Invite {
         )?;
         let mut body = render(&Header {
             title: Html::text("Invite User"),
-            subtitle: "Send one invitation to join this workspace.",
+            subtitle: super::INVITE_DESCRIPTION,
             actions: render(&BackLink {
                 href: "/users",
                 id: "invitation-back",

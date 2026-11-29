@@ -344,7 +344,13 @@ impl RelationshipPages {
         })
     }
 }
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const ROLES_DESCRIPTION: &str =
+    "Set how a company can relate to other companies and people, such as vendor or customer.";
 impl page::Page<Scope, Error> for RelationshipPages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "roles").then_some(ROLES_DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "roles" => Some("Relationship Roles"),
@@ -724,7 +730,7 @@ impl RolesPage {
         }
         html.push(&render(&Header {
             title: Html::text("Relationship Roles"),
-            subtitle: "Set how a company can relate to other companies and people, such as vendor or customer.",
+            subtitle: ROLES_DESCRIPTION,
             actions: render(&Wrap {
                 class: "flex flex-wrap items-center gap-2 sm:gap-3",
                 body: actions,
