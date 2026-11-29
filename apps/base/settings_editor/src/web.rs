@@ -36,10 +36,10 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    BuiltinColumn, Button, ButtonVariant, ColumnsOutcome, CommitStatus, ConfirmDialog, EmptyState,
-    Filter, FilterToolbar, FlashMap, FlexRow, FlexTable, Form, Header, Html, IdentityImage,
-    InlineForm, ListColumns, ListSpec, ListState, Pagination, SecretInput, SortDir, StatusKind,
-    ToolbarControl, UploadSpec, Uploads,
+    BuiltinColumn, Button, ButtonVariant, Choice, ColumnsOutcome, CommitStatus, ConfirmDialog,
+    EmptyState, Filter, FilterToolbar, FlashMap, FlexRow, FlexTable, Form, Header, Html,
+    IdentityImage, InlineForm, ListColumns, ListSpec, ListState, Pagination, SecretInput, SortDir,
+    StatusKind, ToolbarControl, UploadSpec, Uploads,
 };
 use serde_json::{json, Value};
 use std::{
@@ -113,9 +113,8 @@ const UNAVAILABLE: &str = "Settings are unavailable; nothing was changed.";
 /// The scope picker's values besides a company id.
 const GLOBAL: &str = "global";
 const TENANT: &str = "tenant";
-/// How many manageable companies the scope picker lists to type over.
-const SCOPE_COMPANIES: usize = 200;
-
+const GLOBAL_LABEL: &str = "Global";
+const TENANT_LABEL: &str = "This tenant";
 /// The picked settings scope. A company is an id, never a proof.
 enum Picked {
     Global,
@@ -136,6 +135,14 @@ impl Picked {
         match self {
             Picked::Company(company) => Some(company),
             _ => None,
+        }
+    }
+    /// The scope as the picker and the Applies to column name it.
+    fn label(&self) -> &str {
+        match self {
+            Picked::Global => GLOBAL_LABEL,
+            Picked::Tenant => TENANT_LABEL,
+            Picked::Company(company) => &company.name,
         }
     }
     /// The scope's name in audit actions: `settings.<name>.save`, `.restore`.
@@ -171,6 +178,8 @@ struct Editor {
     pending_restore: Option<Vec<String>>,
     events: Vec<(&'static str, Value)>,
     picked: Picked,
+    /// The text typed into the scope picker; its companies are found for it.
+    company_query: String,
     list: ListState,
     columns: ListColumns,
     editing: Option<String>,
@@ -208,6 +217,7 @@ impl Editor {
             pending_restore: None,
             events: Vec::new(),
             picked: Picked::Global,
+            company_query: String::new(),
             list: list(values)?,
             columns: ListColumns::mount(
                 "settings-table",
@@ -248,18 +258,13 @@ impl Editor {
     /// the scope it is inherited from, so no edit is made to the wrong scope.
     fn applies_to(&self, field: &Field) -> String {
         let named = |kind: ScopeKind| match kind {
-            ScopeKind::Global => "Global",
-            ScopeKind::Tenant => "This tenant",
+            ScopeKind::Global => GLOBAL_LABEL,
+            ScopeKind::Tenant => TENANT_LABEL,
             ScopeKind::Company => "Company",
             ScopeKind::User => "User",
         };
-        let own = match &self.picked {
-            Picked::Global => "Global".to_owned(),
-            Picked::Tenant => "This tenant".to_owned(),
-            Picked::Company(company) => company.name.clone(),
-        };
         if field.overridden {
-            own
+            self.picked.label().to_owned()
         } else if let Some(source) = field.source {
             format!("{} (inherited)", named(source))
         } else if matches!(self.picked, Picked::Global) {
@@ -398,14 +403,16 @@ impl Editor {
         match event {
             "clear-flash" => self.flash = None,
             "filters" => {
-                self.list.apply_filters(
-                    &bilibi_ui::params::form_values_checked(
-                        payload,
-                        "filters",
-                        bilibi_ui::params::FIELD_LIMIT,
-                    )
-                    .map_err(Error::refused)?,
-                );
+                let posted = bilibi_ui::params::form_values_checked(
+                    payload,
+                    "filters",
+                    bilibi_ui::params::FIELD_LIMIT,
+                )
+                .map_err(Error::refused)?;
+                if let Some(typed) = posted.get("company_search") {
+                    self.company_query.clone_from(typed);
+                }
+                self.list.apply_filters(&posted);
                 self.apply_scope(scope).await?;
             }
             "page" => self.list.put_page(get("page")),
@@ -1229,13 +1236,16 @@ impl Editor {
             subtitle: "",
             ..Header::default()
         })?;
-        let mut options = vec![
-            ("Global".to_owned(), GLOBAL.to_owned()),
-            ("This tenant".to_owned(), TENANT.to_owned()),
-        ];
-        // One combobox offers Global, this tenant, the picked company and the
-        // first companies the person may manage; typing narrows what is
-        // offered, and the pick is reproved on the switch.
+        // One combobox offers Global, this tenant and the companies the
+        // directory finds for the typed text, never every company of the
+        // tenant; with nothing typed the picked company leads its first page.
+        // A pick is reproved on the switch.
+        let needle = self.company_query.trim().to_lowercase();
+        let mut options: Vec<(String, String)> = [(GLOBAL_LABEL, GLOBAL), (TENANT_LABEL, TENANT)]
+            .into_iter()
+            .filter(|(label, _)| label.to_lowercase().contains(&needle))
+            .map(|(label, value)| (label.to_owned(), value.to_owned()))
+            .collect();
         let companies = if plan.capabilities.contains(COMPANY_MANAGE) {
             Some(
                 self.core
@@ -1244,7 +1254,7 @@ impl Editor {
                         &**client,
                         scope,
                         COMPANY_MANAGE,
-                        OrganisationSearch::text("").limit(SCOPE_COMPANIES),
+                        OrganisationSearch::text(&self.company_query),
                     )
                     .await?,
             )
@@ -1252,10 +1262,11 @@ impl Editor {
             None
         };
         if let Some(company) = self.picked.company() {
-            if !companies
-                .iter()
-                .flatten()
-                .any(|found| found.id == company.id)
+            if needle.is_empty()
+                && !companies
+                    .iter()
+                    .flatten()
+                    .any(|found| found.id == company.id)
             {
                 options.push((company.name.clone(), company.id.get().to_string()));
             }
@@ -1266,20 +1277,17 @@ impl Editor {
                 .flatten()
                 .map(|company| (company.name.clone(), company.id.get().to_string())),
         );
-        let options: Vec<(&str, &str)> = options
-            .iter()
-            .map(|(label, value)| (label.as_str(), value.as_str()))
-            .collect();
         controls.push(ToolbarControl::combobox(
             "settings-company",
             "company",
             "Settings for",
-            &self.picked.value(),
+            &Choice::new(self.picked.label(), self.picked.value()),
+            GLOBAL,
+            &self.company_query,
             choices(&options),
-            "Global, this tenant or a company",
         ));
         let scopes = if let Some(companies) = companies {
-            if companies.is_empty() {
+            if companies.is_empty() && needle.is_empty() {
                 render(Withheld {
                     state: EmptyState::missing(
                         "No companies are available to manage.",

@@ -80,6 +80,11 @@ async fn send(
 fn listed(html: &str) -> usize {
     html.matches("Bound Pick ").count()
 }
+/// How many of the seeded companies a combobox offers as options; an option
+/// writes its name more than once.
+fn offered(html: &str) -> usize {
+    html.matches(r#"data-name="Bound Pick "#).count()
+}
 fn named(html: &str, name: &str) -> bool {
     html.contains(name)
 }
@@ -235,18 +240,21 @@ async fn main() -> Result<(), Error> {
     let mut state = mount(&settings, &admin, "global", HashMap::new(), HashMap::new()).await?;
     let html = send(&mut state, &admin, token, None).await?;
     checks.check(
-        "the settings scope names at most one page of companies",
-        listed(&html) <= BOUND,
-        listed(&html),
+        "the settings scope offers at most one page of companies",
+        offered(&html) <= BOUND,
+        offered(&html),
     );
-    let mut query = HashMap::new();
-    query.insert("company_search".to_owned(), last.to_owned());
-    let mut state = mount(&settings, &admin, "global", HashMap::new(), query).await?;
-    let html = send(&mut state, &admin, token, None).await?;
+    let html = send(
+        &mut state,
+        &admin,
+        token,
+        Some(json!({"type": "filters", "filters[company_search]": last})),
+    )
+    .await?;
     checks.check(
-        "its search finds the last company",
-        named(&html, last) && listed(&html) <= BOUND,
-        listed(&html),
+        "typing finds the last company for the settings scope",
+        named(&html, last) && offered(&html) <= BOUND,
+        offered(&html),
     );
 
     if checks.failed > 0 {
