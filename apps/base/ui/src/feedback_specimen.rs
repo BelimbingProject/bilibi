@@ -19,6 +19,7 @@ pub struct FeedbackSpecimen {
     tabs_narrow: Vec<Tab<'static>>,
     tabs_buttons: Vec<Tab<'static>>,
     tabs_single: Vec<Tab<'static>>,
+    tabs_counted: Vec<Tab<'static>>,
     long_paragraphs: Vec<usize>,
     flash_in_dialog: FlashMap<'static>,
     instance_statuses: Vec<InstanceStatus<'static>>,
@@ -77,6 +78,12 @@ impl FeedbackSpecimen {
                 Tab::button("switch-tab", "settings", "Settings", false),
             ],
             tabs_single: vec![Tab::link("#component-tabs", "Overview", true)],
+            tabs_counted: [("Open", "3"), ("Closed", "1,240"), ("All", "10,000+")]
+                .map(|(label, count)| Tab {
+                    count: count.into(),
+                    ..Tab::link("#component-tabs", label, label == "Open")
+                })
+                .into(),
             long_paragraphs: (1..=18).collect(),
             flash_in_dialog: FlashMap {
                 error: "The changes could not be saved.",

@@ -1,5 +1,6 @@
 //! Agent operations over the quarantine facade (issue 141): the tenant's
-//! files that are not clean, and reviewed rescan and purge. The same `Media`
+//! files with their scan verdicts, clean ones included, a count per state,
+//! and reviewed rescan and purge. The same `Media`
 //! methods the Malware scan page calls, reached through Agent API's
 //! plans (ADR 01).
 use crate::{
@@ -43,7 +44,8 @@ pub(crate) fn refusal(error: Error) -> AgentError {
     }
 }
 /// The states a list asks for: `attention` (infected and failed, the
-/// default), one state (`clean` included), or `all` of them.
+/// default), one state (`clean` included), or `all` of them, which alone
+/// lists purged files.
 pub(crate) fn states(filter: &str) -> Option<Vec<ScanState>> {
     Some(match filter {
         "" | "attention" => vec![ScanState::Infected, ScanState::Failed],
@@ -181,7 +183,7 @@ impl WriteHandler for Write {
 
 fn list_schema() -> Value {
     json!({"type":"object","properties":{
-        "state":{"type":"string","enum":["attention","infected","failed","pending","unscanned","clean","all"],"description":"attention (default): infected and failed files; or one state, clean included; or all files"},
+        "state":{"type":"string","enum":["attention","infected","failed","pending","unscanned","clean","all"],"description":"attention (default): infected and failed files not yet purged; or one state, clean included (infected and failed leave out purged files); or all: every file, purged ones included"},
         "search":{"type":"string","maxLength":255,"description":"Part of the file name, any case"},
         "before":{"type":"integer","minimum":1,"description":"Only files with a smaller id: pass the last id of the previous page to read on, also past the first 10,000"},
         "offset":{"type":"integer","minimum":0,"description":"Matching files to skip, newest first; default 0. Files past the first 10,000 are reached with before, not offset"},
@@ -194,7 +196,7 @@ fn file_schema() -> Value {
     }})
 }
 fn list_output() -> Value {
-    json!({"type":"object","description":"scanner_installed, total (every matching file, not only this page, counted up to 10,000), more (more than 10,000 match), and each file: id, filename, type, size, scan_state, scanner and version, signature (infected), reason (failed or unscanned: too_large, scanner_unavailable, file_unavailable, scan_error), scanned_at, purge_requested_at (when a manager purged it), purged_at (when its contents were removed), created_at, uploaded_by_id (the account that stored it) or uploaded_by_principal (the system principal that did) and, for a private attachment, its subject."})
+    json!({"type":"object","description":"scanner_installed, total (every matching file, not only this page, counted up to 10,000), more (more than 10,000 match), counts (how many files the whole tenant holds, whatever state, search and before ask for: infected, failed, pending, unscanned and clean, each the total of the list of that state, so infected and failed leave out purged files, and all, every file with purged ones; each counted up to 10,000, and counts.more is true when a count stopped there), and each file: id, filename, type, size, scan_state, scanner and version, signature (infected), reason (failed or unscanned: too_large, scanner_unavailable, file_unavailable, scan_error), scanned_at, purge_requested_at (when a manager purged it), purged_at (when its contents were removed), created_at, uploaded_by_id (the account that stored it) or uploaded_by_principal (the system principal that did) and, for a private attachment, its subject."})
 }
 fn write_output() -> Value {
     json!({"type":"object","description":"The file's scan facts after the write: scan_state, scanner, scanner_version, signature, reason, purge_requested (purged: nobody can open or rescan it, and its contents are removed right after the commit) and purged (its contents are gone)."})
@@ -209,6 +211,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/media", Provenance { m
         Operation { key:"base.media.quarantine.rescan", title:"Scan a file again", summary:"Queue a new malware scan for a file that failed, was quarantined, was stored unscanned or is stuck pending. It stays unreadable until the scanner calls it clean.", keywords:&["malware","scan","rescan","quarantine","failed"], capability:MANAGE, input:file_schema, output:write_output, handler:Handler::SafeWrite(&RESCAN), channels:Channels::Every, step_up:&[] },
         Operation { key:"base.media.quarantine.purge", title:"Purge a quarantined file", summary:"Remove the contents of a quarantined or failed file for good: from the commit nobody can open or rescan it, and its contents are removed right after. Its record, verdict and audit trail stay as evidence; a repeat does nothing once the contents are gone.", keywords:&["malware","quarantine","purge","delete","infected"], capability:MANAGE, input:file_schema, output:write_output, handler:Handler::SafeWrite(&PURGE), channels:Channels::Every, step_up:&[] },
     ],
-    guides: &[Guide { key:"base.media.quarantine", title:"Quarantined files", summary:"Find files a malware scan held back, rescan or purge them.", keywords:&["malware","virus","scan","quarantine","upload"], capability:VIEW,
-        body:"When a malware scanner is installed, every uploaded file is scanned before anyone can open it. List the files that need attention with base.media.quarantine.list (state attention: infected and failed; search by file name, and read on with before set to the last id while a page comes back full). An infected file failed the scan: purge its contents with base.media.quarantine.purge, or rescan it with base.media.quarantine.rescan if the scanner has since been corrected. A failed file could not be scanned (the scanner was down, or the file was larger than it accepts): rescan it once the scanner is back. Before turning on the required policy, list state unscanned and rescan those files, or nobody can open them. Plan, show the review to the person, then commit." }],
+    guides: &[Guide { key:"base.media.quarantine", title:"Scanned and quarantined files", summary:"See what the malware scan decided for each file, find the ones it held back, rescan or purge them.", keywords:&["malware","virus","scan","quarantine","upload"], capability:VIEW,
+        body:"When a malware scanner is installed, every uploaded file is scanned before anyone can open it. List the files that need attention with base.media.quarantine.list (state attention: infected and failed; search by file name, and read on with before set to the last id while a page comes back full). An infected file failed the scan: purge its contents with base.media.quarantine.purge, or rescan it with base.media.quarantine.rescan if the scanner has since been corrected. A failed file could not be scanned (the scanner was down, or the file was larger than it accepts): rescan it once the scanner is back. To confirm a file was passed and not missed, list state clean (search by its name): a clean file names the scanner and version that passed it and when, while a file no scanner checked is state unscanned. counts in every answer says how many files the tenant holds in each state and in all, each counted up to 10,000; infected and failed count only files not yet purged, so both reach zero when nothing is left to do, and a purged file is listed under state all only. Before turning on the required policy, list state unscanned and rescan those files, or nobody can open them. Plan, show the review to the person, then commit." }],
 }) }

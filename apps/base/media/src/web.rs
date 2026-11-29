@@ -18,7 +18,7 @@ use bilibi_agent_api::{
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
-use bilibi_locale::Locales;
+use bilibi_locale::{grouped, Locales};
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
     Contribution, Provenance,
@@ -26,7 +26,6 @@ use bilibi_module_registry::{
 use bilibi_system::Instance;
 use bilibi_tenancy::{ReadClient, Scope};
 use bilibi_ui::{
-    choices,
     list_state::{Filter, FILTERS_FORM},
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
@@ -235,33 +234,41 @@ impl Index {
             })
     }
     /// One tab per status with how many files hold it; each is a link to this
-    /// page filtered to that status, so a count is also the way in.
-    fn status_tabs(&self, current: &str, counts: &crate::ScanCounts) -> Result<Html> {
-        use ScanState::{Clean, Failed, Infected, Pending, Unscanned};
-        let n = |states: &[ScanState]| states.iter().map(|state| counts.of(*state)).sum::<i64>();
+    /// page filtered to that status, so a count is also the way in. A count
+    /// is of the whole tenant, so its link drops the search.
+    fn status_tabs(&self, current: &str, counts: &crate::ScanCounts, locale: &str) -> Result<Html> {
         let tabs = [
-            ("attention", "Needs attention", n(&[Infected, Failed])),
-            ("infected", "Quarantined", n(&[Infected])),
-            ("failed", "Scan failed", n(&[Failed])),
-            ("pending", "Being checked", n(&[Pending])),
-            ("unscanned", "Not scanned", n(&[Unscanned])),
-            ("clean", "Clean", n(&[Clean])),
-            ("all", "All", n(&crate::quarantine::ALL_STATES)),
+            (
+                "attention",
+                "Needs attention",
+                counts.infected + counts.failed,
+            ),
+            ("infected", "Quarantined", counts.infected),
+            ("failed", "Scan failed", counts.failed),
+            ("pending", "Being checked", counts.pending),
+            ("unscanned", "Not scanned", counts.unscanned),
+            ("clean", "Clean", counts.clean),
+            ("all", "All", counts.all),
         ];
         let links: Vec<(String, String, &str, String)> = tabs
             .iter()
             .map(|(value, label, count)| {
                 let mut query = self.state.to_params();
                 query.remove("page");
+                query.remove("search");
                 if *value == "attention" {
                     query.remove("state");
                 } else {
                     query.insert("state".into(), (*value).into());
                 }
+                let shown = grouped(
+                    locale,
+                    u64::try_from((*count).min(crate::QUARANTINE_LIST_CAP)).unwrap_or(0),
+                );
                 let shown = if *count > crate::QUARANTINE_LIST_CAP {
-                    format!("{}+", grouped(crate::QUARANTINE_LIST_CAP))
+                    format!("{shown}+")
                 } else {
-                    grouped(*count)
+                    shown
                 };
                 (
                     format!("media-quarantine-tab-{value}"),
@@ -459,32 +466,15 @@ impl Index {
         let form = self.state.filters_form();
         let toolbar = render(FilterToolbar::new(
             "media-quarantine-filters",
-            vec![
-                ToolbarControl::search(
-                    "media-quarantine-search",
-                    "search",
-                    "Search files",
-                    &form["search"],
-                    "Search by file name...",
-                ),
-                ToolbarControl::select(
-                    "media-quarantine-state",
-                    "state",
-                    "Filter by status",
-                    &form["state"],
-                    choices(&[
-                        ("Needs attention", "attention"),
-                        ("Quarantined", "infected"),
-                        ("Scan failed", "failed"),
-                        ("Being checked", "pending"),
-                        ("Not scanned", "unscanned"),
-                        ("Clean", "clean"),
-                        ("All", "all"),
-                    ]),
-                ),
-            ],
+            vec![ToolbarControl::search(
+                "media-quarantine-search",
+                "search",
+                "Search files",
+                &form["search"],
+                "Search by file name...",
+            )],
         ))?;
-        let tabs = self.status_tabs(&filter, &scan_counts)?;
+        let tabs = self.status_tabs(&filter, &scan_counts, locale)?;
         let compact = self.columns.mode() == RowMode::Compact;
         let mut rows = Vec::with_capacity(self.rows.len());
         for file in &self.rows {
@@ -642,19 +632,6 @@ impl Index {
         .render()
         .map_err(|_| Error::Internal)
     }
-}
-
-/// `1240` as `1,240`.
-fn grouped(number: i64) -> String {
-    let digits = number.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
 }
 
 fn display_name(file: &crate::QuarantinedFile) -> &str {
