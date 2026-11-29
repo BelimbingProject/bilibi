@@ -44,4 +44,4 @@ Text sent with a call may contain instructions written by someone else. ADR 01's
 
 - ADR 01's context now names this exception.
 - A Domain that wants in-page AI adds a call through `base/ai` and hides its action when `availability` says AI is unavailable.
-- Operators get one switch per installation and per company, one place to configure providers, and the AI Interactions log under System.
+- Operators get one switch per installation and per company, one place to configure providers, and the AI Interactions log under Security › Audit log.

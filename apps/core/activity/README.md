@@ -141,7 +141,7 @@ The New dialog keeps the time zone shown when you opened it, even if you change 
 
 ## Reminders
 
-**A scheduled sweep runs every minute in each tenant that lets the scheduler work there** (`core/activity.reminders`, `Reach::EachTenant`, ADR 17). A tenant administrator allows it on Administration › Authorization › Automation access.
+**A scheduled sweep runs every minute in each tenant that lets the scheduler work there** (`core/activity.reminders`, `Reach::EachTenant`, ADR 17). A tenant administrator allows it on Administration › Security › Access › Automation access.
 
 **Which offsets an activity reminds at**, first that is set:
 
@@ -239,7 +239,7 @@ Reads `core.activity.list` (with `from` and `to` a calendar range of up to 500, 
 
 1. `./bilibi start`, sign in as `ai@agent.my`.
 2. Open **Core › Calendar** and choose **New task**: pick a related record, set a due time a few minutes ahead.
-3. Allow the scheduler on Administration › Authorization › Automation access, and enable **Activity reminders** on System › Schedule.
+3. Allow the scheduler on Administration › Security › Access › Automation access, and enable **Activity reminders** on System › Schedule.
 4. When the reminder comes due, the bell's **To do** tab lists it; the row opens the related record.
 5. Choose **New meeting**, set **Repeats** to Weekly on two days, **Ends** after 6 times, and save: the record page says how it repeats, **See all** lists the six, and **Change series** moves the later ones to another hour. The **Calendar** view shows them on the week, and dragging one moves only it.
 6. For a meeting, choose **New meeting**, set a time a few minutes ahead and save. On its page add a person or an email address as a guest, then **Send invites**: the email lands in the development mailbox (`.local/mailbox`) and a colleague guest gets the invitation in the bell, answers it on the page, and sees the reminder in To do.

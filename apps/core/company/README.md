@@ -649,7 +649,7 @@ cross-tenant refusals and the visibility rule, and the Media and Artifacts
 owners accepting an authorized upload or document and refusing the viewer,
 the archived company, the missing person and the other tenant. In the running
 app, Administration → System → Settings offers the company picker and
-Administration → Authorization → Roles → Create asks for the owning company.
+Administration → Security → Access → Roles → Create asks for the owning company.
 
 Company scalar facts share a record-field schema with Grid. Optional columns include Legal Entity Type, Parent Company, Website and the other visible scalar facts. Related columns project readable names; business activities and metadata remain nested or long content on the record. Default column order is unchanged.
 

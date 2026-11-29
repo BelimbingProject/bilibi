@@ -434,6 +434,13 @@ contribute!(
 );
 contribute!(
     "base/menu",
+    MenuItem::container("admin.security", "Security")
+        .icon("shield-check")
+        .under("admin")
+        .order(20)
+);
+contribute!(
+    "base/menu",
     MenuItem::container("admin.system", "System")
         .under("admin")
         .order(90)

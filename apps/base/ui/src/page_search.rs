@@ -19,7 +19,7 @@ const OPTION_CLASS: &str = "flex min-w-0 flex-col rounded-md px-2 py-1 text-link
 pub struct SearchPage {
     pub label: String,
     /// Where it lives, outermost first and ending with the page itself
-    /// (`Administration`, `Authorization`, `Roles`); empty for a page that
+    /// (`Administration`, `Security`, `Access`, `Roles`); empty for a page that
     /// sits in no section.
     pub location: Vec<String>,
     pub href: String,
@@ -33,7 +33,7 @@ pub struct SearchPage {
 }
 
 impl SearchPage {
-    /// The location as shown: `Administration › Authorization › Roles`.
+    /// The location as shown: `Administration › Security › Access › Roles`.
     pub fn path(&self) -> String {
         self.location.join(" › ")
     }

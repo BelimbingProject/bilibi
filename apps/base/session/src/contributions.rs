@@ -87,9 +87,9 @@ inventory::submit! { Contribution::new(ROUTES, "session.own", provenance!(), &Ro
 bilibi_menu::contribute!(
     "base/session",
     bilibi_menu::MenuItem::page("admin.system.session", "Sessions", PATH)
-        .under("admin.system.diagnostics")
+        .under("admin.security")
         .requires(bilibi_menu::Requirement::Capability(LIST))
-        .order(50)
+        .order(30)
 );
 
 // The catalogue capability offers the widget. Leaving it off the embed keeps a
