@@ -22,7 +22,7 @@ Run the `tenant-settings` [walkthrough](../../../docs/runtime-parity.md) to exer
 
 ## Table
 
-Settings appear in the shared `FlexTable`, with Setting, Value, Applies to and Area columns. Applies to names whose value the row shows: the picked company, This tenant or Global, or "This tenant (inherited)" when the picked scope has no value of its own, so no edit lands on the wrong scope. The company picker uses the same table; per-person settings do not use this module.
+Settings appear in the shared `FlexTable`, with Setting, Value, Applies to and Area columns. Applies to names whose value the row shows, so no edit lands on the wrong scope: the picked scope (the company's name, This tenant or Global) when it holds its own value; otherwise where the value comes from, as "This tenant (inherited)", "Global (inherited)" or "Default (inherited)", and "Global (default)" under Global. The company picker uses the same table; per-person settings do not use this module.
 
 - Search matches a setting's name, key, description and current non-secret value as you type. Secret values are never searched or decrypted for the table.
 - Area and Module filters follow search, then Settings for, in the shared toolbar, wrapping below it on narrow screens. Options come only from settings the person may see in the selected scope; search and both filters combine before sorting and pagination.
