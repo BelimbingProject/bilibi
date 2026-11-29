@@ -6,9 +6,10 @@
 //! check and the Settings write are the ones an image row uses, served by
 //! this module's page service.
 //!
-//! A host page mounts it as a panel: `PanelSpec { id: "brand-logo", embed:
-//! image_panel::EMBED, path: {"panel": "brand-logo", "key": "branding.logo"},
-//! query: {"return": "/admin/brand"} }`, with `panel` the spec's own element
+//! A host page mounts it as a panel: `PanelSpec { id: "brand-logo-panel",
+//! embed: IMAGE_EMBED, path: {"panel": "brand-logo-panel", "key":
+//! "branding.logo"}, query: {"return": "/admin/brand"} }` (the Brand page's
+//! own spec, written out in `README.md`), with `panel` the spec's own element
 //! id, `key` a Global setting that has an `ImagePanel`, and `return` the
 //! host page's own path. A saved change reloads `return` with one "Saved."
 //! message, so the host draws the new image wherever it shows it; a refusal
