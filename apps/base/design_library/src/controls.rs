@@ -65,9 +65,7 @@ pub fn inline_id(id: &str) -> bool {
 }
 fn initial_status(c: &Value) -> CommitStatus {
     let status = string(c, "status");
-    if status == "saved" {
-        CommitStatus::Saved
-    } else if status.contains("Pending is not allowed") {
+    if status.contains("Pending is not allowed") {
         CommitStatus::Error("Pending is not allowed.".into())
     } else if status.contains("description") {
         CommitStatus::Error("The description could not be saved.".into())

@@ -9,7 +9,8 @@ A record page edits its facts in place: there is no separate Edit button or
 - `templates/inline.html` — the `inline_edit`, `inline_long_text`,
   `inline_choice` and `commit_status` macros.
 - `assets/inline.js` — the `InlineEdit`, `InlineLongText` and `InlineChoice`
-  hooks. It is served with the form hooks at `/assets/hooks.js`.
+  hooks, and `SavedFlash`, which raises the success flash for a save. It is
+  served with the form hooks at `/assets/hooks.js`.
 
 ## Lifecycle
 
@@ -54,12 +55,7 @@ never treated as stored.
    discards the browser draft) and say why in the `LiveBody` notice. Do not
    return `Error::Forbidden` or `Error::Internal` for a refused write: the live
    transport treats those as fatal and clears the whole page.
-3. Record each outcome with `CommitStates::put`, so "Saved" belongs to the most
-   recent commit only and a refusal stays on its fact until that fact is
-   committed again. Word refusals with `CommitStatus::refusal(label, submitted,
-   reasons)`, which repeats at most 60 characters of the rejected value. Never
-   pass a secret as `submitted`. A write that failed for a reason with no noun
-   of its own reports `CommitStatus::failure()` on its fact.
+3. Record each outcome with `CommitStates::put`. A success (`CommitStatus::Saved`) draws nothing beside the fact: the browser answers it once with the standard success flash ("Saved.", cleared by itself after the flash timeout), which every page with in-place editing gets without raising a flash of its own; do not add a badge, a "Saved" line or a page flash for the same save. The flash comes from the status being drawn: the inline editors and `InlineForm` draw it themselves, and a fact with no inline editor draws `CommitOutcome` beside it (`CommitOutcome::saved` beside a picker or select that shows its own refusal). A refusal stays on its fact until that fact is committed again. Word refusals with `CommitStatus::refusal(label, submitted, reasons)`, which repeats at most 60 characters of the rejected value. Never pass a secret as `submitted`. A write that failed for a reason with no noun of its own reports `CommitStatus::failure()` on its fact.
 4. For a choice, render the editor with the shared `Field` select or
    `Combobox` (no `data-event` of its own) and pass its committed label as
    `display`. For several choices, render a `MultiSelect` named exactly as the
@@ -76,6 +72,15 @@ The choice shell retains its editor while active, while a reply is outstanding, 
 draft's original value. The live transport sends commits in order and matches
 each reply to its draft. A later save on the same fact waits for the earlier
 reply so its baseline can advance on confirmed success.
+
+## Outcomes
+
+| Outcome | Where it shows | Lasts |
+| --- | --- | --- |
+| Saved | The shared success flash (`SavedFlash` in `assets/inline.js`, outlet `#live-feedback`), announced politely by the flash's live region | Until the flash clears (`AUTO_DISMISS_MS`) |
+| Refused, failed, conflict | Beside its fact, `role="alert"`, described by the trigger | Until that fact is committed again |
+
+`CommitStates::put` gives each save a unique number (`data-save-seq`), so a patch or a redrawn list never flashes the same save twice. A bare `CommitStatus::Saved` that does not pass through `put`, or a recorded save that no shared component draws, flashes nothing.
 
 ## Draft recovery
 

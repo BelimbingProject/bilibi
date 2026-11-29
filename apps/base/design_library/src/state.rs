@@ -407,7 +407,7 @@ impl State {
                 } else {
                     self.inline.insert(id.clone(), value);
                     self.version += 1;
-                    self.notice = "Preview value updated.".into();
+                    self.notice.clear();
                     CommitStatus::Saved
                 };
                 self.statuses.put(id, status);

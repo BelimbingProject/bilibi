@@ -160,10 +160,7 @@ impl Admin1 {
                     }
                 }
                 self.statuses.put(field, CommitStatus::Saved);
-                self.flash.put(
-                    StatusKind::Success,
-                    format!("First-level division {} updated.", updated.code),
-                );
+                self.flash.clear();
             }
             Err(NameWriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
             Err(NameWriteError::Access(Error::Forbidden)) => {

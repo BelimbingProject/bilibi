@@ -213,8 +213,8 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Text facts:** `InlineEdit`. Enter or leaving commits. Escape cancels.
 - **Long text:** `InlineLongText`. Saves on blur.
 - **Choices:** `InlineChoice`. The read state is the trigger.
-- The field shows "Saving…", then the outcome where the person typed. A refusal is never a silent revert.
-- Outcomes use `CommitStates`. A refused write must not return a fatal error. Contract: `docs/inline-editing.md`.
+- The field shows "Saving…" where the person typed. A refusal is never a silent revert.
+- Outcomes use `CommitStates`. A saved write shows the standard success flash and nothing beside the fact (no "Saved" badge); a refusal or failure stays beside its fact until it is fixed. A refused write must not return a fatal error. Contract: `docs/inline-editing.md`.
 - Back is a plain link (`BackLink`). History is a quiet disclosure, not a button.
 - A quiet action that submits uses `ActionLink` with `href` and `method`.
 
