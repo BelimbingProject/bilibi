@@ -266,7 +266,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/templates.print.agent"
         Operation { key: PUBLISH, title: "Publish a print layout", summary: "Publish a reviewed layout for one language and company or the workspace.", keywords: &["print","publish"], capability: MANAGE, input: publish, output: result, handler: Handler::SafeWrite(&Write::Publish), channels: Channels::Every, step_up: &[] },
         Operation { key: RESTORE, title: "Restore inherited print layout", summary: "Restore the layout inherited from the workspace or the packaged default.", keywords: &["print","restore"], capability: MANAGE, input: restore, output: result, handler: Handler::SafeWrite(&Write::Restore), channels: Channels::Every, step_up: &[] },
     ],
-    guides: &[Guide { key: "base.templates.print", title: "Customise a business print layout", summary: "Read, preview and publish a print layout for a workspace or company.", keywords: &["print","pdf","template"], capability: VIEW, body: "List document types, then read the target key, language and optional company. Use the current layout as an example. The layout is a JSON string containing paper and blocks. Arrange the owner fields and tables, preserving required blocks and leaving their labels to the contract. Preview the draft PDF with synthetic facts. Review and approve publication using the review token returned by the read operation. You can view and restore the result in Administration > Customisations." }],
+    guides: &[Guide { key: "base.templates.print", title: "Customise a business print layout", summary: "Read, preview and publish a print layout for a workspace or company.", keywords: &["print","pdf","template"], capability: VIEW, body: "List document types, then read the target key, language and optional company. Use the current layout as an example. The layout is a JSON string containing paper and blocks. Arrange the owner fields and tables, preserving required blocks and leaving their labels to the contract. Preview the draft PDF with synthetic facts. Review and approve publication using the review token returned by the read operation. You can view and restore the result in Administration > Company customisations." }],
 }) }
 
 fn rows(input: &Value) -> Vec<bilibi_labels::CustomisationRow> {
@@ -294,6 +294,7 @@ fn preview_path(row: &bilibi_labels::CustomisationRow) -> Option<String> {
 
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/templates.print-layouts", crate::provenance!(), &bilibi_labels::CustomisationSection {
     title: "Print layouts",
+    personal: false,
     undo: Some(bilibi_labels::Undo {
         read: OVERRIDES, read_input: override_rows,
         action: Some(bilibi_labels::UndoAction { operation: RESTORE, event: UNDO_EVENT, label: "Restore inherited layout", detail: "The current revision stays in history." }),

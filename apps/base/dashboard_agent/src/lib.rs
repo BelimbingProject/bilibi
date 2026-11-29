@@ -265,6 +265,7 @@ fn rows(reply: &Value) -> Vec<bilibi_labels::CustomisationRow> {
 }
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/dashboard_agent.customisations", provenance!(), &bilibi_labels::CustomisationSection {
     title:"My dashboard",
+    personal: true,
     undo: Some(bilibi_labels::Undo { read: READ, read_input: empty, action: Some(bilibi_labels::UndoAction { operation: RESTORE, event: UNDO, label: "Restore default", detail: "The chosen dashboard region will return to its original entries." }), rows }),
     changes:None,
 }) }

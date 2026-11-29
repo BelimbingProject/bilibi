@@ -1,6 +1,7 @@
-//! Registered sections of tenant customisation: the rows the Customisations
-//! page lists with their undo action, and what an agent may change
-//! (`base.labels.customisations.discover`). One contribution feeds both.
+//! Registered sections of customisation: the rows the Company customisations
+//! page and My settings › Customisations list with their undo action, and what
+//! an agent may change (`base.labels.customisations.discover`). One
+//! contribution feeds both.
 use crate::Kind;
 use serde_json::Value;
 
@@ -29,11 +30,16 @@ pub struct CustomisationRow {
     pub input: Value,
 }
 
-/// One owner's kind of customisation. `undo` puts its rows on the
-/// Customisations page; `changes` tells agents what may be changed. A section
-/// declares at least one. Every operation keeps its own authorisation checks.
+/// One owner's kind of customisation. `undo` puts its rows on a page;
+/// `changes` tells agents what may be changed. A section declares at least
+/// one. Every operation keeps its own authorisation checks.
 pub struct CustomisationSection {
     pub title: &'static str,
+    /// The rows are the signed-in person's own preferences (pins, landing
+    /// page, dashboard). They show on My settings › Customisations, where each
+    /// person reviews and undoes their own; every other section shows on the
+    /// Company customisations page.
+    pub personal: bool,
     pub undo: Option<Undo>,
     pub changes: Option<Changes>,
 }
@@ -167,6 +173,7 @@ fn label_choices(reads: &[Value]) -> Vec<Choice> {
 
 inventory::submit! { bilibi_module_registry::Contribution::new(SECTIONS, "base/labels.customisations", bilibi_module_registry::Provenance { module: "base/labels", source: file!(), line: line!() }, &CustomisationSection {
     title: "Labels",
+    personal: false,
     undo: Some(Undo { read: "base.labels.list", read_input: empty_input, action: Some(UndoAction { operation: "base.labels.clear", event: "customisation.labels", label: "Restore default", detail: "The module's original word will be shown again." }), rows: label_rows }),
     changes: Some(Changes {
         purpose: "Show your own word for a menu item, a record type or a field.",

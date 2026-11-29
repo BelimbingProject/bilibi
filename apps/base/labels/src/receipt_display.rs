@@ -7,7 +7,7 @@ pub(crate) fn receipt_columns() -> Result<ListColumns> {
     ListColumns::mount(
         "customisation-receipts",
         vec![
-            BuiltinColumn::new("trace", "Trace"),
+            BuiltinColumn::new("trace", "Reference"),
             BuiltinColumn::new("who", "Changed by"),
             BuiltinColumn::new("when", "Changed"),
             BuiltinColumn::new("where", "Where"),

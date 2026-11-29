@@ -40,6 +40,6 @@ Preview takes `{pack, picklist_map?, role_map?, watcher_examples?}`. Use `pickli
 - `missing` identifies unavailable subjects, record kinds, pick-lists, pages, columns, roles, watcher triggers and actions. `invalid` reports owner validation failures, including capacity limits.
 - When `ready` is true, copy `expected_additions` into apply with the same pack, mappings and destination examples. Dry-run the operation, show the additions and obtain approval before committing the unchanged plan. A newly required addition or changed role binding needs another preview.
 - All additions and their audit rows commit together. The same pack and mappings yield an empty difference when the destination matches, even when retrying the original review.
-- Inspect and reverse a saved view or an initial unapproved watcher draft through Administration → Customisations. Watcher review and approval remain on Watchers.
+- Inspect and reverse a saved view or an initial unapproved watcher draft through Administration → Company customisations. Watcher review and approval remain on Watchers.
 
 The two-tenant walkthroughs are `scripts/run-walkthroughs.sh setup-packs` and `scripts/run-walkthroughs.sh setup-packs-watchers`. See [ADR 33](../../../docs/architecture/decisions/33-pages-for-business-actions-and-customisations.md).

@@ -150,6 +150,10 @@ inventory::submit! { bilibi_module_registry::Consumer::new::<CustomisationSectio
 inventory::submit! { Contribution::new(ROUTES, "base/labels.customisations", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/admin/customisations", service: CUSTOMISATIONS, operation: "index", access: Access::Capability(CUSTOMISATIONS_VIEW), framed: true,
 }) }
+// A person's own pins, landing page and dashboard (sections marked `personal`). Each section's read and undo keep their owner's checks.
+inventory::submit! { Contribution::new(ROUTES, "base/labels.personal_customisations", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: "/settings/customisations", service: CUSTOMISATIONS, operation: "personal", access: Access::SignedIn, framed: true,
+}) }
 inventory::submit! { Contribution::new(PAGE_WRITES, CUSTOMISATIONS, provenance!(), &PageWrites { service: CUSTOMISATIONS, contracts: &[], pending: Pending::None }) }
 inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_FAMILIES, CUSTOMISATIONS, provenance!(), &bilibi_agent_api::page::PageFamily { service: CUSTOMISATIONS, event_prefix: "customisation." }) }
 inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.labels.clear", provenance!(), &bilibi_agent_api::page::PageBinding { service: CUSTOMISATIONS, event: "customisation.labels", contract: "base.labels.clear" }) }
@@ -157,7 +161,7 @@ bilibi_menu::contribute!(
     "base/labels",
     bilibi_menu::MenuItem::page(
         "admin.customisations",
-        "Customisations",
+        "Company customisations",
         "/admin/customisations"
     )
     .icon("settings")
