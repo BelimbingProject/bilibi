@@ -545,7 +545,7 @@ fn customisation_rows(value: &Value) -> Vec<bilibi_labels::CustomisationRow> {
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/settings_editor.customisations", Provenance { module: "base/settings_editor", source: file!(), line: line!() }, &bilibi_labels::CustomisationSection {
     title: "Company settings",
     personal: false,
-    audit_kinds: &[bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "tenant")] }],
+    audit_kinds: &[bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "tenant")], name: &["key"] }],
     undo: Some(bilibi_labels::Undo {
         read: "base.settings_editor.tenant.list",
         read_input: no_input,

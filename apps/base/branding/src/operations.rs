@@ -545,9 +545,9 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/branding.c
     title: "Brand",
     personal: false,
     audit_kinds: &[
-        bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", NAME_KEY)] },
-        bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", LOGO_KEY)] },
-        bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", ACCENT_KEY)] },
+        bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", NAME_KEY)], name: &["key"] },
+        bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", LOGO_KEY)], name: &["key"] },
+        bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "global"), ("key", ACCENT_KEY)], name: &["key"] },
     ],
     undo: Some(bilibi_labels::Undo { read: "base.branding.get", read_input: empty_input_value, action: None, rows }),
     changes: Some(bilibi_labels::Changes {

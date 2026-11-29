@@ -324,7 +324,7 @@ fn customisation_rows(value: &Value) -> Vec<bilibi_labels::CustomisationRow> {
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/menu_order.customisations", Provenance { module:"base/menu_order", source:file!(), line:line!() }, &bilibi_labels::CustomisationSection {
     title: "Menu order",
     personal: false,
-    audit_kinds: &[bilibi_labels::AuditKind::every("menu_order")],
+    audit_kinds: &[bilibi_labels::AuditKind::every("menu_order", &["parent"])],
     undo: Some(bilibi_labels::Undo {
         read: "base.menu_order.list",
         read_input: no_input,
