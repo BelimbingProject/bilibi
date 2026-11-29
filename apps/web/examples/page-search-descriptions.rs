@@ -2,9 +2,9 @@
 //!
 //! Signs in as the fixture's administrator on a disposable database, reads the
 //! pages the search dialog lists and opens each one. The description search
-//! matches must be the line under the page's title. A page that shows a line
-//! search cannot match fails, unless `VARIES` names it because its line changes
-//! with the visit.
+//! matches must be the line under the page's title, less the installation's
+//! name where the line carries it. A page that shows a line search cannot match
+//! fails, unless `VARIES` names it because its line changes with the visit.
 use bilibi_database::pool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -85,6 +85,22 @@ fn subtitle(html: &str) -> &str {
         .map_or("", |(text, _)| text)
 }
 
+/// Whether search matches the line the page shows. A line that names the
+/// installation is declared without the name, which each installation sets:
+/// there the declared line is the shown one with a single stretch left out,
+/// the stretch that holds the name.
+fn describes(description: &str, shown: &str) -> bool {
+    description == shown
+        || (0..=description.len())
+            .filter(|&at| description.is_char_boundary(at))
+            .any(|at| {
+                shown
+                    .strip_prefix(&description[..at])
+                    .and_then(|rest| rest.strip_suffix(&description[at..]))
+                    .is_some_and(|left_out| left_out.contains(bilibi_ui::PRODUCT))
+            })
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::var("BILIBI_PAGE_SEARCH_DEMO").as_deref() != Ok("disposable") {
@@ -132,7 +148,7 @@ async fn main() -> Result<()> {
         }
         let shown = subtitle(&html);
         match description.as_deref() {
-            Some(description) if description == shown => described += 1,
+            Some(description) if describes(description, shown) => described += 1,
             Some(description) => failures.push(format!(
                 "{href}: search matches \"{description}\" but the page shows \"{shown}\""
             )),

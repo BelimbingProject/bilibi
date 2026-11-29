@@ -7,9 +7,7 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="media-quarantine-index") %}
 {{ header|safe }}
-{{ notice|safe }}
-{{ toolbar|safe }}
-{{ card|safe }}
+{% call ui::stack(parts=parts) %}{% endcall %}
 {{ dialog|safe }}
 {% endcall %}
 </div>

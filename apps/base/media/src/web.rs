@@ -31,7 +31,7 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Alert, Badge, BadgeKind, BuiltinColumn, Card, ColumnType, ColumnsOutcome,
+    params, Alert, Badge, BadgeKind, Brand, BuiltinColumn, Card, ColumnType, ColumnsOutcome,
     FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, IconKind, Instant,
     ListColumns, ListSpec, ListState, PageCounts, Pagination, RowMode, StatusKind, TableEmpty,
     ToolbarControl, NO_FLASH,
@@ -83,6 +83,10 @@ fn builtins() -> Vec<BuiltinColumn> {
         scanned,
     ]
 }
+
+/// `base/branding`'s display name, read by key: Branding keeps its logo in
+/// this module, so Media cannot depend on it. Blank keeps the product's name.
+const INSTALLATION_NAME: &str = "branding.name";
 
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
@@ -137,9 +141,7 @@ struct PurgeConfirm<'a> {
 struct IndexView<'a> {
     flash: FlashMap<'a>,
     header: Html,
-    notice: Html,
-    toolbar: Html,
-    card: Html,
+    parts: Vec<Html>,
     dialog: Html,
 }
 
@@ -362,9 +364,21 @@ impl Index {
         if self.rows_changed {
             self.columns.load(&self.rows, |row| row.id.to_string());
         }
+        let brand = Brand {
+            name: pages
+                .media
+                .settings
+                .get_global(&**client, INSTALLATION_NAME)
+                .await
+                .ok()
+                .and_then(|name| name.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            ..Brand::default()
+        };
+        let subtitle = format!("If a malware scanner is installed in {}, such as ClamAV by Cisco, all uploaded files must pass the scan before they can be accessed. Files that fail are listed here.", brand.product());
         let header = render(Header {
             title: Html::text("Malware scan"),
-            subtitle: DESCRIPTION,
+            subtitle: &subtitle,
             ..Header::default()
         })?;
         let notice = if scanning {
@@ -374,7 +388,9 @@ impl Index {
                 kind: StatusKind::Info,
                 id: "media-quarantine-no-scanner",
                 class: "",
-                body: Html::text("No malware scanner is installed, so new files are not scanned. Rescanning needs a scanner."),
+                body: Html::text(
+                    "No malware scanner is installed. Uploaded files are not scanned.",
+                ),
             })?
         };
         let form = self.state.filters_form();
@@ -555,9 +571,7 @@ impl Index {
         IndexView {
             flash,
             header,
-            notice,
-            toolbar,
-            card,
+            parts: vec![notice, toolbar, card],
             dialog,
         }
         .render()
@@ -603,9 +617,9 @@ impl LiveState<Scope, Error> for Index {
     }
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str =
-    "Files a malware scan held back. Nobody can open them until a scan calls them clean.";
+/// The line under the page title as page search matches it: without the
+/// installation's name, which `Page::description` cannot carry.
+const DESCRIPTION: &str = "If a malware scanner is installed, such as ClamAV by Cisco, all uploaded files must pass the scan before they can be accessed. Files that fail are listed here.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some(DESCRIPTION)
