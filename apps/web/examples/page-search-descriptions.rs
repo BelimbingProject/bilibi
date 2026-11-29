@@ -2,9 +2,9 @@
 //!
 //! Signs in as the fixture's administrator on a disposable database, reads the
 //! pages the search dialog lists and opens each one. The description search
-//! matches must be the line under the page's title. A page that shows a line
-//! search cannot match fails, unless `VARIES` names it because its line changes
-//! with the visit.
+//! matches must be the line under the page's title, less the installation's
+//! name where the line carries it. A page that shows a line search cannot match
+//! fails, unless `VARIES` names it because its line changes with the visit.
 use bilibi_database::pool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -14,13 +14,8 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Pages whose line under the title changes with the visit (it names the
-/// installation, the tenant, the person or a company), so search has no fixed
-/// text to match.
-const VARIES: [&str; 3] = [
-    "/dashboard",
-    "/privacy/retention",
-    "/system/media/quarantine",
-];
+/// tenant, the person or a company), so search has no fixed text to match.
+const VARIES: [&str; 2] = ["/dashboard", "/privacy/retention"];
 
 async fn get(address: &str, token: &str, path: &str) -> Result<(u16, String)> {
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -90,6 +85,22 @@ fn subtitle(html: &str) -> &str {
         .map_or("", |(text, _)| text)
 }
 
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+/// Whether search matches the line the page shows. A line that names the
+/// installation is declared without the name, which each installation sets:
+/// there every declared word must be shown, in the same order.
+fn describes(description: &str, shown: &str) -> bool {
+    if !shown.contains(bilibi_ui::PRODUCT) {
+        return description == shown;
+    }
+    let mut shown = words(shown);
+    words(description).all(|word| shown.any(|seen| seen == word))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::var("BILIBI_PAGE_SEARCH_DEMO").as_deref() != Ok("disposable") {
@@ -137,7 +148,7 @@ async fn main() -> Result<()> {
         }
         let shown = subtitle(&html);
         match description.as_deref() {
-            Some(description) if description == shown => described += 1,
+            Some(description) if describes(description, shown) => described += 1,
             Some(description) => failures.push(format!(
                 "{href}: search matches \"{description}\" but the page shows \"{shown}\""
             )),

@@ -617,7 +617,13 @@ impl LiveState<Scope, Error> for Index {
     }
 }
 
+/// The line under the page title as page search matches it: without the
+/// installation's name, which `Page::description` cannot carry.
+const DESCRIPTION: &str = "If a malware scanner is installed, such as ClamAV by Cisco, all uploaded files must pass the scan before they can be accessed. Files that fail are listed here.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Malware scan")
     }
