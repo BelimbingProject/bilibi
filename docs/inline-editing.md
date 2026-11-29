@@ -56,7 +56,7 @@ never treated as stored.
    transport treats those as fatal and clears the whole page.
 3. Record each outcome with `CommitStates::put`. A success (`CommitStatus::Saved`)
    draws nothing beside the fact: the browser answers it once with the standard
-   success flash ("Name saved.", cleared by itself after the flash timeout),
+   success flash ("Saved.", cleared by itself after the flash timeout),
    which every page with in-place editing gets without raising a flash of its
    own; do not add a badge, a "Saved" line or a page flash for the same save. A
    refusal stays on its fact until that fact is committed again. Word refusals with `CommitStatus::refusal(label, submitted,

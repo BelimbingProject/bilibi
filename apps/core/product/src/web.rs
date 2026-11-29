@@ -559,14 +559,13 @@ impl State {
                         json!({"id":id,"version":version,"patch":{field:value}}),
                     )
                     .await?;
-                self.commits.put(
-                    field,
-                    if saved.is_some() {
-                        CommitStatus::Saved
-                    } else {
-                        CommitStatus::refusal(field, value, &[&self.flash])
-                    },
-                );
+                let status = if saved.is_some() {
+                    self.flash.clear();
+                    CommitStatus::Saved
+                } else {
+                    CommitStatus::refusal(field, value, &[&self.flash])
+                };
+                self.commits.put(field, status);
             }
             "add_price" => {
                 self.reload = true;

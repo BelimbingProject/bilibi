@@ -314,13 +314,6 @@ impl InlineField {
             .unwrap_or_else(|_| self.status.clone())
     }
 
-    /// What the fact is, for the success flash: the label without its "Edit " or "Add ".
-    pub fn noun(&self) -> &str {
-        self.label
-            .strip_prefix("Edit ")
-            .or_else(|| self.label.strip_prefix("Add "))
-            .unwrap_or(&self.label)
-    }
     /// The trigger's `aria-describedby`: the hint, then the outcome.
     pub fn described_by(&self, status: &CommitStatus) -> String {
         let mut ids = Vec::new();

@@ -492,6 +492,7 @@ impl Postcodes {
                     }
                 }
                 self.statuses.put(field, CommitStatus::Saved);
+                self.flash.clear();
                 Ok(false)
             }
             Err(PostcodeWriteError::Invalid(errors)) => {

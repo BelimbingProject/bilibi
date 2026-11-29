@@ -276,7 +276,7 @@
     const key = `${el.id}:${el.dataset.saveSeq}`;
     if (flashed.has(key)) return;
     flashed.add(key);
-    window.BilibiUI.flash('success', el.dataset.message || 'Saved.');
+    window.BilibiUI.flash('success', 'Saved.');
   };
   window.BilibiUI.registerHook('SavedFlash', {
     mounted() { flash(this.el); },

@@ -563,7 +563,7 @@ impl Board {
                 self.time_outcomes.put(editor.task.key, status);
                 if saved {
                     self.time_editor = None;
-                    self.flash(StatusKind::Success, "Task time saved.");
+                    self.flash = None;
                 }
             }
             "run_now" => {
@@ -669,7 +669,7 @@ impl Board {
                     {
                         self.time_editor = None;
                     }
-                    self.time_outcomes.put(task.key, CommitStatus::Saved);
+                    self.time_outcomes.put(task.key, CommitStatus::None);
                 }
                 self.outcome(result, success)?;
             }
