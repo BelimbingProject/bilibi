@@ -18,10 +18,11 @@ definitions and the request-scoped display context presentation renders with.
   `DisplayContext { mode, timezone, locale }`. The locale is the one the caller
   already resolved; pass `bilibi_locale::Resolved::locale`. `company` is a
   request: Settings reproves it with the Company provider on the same
-  connection, so an ineligible company refuses. Pass `None` to use the session's
-  current company (`Scope::current_company`), which is what the top bar's company
-  zone follows; one that can no longer be proven reads as no company. A stored zone that no longer
-  converts falls back to the default instead of breaking pages.
+  connection, so a named company that is ineligible refuses. Pass `None` to use
+  the session's current company (`Scope::current_company`), which is what the top
+  bar's company zone follows; only that session company reads as no company when
+  it can no longer be proven. A stored zone that no longer converts falls back to
+  the default instead of breaking pages.
   `DisplayContext::anonymous()` is the pre-sign-in `local` context.
 - `DisplayContext::render` returns `Rendered` carrying both server-decidable
   texts (`company`, `utc`), the mode's own `text` and an RFC 3339 `iso` value.

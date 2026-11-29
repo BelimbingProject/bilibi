@@ -337,7 +337,7 @@ inventory::submit! {
         route: "core/company.list",
         title: "Company time zone",
         anchor: "companies-card",
-        keywords: &["time zone", "timezone", "zone", "clock", "company settings"],
+        keywords: &["time zone", "timezone"],
         query: None,
     })
 }

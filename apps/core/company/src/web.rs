@@ -231,6 +231,9 @@ impl Pages {
             parent_hits: Vec::new(),
             parent_chosen: None,
             parent_changing: false,
+            zone_query: String::new(),
+            zone_hits: Vec::new(),
+            zone_changing: false,
             custom_pickers: views::CustomPickers::default(),
         })
     }
@@ -493,10 +496,19 @@ struct CompanyPage {
     parent_hits: Vec<bilibi_records::Hit>,
     parent_chosen: Option<(i64, String)>,
     parent_changing: bool,
+    /// The time zone fact's typed search, its hits and whether Change was pressed.
+    zone_query: String,
+    zone_hits: Vec<bilibi_ui::PickerHit>,
+    zone_changing: bool,
     /// The record fields' pickers, keyed by `cf_<key>`.
     custom_pickers: views::CustomPickers,
 }
 impl CompanyPage {
+    fn close_zone_picker(&mut self) {
+        self.zone_changing = false;
+        self.zone_query.clear();
+        self.zone_hits.clear();
+    }
     fn reconcile_custom(&mut self, definitions: &[bilibi_custom_fields::Definition]) {
         let active: std::collections::BTreeSet<String> = definitions
             .iter()
@@ -1001,7 +1013,12 @@ impl CompanyPage {
                         children_columns: &self.children_columns,
                         workspace: self.framed,
                         display: &display,
-                        time_zone: &time_zone,
+                        zone: views::ZonePicker {
+                            zone: &time_zone,
+                            query: &self.zone_query,
+                            hits: &self.zone_hits,
+                            changing: self.zone_changing,
+                        },
                         panels: &anchors,
                         parent: views::ParentPicker {
                             query: &self.parent_query,
@@ -1292,18 +1309,39 @@ impl CompanyPage {
                     self.custom_pickers.chosen.remove(&name);
                 }
             }
-            "save_time_zone" if self.operation == "detail" => {
-                let id = get("id").parse().map_err(|_| Error::Invalid)?;
-                if self.id != Some(id) || get("field") != "time_zone" {
-                    return Err(Error::Invalid);
-                }
-                let submitted = get("value").trim();
-                let result = self
-                    .company
-                    .set_time_zone(scope, id, (!submitted.is_empty()).then_some(submitted))
-                    .await;
-                let status = match result {
-                    Ok(()) => CommitStatus::Saved,
+            "time_zone_search" if self.operation == "detail" => {
+                let fields = bilibi_ui::params::form_values_checked(
+                    value,
+                    views::ZONE_FORM,
+                    bilibi_ui::params::FIELD_LIMIT,
+                )
+                .map_err(Error::refused)?;
+                let query = fields.get("zone_search").cloned().unwrap_or_default();
+                self.zone_query = query.chars().take(64).collect();
+                self.zone_hits = crate::time_zone::search(&self.zone_query)
+                    .into_iter()
+                    .map(|(name, offset)| bilibi_ui::PickerHit {
+                        value: format!("zone:{name}"),
+                        label: name,
+                        kind_label: offset,
+                        instant: None,
+                    })
+                    .collect();
+            }
+            "change_time_zone" if self.operation == "detail" => self.zone_changing = true,
+            "keep_time_zone" if self.operation == "detail" => self.close_zone_picker(),
+            "pick_time_zone" | "clear_time_zone" if self.operation == "detail" => {
+                let id = self.id.ok_or(Error::Invalid)?;
+                let zone = if get("type") == "pick_time_zone" {
+                    Some(get("record").strip_prefix("zone:").ok_or(Error::Invalid)?)
+                } else {
+                    None
+                };
+                let status = match self.company.set_time_zone(scope, id, zone).await {
+                    Ok(()) => {
+                        self.close_zone_picker();
+                        CommitStatus::Saved
+                    }
                     Err(crate::WriteError::Access(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized);
                     }

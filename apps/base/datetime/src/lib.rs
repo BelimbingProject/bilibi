@@ -220,7 +220,8 @@ impl DisplayPolicy {
     /// is not resolved again here. `company` is a request, not a proof: the
     /// Settings company provider reproves it on this connection, and a missing
     /// provider or ineligible company refuses. `None` means the session's
-    /// current company, if it has one.
+    /// current company, if it has one; that one reads as no company when it
+    /// can no longer be proven.
     pub async fn display(
         &self,
         client: &(impl GenericClient + Sync),
@@ -231,14 +232,19 @@ impl DisplayPolicy {
         // No named company means the session's own: a company's zone must
         // reach every page the signed-in person reads, not only those whose
         // owner remembered to pass it. A session company that can no longer be
-        // proven reads as no company instead of breaking the page.
+        // proven reads as no company instead of breaking the page; a company
+        // the caller named still refuses.
         let keys = [MODE_KEY, TIMEZONE_KEY];
+        let from_session = company.is_none();
         let company = company.or_else(|| actor.current_company());
         let mut read = self
             .settings
             .resolve_many(client, actor, Target::User { company }, &keys)
             .await;
-        if company.is_some() && matches!(read, Err(Error::Forbidden | Error::NotFound)) {
+        if from_session
+            && company.is_some()
+            && matches!(read, Err(Error::Forbidden | Error::NotFound))
+        {
             read = self
                 .settings
                 .resolve_many(client, actor, Target::User { company: None }, &keys)

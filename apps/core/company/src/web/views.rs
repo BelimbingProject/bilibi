@@ -851,43 +851,81 @@ fn choice(
         editor,
     })
 }
-/// The company's own time zone, picked in place from every IANA zone. Leaving
-/// it empty makes the company follow the tenant's, which the read text says.
-fn time_zone_fact(
-    zone: &crate::time_zone::TimeZone,
-    company: &Company,
-    editable: bool,
-    status: CommitStatus,
-) -> Result<Html> {
-    let editor = render(
-        &Combobox::new("company-time-zone-input", "time_zone")
-            .value(&zone.own)
-            .options(
-                bilibi_datetime::timezones()
-                    .into_iter()
-                    .map(|name| Choice::new(name.clone(), name))
-                    .collect(),
+/// The company's time zone: what is in force now, and a picker that searches
+/// the zones as the person types instead of carrying all of them.
+pub(super) struct ZonePicker<'a> {
+    pub zone: &'a crate::time_zone::TimeZone,
+    pub query: &'a str,
+    pub hits: &'a [PickerHit],
+    /// Change was pressed: search instead of the read value.
+    pub changing: bool,
+}
+pub(super) const ZONE_FORM: &str = "time_zone";
+fn time_zone_fact(picker: &ZonePicker<'_>, editable: bool, status: CommitStatus) -> Result<Html> {
+    let text = Html::text(&picker.zone.text());
+    if !editable {
+        return Ok(text);
+    }
+    if !picker.changing {
+        let mut body = text;
+        body.push(&render(&Button {
+            id: "company-time-zone-change",
+            event: "change_time_zone",
+            button_type: "button",
+            body: Html::text("Change"),
+            ..Button::default()
+        })?);
+        let mut fact = render(&Actions {
+            class: "flex flex-wrap items-center gap-2",
+            body,
+        })?;
+        fact.push(&render(&CommitOutcome {
+            id: "company-time-zone-outcome".into(),
+            status,
+        })?);
+        return Ok(fact);
+    }
+    let errors = match status {
+        CommitStatus::Error(message) => vec![message],
+        _ => Vec::new(),
+    };
+    let mut actions = render(&Button {
+        id: "company-time-zone-keep",
+        event: "keep_time_zone",
+        button_type: "button",
+        body: Html::text("Keep current"),
+        ..Button::default()
+    })?;
+    if !picker.zone.own.is_empty() {
+        actions.push(&render(&Button {
+            id: "company-time-zone-clear",
+            event: "clear_time_zone",
+            button_type: "button",
+            body: Html::text("Use the default"),
+            ..Button::default()
+        })?);
+    }
+    render(&Form {
+        id: "company-time-zone-form",
+        event: "time_zone_search",
+        change: true,
+        body: render(
+            &RecordPicker::new(
+                "company-time-zone",
+                ZONE_FORM,
+                "zone",
+                "Time zone",
+                picker.query,
+                picker.hits,
+                None,
+                ("pick_time_zone", "change_time_zone"),
+                errors,
             )
-            .placeholder("Search time zones")
-            .wrapper_class("mb-0"),
-    )?;
-    let mut field = InlineField::new(
-        "company-time-zone",
-        "time_zone",
-        "Edit Time zone",
-        &zone.own,
-    )
-    .version(company.version)
-    .status(status)
-    .allow_empty()
-    .hint("Choose the time zone this company works in.");
-    field.save_event = "save_time_zone".into();
-    field.id_value = company.id.to_string();
-    field.editable = editable;
-    render(&InlineChoice {
-        field,
-        display: Html::text(&zone.text()),
-        editor,
+            .hint("Choose the time zone this company works in.")
+            .in_fact(),
+        )?,
+        actions,
+        ..Form::default()
     })
 }
 #[derive(Template)]
@@ -934,7 +972,7 @@ pub(super) struct DetailState<'a> {
     pub children_columns: &'a ListColumns,
     pub workspace: bool,
     pub display: &'a bilibi_datetime::DisplayContext,
-    pub time_zone: &'a crate::time_zone::TimeZone,
+    pub zone: ZonePicker<'a>,
     /// Anchors of the contributed record panels the reader may mount.
     pub panels: &'a [&'a str],
     pub parent: ParentPicker<'a>,
@@ -957,7 +995,7 @@ pub(super) async fn detail(
         children_columns,
         workspace,
         display,
-        time_zone,
+        zone,
         panels,
         parent,
         custom,
@@ -1170,7 +1208,7 @@ pub(super) async fn detail(
     facts.push(Fact {
         title: "Time zone",
         id: "detail-time-zone",
-        value: time_zone_fact(time_zone, &company, editable, statuses.get("time_zone"))?,
+        value: time_zone_fact(&zone, editable, statuses.get("time_zone"))?,
     });
     for (name, value) in [
         ("email", company.email.as_str()),
