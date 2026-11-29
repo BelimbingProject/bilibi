@@ -24,7 +24,7 @@ For column and record-field rendering, follow [Grid's label integration](../grid
 
 | Who | How |
 | --- | --- |
-| A person | Administration › Labels (`/admin/labels`), editing the **Custom label** column in place; clearing it restores the system label. Needs `base.labels.manage`; `base.labels.view` reads. |
+| A person | Administration › Customisations › Labels (`/admin/labels`), editing the **Custom label** column in place; clearing it restores the system label. Needs `base.labels.manage`; `base.labels.view` reads. |
 | An agent | `base.labels.list`, `base.labels.set` and `base.labels.clear` (`kind` is `menu`, `record` or `field`), the same contracts the page calls. Writes are reviewed first. Each listed word also carries `page` (the address a menu item opens) and `record_kinds` (the Grid table and record types a record or field belongs to). |
 
 A label is 1 to 60 characters of plain text; Askama escapes it wherever it is shown. A subject that no module declares is refused, and every change is audited as kind `label`.
@@ -43,7 +43,7 @@ Two pages list customisations, so each person reviews their own and an administr
 
 | Page | Address | Access | Lists |
 | --- | --- | --- | --- |
-| **Administration › Company customisations** | `/admin/customisations` | `base.labels.customisations.view` | Label overrides, active and archived custom fields, shared list views and workspaces, company settings, menu order, print layouts, templates and [installation branding](../branding/README.md#change-it) where access allows. |
+| **Administration › Customisations** (Company customisations page) | `/admin/customisations` | `base.labels.customisations.view` | Label overrides, active and archived custom fields, shared list views and workspaces, company settings, menu order, print layouts, templates and [installation branding](../branding/README.md#change-it) where access allows. |
 | **My settings › Customisations** | `/settings/customisations` | any signed-in person | Your own pins, landing page and dashboard arrangement. |
 
 The company page lists every customisation with its undo action in one table. Its header has the standard **History** control (the [record-history embed](../audit_views/README.md#record-history-recordhistory-embed) without a record), which shows the latest changes under the audit kinds each section declares in `audit_kinds`, to readers with `admin.audit.log.list`. Each entry is headed by its section's title and the record it changed, such as the setting's key. A kind shared with other records counts only the section's own changes: Company settings takes `base/settings` changes at tenant scope, Brand its three keys and Shared workspaces its company setting, so a person's own preferences stay out. Undo stays on the rows; the agent read `base.labels.receipts` still returns grouped receipts.

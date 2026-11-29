@@ -130,7 +130,7 @@ bilibi_menu::contribute!(
     "base/labels",
     bilibi_menu::MenuItem::page("admin.labels", "Labels", web::INDEX)
         .icon("tag")
-        .under("admin")
+        .under("admin.customisations")
         .requires(bilibi_menu::Requirement::Capability(VIEW))
         .order(65)
 );
@@ -160,7 +160,7 @@ bilibi_menu::contribute!(
     "base/labels",
     bilibi_menu::MenuItem::page(
         "admin.customisations",
-        "Company customisations",
+        "Customisations",
         "/admin/customisations"
     )
     .icon("grommet-system")

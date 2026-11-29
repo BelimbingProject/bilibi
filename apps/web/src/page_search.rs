@@ -169,7 +169,7 @@ fn menu_rows(
         let item = node.item.item;
         let mut labels = above.to_vec();
         labels.push(item.label);
-        if let Some(route) = item.route {
+        if let Some(route) = node.route {
             rows.push((route, labels.clone()));
         }
         menu_rows(&node.children, &labels, rows);

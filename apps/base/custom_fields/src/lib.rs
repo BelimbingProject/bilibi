@@ -170,7 +170,7 @@ bilibi_menu::contribute!(
     "base/custom_fields",
     bilibi_menu::MenuItem::page("admin.custom_fields", "Custom fields", web::INDEX)
         .icon("puzzle-piece")
-        .under("admin")
+        .under("admin.customisations")
         .requires(bilibi_menu::Requirement::Capability(VIEW))
         .order(62)
 );

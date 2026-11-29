@@ -16,7 +16,7 @@ The agent uses the caller's tenant and the [settings their owners delegate](../s
 
 Encrypted values are always `null` in list, preview and result data. The list reports whether a secret is set. Agent Set refuses encrypted settings and directs the person to the operator's **System Settings** page with its existing checks. Agent Restore of an encrypted setting requires `base.settings_editor.tenant.secret.change` step-up.
 
-This module contributes a **Company settings** [customisation section](../labels/README.md#what-can-be-changed-agents), so `base.labels.customisations.discover` lists every delegated setting with its source, declared limits and whether this tenant overrides it; a secret's value is restricted there too. Each setting this tenant overrides is a row on **Administration › Company customisations** with **Restore standard setting**, which calls `base.settings_editor.tenant.restore`. It does not add a tenant settings screen.
+This module contributes a **Company settings** [customisation section](../labels/README.md#what-can-be-changed-agents), so `base.labels.customisations.discover` lists every delegated setting with its source, declared limits and whether this tenant overrides it; a secret's value is restricted there too. Each setting this tenant overrides is a row on **Administration › Customisations** with **Restore standard setting**, which calls `base.settings_editor.tenant.restore`. It does not add a tenant settings screen.
 
 Run the `tenant-settings` [walkthrough](../../../docs/runtime-parity.md) to exercise list, Set and Restore against two fixture tenants. It checks source reporting, mutation audit, secret masking and refusal of encrypted Set in the shared review card.
 
