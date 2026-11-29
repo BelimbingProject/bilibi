@@ -23,6 +23,9 @@ pub struct SearchPage {
     /// sits in no section.
     pub location: Vec<String>,
     pub href: String,
+    /// The page's own description (`Page::description`); empty for none and
+    /// for a section row. Matched after the labels.
+    pub description: String,
     /// A personal settings page, listed under Account.
     pub account: bool,
     /// Section aliases. `None` identifies a page, whose menu path also matches.

@@ -44,6 +44,13 @@ pub trait Page<Context, Error>: Send + Sync {
     fn title(&self, _operation: &str) -> Option<&'static str> {
         None
     }
+    /// The one line under the page's title (the `Header` subtitle), when it is
+    /// the same for every visit. Page search matches it after the page name, so
+    /// a page is found by the words that describe it. Declare the text once as
+    /// a `const` and pass it to both this and the `Header`.
+    fn description(&self, _operation: &str) -> Option<&'static str> {
+        None
+    }
     /// The title retained behind a step-up cover. The default is the static
     /// document title; an owner may derive a more specific title only from
     /// route parameters, never by reading the protected record or store.

@@ -524,7 +524,7 @@ impl Index {
         }
         let header = render(Header {
             title: Html::text("Custom fields"),
-            subtitle: "Extra fields your organisation adds to its records. A field's key and type cannot be changed.",
+            subtitle: DESCRIPTION,
             actions,
             ..Header::default()
         })?;
@@ -911,7 +911,13 @@ impl LiveState<Scope, Error> for Index {
     }
 }
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str =
+    "Extra fields your organisation adds to its records. A field's key and type cannot be changed.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "index" => Some("Custom fields"),

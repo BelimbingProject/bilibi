@@ -448,7 +448,7 @@ impl Requests {
         };
         let header = render(Header {
             title: Html::text("Data-subject requests"),
-            subtitle: "Access, portability and erasure requests, answered in every store.",
+            subtitle: DESCRIPTION_1,
             actions,
             ..Header::default()
         })?;
@@ -1266,7 +1266,7 @@ impl RequestPage {
         let title = format!("{} request #{}", request.kind.label(), request.id);
         let header = render(Header {
             title: Html::text(&title),
-            subtitle: "A data-subject request and every store's answer.",
+            subtitle: DESCRIPTION_2,
             actions,
             ..Header::default()
         })?;
@@ -1871,7 +1871,7 @@ impl Holds {
         };
         let header = render(Header {
             title: Html::text("Legal holds"),
-            subtitle: "People and records erasure and retention sweeps must keep.",
+            subtitle: DESCRIPTION_3,
             actions,
             ..Header::default()
         })?;
@@ -2421,7 +2421,21 @@ impl LiveState<Scope, Error> for State {
     }
 }
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION_1: &str = "Access, portability and erasure requests, answered in every store.";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION_2: &str = "A data-subject request and every store's answer.";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION_3: &str = "People and records erasure and retention sweeps must keep.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        match operation {
+            "requests" => Some(DESCRIPTION_1),
+            "request" => Some(DESCRIPTION_2),
+            "holds" => Some(DESCRIPTION_3),
+            _ => None,
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "requests" => Some("Data-subject requests"),
