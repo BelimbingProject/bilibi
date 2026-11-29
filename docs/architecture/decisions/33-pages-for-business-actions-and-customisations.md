@@ -34,7 +34,7 @@ The owner identified these five proposals as candidates for AI-led setup, with i
 
 - A business action without a page is missing its human route. An eligible setup editor may be AI-only, but its changes must be visible and reversible on Customisations.
 - See the [Customisations page contract](../../../apps/base/labels/README.md#customisations-pages) for current coverage.
-- One shared inspection and recovery page avoids a full editor for each infrequent customisation, while preserving a route to understand and undo changes without AI.
+- Shared inspection and recovery pages avoid a full editor for each infrequent customisation, while preserving a route to understand and undo changes without AI.
 
 ## Alternatives rejected
 

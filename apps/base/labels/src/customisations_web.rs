@@ -1,4 +1,5 @@
-//! Read-only inventory of customisations contributed by their owners.
+//! The Company customisations page and My settings › Customisations: the rows
+//! their owners contribute, each with its owner's undo action.
 use crate::receipt_display::preview_text;
 use crate::{CustomisationRow, CustomisationSection, PreviewLink, UndoAction, CUSTOMISATIONS};
 use askama::Template;
