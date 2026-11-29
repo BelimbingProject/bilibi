@@ -85,20 +85,20 @@ fn subtitle(html: &str) -> &str {
         .map_or("", |(text, _)| text)
 }
 
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-}
-
 /// Whether search matches the line the page shows. A line that names the
 /// installation is declared without the name, which each installation sets:
-/// there every declared word must be shown, in the same order.
+/// there the declared line is the shown one with a single stretch left out,
+/// the stretch that holds the name.
 fn describes(description: &str, shown: &str) -> bool {
-    if !shown.contains(bilibi_ui::PRODUCT) {
-        return description == shown;
-    }
-    let mut shown = words(shown);
-    words(description).all(|word| shown.any(|seen| seen == word))
+    description == shown
+        || (0..=description.len())
+            .filter(|&at| description.is_char_boundary(at))
+            .any(|at| {
+                shown
+                    .strip_prefix(&description[..at])
+                    .and_then(|rest| rest.strip_suffix(&description[at..]))
+                    .is_some_and(|left_out| left_out.contains(bilibi_ui::PRODUCT))
+            })
 }
 
 #[tokio::main]
