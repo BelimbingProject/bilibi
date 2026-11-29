@@ -678,10 +678,7 @@ fn reachable_pages(decide: &dyn Fn(&str) -> bool) -> Vec<LandingPage> {
             if item.id == bilibi_menu::PORTAL_ROOT || (!allowed && item.is_container()) {
                 continue;
             }
-            if let Some(route) = item
-                .route
-                .filter(|route| allowed && route.starts_with('/'))
-            {
+            if let Some(route) = item.route.filter(|route| allowed && route.starts_with('/')) {
                 out.push(LandingPage {
                     id: item.id,
                     label: item.label,
