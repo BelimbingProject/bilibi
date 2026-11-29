@@ -1,4 +1,6 @@
-//! The reviewed preview of an undo, as one plain line.
+//! The reviewed preview of an undo, as one plain line. A preview that carries
+//! an `audience_preview` (a whole menu or list as the reader sees it, drawn
+//! for a review card) gives its summary alone.
 use serde_json::Value;
 
 pub(crate) fn preview_text(value: &Value) -> String {
@@ -38,6 +40,8 @@ pub(crate) fn preview_text(value: &Value) -> String {
     if let Some(summary) = value["summary"].as_str() {
         lines.push(summary.to_owned());
     }
-    walk(value, "", &mut lines);
+    if value.get("audience_preview").is_none() {
+        walk(value, "", &mut lines);
+    }
     lines.join(" · ")
 }

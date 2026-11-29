@@ -8,7 +8,7 @@ A label override is data (ADR 28): a short plain text kept per tenant against a 
 
 | Kind | Subject ID | Shown by |
 | --- | --- | --- |
-| `menu` | A staff menu item ID (`base/menu`); portal items are excluded | The sidebar and the [menu-order reader preview](../menu_order/README.md). The workspace page picker, Menu Inspector and menu-order list show the contributed labels. |
+| `menu` | A staff menu item ID (`base/menu`); portal items are excluded | The sidebar, the [menu-order reader preview](../menu_order/README.md) and the menu-order list. The workspace page picker and Menu Inspector show the contributed labels. |
 | `record` | A Grid table ID (`base/grid`) | The record types Reports offers, in place of the table's own label. |
 | `field` | `<table>.<field>`: a Grid table ID, a dot and a Grid field ID. Hidden fields are excluded | Every Grid column the tenant's readers see: list column heads, the add-a-column picker, filters, saved and shared views, Reports and exports. Record pages, forms and inline editors resolve the same words through `RecordWords`. |
 
@@ -61,7 +61,7 @@ A module contributes one `CustomisationSection` under `SECTIONS` for each kind o
 | `undo` (`Undo`) | The page's rows: the company page's, or My settings › Customisations when `personal` is set | The read operation and input, row projection, and an optional `UndoAction` for a reviewed write |
 | `changes` (`Changes`) | [What can be changed](#what-can-be-changed-agents) | Purpose, limits, guide, the reads that list every choice, and the change, preview, verify and restore operations |
 
-Each page row supplies a stable audit kind, record ID and revision. A section with no `UndoAction` supplies inspection-only rows. For a section with an action, each row also supplies the versioned input for the write. The page retains that input server-side and accepts confirmation only for the displayed action, record and revision. The confirmed action calls `PageContracts::submit`, then the page reads the sections again. For a section with an action, register the event and write contract with a [contributed page binding](../agent_api/README.md#shared-pages-with-contributed-owner-contracts) for `base/labels.customisations`. Project rows through the owner's read operation so its access checks apply.
+Each page row supplies a stable audit kind, record ID and revision. A section with no `UndoAction` supplies inspection-only rows. For a section with an action, each row also supplies the versioned input for the write. The page retains that input server-side and accepts confirmation only for the displayed action, record and revision. The confirmation shows the action's `detail` and the write's dry-run preview as one line; a preview with an `audience_preview` shows its `summary` alone. The confirmed action calls `PageContracts::submit`, then the page reads the sections again. For a section with an action, register the event and write contract with a [contributed page binding](../agent_api/README.md#shared-pages-with-contributed-owner-contracts) for `base/labels.customisations`. Project rows through the owner's read operation so its access checks apply.
 
 For a private document preview, contribute a `PreviewLink` under `PREVIEW_LINKS` against the section's override read. The page renders the relative link beside Restore. The owner's `DOWNLOADS` service proves access again when opened.
 

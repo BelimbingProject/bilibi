@@ -186,7 +186,7 @@ impl WriteHandler for Write {
             plan.propose(&mut orders);
             let menu = preview_tree(service, client, scope, tree, orders).await?;
             let audience_preview = AudiencePreview::everyone().review(menu);
-            Ok(json!({"summary": if ids.is_some() { "Set the order of menu siblings" } else { "Restore the product order of menu siblings" }, "plan":plan.review(), "audience_preview":audience_preview}).into())
+            Ok(json!({"summary": if ids.is_some() { "Set the order of menu siblings" } else { "The items in this menu group return to the standard order." }, "plan":plan.review(), "audience_preview":audience_preview}).into())
         })
     }
     fn commit<'a>(
@@ -336,7 +336,7 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/menu_order
             operation: "base.menu_order.restore",
             event: "customisation.menu_order",
             label: "Restore standard order",
-            detail: "The menu items in this group return to their standard order.",
+            detail: "This changes the menu for everyone in the company.",
         }),
         rows: customisation_rows,
     }),
