@@ -109,7 +109,7 @@ struct AccessView {
     denied: Vec<DomainGroup>,
     cap_control: &'static str,
     cap_search: String,
-    caps: Vec<CapOption>,
+    caps: Html,
     selected_caps: usize,
 }
 struct RoleOption {
@@ -129,11 +129,6 @@ struct CapChip {
     /// The chip's control: its id and accessible label.
     control_id: String,
     control_label: String,
-}
-struct CapOption {
-    key: String,
-    dom_id: String,
-    checked: bool,
 }
 fn dom_id(key: &str) -> String {
     key.replace('.', "-")
@@ -263,8 +258,8 @@ impl Detail {
                 vec![
                     BuiltinColumn::new("role", "Role"),
                     BuiltinColumn::new("company", "Company"),
-                    BuiltinColumn::new("from", "Valid from (UTC)"),
-                    BuiltinColumn::new("until", "Valid until (UTC)"),
+                    BuiltinColumn::new("from", "Valid from"),
+                    BuiltinColumn::new("until", "Valid until"),
                     BuiltinColumn::new("purpose", "Purpose"),
                     BuiltinColumn::new("state", "State"),
                 ],
@@ -533,14 +528,14 @@ impl Detail {
         )?;
         body.push(&render(
             &Field::named("assignment_from")
-                .label("Valid from (UTC)")
+                .label("Valid from")
                 .kind(InputKind::Date)
                 .value(&self.access.assignment_from)
                 .hint("Leave empty to make the assignment effective now."),
         )?);
         body.push(&render(
             &Field::named("assignment_until")
-                .label("Valid until (UTC)")
+                .label("Valid until")
                 .kind(InputKind::Date)
                 .value(&self.access.assignment_until)
                 .hint("Leave empty for no end date. Otherwise access ends after this UTC date."),
@@ -562,6 +557,23 @@ impl Detail {
         providers: &[RoleSummary],
         groups: &[bilibi_authz::roles::GroupAssignment],
     ) -> Result<Html> {
+        let locale = self
+            .pages
+            .locales
+            .resolve(client, scope, None)
+            .await?
+            .locale;
+        let display = self
+            .pages
+            .display
+            .display(client, scope, None, locale)
+            .await?;
+        let date = |value: Option<&str>, fallback: &str| {
+            value
+                .and_then(|v| v.parse::<jiff::civil::Date>().ok())
+                .map(|v| display.render_date(v))
+                .unwrap_or_else(|| fallback.to_owned())
+        };
         let mut rows = Vec::new();
         for record in records {
             let key = format!(
@@ -592,23 +604,11 @@ impl Detail {
                 .slot("company", Html::text(&company))
                 .slot(
                     "from",
-                    Html::text(
-                        record
-                            .bounds
-                            .valid_from
-                            .as_deref()
-                            .unwrap_or("No start date"),
-                    ),
+                    Html::text(&date(record.bounds.valid_from.as_deref(), "No start date")),
                 )
                 .slot(
                     "until",
-                    Html::text(
-                        record
-                            .bounds
-                            .valid_until
-                            .as_deref()
-                            .unwrap_or("No end date"),
-                    ),
+                    Html::text(&date(record.bounds.valid_until.as_deref(), "No end date")),
                 )
                 .slot("purpose", Html::text(&record.bounds.purpose))
                 .slot(
@@ -832,10 +832,10 @@ impl Detail {
             "available"
         };
         let cap_needle = self.access.cap_search.trim().to_lowercase();
-        let caps: Vec<CapOption> = available_caps
+        let caps: Vec<bilibi_ui::PermissionChoice> = available_caps
             .iter()
             .filter(|key| cap_needle.is_empty() || key.to_lowercase().contains(&cap_needle))
-            .map(|key| CapOption {
+            .map(|key| bilibi_ui::PermissionChoice {
                 key: (*key).to_owned(),
                 dom_id: dom_id(key),
                 checked: self.access.selected_caps.iter().any(|k| k == key),
@@ -913,7 +913,12 @@ impl Detail {
             ),
             cap_control,
             cap_search: self.access.cap_search.clone(),
-            caps,
+            caps: render(&bilibi_ui::PermissionChoices {
+                options: caps,
+                hidden_selected: Vec::new(),
+                search: self.access.cap_search.clone(),
+                selected_count: 0,
+            })?,
             selected_caps: self.access.selected_caps.len(),
         })?;
         render(&Card {
