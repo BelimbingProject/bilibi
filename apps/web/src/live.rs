@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{sync::mpsc, task::JoinSet};
 
@@ -151,6 +151,18 @@ const TOO_MANY_MESSAGES: &str = "Too many actions at once. Wait a moment and try
 /// Refused messages in a row after which a socket is closed: a page that
 /// keeps sending past its budget is not an ordinary one.
 const REFUSALS_BEFORE_CLOSE: u32 = 100;
+/// How often the server pings an open socket. A quiet page sends nothing for
+/// minutes, and a proxy between the browser and this server (Cloudflare closes
+/// a WebSocket after about 100 seconds without a frame) drops it, which the
+/// person sees as the page reconnecting. A ping every 30 seconds keeps the
+/// connection busy; the browser answers it on its own, with no script.
+const KEEPALIVE: Duration = Duration::from_secs(30);
+/// How long a socket may say nothing, not even answer a ping, before it is
+/// closed as dead: checked at each ping, so the third unanswered one (90
+/// seconds in) ends it and its slot and subscriptions are freed.
+const SILENCE: Duration = Duration::from_secs(75);
+/// The longest one ping may wait to be written to a peer that stopped reading.
+const PING_WAIT: Duration = Duration::from_secs(10);
 impl Limits {
     /// A place for one more socket of the session `token`, or `None` when the
     /// session, customer account or side already holds its limit. Portal
@@ -1826,6 +1838,19 @@ async fn reload(socket: &mut WebSocket, path: &str) {
     let _ = socket.send(Message::Text(message.to_string().into())).await;
 }
 
+/// The next frame from the browser, noting when anything (a pong included)
+/// last arrived: that is what tells a live peer from a dead one.
+async fn heard(
+    socket: &mut WebSocket,
+    last: &mut Instant,
+) -> Option<std::result::Result<Message, axum::Error>> {
+    let message = socket.recv().await;
+    if matches!(message, Some(Ok(_))) {
+        *last = Instant::now();
+    }
+    message
+}
+
 pub async fn run<S: Side>(
     app: App,
     token: String,
@@ -1875,13 +1900,19 @@ pub async fn run<S: Side>(
     let mut refresh = tokio::time::interval(Duration::from_secs(15));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     refresh.tick().await;
+    // Keep-alive: a ping on a timer, and the time the browser last said
+    // anything, so a socket whose peer went away without closing is let go.
+    let mut keepalive = tokio::time::interval(KEEPALIVE);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    let mut last_heard = Instant::now();
     loop {
         let mut request_id = None;
         let mut target = "page".to_owned();
         let mut history = "replace";
         session.background = false;
         let mut result = tokio::select! {
-            message = socket.recv() => match message {
+            message = heard(&mut socket, &mut last_heard) => match message {
                 Some(Ok(Message::Text(text))) => {
                     // Over the session's budget: refused before it is read,
                     // so nothing is admitted, decided, mounted or extended.
@@ -1965,6 +1996,12 @@ pub async fn run<S: Side>(
                     },
                     Err(error) => Err(error),
                 }
+            },
+            _ = keepalive.tick() => {
+                if last_heard.elapsed() >= SILENCE {break;}
+                let ping = socket.send(Message::Ping(Vec::new().into()));
+                if !matches!(tokio::time::timeout(PING_WAIT, ping).await, Ok(Ok(()))) {break;}
+                continue;
             },
             _ = refresh.tick() => {
                 // A hidden tab waits: coming back into view refreshes it.

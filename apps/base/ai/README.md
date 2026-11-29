@@ -80,7 +80,7 @@ The contributed daily schedule `base/ai-interaction-retention` (03:41 UTC) delet
 
 ## AI Interactions pages
 
-- `/system/ai-interactions` (System › AI Interactions) and `/system/ai-interactions/{id}`, behind `admin.system.ai-interaction.list`, given to Auditor and System Viewer.
+- `/system/ai-interactions` (Administration › Security › Audit log › AI Interactions) and `/system/ai-interactions/{id}`, behind `admin.system.ai-interaction.list`, given to Auditor and System Viewer.
 - A tenant sees its own rows; only the platform operator scope sees every tenant, with a notice.
 - The list is the shared `FlexTable` with remembered columns, the outcome filter and one search (module, provider, model, person ID, principal). The record page shows the metadata and links the API exchange.
 

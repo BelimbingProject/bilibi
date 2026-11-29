@@ -253,7 +253,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 | Success | Only for a completed write |
 | Info | Informs without confirming a write |
 | Panel notice | Where a panel cannot reach the page flash |
-| Connection | Banners announce a dropped socket. The page reconnects with backoff and remounts in place |
+| Connection | One "Connection interrupted" banner announces a dropped socket that stays down longer than two seconds; a shorter drop resumes quietly. The page reconnects with backoff and remounts in place |
 | Error pages | One shell from `apps/web/src/errors.rs`. Debug detail only in debug builds |
 | Which Bilibi | The status bar always shows the stored server role, instance label and colour. A Core Administrator can click it to open Server Instance. Staging also shows the top-bar badge; Every role shows a badge on sign-in. A review or confirmation opens with the instance banner on every instance, production included. Dev and Staging use the operator's `instance.colour` status role. Production uses a neutral badge. Dev and Staging explain the effect of changes in sign-in tooltips and reviews. The operator's `instance.label` keeps the name in words |
 
@@ -281,7 +281,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
   - Below `lg` the menu is an off-canvas drawer.
 - Pages never render chrome. The host wraps them (`apps/web/src/shell.rs`).
 - The bell has **To do** and **Notifications** tabs, with separate counts for actionable work and unread notifications. To do starts with approvals waiting for the signed-in person; each row links to its record and See all opens the full approvals page. There is no approvals sidebar entry. Opening the bell or marking notifications read never completes a to-do. Notifications continue to follow new deliveries live.
-- Search is the button before the bell, or `/` when not typing in a field. It opens a dialog that finds every page the person may open that has a name (its page title or menu row): menu pages, account pages and pages with no menu row. A query matches a page's name or any place it lives under, ignoring case, or else the words of the help line under the page's title, and each result shows where it lives (`Administration › Authorization › Roles`, `Account › My Settings › Password`). A section result shows its title and the page path. Opening it goes straight to that section, on the right tab when the page has tabs. Use ↑/↓ and Enter to open a result. Escape or a click outside closes the dialog. On a phone it fills the screen.
+- Search is the button before the bell, or `/` when not typing in a field. It opens a dialog that finds every page the person may open that has a name (its page title or menu row): menu pages, account pages and pages with no menu row. A query matches a page's name or any place it lives under, ignoring case, or else the words of the help line under the page's title, and each result shows where it lives (`Administration › Security › Access › Roles`, `Account › My Settings › Password`). A section result shows its title and the page path. Opening it goes straight to that section, on the right tab when the page has tabs. Use ↑/↓ and Enter to open a result. Escape or a click outside closes the dialog. On a phone it fills the screen.
 - Complete names and parts of names appear in Pages or Account, followed there by pages found by their help line. Close spellings appear in Close matches, below the other results.
 - For a person who may search records, the same dialog lists records between Pages and Account once the query is two characters long: a group per kind (Contacts, Companies, a Domain's kinds), each row the record's name with its facts underneath, a record that is no longer current marked with its state, and "All results" for the `/search` page. Records come from the server (`apps/base/search/README.md`); "Nothing found" waits for them.
 - Theme, clock mode and pins belong to the account. They are not `localStorage`.
@@ -382,7 +382,7 @@ How to build each part with the shared components: `apps/base/ui/AGENTS.md`.
 - Keyboard use, visible focus, readable contrast, semantic structure.
 - Loading, empty, error, disabled and permission-denied states are part of the design.
 - `prefers-reduced-motion: reduce` collapses CSS motion at the platform level. Components add no motion variants.
-- Pages stay understandable when a connection drops. Server-rendered content stays, and reconnection is announced.
+- Pages stay understandable when a connection drops. Server-rendered content stays, and a drop that lasts longer than two seconds is announced; a shorter one resumes quietly.
 
 ## Planned
 

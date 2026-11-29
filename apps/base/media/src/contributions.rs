@@ -91,7 +91,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "media.stream_ttl_seconds", 
 inventory::submit! { Contribution::new(DEFINITIONS, POLICY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: GLOBAL, default: || json!("when_available"), nullable: false, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: |value| matches!(value.as_str(), Some("when_available" | "required")), message: "Choose \"when_available\" or \"required\"" }),
-    editor: Some(Editor { group: "Media", label: "Malware scanning", help: "\"when_available\": scan every new file when a scanner is installed, and without one store files unscanned. \"required\": refuse uploads while no scanner is installed, and never hand out a file that was not scanned clean, including every file stored before; rescan those from Quarantined Files first.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Media", label: "Malware scanning", help: "\"when_available\": scan every new file when a scanner is installed, and without one store files unscanned. \"required\": refuse uploads while no scanner is installed, and never hand out a file that was not scanned clean, including every file stored before; rescan those from Malware scan first.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, TIMEOUT, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(60), nullable: false, encrypted: false, minimum: Some(5.0), maximum: Some(600.0), validator: None,

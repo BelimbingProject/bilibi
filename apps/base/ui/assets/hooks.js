@@ -347,6 +347,10 @@
   // owner's debounced form and emits its existing pick event. Results carry
   // the query that produced them, so an older reply cannot offer stale picks.
   // It keeps the typed query on close; the owner renders the chosen pill.
+  // A toolbar combobox (templates/lists.html) is the same mode beside a hidden
+  // value: its first page opens on focus, a pick fills that value, and text
+  // typed and not picked is cleared on close, as the empty box shows the
+  // held choice.
   //
   // The ordinary combobox filters its fixed vocabulary locally:
   // The server owns the hidden form value and the option vocabulary. This hook
@@ -377,7 +381,10 @@
       this.filteredOptions = () => this.options().filter(option => !option.hidden)
 
       this.setOpen = open => {
-        if (this.serverSearch && !this.input.value.trim()) open = false
+        // An empty server search offers nothing, unless the owner rendered
+        // choices for it (a toolbar combobox's first page).
+        if (this.serverSearch && !this.input.value.trim()
+          && (this.el.dataset.searchQuery !== "" || !this.options().length)) open = false
         this.open = open
         this.input.setAttribute("aria-expanded", String(open))
         this.listbox.hidden = !open
@@ -409,7 +416,7 @@
         if (this.serverSearch) {
           const empty = this.el.querySelector('[id$="-empty"]')
           if (empty) empty.hidden = this.input.value !== this.el.dataset.searchQuery
-          if (this.open && this.activeIndex < 0 && filtered.length) this.activeIndex = 0
+          if (this.open && this.activeIndex < 0 && filtered.length && this.input.value) this.activeIndex = 0
         }
 
         if (this.activeIndex >= filtered.length) this.activeIndex = filtered.length - 1
@@ -469,8 +476,16 @@
       }
 
       this.restore = () => {
-        if (this.serverSearch) return
         this.selectedValue = this.valueInput?.value || ""
+        if (this.serverSearch) {
+          // A toolbar combobox shows its held choice in the empty box, so
+          // text typed and not picked leaves with the list.
+          if (this.valueInput && this.input.value) {
+            this.input.value = ""
+            this.input.dispatchEvent(new Event("change", {bubbles: true}))
+          }
+          return
+        }
         const selected = this.options().find(option => option.dataset.value === this.selectedValue)
         this.selectedLabel = selected?.dataset.label || ""
         this.input.value = this.selectedLabel
@@ -1500,6 +1515,15 @@
   // change, which live.js turns into the toolbar's event.
   const reset = (control) => {
     let changed = null
+    // A combobox returns to its unset choice through its hidden value.
+    const held = control.querySelector("input[data-unset]")
+    if (held) {
+      if (held.value !== held.dataset.unset) {
+        held.value = held.dataset.unset
+        held.dispatchEvent(new Event("change", {bubbles: true}))
+      }
+      return
+    }
     for (const el of control.querySelectorAll("select, input")) {
       if (el.disabled) continue
       if (el.tagName === "SELECT") {

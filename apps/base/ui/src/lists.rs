@@ -7,7 +7,7 @@
 //! the `filters` event, the pager raises `page` with `page`, and a sortable
 //! heading raises `sort` with `sort`; the owning page applies them and returns
 //! `to_params()` as its canonical query.
-use crate::forms::{field_base_class, Choice, Field, InputKind, MultiSelect};
+use crate::forms::{field_base_class, Choice, Combobox, Field, InputKind, MultiSelect};
 use crate::list_state::{PageCounts, SortDir, FILTERS_FORM};
 use crate::Html;
 use askama::Template;
@@ -77,10 +77,23 @@ pub enum ControlKind {
     Search,
     Select,
     MultiSelect(Box<MultiSelect>),
+    /// A choice found by typing, posting `filters[key]`.
+    Combobox(Box<ToolbarCombobox>),
     Date,
     /// A typed value in the filter sheet (text or a number), unlike the
     /// toolbar's one search box.
     Text,
+}
+
+/// A toolbar combobox as `templates/lists.html` draws it: the server-searched
+/// box and, beside it, the hidden `filters[key]` value a pick fills.
+#[derive(Clone, Debug)]
+pub struct ToolbarCombobox {
+    pub search: Combobox,
+    pub name: String,
+    pub picked: Choice,
+    pub unset: String,
+    pub query: String,
 }
 
 /// One toolbar cell. Framing, the magnifier, debounce, length cap and the
@@ -122,6 +135,45 @@ impl ToolbarControl {
             .value(value)
             .options(options);
         Self::new(ControlKind::Select, id, label, field)
+    }
+
+    /// A choice found by typing, posting `filters[key]`, for a scope or record
+    /// with more choices than a list can hold. The typed text posts as
+    /// `filters[{key}_search]`, debounced like search, and the owner passes
+    /// the `options` it found for that `query`, so the list is never every
+    /// record. The box holds only the typed text: `picked`, the choice the
+    /// page stands at, reads in the empty box, and its label is
+    /// screen-reader only, as every toolbar label is. Away from `unset` it
+    /// shows as a chip, whose × returns it to `unset`.
+    pub fn combobox(
+        id: &str,
+        key: &str,
+        label: &str,
+        picked: &Choice,
+        unset: &str,
+        query: &str,
+        options: Vec<Choice>,
+    ) -> Self {
+        let mut search = Combobox::new(id, format!("{FILTERS_FORM}[{key}_search]"))
+            .value(&picked.value)
+            .options(options)
+            .placeholder(&picked.label)
+            .wrapper_class("mb-0");
+        search.attrs.maxlength = Some("255".into());
+        Self {
+            kind: ControlKind::Combobox(Box::new(ToolbarCombobox {
+                search,
+                name: format!("{FILTERS_FORM}[{key}]"),
+                picked: picked.clone(),
+                unset: unset.into(),
+                query: query.into(),
+            })),
+            id: id.into(),
+            label: label.into(),
+            hint: String::new(),
+            field: Field::default(),
+            identity: String::new(),
+        }
     }
 
     pub fn date(id: &str, key: &str, label: &str, value: &str) -> Self {
@@ -190,6 +242,7 @@ impl ToolbarControl {
         match &mut self.kind {
             ControlKind::Search => self.hint = hint.into(),
             ControlKind::MultiSelect(control) => control.hint = hint.into(),
+            ControlKind::Combobox(control) => control.search.hint = hint.into(),
             ControlKind::Select | ControlKind::Date | ControlKind::Text => {
                 self.field.hint = hint.into()
             }
@@ -215,6 +268,13 @@ impl ToolbarControl {
         }
     }
 
+    pub fn combo(&self) -> Option<&ToolbarCombobox> {
+        match &self.kind {
+            ControlKind::Combobox(control) => Some(control),
+            _ => None,
+        }
+    }
+
     pub fn is_search(&self) -> bool {
         matches!(self.kind, ControlKind::Search)
     }
@@ -236,11 +296,17 @@ pub struct FilterChip {
 impl ToolbarControl {
     /// What this filter is set to, or `None` while it shows everything: a
     /// select away from its first choice (the "All" a list offers first), a
-    /// date with a day, a multi-select with a tick, a text with a value. A
-    /// search is never a chip.
+    /// combobox away from its unset choice, a date with a day, a multi-select
+    /// with a tick, a text with a value. A search is never a chip.
     pub fn chip(&self) -> Option<FilterChip> {
         let value = match &self.kind {
             ControlKind::Search => return None,
+            ControlKind::Combobox(control) => {
+                if control.picked.value == control.unset {
+                    return None;
+                }
+                control.picked.label.clone()
+            }
             ControlKind::Select => {
                 let field = &self.field;
                 let first = if field.prompt.is_empty() {

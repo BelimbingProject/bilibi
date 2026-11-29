@@ -20,13 +20,13 @@
 use crate::{
     form::{self, Field, Plan, Step},
     reveal::{self, Refusal, Reveal},
-    ImageSetting, StagedImage, COMPANY_MANAGE, GLOBAL_MANAGE,
+    ImageSetting, COMPANY_MANAGE, GLOBAL_MANAGE,
 };
 use askama::Template;
 use bilibi_authz::authorize_operator;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_party_ids::OrganisationId;
-use bilibi_settings::{Settings, Target, ValueType};
+use bilibi_settings::{ScopeKind, Settings, Target, ValueType};
 use bilibi_step_up::StepUp;
 use bilibi_tenancy::{NamedOrganisation, OrganisationSearch, PartyProofs, Scope};
 use bilibi_ui::{
@@ -36,10 +36,10 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    BuiltinColumn, Button, ButtonVariant, ColumnsOutcome, CommitStatus, ConfirmDialog, EmptyState,
-    Filter, FilterToolbar, FlashMap, FlexRow, FlexTable, Form, Header, Html, IdentityImage,
-    InlineForm, ListColumns, ListSpec, ListState, Pagination, SecretInput, SortDir, StatusKind,
-    ToolbarControl, UploadSpec, Uploads,
+    BuiltinColumn, Button, ButtonVariant, Choice, ColumnsOutcome, CommitStatus, ConfirmDialog,
+    EmptyState, Filter, FilterToolbar, FlashMap, FlexRow, FlexTable, Form, Header, Html,
+    IdentityImage, InlineForm, ListColumns, ListSpec, ListState, Pagination, SecretInput, SortDir,
+    StatusKind, ToolbarControl, UploadSpec, Uploads,
 };
 use serde_json::{json, Value};
 use std::{
@@ -48,7 +48,12 @@ use std::{
 };
 
 const TITLE: &str = "System Settings";
-const COLUMNS: [(&str, &str); 3] = [("setting", "Setting"), ("value", "Value"), ("area", "Area")];
+const COLUMNS: [(&str, &str); 4] = [
+    ("setting", "Setting"),
+    ("value", "Value"),
+    ("scope", "Applies to"),
+    ("area", "Area"),
+];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     Arc::new(ListSpec {
         sortable: COLUMNS
@@ -58,7 +63,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         default_sort: Some("setting".into()),
         filters: [
             ("company".into(), Filter::string(GLOBAL)),
-            ("company_search".into(), Filter::string("")),
             ("area".into(), Filter::string("")),
             ("module".into(), Filter::string("")),
         ]
@@ -109,7 +113,8 @@ const UNAVAILABLE: &str = "Settings are unavailable; nothing was changed.";
 /// The scope picker's values besides a company id.
 const GLOBAL: &str = "global";
 const TENANT: &str = "tenant";
-
+const GLOBAL_LABEL: &str = "Global";
+const TENANT_LABEL: &str = "This tenant";
 /// The picked settings scope. A company is an id, never a proof.
 enum Picked {
     Global,
@@ -132,6 +137,14 @@ impl Picked {
             _ => None,
         }
     }
+    /// The scope as the picker and the Applies to column name it.
+    fn label(&self) -> &str {
+        match self {
+            Picked::Global => GLOBAL_LABEL,
+            Picked::Tenant => TENANT_LABEL,
+            Picked::Company(company) => &company.name,
+        }
+    }
     /// The scope's name in audit actions: `settings.<name>.save`, `.restore`.
     fn audit_name(&self) -> &'static str {
         match self {
@@ -150,7 +163,6 @@ pub struct Core {
     pub step_up: Arc<StepUp>,
     pub media: Arc<bilibi_media::Media>,
     pub images: HashMap<&'static str, &'static ImageSetting>,
-    pub staged_images: HashMap<&'static str, &'static StagedImage>,
 }
 pub struct Pages(Arc<Core>);
 impl Pages {
@@ -166,6 +178,8 @@ struct Editor {
     pending_restore: Option<Vec<String>>,
     events: Vec<(&'static str, Value)>,
     picked: Picked,
+    /// The text typed into the scope picker; its companies are found for it.
+    company_query: String,
     list: ListState,
     columns: ListColumns,
     editing: Option<String>,
@@ -194,19 +208,16 @@ impl Editor {
             .map(|image| image.max_bytes)
             .max()
             .unwrap_or(1);
-        let uploads = Uploads::new(
-            std::iter::once(UploadSpec::new(IMAGE_UPLOAD, upload_limit).accept(IMAGE_TYPES)).chain(
-                core.staged_images.values().map(|stage| {
-                    UploadSpec::new(stage.input, stage.image.max_bytes).accept(IMAGE_TYPES)
-                }),
-            ),
-        );
+        let uploads = Uploads::new(std::iter::once(
+            UploadSpec::new(IMAGE_UPLOAD, upload_limit).accept(IMAGE_TYPES),
+        ));
         Ok(Self {
             core,
             flash: None,
             pending_restore: None,
             events: Vec::new(),
             picked: Picked::Global,
+            company_query: String::new(),
             list: list(values)?,
             columns: ListColumns::mount(
                 "settings-table",
@@ -242,6 +253,25 @@ impl Editor {
         self.pending_restore = None;
         self.pending_proof = None;
         self.uploads.clear(IMAGE_UPLOAD);
+    }
+    /// Whose value a row shows: the picked scope when it holds its own, else
+    /// the scope it is inherited from, so no edit is made to the wrong scope.
+    fn applies_to(&self, field: &Field) -> String {
+        let named = |kind: ScopeKind| match kind {
+            ScopeKind::Global => GLOBAL_LABEL,
+            ScopeKind::Tenant => TENANT_LABEL,
+            ScopeKind::Company => "Company",
+            ScopeKind::User => "User",
+        };
+        if field.overridden {
+            self.picked.label().to_owned()
+        } else if let Some(source) = field.source {
+            format!("{} (inherited)", named(source))
+        } else if matches!(self.picked, Picked::Global) {
+            "Global (default)".to_owned()
+        } else {
+            "Default (inherited)".to_owned()
+        }
     }
     async fn plan(&self, scope: &Scope) -> Result<Plan> {
         let client = self.core.db.get().await?;
@@ -373,14 +403,16 @@ impl Editor {
         match event {
             "clear-flash" => self.flash = None,
             "filters" => {
-                self.list.apply_filters(
-                    &bilibi_ui::params::form_values_checked(
-                        payload,
-                        "filters",
-                        bilibi_ui::params::FIELD_LIMIT,
-                    )
-                    .map_err(Error::refused)?,
-                );
+                let posted = bilibi_ui::params::form_values_checked(
+                    payload,
+                    "filters",
+                    bilibi_ui::params::FIELD_LIMIT,
+                )
+                .map_err(Error::refused)?;
+                if let Some(typed) = posted.get("company_search") {
+                    self.company_query.clone_from(typed);
+                }
+                self.list.apply_filters(&posted);
                 self.apply_scope(scope).await?;
             }
             "page" => self.list.put_page(get("page")),
@@ -493,21 +525,10 @@ impl Editor {
         }
         let plan = self.plan(scope).await?;
         let mut client = self.core.db.get().await?;
-        let staged = self.core.staged_images.get(key).copied();
-        let (field, upload, image) = if let Some(stage) = staged {
-            if !matches!(self.picked, Picked::Global)
-                || !plan.capabilities.contains(stage.capability)
-            {
-                return Ok(());
-            }
-            authorize_operator(&**client, scope, stage.capability).await?;
-            (Err(stage.noun), stage.input, &stage.image)
-        } else {
-            let (Some(field), Some(&image)) = (plan.field(key), self.core.images.get(key)) else {
-                return Ok(());
-            };
-            (Ok(field), IMAGE_UPLOAD, image)
+        let (Some(field), Some(&image)) = (plan.field(key), self.core.images.get(key)) else {
+            return Ok(());
         };
+        let upload = IMAGE_UPLOAD;
         let Some(file) = self.uploads.consume(upload).into_iter().next() else {
             self.flash(StatusKind::Error, "Choose a PNG, JPEG or WebP image first.");
             self.row_status = CommitStatus::Error("Choose a PNG, JPEG or WebP image first.".into());
@@ -549,19 +570,6 @@ impl Editor {
                 return Ok(());
             }
         };
-        let field = match field {
-            Ok(field) => field,
-            Err(noun) => {
-                self.flash(
-                    StatusKind::Success,
-                    format!(
-                        "{noun} stored. Use asset ID {} in the reviewed operation.",
-                        asset.id
-                    ),
-                );
-                return Ok(());
-            }
-        };
         let target = self.target();
         let mut tx = self
             .core
@@ -582,7 +590,10 @@ impl Editor {
         if let Err(error) = tx.commit().await {
             return self.refused(error, Some(field));
         }
-        self.flash(StatusKind::Success, "Company image uploaded.");
+        self.flash(
+            StatusKind::Success,
+            format!("{} uploaded.", field.editor.label),
+        );
         self.editing = None;
         self.row_status = CommitStatus::None;
         Ok(())
@@ -622,7 +633,10 @@ impl Editor {
             return self.refused(error, Some(field));
         }
         self.uploads.clear(IMAGE_UPLOAD);
-        self.flash(StatusKind::Success, "Company image removed.");
+        self.flash(
+            StatusKind::Success,
+            format!("{} removed.", field.editor.label),
+        );
         self.editing = None;
         Ok(())
     }
@@ -982,6 +996,7 @@ impl Editor {
             match sort_key {
                 "value" => displayed(field, self.core.images.contains_key(field.key)),
                 "area" => field.editor.group.into(),
+                "scope" => self.applies_to(field),
                 _ => field.editor.label.into(),
             }
             .to_lowercase()
@@ -1013,6 +1028,9 @@ impl Editor {
         for field in page.entries {
             let editing = self.editing.as_deref() == Some(field.key);
             let image = self.core.images.get(field.key).copied();
+            // The current image at text height beside its value, so a row
+            // shows what it holds and stays one line.
+            let mut thumbnail = Html::EMPTY;
             let control = if image.is_some() {
                 let url = match field.value.as_i64() {
                     Some(asset) => self
@@ -1023,17 +1041,24 @@ impl Editor {
                         .ok(),
                     None => None,
                 };
-                let preview = render(IdentityImage::company(url.as_deref()).preview())?;
+                let preview = match url.as_deref() {
+                    Some(url) => render(IdentityImage::company(Some(url)).preview())?,
+                    None => Html::EMPTY,
+                };
+                if let (false, Some(url)) = (editing, url.as_deref()) {
+                    thumbnail = render(IdentityImage::company(Some(url)))?;
+                }
                 let input = render(
                     self.uploads
                         .input(IMAGE_UPLOAD, format!("input-{}", field.dom()))
-                        .label("Replacement image")
+                        .label(format!("New {}", field.editor.label.to_lowercase()))
                         .hint("PNG, JPEG or WebP, up to 1 MiB."),
                 )?;
                 render(ImageControl {
                     preview,
                     input,
                     has_image: field.value.as_i64().is_some(),
+                    label: field.editor.label.to_lowercase(),
                 })?
             } else {
                 control(
@@ -1135,7 +1160,19 @@ impl Editor {
                         ),
                     })?,
                 )
-                .slot("value", cell)
+                .slot(
+                    "value",
+                    if thumbnail.is_empty() {
+                        cell
+                    } else {
+                        render(Thumbnailed {
+                            id: format!("thumbnail-{}", field.dom()),
+                            thumbnail,
+                            cell,
+                        })?
+                    },
+                )
+                .slot("scope", Html::text(&self.applies_to(field)))
                 .slot("area", Html::text(field.editor.group));
             row.dom_id = Some(format!("setting-{}", field.dom()));
             rows.push(row);
@@ -1208,13 +1245,16 @@ impl Editor {
             subtitle: "",
             ..Header::default()
         })?;
-        let mut options = vec![
-            ("Global".to_owned(), GLOBAL.to_owned()),
-            ("This tenant".to_owned(), TENANT.to_owned()),
-        ];
-        // The scope select offers the companies its search finds, never every
-        // company of the tenant; the picked one stays offered.
-        let company_search = self.list.filters["company_search"].clone();
+        // One combobox offers Global, this tenant and the companies the
+        // directory finds for the typed text, never every company of the
+        // tenant; with nothing typed the picked company leads its first page.
+        // A pick is reproved on the switch.
+        let needle = self.company_query.trim().to_lowercase();
+        let mut options: Vec<(String, String)> = [(GLOBAL_LABEL, GLOBAL), (TENANT_LABEL, TENANT)]
+            .into_iter()
+            .filter(|(label, _)| label.to_lowercase().contains(&needle))
+            .map(|(label, value)| (label.to_owned(), value.to_owned()))
+            .collect();
         let companies = if plan.capabilities.contains(COMPANY_MANAGE) {
             Some(
                 self.core
@@ -1223,7 +1263,7 @@ impl Editor {
                         &**client,
                         scope,
                         COMPANY_MANAGE,
-                        OrganisationSearch::text(&company_search),
+                        OrganisationSearch::text(&self.company_query),
                     )
                     .await?,
             )
@@ -1231,10 +1271,11 @@ impl Editor {
             None
         };
         if let Some(company) = self.picked.company() {
-            if !companies
-                .iter()
-                .flatten()
-                .any(|found| found.id == company.id)
+            if needle.is_empty()
+                && !companies
+                    .iter()
+                    .flatten()
+                    .any(|found| found.id == company.id)
             {
                 options.push((company.name.clone(), company.id.get().to_string()));
             }
@@ -1245,28 +1286,17 @@ impl Editor {
                 .flatten()
                 .map(|company| (company.name.clone(), company.id.get().to_string())),
         );
-        let options: Vec<(&str, &str)> = options
-            .iter()
-            .map(|(label, value)| (label.as_str(), value.as_str()))
-            .collect();
-        controls.push(ToolbarControl::select(
+        controls.push(ToolbarControl::combobox(
             "settings-company",
             "company",
-            "Settings scope",
-            &self.picked.value(),
+            "Settings for",
+            &Choice::new(self.picked.label(), self.picked.value()),
+            GLOBAL,
+            &self.company_query,
             choices(&options),
         ));
-        if companies.is_some() {
-            controls.push(ToolbarControl::search(
-                "settings-company-search",
-                "company_search",
-                "Find a company",
-                &company_search,
-                "Find a company…",
-            ));
-        }
         let scopes = if let Some(companies) = companies {
-            if companies.is_empty() && company_search.trim().is_empty() {
+            if companies.is_empty() && needle.is_empty() {
                 render(Withheld {
                     state: EmptyState::missing(
                         "No companies are available to manage.",
@@ -1311,37 +1341,7 @@ impl Editor {
             Some((k, text)) if *k == kind => text.as_str(),
             _ => "",
         };
-        let mut staged_uploads = Html::EMPTY;
-        if matches!(self.picked, Picked::Global) {
-            let mut images: Vec<_> = self.core.staged_images.iter().collect();
-            images.sort_unstable_by_key(|(key, _)| **key);
-            for (&key, stage) in images {
-                if !plan.capabilities.contains(stage.capability) {
-                    continue;
-                }
-                let mut body = render(self.uploads.input(stage.input, format!("stage-{key}"))
-                    .label(format!("Upload {}", stage.noun.to_lowercase()))
-                    .hint("PNG, JPEG or WebP, up to 1 MiB. The upload returns an asset ID for review."))?;
-                body.push(&render(
-                    Control::named("key").kind(InputKind::Hidden).value(key),
-                )?);
-                staged_uploads.push(&render(Form {
-                    id: &format!("stage-form-{key}"),
-                    event: "save_image_setting",
-                    class: "ui-compact-controls",
-                    body,
-                    actions: render(Button {
-                        variant: ButtonVariant::Primary,
-                        button_type: "submit",
-                        body: Html::text("Upload"),
-                        ..Button::default()
-                    })?,
-                    ..Form::default()
-                })?);
-            }
-        }
         let view = SettingsView {
-            staged_uploads,
             flash: FlashMap {
                 error: message(StatusKind::Error),
                 warning: message(StatusKind::Warning),
@@ -1442,7 +1442,6 @@ struct SettingsView<'a> {
     flash: FlashMap<'a>,
     header: Html,
     scopes: Html,
-    staged_uploads: Html,
     table: Html,
     toolbar: Html,
     pagination: Html,
@@ -1459,13 +1458,26 @@ struct Withheld {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex items-center gap-3"><span class="shrink-0">{{ preview|safe }}</span><span class="text-xs text-ink-muted">{% if has_image %}Current company image{% else %}The default building icon is in use{% endif %}</span></div><div class="mt-2">{{ input|safe }}</div>"#,
+    source = r#"<div class="flex items-center gap-3"><span class="shrink-0">{{ preview|safe }}</span><span class="text-xs text-ink-muted">{% if has_image %}Current {{ label }}{% else %}No {{ label }} set{% endif %}</span></div><div class="mt-2">{{ input|safe }}</div>"#,
     ext = "html"
 )]
 struct ImageControl {
     preview: Html,
     input: Html,
     has_image: bool,
+    label: String,
+}
+/// A value cell with its image on the value's own line: the image keeps the
+/// trigger's block padding, so both start at the same height.
+#[derive(Template)]
+#[template(
+    source = r#"<div id="{{ id }}" class="flex min-w-0 items-start gap-2"><span class="shrink-0 py-0.5">{{ thumbnail }}</span>{{ cell }}</div>"#,
+    ext = "html"
+)]
+struct Thumbnailed {
+    id: String,
+    thumbnail: Html,
+    cell: Html,
 }
 fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)

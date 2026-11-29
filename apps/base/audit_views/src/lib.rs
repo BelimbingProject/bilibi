@@ -71,10 +71,10 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &Vocab
 
 bilibi_menu::contribute!(
     "base/audit_views",
-    bilibi_menu::MenuItem::container("admin.audit", "Audit Log")
+    bilibi_menu::MenuItem::container("admin.audit", "Audit log")
         .icon("clipboard-document-list")
-        .under("admin")
-        .order(70)
+        .under("admin.security")
+        .order(20)
 );
 bilibi_menu::contribute!(
     "base/audit_views",

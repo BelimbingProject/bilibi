@@ -351,7 +351,7 @@ Owner claim: sent
 
 The link is a password-reset link and expires with the **Password reset link lifetime** setting (three days by default). Claiming a newly created owner account requires that email, so whoever runs the install never holds the owner's sign-in. Root on the server can still change anything; this guards against mistakes and shortcuts, not a malicious administrator.
 
-Initial setup appears under **Administration → Audit Log → Actions** as **System · create-owner**. See the [Core User bootstrap contract](../apps/core/user/README.md#bootstrap-administrator-srcbootstraprs) for the recorded changes. On Dev, the development seed's `ai@agent.my` already exists and the command reports that owner.
+Initial setup appears under **Administration → Security → Audit log → Actions** as **System · create-owner**. See the [Core User bootstrap contract](../apps/core/user/README.md#bootstrap-administrator-srcbootstraprs) for the recorded changes. On Dev, the development seed's `ai@agent.my` already exists and the command reports that owner.
 
 ## Transfer or recover installation ownership
 

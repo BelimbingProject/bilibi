@@ -21,10 +21,18 @@
 //     navigate, params, Back) show the topbar loading bar after 300ms.
 //   * Reconnect with backoff. A dropped socket reconnects, remounts the current
 //     URL into the existing DOM and then sends the intents raised meanwhile.
+//     A drop the first reconnects repair (two seconds) is not announced, and
+//     the remount after a drop of any length shows no loading bar, so a proxy
+//     closing an idle socket goes unnoticed.
 //     Intents that were in flight when the socket dropped cannot be confirmed;
-//     the status region says how many, so nothing is discarded silently. In
-//     development the reconnect reloads fresh assets only when no draft is held,
-//     nor a resumable upload waiting to carry on (BilibiLive.hold).
+//     the status region says how many, so nothing is discarded silently. A
+//     reconnect no longer reloads the page for fresh assets (the old
+//     development reload is gone): a resumed socket patches the DOM in place,
+//     so scroll, focus and drafts stay, and a dialog the server still renders
+//     stays open (BilibiLive.hold names the work a hook carries across the
+//     drop, such as a resumable upload).
+//     The server can still send the page back through its address when the
+//     session ended or its company changed.
 //
 // Back within a page marked `data-history="params"` is a params update in
 // place; inside a workspace tile no address change adds a history entry.
@@ -34,7 +42,6 @@
 // BilibiUI.patched so each receives exactly one `updated` per patch.
 (() => {
   'use strict';
-  const devReload = __BILIBI_DEV_RELOAD__;
   const eventLimit = __BILIBI_EVENT_LIMIT__;
   const eventTooLarge = __BILIBI_EVENT_TOO_LARGE__;
   const encoder = new TextEncoder();
@@ -54,12 +61,17 @@
   const newerDrafts = new WeakMap();
   const editedDrafts = new WeakSet();
   let reconnecting = false;
-  let reloadOnReconnect = false;
   let stopped = false; // the server cleared the page: no reconnect
   let unconfirmed = 0; // in-flight intents lost to a dropped socket
-  const holders = new Set(); // hooks holding work a reload would lose (BilibiLive.hold)
+  const holders = new Set(); // hooks holding work only this page carries across a drop (BilibiLive.hold)
   let retryDelay = 500;
   let retryTimer = null;
+  // A drop that the first reconnect or two repair is not announced: the banner
+  // and the status text would flash at someone who did nothing and make a
+  // resumed page look reloaded. Only a longer outage says so.
+  const dropGrace = 2000;
+  let dropTimer = null;
+  let dropShown = false;
   let lastHTML = null;
   let panelPath = null; // Query-owning panels restore only within this record.
   // A page shown in a workspace tile shares the tab's history with the
@@ -107,15 +119,16 @@
 
   function opened() {
     retryDelay = 500;
+    clearTimeout(dropTimer);
+    dropTimer = null;
+    dropShown = false;
     window.dispatchEvent(new CustomEvent('bilibi:connected'));
-    if (reconnecting && reloadOnReconnect) { location.reload(); return; }
     const resumed = reconnecting;
     reconnecting = false;
-    feedback.classList.remove('rebuilding');
     // The mount at the current URL goes first; intents raised before the socket
     // was open (or while it was down) follow it in the order they were raised.
     const held = queued.splice(0);
-    enqueue(mountIntent(), {loading: true, navigation: !resumed});
+    enqueue(mountIntent(), {loading: !resumed, navigation: !resumed});
     if (document.hidden) reportVisibility();
     // Hooks that carry work across the drop (resumable uploads) send it now,
     // right behind the remount, which the server answers first.
@@ -133,9 +146,8 @@
   function closed() {
     socket = null;
     if (stopped || !document.getElementById('app')) return;
-    // A development rebuild may reload fresh assets only when there is no
-    // draft to lose. This also protects forms if an old client hits a new
-    // server's hard socket cap instead of receiving a normal refusal.
+    // Drafts survive the drop: a form's values stay on screen and are kept
+    // until a retry or a later full snapshot releases them.
     const pending = new Set([...inflight.values(), ...queued].map((entry) => entry.ownerForm));
     const drafts = [...document.forms].filter((form) => [...form.elements].some(dirty)
       || (form.matches(draftSelector)
@@ -146,7 +158,6 @@
     }
     const hasDraft = stepUpDraft || drafts.length || [...inflight.values()].some((entry) => entry.form)
       || [...holders].some((holds) => holds());
-    reloadOnReconnect = devReload && !hasDraft;
     for (const entry of inflight.values()) {
       settle(entry);
       entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
@@ -154,11 +165,21 @@
     unconfirmed += inflight.size;
     inflight.clear();
     loading();
-    // The shared connection banners reveal themselves from this event.
-    window.dispatchEvent(new CustomEvent('bilibi:disconnected', {detail: {kind: reloadOnReconnect ? 'server' : 'client'}}));
+    // Hooks that carry work across the drop (upload.js) hear of it at once,
+    // and once: a failed reconnect closes again without being a new drop.
+    if (!reconnecting) window.dispatchEvent(new CustomEvent('bilibi:dropped'));
     reconnecting = true;
-    feedback.textContent = reloadOnReconnect ? 'Rebuilding…' : `Live connection lost. Reconnecting…${hasDraft ? ' Your draft is kept.' : ''}`;
-    feedback.classList.toggle('rebuilding', reloadOnReconnect);
+    // The shared connection banner reveals itself from `bilibi:disconnected`,
+    // once the drop has outlasted the grace.
+    // A failed attempt closes again; the clock of the drop is not restarted.
+    if (!dropTimer && !dropShown) {
+      dropTimer = setTimeout(() => {
+        dropTimer = null;
+        dropShown = true;
+        window.dispatchEvent(new CustomEvent('bilibi:disconnected'));
+        feedback.textContent = `Live connection lost. Reconnecting…${hasDraft ? ' Your draft is kept.' : ''}`;
+      }, dropGrace);
+    }
     retry();
   }
 
@@ -963,8 +984,8 @@
       return true;
     },
     // A hook that holds work only this page can carry on (files waiting to
-    // resume) registers whether it does; a development reconnect then keeps
-    // the page instead of reloading it. Returns the release.
+    // resume) registers whether it does; a dropped connection then says the
+    // draft is kept. Returns the release.
     hold(holds) {
       holders.add(holds);
       return () => holders.delete(holds);

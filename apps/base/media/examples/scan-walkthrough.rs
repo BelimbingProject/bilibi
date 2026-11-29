@@ -22,7 +22,7 @@
 //! refuses, and the quarantine list over more than 10,000 unscanned files
 //! counts at most that many while every file stays reachable by id. `serve` runs the real Bilibi host with the fixture scanner (unless
 //! `BILIBI_SCAN_FIXTURE=none`), the fixture ticket owner and the executor, for
-//! the Quarantined Files page and `/media/attachments/{public_id}`.
+//! the Malware scan page and `/media/attachments/{public_id}`.
 //!
 //! `prepare` ends with a declared system principal (`walkthrough-mailbox`, the
 //! fixture's mail import) storing, submitting and discarding attachments under

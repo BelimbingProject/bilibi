@@ -740,8 +740,7 @@ body {
  * behind the backdrop until the dialog closes. */
 body:has(dialog:modal[data-owns-flash]) #flash-group > #flash-info,
 body:has(dialog:modal[data-owns-flash]) #flash-group > #flash-error,
-body:has(dialog:modal) #flash-group > #connection-client-error,
-body:has(dialog:modal) #flash-group > #connection-server-error {
+body:has(dialog:modal) #flash-group > #connection-client-error {
   visibility: hidden;
 }
 
@@ -1188,6 +1187,14 @@ body:has(dialog:modal) #flash-group > #connection-server-error {
 [data-hook="Combobox"][data-detailed]:not([data-editing]) input[role="combobox"]::selection {
   background: transparent;
   color: transparent;
+}
+
+/* A toolbar combobox (`ToolbarControl::combobox`) holds only the text typed
+ * to find a choice, so the choice it stands at is its placeholder, drawn as
+ * a value. */
+[data-filter-control] input[role="combobox"]::placeholder {
+  color: var(--color-ink);
+  opacity: 1;
 }
 
 /* Menu typography & font colors matching Belimbing */

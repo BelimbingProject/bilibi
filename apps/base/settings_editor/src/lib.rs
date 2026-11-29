@@ -45,32 +45,9 @@ pub struct ImageSetting {
     pub directory: &'static str,
     pub max_bytes: u64,
 }
-/// A standalone Media upload for a reviewed operation.
-pub const STAGED_IMAGES: &str = "base/settings_editor.staged-images";
-pub struct StagedImage {
-    pub image: ImageSetting,
-    pub noun: &'static str,
-    pub capability: &'static str,
-    pub input: &'static str,
-}
 fn validate_images(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
     for entry in entries {
         if !valid_image(entry.get::<ImageSetting>()?) {
-            return Err(invalid_image(entry));
-        }
-    }
-    Ok(())
-}
-
-fn validate_staged_images(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
-    let mut upload_names = std::collections::BTreeSet::from([web::IMAGE_UPLOAD]);
-    for entry in entries {
-        let stage = entry.get::<StagedImage>()?;
-        if !valid_image(&stage.image)
-            || stage.noun.is_empty()
-            || !bilibi_ui::UploadSpec::valid_name(stage.input)
-            || !upload_names.insert(stage.input)
-        {
             return Err(invalid_image(entry));
         }
     }
@@ -89,7 +66,6 @@ fn invalid_image(entry: &Entry) -> RegistryError {
 }
 
 inventory::submit! { Consumer::new::<ImageSetting>(IMAGE_SETTINGS, "base/settings_editor", validate_images) }
-inventory::submit! { Consumer::new::<StagedImage>(STAGED_IMAGES, "base/settings_editor", validate_staged_images) }
 
 macro_rules! provenance {
     () => {
@@ -152,7 +128,6 @@ inventory::submit! {
                 step_up: services.get(bilibi_step_up::SERVICE)?,
                 media: services.get(bilibi_media::SERVICE)?,
                 images: catalog.entries::<ImageSetting>(IMAGE_SETTINGS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImageSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?,
-                staged_images: catalog.entries::<StagedImage>(STAGED_IMAGES)?.iter().map(|entry| Ok((entry.id, entry.get::<StagedImage>()?))).collect::<bilibi_module_registry::Result<_>>()?,
             })))))
         } }],
     }
