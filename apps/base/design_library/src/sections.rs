@@ -76,7 +76,6 @@ card!(
     "component-restricted-fields",
     "Restricted fields"
 );
-card!(COMPONENT_STORED, "component-stored", "Stored");
 card!(COMPONENT_REFUSED, "component-refused", "Refused");
 card!(
     COMPONENT_NOTHING_YET,

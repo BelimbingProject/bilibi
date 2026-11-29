@@ -279,13 +279,18 @@ impl Shown<'_> {
                     // Clearing saves at once on the record page.
                     .in_fact(),
                 )?;
-                render(bilibi_ui::Form {
+                let mut form = render(bilibi_ui::Form {
                     id: &format!("{}-form", field.id),
                     event: REFERENCE_SEARCH,
                     change: true,
                     body: picker,
                     ..bilibi_ui::Form::default()
-                })
+                })?;
+                form.push(&render(bilibi_ui::CommitOutcome::saved(
+                    format!("{}-status", field.id),
+                    field.status.clone(),
+                ))?);
+                Ok(form)
             }
             Kind::LongText => render(bilibi_ui::InlineLongText { field, rows: 5 }),
             Kind::Boolean => render(InlineChoice {

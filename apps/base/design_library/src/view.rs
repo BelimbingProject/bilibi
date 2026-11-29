@@ -63,7 +63,6 @@ card_component_location_action: "design_library/card_component_location_action.h
 component_interaction_patterns: "design_library/component_interaction_patterns.html",
 card_component_inline_edit: "design_library/card_component_inline_edit.html",
 component_feedback_states: "design_library/component_feedback_states.html",
-card_stored: "design_library/card_stored.html",
 card_refused: "design_library/card_refused.html",
 card_nothing_yet: "design_library/card_nothing_yet.html",
 card_nothing_matched: "design_library/card_nothing_matched.html",

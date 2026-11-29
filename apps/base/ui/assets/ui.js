@@ -468,6 +468,17 @@
     patched(touched) {
       process(observer.takeRecords(), touched);
     },
+    // A browser-raised message in the shared flash outlet (outside the page body, so a
+    // patch cannot remove it); success clears itself, error and info stay until closed.
+    flash(kind, message) {
+      const region = document.getElementById('live-feedback');
+      const template = region?.querySelector(`[data-local-flash-template="${kind}"]`);
+      const outlet = region?.querySelector('[data-local-flash-outlet]');
+      if (!template || !outlet) return;
+      const flash = template.content.cloneNode(true);
+      flash.querySelector('[data-flash-message]').textContent = message;
+      outlet.replaceChildren(flash);
+    },
     registerHook(name, hook) {
       hooks[name] = hook;
       document.querySelectorAll(`[data-hook="${name}"]`).forEach((el) => mount(el));

@@ -1245,13 +1245,18 @@ pub(super) async fn detail(
                     };
                     let target = definition.target.as_deref().ok_or(Error::Internal)?;
                     let selected = pill.map(|pill| (format!("{target}:{value}"), pill));
-                    render(&Form {
+                    let mut picker = render(&Form {
                         id: &format!("{id_attr}-form"),
                         event: CUSTOM_REFERENCE_SEARCH,
                         change: true,
                         body: custom_picker(custom, definition, &name, selected, errors, true)?,
                         ..Form::default()
-                    })?
+                    })?;
+                    picker.push(&render(&CommitOutcome::saved(
+                        format!("{id_attr}-status"),
+                        statuses.get(&name),
+                    ))?);
+                    picker
                 } else {
                     match pill {
                         Some(pill) => render(&pill)?,
@@ -1424,7 +1429,7 @@ pub(super) async fn detail(
         } else {
             (current, Html::EMPTY)
         };
-        render(&Form {
+        let mut picker = render(&Form {
             id: "company-parent-form",
             event: "parent_search",
             change: true,
@@ -1437,7 +1442,12 @@ pub(super) async fn detail(
             )?,
             actions,
             ..Form::default()
-        })?
+        })?;
+        picker.push(&render(&CommitOutcome::saved(
+            "company-parent-status",
+            statuses.get("parent_id"),
+        ))?);
+        picker
     } else {
         match current {
             Some((_, pill)) => render(&pill)?,

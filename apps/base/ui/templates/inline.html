@@ -3,7 +3,7 @@
 {% import "components.html" as ui %}
 {% import "forms.html" as forms %}
 {% macro commit_status(id, status) %}
-{% if status.kind() == "saved" %}<p id="{{ id }}" data-role="outcome" role="status" class="mt-0.5 flex items-center gap-1 text-xs text-success-ink">{% call ui::icon(name="success", class="size-3") %}{% endcall %} Saved</p>{% elif status.kind() == "error" || status.kind() == "conflict" %}<p id="{{ id }}" data-role="outcome" role="alert" class="mt-0.5 flex items-start gap-1 text-xs text-danger-ink">{% call ui::icon(name="error", class="mt-0.5 size-3 shrink-0") %}{% endcall %}<span class="min-w-0 [overflow-wrap:anywhere]">{% if let Some((label, value)) = status.conflict() %}Someone else just changed {{ label }} while you were editing, so your change was not saved. It now shows {{ value|safe }}. Edit it again if you still want to change it.{% else %}{{ status.message() }}{% endif %}</span></p>{% endif %}
+{% if let Some(sequence) = status.sequence() %}<span id="{{ id }}" data-hook="SavedFlash" data-save-seq="{{ sequence }}" hidden></span>{% elif status.kind() == "error" || status.kind() == "conflict" %}<p id="{{ id }}" data-role="outcome" role="alert" class="mt-0.5 flex items-start gap-1 text-xs text-danger-ink">{% call ui::icon(name="error", class="mt-0.5 size-3 shrink-0") %}{% endcall %}<span class="min-w-0 [overflow-wrap:anywhere]">{% if let Some((label, value)) = status.conflict() %}Someone else just changed {{ label }} while you were editing, so your change was not saved. It now shows {{ value|safe }}. Edit it again if you still want to change it.{% else %}{{ status.message() }}{% endif %}</span></p>{% endif %}
 {% endmacro %}
 
 {% macro inline_edit(field) %}

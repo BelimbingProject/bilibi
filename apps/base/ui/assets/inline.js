@@ -121,7 +121,7 @@
       // The owner's hint, then the outcome, as the template renders them.
       const describedBy = [
         this.el.querySelector('[data-role="hint"]') && `${this.el.id}-hint`,
-        this.el.dataset.status !== 'none' && `${this.el.id}-status`,
+        ['error', 'conflict'].includes(this.el.dataset.status) && `${this.el.id}-status`,
       ].filter(Boolean).join(' ');
       const trigger = this.trigger();
       if (trigger) {
@@ -264,4 +264,22 @@
     },
   };
   for (const name of ['InlineEdit', 'InlineLongText', 'InlineChoice']) window.BilibiUI.registerHook(name, hook);
+})();
+
+// A successful save has no text beside its fact: it raises the shared success flash,
+// once per save. CommitStates::put gives each save a unique data-save-seq, so a patch
+// or a redrawn list that renders the same save again flashes nothing.
+(() => {
+  'use strict';
+  const flashed = new Set();
+  const flash = (el) => {
+    const key = `${el.id}:${el.dataset.saveSeq}`;
+    if (flashed.has(key)) return;
+    flashed.add(key);
+    window.BilibiUI.flash('success', 'Saved.');
+  };
+  window.BilibiUI.registerHook('SavedFlash', {
+    mounted() { flash(this.el); },
+    updated() { flash(this.el); },
+  });
 })();
