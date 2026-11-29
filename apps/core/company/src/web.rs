@@ -231,6 +231,9 @@ impl Pages {
             parent_hits: Vec::new(),
             parent_chosen: None,
             parent_changing: false,
+            zone_query: String::new(),
+            zone_hits: Vec::new(),
+            zone_changing: false,
             custom_pickers: views::CustomPickers::default(),
         })
     }
@@ -493,10 +496,19 @@ struct CompanyPage {
     parent_hits: Vec<bilibi_records::Hit>,
     parent_chosen: Option<(i64, String)>,
     parent_changing: bool,
+    /// The time zone fact's typed search, its hits and whether Change was pressed.
+    zone_query: String,
+    zone_hits: Vec<bilibi_ui::PickerHit>,
+    zone_changing: bool,
     /// The record fields' pickers, keyed by `cf_<key>`.
     custom_pickers: views::CustomPickers,
 }
 impl CompanyPage {
+    fn close_zone_picker(&mut self) {
+        self.zone_changing = false;
+        self.zone_query.clear();
+        self.zone_hits.clear();
+    }
     fn reconcile_custom(&mut self, definitions: &[bilibi_custom_fields::Definition]) {
         let active: std::collections::BTreeSet<String> = definitions
             .iter()
@@ -976,6 +988,7 @@ impl CompanyPage {
                     .datetime
                     .display(&**client, scope, None, locale.locale)
                     .await?;
+                let time_zone = self.company.time_zone(&**client, scope, id).await?;
                 self.active_panels = self.allowed_panels(&**client, scope, id).await?;
                 let anchors: Vec<_> = std::iter::once("company-relationships")
                     .chain(self.active_panels.iter().map(|panel| panel.id.as_str()))
@@ -1000,6 +1013,12 @@ impl CompanyPage {
                         children_columns: &self.children_columns,
                         workspace: self.framed,
                         display: &display,
+                        zone: views::ZonePicker {
+                            zone: &time_zone,
+                            query: &self.zone_query,
+                            hits: &self.zone_hits,
+                            changing: self.zone_changing,
+                        },
                         panels: &anchors,
                         parent: views::ParentPicker {
                             query: &self.parent_query,
@@ -1289,6 +1308,53 @@ impl CompanyPage {
                 } else {
                     self.custom_pickers.chosen.remove(&name);
                 }
+            }
+            "time_zone_search" if self.operation == "detail" => {
+                let fields = bilibi_ui::params::form_values_checked(
+                    value,
+                    views::ZONE_FORM,
+                    bilibi_ui::params::FIELD_LIMIT,
+                )
+                .map_err(Error::refused)?;
+                let query = fields.get("zone_search").cloned().unwrap_or_default();
+                self.zone_query = query.chars().take(64).collect();
+                self.zone_hits = crate::time_zone::search(&self.zone_query)
+                    .into_iter()
+                    .map(|(name, offset)| bilibi_ui::PickerHit {
+                        value: format!("zone:{name}"),
+                        label: name,
+                        kind_label: offset,
+                        instant: None,
+                    })
+                    .collect();
+            }
+            "change_time_zone" if self.operation == "detail" => self.zone_changing = true,
+            "keep_time_zone" if self.operation == "detail" => self.close_zone_picker(),
+            "pick_time_zone" | "clear_time_zone" if self.operation == "detail" => {
+                let id = self.id.ok_or(Error::Invalid)?;
+                let zone = if get("type") == "pick_time_zone" {
+                    Some(get("record").strip_prefix("zone:").ok_or(Error::Invalid)?)
+                } else {
+                    None
+                };
+                let status = match self.company.set_time_zone(scope, id, zone).await {
+                    Ok(()) => {
+                        self.close_zone_picker();
+                        CommitStatus::Saved
+                    }
+                    Err(crate::WriteError::Access(Error::Unauthorized)) => {
+                        return Err(Error::Unauthorized);
+                    }
+                    Err(crate::WriteError::Access(Error::Forbidden | Error::NotFound)) => {
+                        self.notice = "You no longer have permission to change this company, or the company is archived.".into();
+                        CommitStatus::Error(self.notice.clone())
+                    }
+                    Err(crate::WriteError::Access(Error::Invalid)) => {
+                        CommitStatus::Error("Choose a time zone from the list.".into())
+                    }
+                    Err(_) => CommitStatus::failure(),
+                };
+                self.statuses.put("time_zone", status);
             }
             "save_field" if self.operation == "detail" => {
                 let id = get("id").parse().map_err(|_| Error::Invalid)?;
