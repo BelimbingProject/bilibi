@@ -348,11 +348,11 @@ is keyed by id and never replaced.
 
 `apps/web/examples/live-upload-walkthrough.rs` is the running proof of the upload memory budget (`BILIBI_DISPOSABLE_LIVE_UPLOAD_DEMO=yes`).
 
-`apps/web/examples/live-wake-walkthrough.rs` is the running proof of who a `Change` wakes. With a disposable, migrated `DATABASE_URL` and `BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes`:
+`apps/web/examples/live-wake-walkthrough.rs` is the running proof of who a `Change` wakes and of the keep-alive. With a disposable, migrated `DATABASE_URL` and `BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes`:
 
     cargo run -p bilibi-web --example live-wake-walkthrough   # every case, exits non-zero on a FAIL
 
-It opens three sockets (two accounts of one tenant, one of another) on a fixture page that counts its refreshes, then announces one person's change, a tenant-wide one, another tenant's, 100 at once and 4,000 in a burst, and last a change for a person whose session has expired (the guard still runs and sends the page back through sign-in). It ends on a second fixture page whose body never changes: a wake and the 15-second timer render it and send nothing, a tab reported out of view is not refreshed on the timer, and coming back into view refreshes it at once.
+It opens three sockets (two accounts of one tenant, one of another) on a fixture page that counts its refreshes, then announces one person's change, a tenant-wide one, another tenant's, 100 at once and 4,000 in a burst, and last a change for a person whose session has expired (the guard still runs and sends the page back through sign-in). It goes on to a second fixture page whose body never changes: a wake and the 15-second timer render it and send nothing, a tab reported out of view is not refreshed on the timer, and coming back into view refreshes it at once. It ends with the keep-alive, which takes about two minutes: an open page is pinged about every 30 seconds without sending anything, a page that never answers is closed by the server, and the page that answers stays open.
 
 F5 runtime evidence lives outside the repository in the task evidence directory.
 Company list/filter/Back/save, targeted panel identity, subscription wakes,
