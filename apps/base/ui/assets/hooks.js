@@ -1022,6 +1022,7 @@
         if (option && this.open) this.input.setAttribute("aria-activedescendant", option.id)
         else this.input.removeAttribute("aria-activedescendant")
       }
+      this.refocus = () => { this.quiet = true; this.input.focus() }
       this.choose = option => {
         if (!option || option.getAttribute("aria-disabled") === "true") return
         if (option.hasAttribute("data-create")) this.emit(this.el.dataset.createEvent, {query: this.input.value.trim()})
@@ -1030,9 +1031,8 @@
         // field (a dialog's submit button), so the next click hit an option
         // and toggled the pick off. Typing, ArrowDown or a click on the field reopens it.
         this.open = false
-        this.quiet = true
         this.active = -1
-        this.input.focus()
+        this.refocus()
         this.paint()
       }
       this.onInput = () => {
@@ -1073,11 +1073,11 @@
           this.expandedChips = true
           this.el.setAttribute('data-expanded-chips', '')
           this.scheduleChips()
-          this.input.focus()
+          this.refocus()
           return
         }
         const remove = event.target.closest('[data-remove]')
-        if (remove) { this.emit(this.el.dataset.removeEvent, {value: remove.dataset.remove}); this.input.focus(); return }
+        if (remove) { this.emit(this.el.dataset.removeEvent, {value: remove.dataset.remove}); this.refocus(); return }
         const option = event.target.closest('[role="option"]')
         if (option) this.choose(option)
         else if (event.target === this.input && !this.open) { this.open = true; this.paint() }
