@@ -77,7 +77,7 @@ pub use portal::{
     PortalCard, PortalCardLink, PortalDocument, PortalForm, PortalLayout, PortalLink,
 };
 pub use shell::{
-    company_bar, navigation, navigation_unpinned, tenant_bar, tenant_changed, AppShell,
+    company_bar, navigation, navigation_unpinned, tenant_bar, tenant_changed, AppShell, BuildTime,
     CompanyChoice, DisplayPreferences, Framed, NavNode, ShellContext, StandaloneReview,
     TenantChoice, VersionBadge,
 };
