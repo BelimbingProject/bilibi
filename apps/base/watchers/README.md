@@ -137,7 +137,7 @@ A `do` step can carry a named JavaScript function body under `script`. The conne
 
 - Its declaration holds `watchers.run.execute` and `watchers.run.settle` (a standing grant: recording why a run ended is the way out, never an effect).
 - Owners use `bilibi_authz::OfferedCapabilities` to offer the Grid table's read key for a trigger or linked record and the action contract's key for an effect. Base names no owner.
-- A tenant administrator grants each key on Administration › Authorization › **Automation access**, as for every principal, and allows event delivery (`domain-events`) there too. Until then runs are refused, visibly (or, without delivery, never queued: the Events page shows the waiting deliveries). A direct deny wins.
+- A tenant administrator grants each key on Administration › Security › Access › **Automation access**, as for every principal, and allows event delivery (`domain-events`) there too. Until then runs are refused, visibly (or, without delivery, never queued: the Events page shows the waiting deliveries). A direct deny wins.
 - Each owner admits the principal to its contract with `bilibi_agent_api::job::PrincipalWrite`; the contract then decides its capability live, on the principal's own grants, as at every door.
 - **Never automated**: contracts of `base/authz`, `base/authz_agent`, `base/workflow`, `base/step_up`, `base/watchers`, `base/tenancy`, `base/session`, `core/user`, `core/tenant` and `core/agent`, and any contract that declares step-up. Boot refuses such an action.
 - The principal receives every field restriction in its tenant (`apps/base/authz/README.md`), so a restricted field is refused at the source, at approval and at run time.

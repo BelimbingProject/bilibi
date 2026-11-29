@@ -99,7 +99,7 @@ Named system principals require an installed declaration and a durable grant in 
 
 `holders(client, tenant, key, limit)` lists the accounts of a tenant that hold a tenant capability (direct allow, grant-all or role grant, no direct deny), in id order, for an owner that must tell them about work only they may do (Media's quarantine notices). It logs nothing; prove each account live before writing to it.
 
-`/authz/field-restrictions` (Administration › Authorization › Field Restrictions,
+`/authz/field-restrictions` (Administration › Security › Access › Field Restrictions,
 `src/restrictions_web.rs`) is the operator's
 screen for `base/authz.field_restrictions`: one row per restricted field, a
 dialog that asks for the roles, then the tables, then the fields as chips and
@@ -181,7 +181,7 @@ Authz is a Base Step-up consumer (`src/step_up.rs`, `apps/base/step_up/README.md
 
 - Each method calls `StepUp::require` after its capability check and before the write. The target names the user, role or capability.
 - For the full-access role, the doc suggests "ask every time".
-- `/authz/step-up` (Administration › Authorization › Step-up 2FA, `src/step_up_web.rs`) is the policy page for every discovered operation. It needs `admin.authz.step-up.manage` (contributed to `tenant_owner`).
+- `/authz/step-up` (Administration › Security › Access › Step-up 2FA, `src/step_up_web.rs`) is the policy page for every discovered operation. It needs `admin.authz.step-up.manage` (contributed to `tenant_owner`).
   - Two tabs, kept in the address as `tab`: **Settings** (the default) and **Actions**.
   - Settings: the tenant's window ("Minutes before asking again") and cap ("Hours before always asking again") as inline facts that save when committed; for the installation owner, the installation maxima ("Longest time any organisation may choose").
   - Actions: one FlexTable row per declared operation, with module, label, default, this tenant's state and the floor lock. Confirmed changes: off, on, ask every time, back to default; for the installation owner, the floor.

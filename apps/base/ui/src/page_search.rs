@@ -33,7 +33,7 @@ pub struct SearchPage {
 }
 
 impl SearchPage {
-    /// The location as shown: `Administration › Authorization › Roles`.
+    /// The location as shown: `Administration › Security › Access › Roles`.
     pub fn path(&self) -> String {
         self.location.join(" › ")
     }

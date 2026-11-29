@@ -473,7 +473,7 @@ impl Media {
         };
         // The notice names the record the file is attached to, never the
         // file: a file name can be personal data, and a notification is never
-        // erased (#702). Managers see the name on the Quarantined Files page.
+        // erased (#702). Managers see the name on the Malware scan page.
         let file = format!("File {}", row.asset.id);
         let name = match &attachment {
             Some(attachment) => format!(

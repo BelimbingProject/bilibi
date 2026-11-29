@@ -214,7 +214,7 @@ Every action that changes or reads a document leaves audited evidence, so there 
 | Portal download | an `artifacts.read` action as above, its actor the customer (`actor_role` `customer`) |
 | Refused portal download | a `core.document.download_refused` action as the customer with `"portal": true` and `reason` `not_shared` (no share to them, another tenant's or no such document), `share_ended`, `document_expired`, `no_file`, `scan_pending`, `not_clean` or `no_portal_capability` |
 
-Every row of a document's parts carries its `document_id`, so one query finds the whole trail. Run it on **Administration › System › Database Queries** with the tenant and document IDs; **Audit Log › Data Mutations** lists the same mutations tenant-wide (search `core.document`).
+Every row of a document's parts carries its `document_id`, so one query finds the whole trail. Run it on **Administration › System › Database Queries** with the tenant and document IDs; **Security › Audit log › Data Mutations** lists the same mutations tenant-wide (search `core.document`).
 
 ```sql
 SELECT id, occurred_at, auditable_type, event, actor_type, actor_id

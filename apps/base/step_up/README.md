@@ -44,7 +44,7 @@ Two lines in the owning module, nothing anywhere else.
 
 ## Policy
 
-Tenants decide per operation on **Administration › Authorization › Step-up 2FA** (`/authz/step-up`, `admin.authz.step-up.manage`).
+Tenants decide per operation on **Administration › Security › Access › Step-up 2FA** (`/authz/step-up`, `admin.authz.step-up.manage`).
 
 | Setting | Scope | Default | Bounds |
 |---|---|---|---|
