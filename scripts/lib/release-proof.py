@@ -20,13 +20,13 @@ from datetime import datetime, timezone
 
 PAYLOAD_TYPE = "application/vnd.bilibi.release.v1+json"
 PURPOSE = "https://bilibi.my/provenance/release/v1"
-# A release tag names one channel: a stable setup-vX.Y.Z or a nightly-YYYY-MM-DD[-HHMM].
+# A release tag names one channel: a stable setup-vX.Y.Z or a nightly-YYYY-MM-DD.
 # A policy is pinned to one channel and never mixes the two.
 TAG = re.compile(r"setup-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
-NIGHTLY = re.compile(r"nightly-([0-9]{4})-([0-9]{2})-([0-9]{2})(?:-([0-9]{2})([0-9]{2}))?\Z")
+NIGHTLY = re.compile(r"nightly-([0-9]{4})-([0-9]{2})-([0-9]{2})\Z")
 # The order of one policy's tags: a setup version or a nightly date. A tag of
 # the other channel has no order here, so it can never be compared or admitted.
-Order = tuple[int, ...]
+Order = tuple[int, int, int, int]
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z")
 KINDS = ("setup", "installer", "server-tools")
@@ -140,22 +140,20 @@ def channel(value: str) -> str:
         return "setup"
     if NIGHTLY.fullmatch(value):
         return "nightly"
-    refuse("the release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD[-HHMM]")
+    refuse("the release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD")
 
 
 def order(value: str) -> Order:
-    """A tag's place in its channel: setup versions by number, nightlies by date then UTC time."""
+    """A tag's place in its channel: setup versions by number, nightlies by date."""
     if match := TAG.fullmatch(value):
         return (0, *(int(part) for part in match.groups()))
     if match := NIGHTLY.fullmatch(value):
         try:
-            datetime(int(match[1]), int(match[2]), int(match[3]), int(match[4] or 0), int(match[5] or 0))
+            datetime(int(match[1]), int(match[2]), int(match[3]))
         except ValueError:
-            refuse(f"{value} is not a real date and time")
-        # A date-only tag (an old build) has no time: -1 orders it before any timed tag of its day.
-        time = int(match[4]) * 100 + int(match[5]) if match[4] else -1
-        return (1, int(match[1]), int(match[2]), int(match[3]), time)
-    refuse("the release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD[-HHMM]")
+            refuse(f"{value} is not a real date")
+        return (1, *(int(part) for part in match.groups()))
+    refuse("the release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD")
 
 
 def policy_order(minimum: str, tag: str) -> Order:

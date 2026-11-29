@@ -32,7 +32,7 @@ sudo scripts/install-server.sh installer production /path/to/bilibi-installer-x8
 
 The first command installs PostgreSQL 18 and Caddy, creates the users and folders, writes the service and two proxy site blocks, and prints what to do next. The second pins the repository, immutable repository number, workflow and oldest acceptable tag.
 
-**One channel per instance.** A release tag is either a stable `setup-vX.Y.Z` or a `nightly-YYYY-MM-DD[-HHMM]`. The minimum tag names the one channel the instance accepts: a `setup-v` minimum keeps refusing nightlies, and a `nightly-` minimum accepts only nightlies, ordered by date. There is no mixing and no fallback between them, because a nightly and a setup version have no common order. The trial site uses the nightly channel:
+**One channel per instance.** A release tag is either a stable `setup-vX.Y.Z` or a `nightly-YYYY-MM-DD`. The minimum tag names the one channel the instance accepts: a `setup-v` minimum keeps refusing nightlies, and a `nightly-` minimum accepts only nightlies, ordered by date. There is no mixing and no fallback between them, because a nightly and a setup version have no common order. The trial site uses the nightly channel:
 
 ```sh
 sudo scripts/install-server.sh trust production --github --repo BelimbingProject/bilibi-try --repo-id 1462459642 --minimum-tag nightly-2026-11-01
@@ -225,7 +225,7 @@ Staging is optional. When used, install and check the exact GitHub asset there f
 
 The installer records the admitted tag and digest before copying a numbered release. A failure after that write consumes the tag. Fix the cause and publish a new setup tag.
 
-The first release has no program to ask through, so `release` puts a published setup archive in service from the terminal. First run `trust` once, after `create` and before any release. It pins one proof method, repository name and immutable number, workflow identity and minimum tag for that instance; the minimum tag is `setup-vX.Y.Z` or `nightly-YYYY-MM-DD[-HHMM]` and fixes the instance's channel:
+The first release has no program to ask through, so `release` puts a published setup archive in service from the terminal. First run `trust` once, after `create` and before any release. It pins one proof method, repository name and immutable number, workflow identity and minimum tag for that instance; the minimum tag is `setup-vX.Y.Z` or `nightly-YYYY-MM-DD` and fixes the instance's channel:
 
 ```sh
 sudo scripts/install-server.sh trust production --github --repo your-company/my-bilibi --repo-id 123456789 --minimum-tag setup-v1.0.0
@@ -295,7 +295,7 @@ The App lives in `/opt/bilibi/github-app.json`, one per server, because every in
 | `github-app --client-id <id> --repo <owner/name>` | Check the key on standard input against GitHub, then keep it. Rerun with a new key to replace it |
 | `github-app --check` | Get a token and read the repository, then say whether the App works |
 | `github-app --remove` | Forget the App on this server. Also delete the App, or its key, on GitHub |
-| `verify <instance> <file> --kind server-tools\|installer\|setup --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | Check a file with the pinned release proof policy without installing it, such as newer server tools before extraction |
+| `verify <instance> <file> --kind server-tools\|installer\|setup --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD> [--proof <proof.json>]` | Check a file with the pinned release proof policy without installing it, such as newer server tools before extraction |
 
 Every use refuses, and says what to change on GitHub, when the App can change anything, cannot read Contents and Attestations, is installed on all of the owner's repositories, or its key was deleted. A server only ever needs to read.
 
@@ -508,8 +508,8 @@ Script commands:
 | Command | What it does |
 | --- | --- |
 | `create <instance> --role dev\|staging\|production --site <staff-host> [--public-site <public-host> or --no-public-site] [--staff-bind <address> or --no-staff-bind] [--public-bind <address>] [--port <n>] [--tls internal\|cloudflare] [--cloudflare-token-stdin]` | Packages, users, folders, database, protected environment files, service and Caddy blocks. `--public-site` enables the public listener; `--staff-bind` keeps the staff Caddy block on one private interface. Rerun to change the sites. Omitted public-site and bind settings keep their saved values. Use `--no-public-site` to disable the public listener or `--no-staff-bind` to remove the explicit Caddy binds. Changes to listener configuration restart a running instance and check both active listeners. The saved role and staff port stay fixed |
-| `trust <instance> --github\|--operator-key <public.pem> --repo <owner/name> --repo-id <n> [--workflow <identity>] --minimum-tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]>` | Pin an instance’s first release proof policy and its channel |
-| `release <instance> <setup archive> --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | Verify the pinned proof and checksums, reject replay, copy into `releases/<n>`, migrate, switch, check |
+| `trust <instance> --github\|--operator-key <public.pem> --repo <owner/name> --repo-id <n> [--workflow <identity>] --minimum-tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD>` | Pin an instance’s first release proof policy and its channel |
+| `release <instance> <setup archive> --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD> [--proof <proof.json>]` | Verify the pinned proof and checksums, reject replay, copy into `releases/<n>`, migrate, switch, check |
 | `mail <instance> --host <relay> --port <n> --username <user> --tls starttls\|implicit_tls --from-address <address> [--from-name <name>] --password-stdin` | [Outgoing mail](#outgoing-mail) relay in `env`; restarts a running service |
 | `create-owner <instance> --email <address> [--name <name>] [--company-name <name> [--company-code <code>] [--tenant-name <name>]]` | [Server owner setup](#the-first-account): creates the owner and emails the claim link; rerun to resend or check the claim |
 | `public-hostname <instance> --tenant <id> --hostname <public-host> [--on]` | Gives workspace `<id>`'s public site that hostname as its primary one (making the site, off, if it has none; `--on` turns it on). The same as adding it on **Administration › Public site**. The command is `bilibi-web public-hostname` in the instance's environment |
@@ -520,9 +520,9 @@ Script commands:
 | `identity-recover <instance> --email <old> --new-email <new>` | Recover an installation-wide staff sign-in address and sign it out everywhere |
 | `identity-delete <instance> --email <address> --confirm <address>` | Immediately anonymise a portable identity after its last membership is gone |
 | `identity-retention <instance>` | Anonymise up to 100 unused portable identities whose configured retention ended |
-| `installer <instance> <bilibi-installer> --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | [Install or update the verified installer and enable activation](#the-installer-service) |
+| `installer <instance> <bilibi-installer> --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD> [--proof <proof.json>]` | [Install or update the verified installer and enable activation](#the-installer-service) |
 | `github-app --client-id <id> --repo <owner/name>` (key on standard input), `github-app --check`, `github-app --remove` | [The server's GitHub App](#private-application-repositories) for a private application repository |
-| `verify <instance> <file> --kind server-tools\|installer\|setup --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | Check a file with the pinned proof policy without installing it |
+| `verify <instance> <file> --kind server-tools\|installer\|setup --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD> [--proof <proof.json>]` | Check a file with the pinned proof policy without installing it |
 | `switch <instance> <n>` | Put a kept release in service |
 | `status [<instance>]` | The GitHub App, then each instance's role, address, service and installer states, releases |
 

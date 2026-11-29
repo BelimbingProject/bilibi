@@ -308,30 +308,22 @@ impl ShellContext<'_> {
 }
 
 /// The status bar version. `text` is the short form; `title` describes the build.
-/// A `built` time replaces both with one instant that follows the top-bar time
-/// zone, so the badge and its tooltip never show a time in another zone.
+/// A `built` instant is written after both, so each then ends where its time
+/// begins (`build ` and `Nightly build, `).
 pub struct VersionBadge {
     pub text: String,
     pub title: String,
     pub built: Option<BuildTime>,
 }
 
-/// A build instant written in each server-decidable zone; the browser formats
-/// the `local` mode (`assets/datetime.js`, formats `build` and `build-long`).
+/// When a build was made. The badge shows it as `ddmm-hh:mm` and the tooltip
+/// as the one date and time format with its zone; both follow the top-bar time
+/// zone, and the browser formats the `local` mode (`assets/datetime.js`).
 pub struct BuildTime {
-    pub iso: String,
-    /// `company`, `local` or `utc`.
-    pub mode: String,
-    /// Text before the badge time, e.g. `build `.
-    pub label: String,
-    /// Text before the tooltip time, e.g. `Nightly build, `.
-    pub title_label: String,
     /// `ddmm-hh:mm` in the company zone and in UTC.
     pub short_company: String,
     pub short_utc: String,
-    /// `d Mon yyyy, hh:mm` in the company zone and in UTC.
-    pub long_company: String,
-    pub long_utc: String,
+    pub instant: crate::flex_table::Instant,
 }
 
 #[derive(Template)]

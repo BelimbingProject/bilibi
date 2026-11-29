@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(mixed.contains("accepts only setup-vX.Y.Z"), "{mixed}");
     assert_eq!(
         release_proof::policy_order("nightly-2026-11-01", "nightly-2026-11-02"),
-        Ok(release_proof::Order::Nightly(2026, 11, 2, None))
+        Ok(release_proof::Order::Nightly(2026, 11, 2))
     );
     let mixed = release_proof::policy_order("nightly-2026-11-01", "setup-v9.9.9").unwrap_err();
     assert!(mixed.contains("accepts only nightly-YYYY-MM-DD"), "{mixed}");

@@ -6,7 +6,7 @@ use std::{
 };
 
 use bilibi_base::{
-    datetime::{DisplayContext, Mode},
+    datetime::{DisplayContext, Format, Precision},
     system::Role,
 };
 use bilibi_ui::{BuildTime, VersionBadge};
@@ -40,7 +40,10 @@ pub(super) fn application_version(
         .parse::<jiff::civil::Date>()
         .ok()?;
     if let Some(nightly) = tag.strip_prefix("nightly-") {
-        return nightly_badge(nightly, display);
+        let built = setup["built_at"]
+            .as_str()
+            .and_then(|at| at.parse::<jiff::Timestamp>().ok());
+        return nightly_badge(nightly, built, display);
     }
     Some(VersionBadge {
         text: tag.strip_prefix("setup-")?.to_owned(),
@@ -49,75 +52,44 @@ pub(super) fn application_version(
     })
 }
 
-/// `build ddmm-hh:mm` for `nightly-YYYY-MM-DD-HHMM` (the time is UTC, shown in
-/// the top-bar time zone); an old date-only tag shows `build ddmm`.
-fn nightly_badge(nightly: &str, display: &DisplayContext) -> Option<VersionBadge> {
-    let (day, time) = match nightly.len() {
-        10 => (nightly, None),
-        15 => {
-            let (day, time) = nightly.split_at(10);
-            (day, Some(time.strip_prefix('-')?))
-        }
-        _ => return None,
-    };
-    let date = day.parse::<jiff::civil::Date>().ok()?;
-    if date.to_string() != day {
+/// A nightly says when it was built: `build ddmm-hh:mm` in the top-bar time
+/// zone from the record's `built_at` instant, or `build ddmm` from the tag's
+/// date when the record has no valid `built_at`.
+fn nightly_badge(
+    nightly: &str,
+    built: Option<jiff::Timestamp>,
+    display: &DisplayContext,
+) -> Option<VersionBadge> {
+    let date = nightly.parse::<jiff::civil::Date>().ok()?;
+    if nightly != date.to_string() || nightly.len() != 10 {
         return None;
     }
-    let Some(time) = time else {
+    let Some(built) = built else {
         return Some(VersionBadge {
             text: format!("build {}", date.strftime("%d%m")),
             title: format!("Nightly build, {}", display.render_date(date)),
             built: None,
         });
     };
-    if !time.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let at = jiff::civil::DateTime::new(
-        date.year(),
-        date.month(),
-        date.day(),
-        time[..2].parse().ok()?,
-        time[2..].parse().ok()?,
-        0,
-        0,
-    )
-    .ok()?;
-    let instant = jiff::tz::TimeZone::UTC.to_timestamp(at).ok()?;
-    let write = |zone: &jiff::tz::TimeZone| {
-        let zoned = instant.to_zoned(zone.clone());
-        (
-            zoned.strftime("%d%m-%H:%M").to_string(),
-            zoned.strftime("%-d %b %Y, %H:%M").to_string(),
-        )
-    };
-    let utc = write(&jiff::tz::TimeZone::UTC);
-    let company = jiff::tz::TimeZone::get(&display.timezone)
-        .map(|zone| write(&zone))
-        .unwrap_or_else(|_| utc.clone());
-    let text = if display.mode == Mode::Company {
-        &company
-    } else {
-        &utc
-    };
+    let short = |zone: jiff::tz::TimeZone| built.to_zoned(zone).strftime("%d%m-%H:%M").to_string();
+    let short_utc = short(jiff::tz::TimeZone::UTC);
+    let short_company = jiff::tz::TimeZone::get(&display.timezone)
+        .map(short)
+        .unwrap_or_else(|_| short_utc.clone());
+    let rendered = display.render(built, Format::DateTime, Precision::Minute);
     Some(VersionBadge {
-        text: format!("build {}", text.0),
-        title: format!("Nightly build, {}", text.1),
+        text: "build ".to_owned(),
+        title: "Nightly build, ".to_owned(),
         built: Some(BuildTime {
-            iso: instant.to_string(),
-            mode: match display.mode {
-                Mode::Company => "company",
-                Mode::Local => "local",
-                Mode::Utc => "utc",
-            }
-            .to_owned(),
-            label: "build ".to_owned(),
-            title_label: "Nightly build, ".to_owned(),
-            short_company: company.0,
-            short_utc: utc.0,
-            long_company: company.1,
-            long_utc: utc.1,
+            short_company,
+            short_utc,
+            instant: bilibi_ui::Instant::new(
+                &rendered.iso,
+                &rendered.text,
+                &rendered.company,
+                &rendered.utc,
+                rendered.mode.as_str(),
+            ),
         }),
     })
 }
