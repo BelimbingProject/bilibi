@@ -85,6 +85,11 @@ fn listed(html: &str) -> usize {
 fn offered(html: &str) -> usize {
     html.matches(r#"data-name="Bound Pick "#).count()
 }
+/// Whether a combobox offers `name` as an option. The page also echoes the
+/// typed text, so finding the name anywhere would not show it was found.
+fn offers(html: &str, name: &str) -> bool {
+    html.contains(&format!(r#"data-name="{name}""#))
+}
 fn named(html: &str, name: &str) -> bool {
     html.contains(name)
 }
@@ -253,7 +258,7 @@ async fn main() -> Result<(), Error> {
     .await?;
     checks.check(
         "typing finds the last company for the settings scope",
-        named(&html, last) && offered(&html) <= BOUND,
+        offers(&html, last) && offered(&html) <= BOUND,
         offered(&html),
     );
 

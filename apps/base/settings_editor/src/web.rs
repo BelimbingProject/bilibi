@@ -1028,7 +1028,8 @@ impl Editor {
         for field in page.entries {
             let editing = self.editing.as_deref() == Some(field.key);
             let image = self.core.images.get(field.key).copied();
-            // The current image beside its value, so a row shows what it holds.
+            // The current image at text height beside its value, so a row
+            // shows what it holds and stays one line.
             let mut thumbnail = Html::EMPTY;
             let control = if image.is_some() {
                 let url = match field.value.as_i64() {
@@ -1044,8 +1045,8 @@ impl Editor {
                     Some(url) => render(IdentityImage::company(Some(url)).preview())?,
                     None => Html::EMPTY,
                 };
-                if !editing {
-                    thumbnail = preview.clone();
+                if let (false, Some(url)) = (editing, url.as_deref()) {
+                    thumbnail = render(IdentityImage::company(Some(url)))?;
                 }
                 let input = render(
                     self.uploads
@@ -1159,10 +1160,18 @@ impl Editor {
                         ),
                     })?,
                 )
-                .slot("value", {
-                    thumbnail.push(&cell);
-                    thumbnail
-                })
+                .slot(
+                    "value",
+                    if thumbnail.is_empty() {
+                        cell
+                    } else {
+                        render(Thumbnailed {
+                            id: format!("thumbnail-{}", field.dom()),
+                            thumbnail,
+                            cell,
+                        })?
+                    },
+                )
                 .slot("scope", Html::text(&self.applies_to(field)))
                 .slot("area", Html::text(field.editor.group));
             row.dom_id = Some(format!("setting-{}", field.dom()));
@@ -1457,6 +1466,18 @@ struct ImageControl {
     input: Html,
     has_image: bool,
     label: String,
+}
+/// A value cell with its image on the value's own line: the image keeps the
+/// trigger's block padding, so both start at the same height.
+#[derive(Template)]
+#[template(
+    source = r#"<div id="{{ id }}" class="flex min-w-0 items-start gap-2"><span class="shrink-0 py-0.5">{{ thumbnail }}</span>{{ cell }}</div>"#,
+    ext = "html"
+)]
+struct Thumbnailed {
+    id: String,
+    thumbnail: Html,
+    cell: Html,
 }
 fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)
