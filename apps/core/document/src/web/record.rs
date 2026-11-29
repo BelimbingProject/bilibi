@@ -17,9 +17,10 @@ use bilibi_records::Hit;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::*, params, ActionLink, BackLink, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    CommitStates, CommitStatus, ConfirmDialog, Fact, Facts, Field, FlashGroup, FlexRow, FlexTable,
-    Form, Header, Html, IconButton, InlineChoice, InlineEdit, InlineField, InputKind, ListColumns,
-    PageVariant, RecordPicker, SectionHeading, StatusKind, TableEmpty, NO_FLASH,
+    CommitOutcome, CommitStates, CommitStatus, ConfirmDialog, Fact, Facts, Field, FlashGroup,
+    FlexRow, FlexTable, Form, Header, Html, IconButton, InlineChoice, InlineEdit, InlineField,
+    InputKind, ListColumns, PageVariant, RecordPicker, SectionHeading, StatusKind, TableEmpty,
+    NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1106,13 +1107,18 @@ impl Detail {
             // Clearing saves at once on the record page.
             .in_fact(),
         )?;
-        render(Form {
+        let mut form = render(Form {
             id: &format!("{dom}-form"),
             event: "custom_reference_change",
             change: true,
             body: picker,
             ..Form::default()
-        })
+        })?;
+        form.push(&render(CommitOutcome::saved(
+            format!("{dom}-status"),
+            self.statuses.get(name),
+        ))?);
+        Ok(form)
     }
 
     async fn facts(
@@ -1554,6 +1560,10 @@ impl Detail {
                 body: picker,
                 ..Form::default()
             })?);
+            body.push(&render(CommitOutcome::saved(
+                "document-related-status",
+                self.statuses.get("related"),
+            ))?);
         }
         render(Card {
             id: "document-related",

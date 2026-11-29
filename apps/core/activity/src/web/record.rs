@@ -19,9 +19,9 @@ use bilibi_records::{Hit, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices, page::*, params, ActionLink, Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant,
-    Card, CommitStates, CommitStatus, ConfirmDialog, Fact, Facts, Field, FlashGroup, Form, Header,
-    Html, Icon, InlineChoice, InlineEdit, InlineField, InlineLongText, InputKind, Modal,
-    ModalWidth, PageVariant, RecordPicker, SectionHeading, StatusKind, NO_FLASH,
+    Card, CommitOutcome, CommitStates, CommitStatus, ConfirmDialog, Fact, Facts, Field, FlashGroup,
+    Form, Header, Html, Icon, InlineChoice, InlineEdit, InlineField, InlineLongText, InputKind,
+    Modal, ModalWidth, PageVariant, RecordPicker, SectionHeading, StatusKind, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1279,6 +1279,10 @@ impl Detail {
                 body: picker,
                 ..Form::default()
             })?);
+            body.push(&render(CommitOutcome::saved(
+                "activity-related-status",
+                self.statuses.get("related"),
+            ))?);
         } else if let Some(resolved) = &resolved {
             body.push(&render(
                 resolved.pill("activity-related-pill", self.framed),
@@ -1367,14 +1371,19 @@ impl Detail {
                             _ => Vec::new(),
                         }),
                 )?);
-                render(Form {
+                let mut answer = render(Form {
                     id: &format!("activity-guest-{}-answer-form", guest.id),
                     event: "respond",
                     change: true,
                     class: "mt-2",
                     body: fields,
                     ..Form::default()
-                })?
+                })?;
+                answer.push(&render(CommitOutcome::saved(
+                    format!("activity-guest-{}-answer-status", guest.id),
+                    self.statuses.get(&key),
+                ))?);
+                answer
             } else if a.kind.timed() {
                 render(Badge::status(badge, response.label()))?
             } else {

@@ -144,6 +144,20 @@ pub struct CommitOutcome {
     pub id: String,
     pub status: CommitStatus,
 }
+impl CommitOutcome {
+    /// Beside a control that draws its own refusal (a picker's errors): the save alone,
+    /// so it raises the shared success flash without repeating the refusal.
+    pub fn saved(id: impl Into<String>, status: CommitStatus) -> Self {
+        Self {
+            id: id.into(),
+            status: if status.lasting() {
+                CommitStatus::None
+            } else {
+                status
+            },
+        }
+    }
+}
 
 tokio::task_local! {
     static INLINE_READ: RefCell<InlineRead>;
