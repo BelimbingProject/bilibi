@@ -9,7 +9,11 @@
 //! one and a legacy one), `panel` the spec's own element id, which a panel is
 //! not told otherwise, and an optional `title` query. Leave `id` out for a
 //! page that lists a whole set of records (Company customisations): the trail
-//! is then the latest changes to every record under `kinds`. The
+//! is then the latest changes to every record under `kinds`. Such a page may
+//! narrow a kind it shares with other records with a `filters` query, a JSON
+//! object from a kind in `kinds` to a list of objects: a change of that kind
+//! is in the trail only when its values before or after contain one of them
+//! (`{"base/settings":[{"scope":"tenant"}]}`). The
 //! embed's access is `admin.audit.log.list`, so a reader without it gets an
 //! empty anchor and no control.
 //!
@@ -41,6 +45,7 @@ use std::sync::Arc;
 
 const TRAIL: i64 = 5;
 const MAX_KINDS: usize = 16;
+const MAX_FILTERS: usize = 2048;
 
 pub(crate) struct Panels {
     pub db: Db,
@@ -56,7 +61,34 @@ struct Panel {
     kinds: Vec<String>,
     /// `None` reads every record under `kinds`.
     record: Option<String>,
+    /// The kinds narrowed to the changes containing one of their filters.
+    filters: Vec<(String, Value)>,
     title: String,
+}
+
+/// The `filters` query: each kind must be one of the panel's, with one or more
+/// non-empty objects.
+fn filters(text: &str, kinds: &[String]) -> Result<Vec<(String, Value)>> {
+    if text.len() > MAX_FILTERS {
+        return Err(Error::Invalid);
+    }
+    let Ok(Value::Object(by_kind)) = serde_json::from_str(text) else {
+        return Err(Error::Invalid);
+    };
+    let mut filters = Vec::new();
+    for (kind, alternatives) in by_kind {
+        let alternatives = alternatives
+            .as_array()
+            .filter(|alternatives| !alternatives.is_empty() && kinds.contains(&kind))
+            .ok_or(Error::Invalid)?;
+        for filter in alternatives {
+            if !filter.as_object().is_some_and(|fields| !fields.is_empty()) {
+                return Err(Error::Invalid);
+            }
+            filters.push((kind.clone(), filter.clone()));
+        }
+    }
+    Ok(filters)
 }
 
 struct Entry {
@@ -127,8 +159,15 @@ impl Page<Scope, Error> for Panels {
                 .filter(|title| !title.is_empty() && title.len() <= 80)
                 .cloned()
                 .unwrap_or_else(|| "Record History".into());
+            let filters = match request.query.get("filters") {
+                Some(text) if record.is_none() => filters(text, &kinds)?,
+                Some(_) => return Err(Error::Invalid),
+                None => Vec::new(),
+            };
             if request.path.len() != 2 + usize::from(record.is_some())
-                || request.query.len() > usize::from(title != "Record History")
+                || request.query.len()
+                    > usize::from(title != "Record History")
+                        + usize::from(request.query.contains_key("filters"))
             {
                 return Err(Error::Invalid);
             }
@@ -142,6 +181,7 @@ impl Page<Scope, Error> for Panels {
                 id,
                 kinds,
                 record,
+                filters,
                 title,
             });
             Ok(Some(state))
@@ -185,7 +225,10 @@ impl Panel {
             Some(record) => {
                 bilibi_audit::subject_history(&**client, scope, &self.kinds, record, TRAIL).await?
             }
-            None => bilibi_audit::kinds_history(&**client, scope, &self.kinds, TRAIL).await?,
+            None => {
+                bilibi_audit::kinds_history(&**client, scope, &self.kinds, &self.filters, TRAIL)
+                    .await?
+            }
         };
         mutations::withhold(&**client, scope, &mut trail).await?;
         let mut entries = Vec::new();

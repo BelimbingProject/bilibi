@@ -11,9 +11,9 @@ mod store;
 mod web;
 
 pub use customisations::{
-    Changes, Choice, CustomisationRow, CustomisationSection, PreviewLink, Read, ReceiptCorrection,
-    ReceiptFuture, ReceiptSource, ReceiptUndo, Undo, UndoAction, PREVIEW_LINKS, RECEIPT_SOURCES,
-    SECTIONS,
+    AuditKind, Changes, Choice, CustomisationRow, CustomisationSection, PreviewLink, Read,
+    ReceiptCorrection, ReceiptFuture, ReceiptSource, ReceiptUndo, Undo, UndoAction, PREVIEW_LINKS,
+    RECEIPT_SOURCES, SECTIONS,
 };
 
 pub use store::{

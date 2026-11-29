@@ -1,4 +1,5 @@
-//! Reverse the creation of a draft through the Customisations page. An
+//! Reverse the creation of a draft, and offer both that and an activation
+//! restore to agents as customisation receipts (`base.labels.receipts`). An
 //! approved watcher or one with subsequent edits needs its ordinary workflow.
 use crate::{agent::watchers, WatcherState, Watchers, APPROVE, MANAGE, VIEW};
 use bilibi_agent_api::{
@@ -12,7 +13,6 @@ use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 
 const DISCARD: &str = "base.watchers.discard_draft";
-const EVENT: &str = "customisation.receipt_watcher_draft";
 const KIND: &str = "base/watchers.watcher";
 const ACTIVATION_KIND: &str = "base/watchers.activation";
 
@@ -133,7 +133,6 @@ fn correction(change: &Value, effective: &Value) -> Option<bilibi_labels::Receip
     let id: i64 = change["id"].as_str()?.parse().ok()?;
     Some(bilibi_labels::ReceiptCorrection {
         contract: DISCARD,
-        event: EVENT,
         input: json!({"watcher_id":id}),
     })
 }
@@ -146,13 +145,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, DISCARD, Provenance { module
         input, output, handler: Handler::SafeWrite(&Discard), channels: Channels::Every, step_up: &[],
     }], guides: &[],
 }) }
-
-inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, DISCARD, Provenance { module: "base/watchers", source: file!(), line: line!() },
-    &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: EVENT, contract: DISCARD }
-) }
-inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.watchers.restore", Provenance { module: "base/watchers", source: file!(), line: line!() },
-    &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.receipt_watcher_restore", contract: "base.watchers.restore" }
-) }
 
 fn project_draft_receipt<'a>(
     client: &'a dyn OperationClient,
@@ -222,7 +214,6 @@ fn restore_correction(
     let watcher = change["id"].as_str()?.parse::<i64>().ok()?;
     Some(bilibi_labels::ReceiptCorrection {
         contract: "base.watchers.restore",
-        event: "customisation.receipt_watcher_restore",
         input: json!({"watcher_id":watcher,"version":number,"expected_activation":change["after"]["activation"]}),
     })
 }

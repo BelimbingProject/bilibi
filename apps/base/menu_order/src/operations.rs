@@ -281,11 +281,61 @@ fn customisation_choices(reads: &[Value]) -> Vec<bilibi_labels::Choice> {
 fn no_input() -> Value {
     json!({})
 }
+/// The Company customisations rows: each sibling group the caller sees that
+/// holds the tenant's own order. An order keeps no revision the audit trail
+/// records, so a row is told apart by its place in the list and shows no
+/// change time.
+fn customisation_rows(value: &Value) -> Vec<bilibi_labels::CustomisationRow> {
+    let groups: Vec<&Value> = value.as_array().into_iter().flatten().collect();
+    let label = |id: &str| {
+        groups
+            .iter()
+            .flat_map(|group| group["product"].as_array().into_iter().flatten())
+            .find(|item| item["id"] == id)
+            .and_then(|item| item["label"].as_str())
+    };
+    groups
+        .iter()
+        .zip(1..)
+        .filter(|(group, _)| {
+            group["item_ids"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty())
+        })
+        .filter_map(|(group, position)| {
+            let parent = group["parent"].as_str()?;
+            Some(bilibi_labels::CustomisationRow {
+                description: if parent.is_empty() {
+                    "Order of the main menu".to_owned()
+                } else {
+                    format!(
+                        "Order of the items under {}",
+                        label(parent).unwrap_or(parent)
+                    )
+                },
+                audit_kind: "menu_order",
+                audit_id: position,
+                revision: 0,
+                input: json!({"parent": parent, "version": group["version"]}),
+            })
+        })
+        .collect()
+}
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/menu_order.customisations", Provenance { module:"base/menu_order", source:file!(), line:line!() }, &bilibi_labels::CustomisationSection {
     title: "Menu order",
     personal: false,
-    audit_kinds: &["menu_order"],
-    undo: None,
+    audit_kinds: &[bilibi_labels::AuditKind::every("menu_order")],
+    undo: Some(bilibi_labels::Undo {
+        read: "base.menu_order.list",
+        read_input: no_input,
+        action: Some(bilibi_labels::UndoAction {
+            operation: "base.menu_order.restore",
+            event: "customisation.menu_order",
+            label: "Restore standard order",
+            detail: "The menu items in this group return to their standard order.",
+        }),
+        rows: customisation_rows,
+    }),
     changes: Some(bilibi_labels::Changes {
         purpose: "Arrange the staff menu's items among their siblings for everyone in this tenant.",
         limits: "Only the order of siblings under one parent, by stable menu item ID. An order never grants access, renames an item or moves it to another parent, and the customer portal menu is not ordered here.",
@@ -382,20 +432,13 @@ fn receipt_correction(change: &Value, current: &Value) -> Option<bilibi_labels::
         return None;
     }
     let mut input = json!({"parent": current["parent"], "version": current["version"], "receipt": change["mutation_id"]});
-    let (contract, event) = if let Some(items) = items {
+    let contract = if let Some(items) = items {
         input["item_ids"] = json!(items);
-        ("base.menu_order.set", "customisation.receipt_menu_set")
+        "base.menu_order.set"
     } else {
-        (
-            "base.menu_order.restore",
-            "customisation.receipt_menu_restore",
-        )
+        "base.menu_order.restore"
     };
-    Some(bilibi_labels::ReceiptCorrection {
-        contract,
-        event,
-        input,
-    })
+    Some(bilibi_labels::ReceiptCorrection { contract, input })
 }
 
 async fn check_receipt(
@@ -428,12 +471,7 @@ inventory::submit! {
             read: Some(receipt_order), project: project_receipt })
 }
 inventory::submit! {
-    Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.menu_order.receipt_set",
+    Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.menu_order.customisations_restore",
         Provenance { module: "base/menu_order", source: file!(), line: line!() },
-        &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.receipt_menu_set", contract: "base.menu_order.set" })
-}
-inventory::submit! {
-    Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.menu_order.receipt_restore",
-        Provenance { module: "base/menu_order", source: file!(), line: line!() },
-        &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.receipt_menu_restore", contract: "base.menu_order.restore" })
+        &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.menu_order", contract: "base.menu_order.restore" })
 }

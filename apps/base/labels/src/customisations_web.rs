@@ -21,7 +21,7 @@ use bilibi_ui::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock, OnceLock},
 };
 
@@ -604,24 +604,49 @@ impl LiveState<Scope, Error> for Index {
             return Vec::new();
         }
         // The record-history embed with no record: the latest changes to every
-        // kind of customisation the company page lists.
-        let mut kinds: Vec<&str> = self
+        // kind of customisation the company page lists. A kind maps to the
+        // filters that pick its sections' changes, or `None` for all of them.
+        let mut kinds: BTreeMap<&str, Option<Vec<Value>>> = BTreeMap::new();
+        for audit in self
             .pages
             .sections
             .iter()
             .filter(|section| !section.personal)
-            .flat_map(|section| section.audit_kinds.iter().copied())
+            .flat_map(|section| section.audit_kinds)
+        {
+            let filters = kinds.entry(audit.kind).or_insert_with(|| Some(Vec::new()));
+            if audit.filter.is_empty() {
+                *filters = None;
+            } else if let Some(filters) = filters {
+                filters.push(
+                    audit
+                        .filter
+                        .iter()
+                        .map(|(field, value)| ((*field).to_owned(), Value::from(*value)))
+                        .collect::<serde_json::Map<_, _>>()
+                        .into(),
+                );
+            }
+        }
+        let mut query = HashMap::from([("title".into(), "Customisation changes".into())]);
+        let filters: serde_json::Map<_, _> = kinds
+            .iter()
+            .filter_map(|(kind, filters)| Some(((*kind).to_owned(), Value::from(filters.clone()?))))
             .collect();
-        kinds.sort_unstable();
-        kinds.dedup();
+        if !filters.is_empty() {
+            query.insert("filters".into(), Value::from(filters).to_string());
+        }
         vec![PanelSpec {
             id: HISTORY_PANEL.into(),
             embed: "audit.record-history".into(),
             path: HashMap::from([
                 ("panel".into(), HISTORY_PANEL.into()),
-                ("kinds".into(), kinds.join(",")),
+                (
+                    "kinds".into(),
+                    kinds.keys().copied().collect::<Vec<_>>().join(","),
+                ),
             ]),
-            query: HashMap::from([("title".into(), "Customisation changes".into())]),
+            query,
         }]
     }
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {

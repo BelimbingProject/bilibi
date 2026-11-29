@@ -534,7 +534,7 @@ inventory::submit! {
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/grid.customisations", Provenance { module: "base/grid", source: file!(), line: line!() }, &bilibi_labels::CustomisationSection {
     title: "Shared list views",
     personal: false,
-    audit_kinds: &[crate::shared_views::KIND],
+    audit_kinds: &[bilibi_labels::AuditKind::every(crate::shared_views::KIND)],
     undo: Some(bilibi_labels::Undo {
         read: "base.grid.view.pages", read_input: pages_input, action: Some(bilibi_labels::UndoAction { operation: "base.grid.view.delete",
         event: "customisation.shared_view", label: "Remove view",

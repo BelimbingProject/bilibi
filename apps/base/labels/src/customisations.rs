@@ -42,9 +42,24 @@ pub struct CustomisationSection {
     pub personal: bool,
     /// The audit kinds this section's changes are recorded under, so the
     /// company page's History control lists them. Empty for a personal section.
-    pub audit_kinds: &'static [&'static str],
+    pub audit_kinds: &'static [AuditKind],
     pub undo: Option<Undo>,
     pub changes: Option<Changes>,
+}
+
+/// An audit kind a section's changes are recorded under. `filter` narrows a
+/// kind its owner shares with other records (every setting at every scope is
+/// `base/settings`) to the section's own changes: the field values a change
+/// holds before or after it. Empty takes every change of the kind.
+pub struct AuditKind {
+    pub kind: &'static str,
+    pub filter: &'static [(&'static str, &'static str)],
+}
+impl AuditKind {
+    /// Every change recorded under `kind`.
+    pub const fn every(kind: &'static str) -> Self {
+        Self { kind, filter: &[] }
+    }
 }
 
 /// The owner's read contract for the page, its projection of the read result
@@ -177,7 +192,7 @@ fn label_choices(reads: &[Value]) -> Vec<Choice> {
 inventory::submit! { bilibi_module_registry::Contribution::new(SECTIONS, "base/labels.customisations", bilibi_module_registry::Provenance { module: "base/labels", source: file!(), line: line!() }, &CustomisationSection {
     title: "Labels",
     personal: false,
-    audit_kinds: &["label"],
+    audit_kinds: &[AuditKind::every("label")],
     undo: Some(Undo { read: "base.labels.list", read_input: empty_input, action: Some(UndoAction { operation: "base.labels.clear", event: "customisation.labels", label: "Restore default", detail: "The module's original word will be shown again." }), rows: label_rows }),
     changes: Some(Changes {
         purpose: "Show your own word for a menu item, a record type or a field.",
@@ -278,21 +293,16 @@ fn project_label<'a>(
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReceiptCorrection {
     pub contract: &'static str,
-    pub event: &'static str,
     pub input: Value,
 }
 fn label_correction(change: &Value, current: &Value) -> Option<ReceiptCorrection> {
     let old = &change["before"];
     let mut input = serde_json::json!({"kind": current["kind"], "subject": current["subject"], "version": current["version"], "receipt": change["mutation_id"]});
-    let (contract, event) = if let Some(label) = old["label"].as_str() {
+    let contract = if let Some(label) = old["label"].as_str() {
         input["label"] = Value::String(label.to_owned());
-        ("base.labels.set", "customisation.receipt_label_set")
+        "base.labels.set"
     } else {
-        ("base.labels.clear", "customisation.receipt_label_clear")
+        "base.labels.clear"
     };
-    Some(ReceiptCorrection {
-        contract,
-        event,
-        input,
-    })
+    Some(ReceiptCorrection { contract, input })
 }

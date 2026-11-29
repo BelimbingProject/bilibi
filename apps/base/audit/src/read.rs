@@ -564,24 +564,32 @@ pub async fn list_mutations(
 
 /// The latest mutations of any record written under one of `kinds`, newest
 /// first: the trail of a whole set of records, such as the company's
-/// customisations, where `subject_history` reads one record's.
+/// customisations, where `subject_history` reads one record's. A kind named in
+/// `filters` counts only the mutations whose values before or after contain
+/// one of its filters; a kind without one counts them all.
 pub async fn kinds_history(
     client: &impl GenericClient,
     scope: &Scope,
     kinds: &[String],
+    filters: &[(String, Value)],
     limit: i64,
 ) -> Result<Vec<MutationEntry>> {
     if kinds.is_empty() || kinds.iter().any(String::is_empty) || !(1..=200).contains(&limit) {
         return Err(Error::Invalid);
     }
+    let filtered: Vec<&str> = filters.iter().map(|(kind, _)| kind.as_str()).collect();
+    let contained: Vec<&Value> = filters.iter().map(|(_, filter)| filter).collect();
     Ok(client
         .query(
             &format!(
                 "SELECT {MUTATION_COLUMNS} FROM base_audit_mutations m \
                  WHERE m.tenant_id=$1 AND m.auditable_type=ANY($2) \
-                 ORDER BY m.occurred_at DESC, m.id DESC LIMIT $3"
+                 AND (m.auditable_type<>ALL($3::text[]) OR EXISTS (\
+                   SELECT 1 FROM unnest($3::text[], $4::jsonb[]) AS f(kind, filter) \
+                   WHERE f.kind=m.auditable_type AND (m.old_values @> f.filter OR m.new_values @> f.filter))) \
+                 ORDER BY m.occurred_at DESC, m.id DESC LIMIT $5"
             ),
-            &[&scope.tenant(), &kinds, &limit],
+            &[&scope.tenant(), &kinds, &filtered, &contained, &limit],
         )
         .await?
         .iter()

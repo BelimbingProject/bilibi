@@ -90,7 +90,7 @@ PanelSpec { id: "company-record-history".into(), embed: "audit.record-history".i
     path: [("panel", "company-record-history"), ("kinds", "company"), ("id", id)]…, query: {} }
 ```
 
-`kinds` is the comma-separated list of audit kinds the record uses (its current one and a legacy one). `panel` is the spec's own element ID. The optional `title` query renames the heading. Leave `id` out for a page that lists a whole set of records, such as Company customisations: the panel then shows the latest changes to every record under `kinds` (up to 16 kinds).
+`kinds` is the comma-separated list of audit kinds the record uses (its current one and a legacy one). `panel` is the spec's own element ID. The optional `title` query renames the heading. Leave `id` out for a page that lists a whole set of records, such as Company customisations: the panel then shows the latest changes to every record under `kinds` (up to 16 kinds). Such a page may add a `filters` query to narrow a kind it shares with other records: a JSON object from a kind in `kinds` to a list of objects, such as `{"base/settings":[{"scope":"tenant"}]}`. A change of that kind is listed only when its values before or after contain one of them. `filters` with an `id` is refused.
 
 The Company detail page hosts the disclosure. Place it with the [standalone live panel anchor](../../../docs/live-pages.md#server-declared-panels-and-background-updates) using the spec's ID. A reader without `admin.audit.log.list` keeps the empty anchor.
 
