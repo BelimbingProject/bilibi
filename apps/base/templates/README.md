@@ -4,7 +4,7 @@
 
 **Not for:** choosing recipients, building attachments or sending messages.
 
-Ask an AI assistant to draft and preview wording through the template operations, then review and approve the change. **Administration → Customisations** shows each override’s current text and sample preview and offers **Restore inherited wording**.
+Ask an AI assistant to draft and preview wording through the template operations, then review and approve the change. **Administration → Templates** (`/admin/templates`) lists every wording template and print layout, whether it is Standard or Customised, and opens its wording and preview. It is read only: it calls the same reads an assistant does (`base.templates.catalogue.list`, `base.templates.override.list`, `base.templates.print.list`, `base.templates.print.overrides`, `base.templates.template.get`, `base.templates.print.preview`) and holds no editor. Its History icon opens Data Mutations filtered to template changes. **Administration → Customisations** shows each override’s current text and sample preview and offers **Restore inherited wording**.
 
 ## Declare a template
 
