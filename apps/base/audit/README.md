@@ -110,8 +110,9 @@ than running editor SQL themselves.
 `list_actions` (period, search, actor type, event family, result, diagnostics,
 bounded page), `toggle_retained` (the mutable bookmark; the recorded bit never
 changes), `recent_mutations`, `list_mutations` (period, search, event, bounded
-page) and `subject_history` (one record's latest mutations under any of its
-kinds). `MutationEntry::withhold` takes a reader's withheld fields out of an
+page), `subject_history` (one record's latest mutations under any of its
+kinds) and `kind_history` (the tenant's latest mutations of the named kinds,
+whatever the record). `MutationEntry::withhold` takes a reader's withheld fields out of an
 entry and names them instead. They never ask who may read: this crate sits
 below Authz, so the screens in `base/audit_views` own the capability vocabulary,
 the checks and which fields are withheld.

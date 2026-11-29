@@ -2,51 +2,52 @@
 //! template and print layout in the system, so a company can see which ones it
 //! has not customised yet. It reads the template operations agents call
 //! (`PageContracts::read`), so each read keeps its own capability checks, and it
-//! has no editor: an AI assistant changes and renders templates.
-use crate::{operations::owner, Text};
+//! has no editor: an AI assistant changes and renders templates. The one
+//! exception is the sample PDF of a packaged print layout, which no read
+//! returns once the workspace has its own: the module's preview service stages
+//! it and authorizes the reader itself.
+use crate::{
+    operations::{owner, slot_text, INSPECT},
+    print::preview,
+    Text,
+};
 use askama::Template;
 use bilibi_agent_api::{page::PageContracts, Error as ContractError};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     inline::{InlineField, InlineLongText},
     list_state::FILTERS_FORM,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-        PageFuture, PageRequest,
+        PageFuture, PageRequest, PanelSpec,
     },
-    params, ActionLink, Alert, BuiltinColumn, Button, Card, Choice, ColumnsOutcome, FilterToolbar,
-    FlashMap, FlexRow, FlexTable, Header, Html, IconButton, ListColumns, ListSpec, ListState,
-    Modal, ModalWidth, Pagination, SectionHeading, StatusKind, TableEmpty, ToolbarControl,
-    NO_FLASH,
+    params, ActionLink, Alert, BuiltinColumn, Button, Card, Choice, ColumnsOutcome, Fact, Facts,
+    FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, ListColumns, ListSpec,
+    ListState, LivePanelAnchor, Modal, ModalWidth, Pagination, SectionHeading, StatusKind,
+    TableEmpty, ToolbarControl, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
 
 pub(crate) const INDEX: &str = "/admin/templates";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-/// The audit capability that lets a reader open the change trail.
-const AUDIT_LIST: &str = "admin.audit.log.list";
+/// The header's History panel and the audit kinds template changes are written under.
+const HISTORY: &str = "templates-history";
+const AUDIT_KINDS: &str = "base/templates.revision,base/templates.print_revision";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         page_sizes: PAGE_SIZES.to_vec(),
         default_page_size: 50,
         page_size_param: "per_page".into(),
-        filters: BTreeMap::from([
-            (
-                "kind".into(),
-                bilibi_ui::Filter::one_of(&["all", "wording", "print"], "all"),
-            ),
-            (
-                "status".into(),
-                bilibi_ui::Filter::one_of(&["all", "standard", "customised"], "all"),
-            ),
-        ]),
-        omit_blank: vec!["search".into()],
+        filters: BTreeMap::from([(
+            "status".into(),
+            bilibi_ui::Filter::one_of(&["all", "standard", "customised"], "all"),
+        )]),
         omit_defaults: true,
         ..ListSpec::default()
     }
@@ -57,7 +58,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub contracts: Arc<PageContracts>,
 }
 
@@ -68,17 +68,38 @@ enum Kind {
 }
 
 impl Kind {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Wording => "wording",
-            Self::Print => "print",
-        }
-    }
     fn noun(self) -> &'static str {
         match self {
             Self::Wording => "Wording",
             Self::Print => "Print layout",
         }
+    }
+    fn view(self) -> &'static str {
+        match self {
+            Self::Wording => "View wording and preview",
+            Self::Print => "View sample PDFs",
+        }
+    }
+}
+
+/// One published override of a template: where it applies and what it says.
+#[derive(Clone)]
+struct Version {
+    /// The company's name, or "Workspace".
+    place: String,
+    company: Option<i64>,
+    language: String,
+    /// A print layout made for an earlier contract version is published but
+    /// not used.
+    in_use: bool,
+    wording: String,
+    preview: Option<String>,
+}
+
+impl Version {
+    fn label(&self) -> String {
+        let unused = if self.in_use { "" } else { " (not in use)" };
+        format!("{}, {}{unused}", self.place, self.language)
     }
 }
 
@@ -89,16 +110,63 @@ struct Row {
     kind: Kind,
     label: String,
     used_for: String,
-    customised: bool,
-    language: String,
+    versions: Vec<Version>,
 }
 
-/// What the open "View wording and preview" dialog shows.
-struct Detail {
-    title: String,
+impl Row {
+    fn status(&self) -> String {
+        if self.versions.is_empty() {
+            return "Standard".into();
+        }
+        let places: Vec<String> = self.versions.iter().map(Version::label).collect();
+        format!("Customised: {}", places.join("; "))
+    }
+}
+
+/// One version of the open template: a customised one or the standard one.
+#[derive(Default)]
+struct Block {
+    label: String,
+    note: &'static str,
     wording: String,
     preview: Option<String>,
     sample_pdf: Option<String>,
+}
+
+/// What the open view dialog shows: every version the Status cell names, then
+/// the standard one.
+struct Detail {
+    title: String,
+    blocks: Vec<Block>,
+}
+
+/// Every published override in an override read, by template key: the
+/// workspace's first, then each company's by name.
+fn versions(overrides: &Value) -> BTreeMap<String, Vec<Version>> {
+    let mut found: BTreeMap<String, Vec<Version>> = BTreeMap::new();
+    for row in overrides.as_array().into_iter().flatten() {
+        let (Some(key), Some(language)) = (row["key"].as_str(), row["language"].as_str()) else {
+            continue;
+        };
+        found.entry(key.into()).or_default().push(Version {
+            place: row["company_name"].as_str().unwrap_or("Workspace").into(),
+            company: row["company_id"].as_i64(),
+            language: language.into(),
+            in_use: row["applicable"].as_bool().unwrap_or(true),
+            wording: slot_text(&row["slots"]),
+            preview: (!row["preview"].is_null()).then(|| slot_text(&row["preview"])),
+        });
+    }
+    for list in found.values_mut() {
+        list.sort_by_key(|version| {
+            (
+                version.company.is_some(),
+                version.place.to_lowercase(),
+                version.language.clone(),
+            )
+        });
+    }
+    found
 }
 
 fn render(fragment: impl Template) -> Result<Html> {
@@ -149,16 +217,6 @@ fn wording_use(entry: &Value) -> String {
     }
 }
 
-fn slot_text(slots: &Value) -> String {
-    slots
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(slot, value)| Some(format!("{slot}: {}", value.as_str()?)))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 struct Index {
     pages: Pages,
     state: ListState,
@@ -167,7 +225,7 @@ struct Index {
     detail: Option<Detail>,
     rows_changed: bool,
     shown: usize,
-    flash: Option<(StatusKind, String)>,
+    flash: Option<String>,
 }
 
 impl Index {
@@ -203,8 +261,7 @@ impl Index {
         }
     }
 
-    /// Every template, wording and print layout, with whether any published
-    /// override exists for it.
+    /// Every template, wording and print layout, with its published overrides.
     async fn load(&mut self, scope: &Scope) -> Result<()> {
         let none = json!({});
         let wording = self
@@ -217,15 +274,8 @@ impl Index {
         let print_overridden = self
             .read(scope, "base.templates.print.overrides", &none)
             .await?;
-        let keys = |value: &Value| -> BTreeSet<String> {
-            value
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|row| row["key"].as_str().map(str::to_owned))
-                .collect()
-        };
-        let (wording_custom, print_custom) = (keys(&overridden), keys(&print_overridden));
+        let (mut wording_custom, mut print_custom) =
+            (versions(&overridden), versions(&print_overridden));
         let mut rows = Vec::new();
         for entry in wording.as_array().into_iter().flatten() {
             let (Some(key), Some(label)) = (entry["key"].as_str(), entry["label"].as_str()) else {
@@ -237,8 +287,7 @@ impl Index {
                 kind: Kind::Wording,
                 label: label.into(),
                 used_for: wording_use(entry),
-                customised: wording_custom.contains(key),
-                language: entry["base_language"].as_str().unwrap_or("en").into(),
+                versions: wording_custom.remove(key).unwrap_or_default(),
             });
         }
         for entry in prints.as_array().into_iter().flatten() {
@@ -251,8 +300,7 @@ impl Index {
                 kind: Kind::Print,
                 label: label.into(),
                 used_for: format!("{}: printed document", area(key)),
-                customised: print_custom.contains(key),
-                language: entry["languages"][0].as_str().unwrap_or("en").into(),
+                versions: print_custom.remove(key).unwrap_or_default(),
             });
         }
         rows.sort_by_key(|row| (row.label.to_lowercase(), row.id.clone()));
@@ -260,40 +308,78 @@ impl Index {
         Ok(())
     }
 
-    /// The same read an assistant makes, so the dialog shows what is in force.
+    /// Every version the Status cell names, from the same override reads,
+    /// then the standard one in the base language.
     async fn inspect(&mut self, scope: &Scope, id: &str) -> Result<()> {
         let Some(row) = self.rows.iter().find(|row| row.id == id).cloned() else {
             return Ok(());
         };
-        let input = json!({"key": row.key, "language": row.language});
-        self.detail = Some(match row.kind {
+        let templates = owner().map_err(|_| Error::Internal)?;
+        let mut blocks = Vec::new();
+        match row.kind {
             Kind::Wording => {
-                let reply = self
-                    .read(scope, "base.templates.template.get", &input)
-                    .await?;
-                let slots = &reply["wording"]["effective"]["slots"];
-                let preview = serde_json::from_value::<Text>(slots.clone())
-                    .ok()
-                    .and_then(|text| owner().ok()?.get(&row.key).ok()?.preview(&text).ok())
-                    .map(|text| slot_text(&json!(text)));
-                Detail {
-                    title: row.label,
-                    wording: slot_text(slots),
-                    preview,
-                    sample_pdf: None,
+                let entry = templates.get(&row.key)?;
+                for version in &row.versions {
+                    blocks.push(Block {
+                        label: version.label(),
+                        wording: version.wording.clone(),
+                        preview: version.preview.clone(),
+                        ..Block::default()
+                    });
                 }
+                // With no company, what the base language inherits is the
+                // packaged wording.
+                let input = json!({"key": row.key, "language": entry.base_language});
+                let reply = self.read(scope, INSPECT, &input).await?;
+                let standard = &reply["wording"]["inherited"];
+                let language = standard["language"].as_str().unwrap_or(entry.base_language);
+                blocks.push(Block {
+                    label: format!("Standard, {language}"),
+                    wording: slot_text(&standard["slots"]),
+                    preview: serde_json::from_value::<Text>(standard["slots"].clone())
+                        .ok()
+                        .and_then(|text| entry.preview(&text).ok())
+                        .map(|text| slot_text(&json!(text))),
+                    ..Block::default()
+                });
             }
             Kind::Print => {
-                let reply = self
-                    .read(scope, "base.templates.print.preview", &input)
-                    .await?;
-                Detail {
-                    title: row.label,
-                    wording: String::new(),
-                    preview: None,
-                    sample_pdf: reply["preview_path"].as_str().map(str::to_owned),
+                let contract = templates.print_contract(&row.key)?;
+                for version in &row.versions {
+                    let mut block = Block {
+                        label: version.label(),
+                        ..Block::default()
+                    };
+                    if version.in_use {
+                        let input = json!({
+                            "key": row.key, "language": version.language,
+                            "company_id": version.company,
+                        });
+                        let reply = self
+                            .read(scope, "base.templates.print.preview", &input)
+                            .await?;
+                        block.sample_pdf = reply["preview_path"].as_str().map(str::to_owned);
+                    } else {
+                        block.note = "Made for an earlier version of this document, so new documents do not use it.";
+                    }
+                    blocks.push(block);
                 }
+                let packaged = contract
+                    .packaged(contract.base_language, None)
+                    .map_err(|problem| Error::refused(problem.to_string()))?;
+                let staged = preview::service()?
+                    .stage(scope, None, contract, &packaged.language, &packaged.layout)
+                    .await?;
+                blocks.push(Block {
+                    label: format!("Standard, {}", packaged.language),
+                    sample_pdf: Some(staged.path()),
+                    ..Block::default()
+                });
             }
+        }
+        self.detail = Some(Detail {
+            title: row.label,
+            blocks,
         });
         Ok(())
     }
@@ -315,15 +401,10 @@ impl Index {
             },
             "view" => {
                 let id = get("key").ok_or(Error::Invalid)?.to_owned();
-                if let Err(error) = self.inspect(scope, &id).await {
-                    if matches!(error, Error::Unauthorized | Error::StepUpRequired { .. }) {
-                        return Err(error);
-                    }
-                    self.detail = None;
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "The wording could not be shown. Reload the page and try again.".into(),
-                    ));
+                self.detail = None;
+                match self.inspect(scope, &id).await {
+                    Err(Error::Refused(reason)) => self.flash = Some(reason),
+                    result => result?,
                 }
             }
             "close_view" => self.detail = None,
@@ -333,34 +414,19 @@ impl Index {
         Ok(())
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        self.load(scope).await?;
-        let can_audit = {
-            let client = self.pages.db.get().await?;
-            bilibi_authz::effective_capabilities(&**client, scope)
-                .await?
-                .contains(AUDIT_LIST)
-        };
-        let kind = self.state.filters.get("kind").map_or("all", String::as_str);
+    fn render(&mut self) -> Result<String> {
         let status = self
             .state
             .filters
             .get("status")
             .map_or("all", String::as_str);
-        let search = self.state.search.to_lowercase();
         let rows: Vec<Row> = self
             .rows
             .iter()
-            .filter(|row| kind == "all" || row.kind.key() == kind)
             .filter(|row| match status {
-                "standard" => !row.customised,
-                "customised" => row.customised,
+                "standard" => row.versions.is_empty(),
+                "customised" => !row.versions.is_empty(),
                 _ => true,
-            })
-            .filter(|row| {
-                search.is_empty()
-                    || row.label.to_lowercase().contains(&search)
-                    || row.used_for.to_lowercase().contains(&search)
             })
             .cloned()
             .collect();
@@ -370,20 +436,11 @@ impl Index {
         if self.rows_changed {
             self.columns.load(page.entries, |row| row.id.clone());
         }
-        let history = if can_audit {
-            let query = HashMap::from([("search".to_owned(), "base/templates".to_owned())]);
-            render(IconButton {
-                href: &params::address("/audit/mutations", &query),
-                ..IconButton::new("history", "History of template changes")
-            })?
-        } else {
-            Html::EMPTY
-        };
         let header = render(Header {
             title: Html::text("Templates"),
             subtitle:
                 "Email and message wording, and print layouts such as invoices and delivery orders.",
-            actions: history,
+            actions: render(LivePanelAnchor { id: HISTORY })?,
             ..Header::default()
         })?;
         let mut line = Html::text("Change a template with your AI app. Set it up in ");
@@ -401,37 +458,17 @@ impl Index {
         let form = self.state.filters_form();
         let toolbar = render(FilterToolbar::new(
             "templates-filters",
-            vec![
-                ToolbarControl::search(
-                    "templates-search",
-                    "search",
-                    "Search templates",
-                    &form["search"],
-                    "Search by name...",
-                ),
-                ToolbarControl::select(
-                    "templates-kind",
-                    "kind",
-                    "Type",
-                    &form["kind"],
-                    vec![
-                        Choice::new("All", "all"),
-                        Choice::new("Wording", "wording"),
-                        Choice::new("Print layout", "print"),
-                    ],
-                ),
-                ToolbarControl::select(
-                    "templates-status",
-                    "status",
-                    "Status",
-                    &form["status"],
-                    vec![
-                        Choice::new("All", "all"),
-                        Choice::new("Standard", "standard"),
-                        Choice::new("Customised", "customised"),
-                    ],
-                ),
-            ],
+            vec![ToolbarControl::select(
+                "templates-status",
+                "status",
+                "Status",
+                &form["status"],
+                vec![
+                    Choice::new("All", "all"),
+                    Choice::new("Standard", "standard"),
+                    Choice::new("Customised", "customised"),
+                ],
+            )],
         ))?;
         let mut table_rows = Vec::with_capacity(page.entries.len());
         for row in page.entries {
@@ -439,19 +476,12 @@ impl Index {
                 .slot("label", Html::text(&row.label))
                 .slot("kind", Html::text(row.kind.noun()))
                 .slot("used_for", Html::text(&row.used_for))
-                .slot(
-                    "status",
-                    Html::text(if row.customised {
-                        "Customised"
-                    } else {
-                        "Standard"
-                    }),
-                );
+                .slot("status", Html::text(&row.status()));
             table_row.actions = render(IconButton {
                 event: "view",
                 name: "key",
                 value: &row.id,
-                ..IconButton::new("eye", "View wording and preview")
+                ..IconButton::new("eye", row.kind.view())
             })?;
             table_rows.push(table_row);
         }
@@ -464,7 +494,7 @@ impl Index {
         table.actions = true;
         if counts.total_entries == 0 {
             table.empty = Some(TableEmpty::Content(Html::text(
-                "No template matches these filters.",
+                "No template has this status.",
             )));
         }
         let mut body = render(table)?;
@@ -482,41 +512,52 @@ impl Index {
         let dialog = match &self.detail {
             Some(detail) => {
                 let mut body = Html::EMPTY;
-                let block = |id: &str, name: &str, title: &str, text: &str| -> Result<Html> {
-                    let mut html = render(SectionHeading {
-                        title,
+                for (index, block) in detail.blocks.iter().enumerate() {
+                    let id = format!("templates-view-{index}");
+                    let text = |part: &str, title: &str, value: &str| -> Result<Html> {
+                        render(InlineLongText {
+                            field: InlineField::new(format!("{id}-{part}"), part, title, value)
+                                .readonly(),
+                            rows: 4,
+                        })
+                    };
+                    body.push(&render(SectionHeading {
+                        title: &block.label,
                         id: &format!("{id}-heading"),
+                        description: block.note,
+                        actions: match &block.sample_pdf {
+                            Some(path) => render(Button {
+                                id: &format!("{id}-pdf"),
+                                href: path,
+                                body: Html::text("Open sample PDF"),
+                                ..Button::default()
+                            })?,
+                            None => Html::EMPTY,
+                        },
                         ..SectionHeading::default()
-                    })?;
-                    html.push(&render(InlineLongText {
-                        field: InlineField::new(id, name, title, text).readonly(),
-                        rows: 4,
                     })?);
-                    Ok(html)
-                };
-                if !detail.wording.is_empty() {
-                    body.push(&block(
-                        "templates-view-wording",
-                        "wording",
-                        "Wording",
-                        &detail.wording,
-                    )?);
-                }
-                // A preview that reads the same as the wording says nothing more.
-                if let Some(preview) = detail.preview.as_ref().filter(|p| **p != detail.wording) {
-                    body.push(&block(
-                        "templates-view-preview",
-                        "preview",
-                        "Preview with sample facts",
-                        preview,
-                    )?);
-                }
-                if let Some(path) = &detail.sample_pdf {
-                    body.push(&render(Button {
-                        href: path,
-                        body: Html::text("Open sample PDF"),
-                        ..Button::default()
-                    })?);
+                    let mut items = Vec::new();
+                    if !block.wording.is_empty() {
+                        items.push(Fact {
+                            title: "Wording",
+                            value: text("wording", "Wording", &block.wording)?,
+                            ..Fact::default()
+                        });
+                    }
+                    // A preview that reads the same as the wording says nothing more.
+                    if let Some(preview) = block.preview.as_ref().filter(|p| **p != block.wording) {
+                        items.push(Fact {
+                            title: "Preview with sample facts",
+                            value: text("preview", "Preview with sample facts", preview)?,
+                            ..Fact::default()
+                        });
+                    }
+                    if !items.is_empty() {
+                        body.push(&render(Facts {
+                            id: &format!("{id}-facts"),
+                            items,
+                        })?);
+                    }
                 }
                 render(Modal {
                     id: "templates-view",
@@ -531,13 +572,8 @@ impl Index {
             None => Html::EMPTY,
         };
         let mut flash = NO_FLASH;
-        if let Some((kind, message)) = &self.flash {
-            match kind {
-                StatusKind::Success => flash.success = message,
-                StatusKind::Error => flash.error = message,
-                StatusKind::Warning => flash.warning = message,
-                StatusKind::Info => flash.info = message,
-            }
+        if let Some(message) = &self.flash {
+            flash.error = message;
         }
         View {
             flash,
@@ -553,9 +589,22 @@ impl Index {
 }
 
 impl LiveState<Scope, Error> for Index {
+    fn panels(&self) -> Vec<PanelSpec> {
+        vec![PanelSpec {
+            id: HISTORY.into(),
+            embed: "audit.record-history".into(),
+            path: [
+                ("panel".into(), HISTORY.into()),
+                ("kinds".into(), AUDIT_KINDS.into()),
+            ]
+            .into(),
+            query: [("title".into(), "Template changes".into())].into(),
+        }]
+    }
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             self.rows_changed = true;
+            self.load(request.scope).await?;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
@@ -564,7 +613,7 @@ impl LiveState<Scope, Error> for Index {
                 }
                 LiveInput::Event(value) => self.event(request.scope, value).await?,
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render()?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -585,9 +634,9 @@ impl Page<Scope, Error> for Pages {
             if request.operation != "index" {
                 return Err(Error::NotFound);
             }
-            let html = Index::new(self.clone(), request.query)?
-                .render(scope)
-                .await?;
+            let mut index = Index::new(self.clone(), request.query)?;
+            index.load(scope).await?;
+            let html = index.render()?;
             Ok(PageBody {
                 html,
                 live: true,

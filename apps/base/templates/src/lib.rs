@@ -74,7 +74,6 @@ inventory::submit! {
                 Ok(Arc::new(bilibi_ui::download::DownloadService(preview)))
             }},
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
-                db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             })))) },
             Service { id: print::sweep::SERVICE, factory: |services| {

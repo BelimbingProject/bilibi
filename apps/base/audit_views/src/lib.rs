@@ -123,7 +123,8 @@ inventory::submit! {
 }
 
 // A record page's History disclosure (see `history`). The kind is every
-// record's: the host names the record's own audit kinds in the panel path.
+// record's: the host names the record's own audit kinds in the panel path,
+// and a page listing records of those kinds names no record id.
 inventory::submit! {
     Contribution::new(EMBEDS, "audit.record-history", provenance!(), &Embed {
         slot: "record.history", context: EmbedContext::Record { kind: "*" },
