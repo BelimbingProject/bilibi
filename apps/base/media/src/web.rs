@@ -137,9 +137,7 @@ struct PurgeConfirm<'a> {
 struct IndexView<'a> {
     flash: FlashMap<'a>,
     header: Html,
-    notice: Html,
-    toolbar: Html,
-    card: Html,
+    parts: Vec<Html>,
     dialog: Html,
 }
 
@@ -374,7 +372,9 @@ impl Index {
                 kind: StatusKind::Info,
                 id: "media-quarantine-no-scanner",
                 class: "",
-                body: Html::text("No malware scanner is installed, so new files are not scanned. Rescanning needs a scanner."),
+                body: Html::text(
+                    "No malware scanner is installed. Uploaded files are not scanned.",
+                ),
             })?
         };
         let form = self.state.filters_form();
@@ -555,9 +555,7 @@ impl Index {
         IndexView {
             flash,
             header,
-            notice,
-            toolbar,
-            card,
+            parts: vec![notice, toolbar, card],
             dialog,
         }
         .render()
@@ -604,8 +602,7 @@ impl LiveState<Scope, Error> for Index {
 }
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str =
-    "Files a malware scan held back. Nobody can open them until a scan calls them clean.";
+const DESCRIPTION: &str = "Uploaded files that the malware scan blocked. Nobody can open them until a new scan finds them clean.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some(DESCRIPTION)
