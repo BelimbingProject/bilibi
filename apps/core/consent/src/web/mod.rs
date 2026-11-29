@@ -288,6 +288,9 @@ pub(crate) async fn lift(
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "suppressions").then_some(suppressions::DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "suppressions" => Some("Suppressions"),

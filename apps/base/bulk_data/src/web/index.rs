@@ -17,6 +17,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str =
+    "Records you brought in from CSV files, and how each row went.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 /// The newest exports and bulk updates shown.
 const RECENT: i64 = 25;
@@ -146,7 +149,7 @@ impl Index {
         }
         let header = render(Header {
             title: Html::text("Imports"),
-            subtitle: "Records you brought in from CSV files, and how each row went.",
+            subtitle: DESCRIPTION,
             actions: if may_create {
                 render(CreateButton {
                     noun: "Import",

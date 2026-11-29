@@ -12,6 +12,9 @@ use bilibi_ui::{
 use serde_json::json;
 use std::sync::LazyLock;
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str =
+    "Public holidays by country or state, which calendars include.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         page_sizes: PAGE_SIZES.to_vec(),
@@ -336,7 +339,7 @@ impl Sets {
         };
         let header = render(Header {
             title: Html::text("Holiday Sets"),
-            subtitle: "Public holidays by country or state, which calendars include.",
+            subtitle: DESCRIPTION,
             actions,
             ..Header::default()
         })?;

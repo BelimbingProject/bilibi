@@ -36,7 +36,7 @@ pub(super) struct Spec {
     kind: Kind,
     form_as: &'static str,
     page_title: &'static str,
-    subtitle: &'static str,
+    pub(super) subtitle: &'static str,
     add_label: &'static str,
     caption: &'static str,
     empty: &'static str,

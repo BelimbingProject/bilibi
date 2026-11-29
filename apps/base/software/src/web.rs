@@ -711,10 +711,9 @@ impl View {
 
     fn page(&mut self, instance: &Instance, content: Html) -> Result<String> {
         let label = instance.label.clone();
-        let subtitle = "See what this server runs and install updates from the Releases tab.";
         let header = render(Header {
             title: Html::text("Software"),
-            subtitle,
+            subtitle: DESCRIPTION,
             ..Header::default()
         })?;
         let banner = instance
@@ -1766,7 +1765,12 @@ impl LiveState<Scope, Error> for View {
     }
 }
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "See what this server runs and install updates from the Releases tab.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then_some(DESCRIPTION)
+    }
     fn redirect(&self, operation: &str) -> Option<&'static str> {
         (operation == "legacy_releases").then_some("/system/software?tab=releases")
     }

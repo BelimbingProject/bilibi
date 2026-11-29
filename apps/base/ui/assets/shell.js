@@ -286,13 +286,13 @@
     const labels = option.dataset.pageSearchLabels.toLowerCase().split('\n');
     if (labels.includes(query)) return 0;
     if (labels.some((label) => label.includes(query))) return 1;
+    // The page's own description, after a direct label match and before a close spelling: each word of the query is in it.
+    const description = option.dataset.pageSearchDescription?.toLowerCase();
+    if (description && words.length && words.every((word) => description.includes(word))) return 2;
     if (words.length && labels.some((label) => {
       const parts = searchWords(label);
       return words.every((word) => parts.some((part) => closeSearchWord(word, part)));
     })) return 3;
-    // The page's own description, after every label match: each word of the query is in it.
-    const description = option.dataset.pageSearchDescription?.toLowerCase();
-    if (description && words.length && words.every((word) => description.includes(word))) return 2;
     return Infinity;
   }
 

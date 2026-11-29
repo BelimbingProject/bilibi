@@ -40,6 +40,8 @@ use std::collections::HashMap;
 
 /// The page operation this screen answers.
 pub const OPERATION: &str = "field-restrictions";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(crate) const DESCRIPTION: &str = "Restrict who can view or edit each field, by role.";
 /// The form namespace the pickers post (`restriction[role_ids][]`).
 const FORM: &str = "restriction";
 /// A field is picked as `table_id.field_id`, the subject spelling the audit

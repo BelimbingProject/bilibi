@@ -47,7 +47,9 @@ pub trait Page<Context, Error>: Send + Sync {
     /// The one line under the page's title (the `Header` subtitle), when it is
     /// the same for every visit. Page search matches it after the page name, so
     /// a page is found by the words that describe it. Declare the text once as
-    /// a `const` and pass it to both this and the `Header`.
+    /// a `const` and pass it to both this and the `Header`. The walkthrough
+    /// `apps/web/examples/page-search-descriptions.rs` opens every listed page
+    /// and fails when one shows a fixed line it does not return here.
     fn description(&self, _operation: &str) -> Option<&'static str> {
         None
     }

@@ -11,6 +11,9 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 
 pub const VIEW: &str = "base.system.installation.view";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str =
+    "Choose whether this whole server may run customer code Extensions.";
 const CHANGE: &str = "base.system.installation.mode.change";
 bilibi_step_up::declare!(
     "base/system",
@@ -176,7 +179,7 @@ impl Editor {
         })?;
         let mut content = render(Header {
             title: Html::text("Installation policy"),
-            subtitle: "Choose whether this whole server may run customer code Extensions.",
+            subtitle: DESCRIPTION,
             ..Default::default()
         })?;
         content.push(&render(FlashGroup {

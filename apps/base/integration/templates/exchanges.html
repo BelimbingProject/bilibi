@@ -4,7 +4,7 @@
     BrowserTimeZone hook so local-mode calendar days follow the browser zone. -#}
 {%- import "components.html" as ui -%}
 {% call ui::page(id="api-exchanges-index") %}
-{% call ui::header(subtitle="Review calls to and from other systems.") %}API Exchanges{% endcall %}
+{% call ui::header(subtitle=crate::web::DESCRIPTION) %}API Exchanges{% endcall %}
 {{ tabs|safe }}
 <div id="exchange-filter-region" data-hook="BrowserTimeZone" class="mb-2 flex flex-wrap items-start gap-3">
 {{ toolbar|safe }}

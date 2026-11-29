@@ -56,6 +56,12 @@ pub(crate) fn pages(
                 _ => continue,
             }
         }
+        let description = bound
+            .page
+            .0
+            .description(route.operation)
+            .unwrap_or_default()
+            .to_owned();
         if let Some(at) = settings.iter().position(|(_, href)| *href == route.path) {
             let label = settings[at].0;
             let page = SearchPage {
@@ -66,7 +72,7 @@ pub(crate) fn pages(
                     .map(|part| (*part).to_owned())
                     .collect(),
                 href: route.path.to_owned(),
-                description: String::new(),
+                description,
                 account: true,
                 section_keywords: None,
             };
@@ -102,12 +108,7 @@ pub(crate) fn pages(
                 label: label.to_owned(),
                 location: location.into_iter().map(str::to_owned).collect(),
                 href: route.path.to_owned(),
-                description: bound
-                    .page
-                    .0
-                    .description(route.operation)
-                    .unwrap_or_default()
-                    .to_owned(),
+                description,
                 account: false,
                 section_keywords: None,
             },

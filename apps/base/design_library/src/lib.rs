@@ -49,6 +49,9 @@ impl Page<Scope, Error> for Library {
             })
         })
     }
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        Some(view::area_description(operation))
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "components" | "submit" => "Components · Design Library",

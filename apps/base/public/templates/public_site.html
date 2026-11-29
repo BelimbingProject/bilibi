@@ -9,7 +9,7 @@
 {%- import "dialog.html" as dialog -%}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="public-site-page", variant=bilibi_ui::PageVariant::List) %}
-{% call ui::header(subtitle="What visitors, customers and the people your emails reach see, and where.", actions=hostname_actions) %}Public site{% endcall %}
+{% call ui::header(subtitle=crate::web::DESCRIPTION, actions=hostname_actions) %}Public site{% endcall %}
 {% call ui::card(id="public-site-card", title="Site", class="mb-4") %}
 {% if let Some(edit) = site_form %}
 <form id="public-site-form" data-event="refresh_site" data-change data-submit-event="save_site" class="space-y-4">

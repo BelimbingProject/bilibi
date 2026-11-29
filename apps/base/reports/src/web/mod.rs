@@ -204,6 +204,9 @@ fn report_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then_some(index::DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Reports")
     }

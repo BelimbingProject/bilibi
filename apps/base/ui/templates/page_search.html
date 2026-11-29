@@ -30,7 +30,7 @@
 </div>
 {%- let hint = "Search by page or section name, or by what a page does." %}
 {%- let empty = "No pages found" %}
-<p id="app-search-hint"{% if !records.is_empty() %} data-pages-text="{{ hint }}" data-records-text="Type a page or section name, or the name or code of a record."{% endif %} class="px-2 py-3 text-xs text-ink-subtle">{{ hint }}</p>
+<p id="app-search-hint"{% if !records.is_empty() %} data-pages-text="{{ hint }}" data-records-text="Search by page or section name, by the name or code of a record, or by what a page does."{% endif %} class="px-2 py-3 text-xs text-ink-subtle">{{ hint }}</p>
 <p id="app-search-empty" role="status"{% if !records.is_empty() %} data-pages-text="{{ empty }}" data-records-text="Nothing found"{% endif %} hidden class="px-2 py-3 text-xs text-ink-subtle">{{ empty }}</p>
 </div>
 </dialog>

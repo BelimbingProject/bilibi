@@ -6,7 +6,7 @@
 {%- import "components.html" as ui -%}
 <div data-shared-ui>
 {% call ui::page() %}
-{% call ui::header(subtitle="Review recorded data changes in a period, newest first.") %}Data Mutations{% endcall %}
+{% call ui::header(subtitle=crate::mutations::DESCRIPTION) %}Data Mutations{% endcall %}
 <div id="mutations-filter-region" data-hook="BrowserTimeZone" class="mb-2 flex flex-wrap items-start gap-3">
 {{ toolbar|safe }}
 {{ period|safe }}
