@@ -27,7 +27,7 @@ The walkthrough opens the staff page, saves and reopens the setup form, and veri
 
 ## Welcome notice
 
-The signed-in home page renders `core.portal.welcome_notice` through [Base Templates](../../base/templates/README.md#word-a-portal-notice). The customer's own company or tenant can choose the language and publish wording through the template operations. The text can name the portal and the customer's sign-in address. Administrators inspect, preview and restore published wording on **Administration → Customisations**.
+The signed-in home page renders `core.portal.welcome_notice` through [Base Templates](../../base/templates/README.md#word-a-portal-notice). The customer's own company or tenant can choose the language and publish wording through the template operations. The text can name the portal and the customer's sign-in address. Administrators inspect, preview and restore published wording on **Administration → Company customisations**.
 
 ## Invitations
 

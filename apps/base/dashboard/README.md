@@ -74,7 +74,7 @@ so that tick is the floor of `refresh_interval`.
 
 ## Agent operations
 
-Use `base.dashboard_agent.read` for the account's placed, available and default entries, plus the current version of each region. `base.dashboard_agent.set` takes the desired order for the grid or full-width sections and preserves hidden entries. `base.dashboard_agent.restore` clears the saved region. The connector and dashboard page use the same owner checks and audited settings writes. **My dashboard** in Customisations shows each saved region and offers **Restore default**.
+Use `base.dashboard_agent.read` for the account's placed, available and default entries, plus the current version of each region. `base.dashboard_agent.set` takes the desired order for the grid or full-width sections and preserves hidden entries. `base.dashboard_agent.restore` clears the saved region. The connector and dashboard page use the same owner checks and audited settings writes. **My dashboard** under My settings › Customisations shows each saved region and offers **Restore default**.
 
 ## Try it
 
