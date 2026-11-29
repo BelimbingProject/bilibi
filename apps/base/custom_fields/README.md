@@ -73,7 +73,7 @@ Four steps in the owning module.
 
 ## Administration page
 
-Use **Administration › Custom fields** (`/admin/custom-fields`, `base.custom-fields.view`) to manage the tenant's fields. The record type and the status are a filter and a column. Label and help text edit in place; archive and restore confirm first; **+ Field** opens the create dialog. Every change goes through the `base.custom_fields.*` contracts below, so the page and agents share one check and one audit trail. For the shared inventory, see [Customisations](../labels/README.md#customisations-pages).
+Use **Administration › Customisations › Custom fields** (`/admin/custom-fields`, `base.custom-fields.view`) to manage the tenant's fields. The record type and the status are a filter and a column. Label and help text edit in place; archive and restore confirm first; **+ Field** opens the create dialog. Every change goes through the `base.custom_fields.*` contracts below, so the page and agents share one check and one audit trail. For the shared inventory, see [Customisations](../labels/README.md#customisations-pages).
 
 ## Agent operations
 

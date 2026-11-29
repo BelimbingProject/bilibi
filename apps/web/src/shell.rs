@@ -575,7 +575,7 @@ fn active_item(tree: &[menu::Node], path: &str) -> Option<&'static str> {
     fn walk(nodes: &[menu::Node], path: &str, best: &mut Option<(&'static str, usize)>) {
         for node in nodes {
             let item = node.item.item;
-            if let Some(route) = item.route {
+            if let Some(route) = node.route {
                 let route = route.split('?').next().unwrap_or(route);
                 let under = route == path
                     || route == "/"
@@ -606,7 +606,7 @@ fn nav_node(
         id: item.id.to_owned(),
         label: labels.menu(item.id, item.label),
         icon,
-        route: item.route.map(str::to_owned),
+        route: node.route.map(str::to_owned),
         active: active == Some(item.id),
         children: node
             .children

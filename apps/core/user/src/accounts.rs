@@ -643,12 +643,12 @@ impl UserService {
     }
 }
 
-/// Every contributed menu page whose requirement, and whose ancestors'
-/// requirements, `decide` allows, in the order the navigation shows them
-/// (siblings by `(order, id)`, children under their parent). The same
-/// reading as `bilibi_menu::Menu::visible_tree`, over the inventory the
-/// catalog is built from, since a module cannot hold the host's installed
-/// catalog.
+/// Every contributed menu page whose requirement `decide` allows and that
+/// sits under no refused container, in the order the navigation shows them
+/// (siblings by `(order, id)`, children under their parent). A refused page
+/// is not listed, but its children still are. The same reading as
+/// `bilibi_menu::Menu::visible_tree`, over the inventory the catalog is
+/// built from, since a module cannot hold the host's installed catalog.
 fn reachable_pages(decide: &dyn Fn(&str) -> bool) -> Vec<LandingPage> {
     use bilibi_menu::MenuItem;
     let mut items: Vec<&'static MenuItem> = inventory::iter::<bilibi_module_registry::Contribution>
@@ -674,10 +674,14 @@ fn reachable_pages(decide: &dyn Fn(&str) -> bool) -> Vec<LandingPage> {
             .filter(|item| item.parent == parent && item.parent.is_none_or(|id| ids.contains(id)))
         {
             // A landing page is a staff page; the portal menu is never one.
-            if !item.requirement.allowed(decide) || item.id == bilibi_menu::PORTAL_ROOT {
+            let allowed = item.requirement.allowed(decide);
+            if item.id == bilibi_menu::PORTAL_ROOT || (!allowed && item.is_container()) {
                 continue;
             }
-            if let Some(route) = item.route.filter(|route| route.starts_with('/')) {
+            if let Some(route) = item
+                .route
+                .filter(|route| allowed && route.starts_with('/'))
+            {
                 out.push(LandingPage {
                     id: item.id,
                     label: item.label,

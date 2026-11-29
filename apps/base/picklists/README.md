@@ -115,7 +115,7 @@ Each write runs on the caller's `MutationTransaction` and records one `Change` o
 
 ## Operator page
 
-**Administration › Pick-lists** (`/admin/picklists`, `base.picklists.view`) lists the mounted lists the person may see; `/admin/picklists/{key}` shows one list's values (`src/web.rs`).
+**Administration › Customisations › Pick-lists** (`/admin/picklists`, `base.picklists.view`) lists the mounted lists the person may see; `/admin/picklists/{key}` shows one list's values (`src/web.rs`).
 
 - Label, translation (pick the language in the toolbar), hint and parent codes are edited in place. Move up and down, make or clear the default, retire and restore sit on each row; retire and restore confirm first.
 - Every change goes through the `base.picklists.value.*` contracts below (`PAGE_WRITES` names each event), so the page and agents share one check and one audit trail.

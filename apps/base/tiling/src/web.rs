@@ -188,7 +188,7 @@ impl Core {
         fn walk(nodes: &[bilibi_menu::Node], trail: &[&str], out: &mut Vec<PickerPage>) {
             for node in nodes {
                 let item = node.item.item;
-                if let Some(route) = item.route.filter(|route| *route != WORKSPACE) {
+                if let Some(route) = node.route.filter(|route| *route != WORKSPACE) {
                     out.push(PickerPage {
                         id: item.id.replace('.', "-"),
                         label: item.label.to_owned(),
