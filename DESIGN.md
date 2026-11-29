@@ -253,7 +253,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 | Success | Only for a completed write |
 | Info | Informs without confirming a write |
 | Panel notice | Where a panel cannot reach the page flash |
-| Connection | Banners announce a dropped socket. The page reconnects with backoff and remounts in place |
+| Connection | One "Connection interrupted" banner announces a dropped socket that stays down longer than two seconds; a shorter drop resumes quietly. The page reconnects with backoff and remounts in place |
 | Error pages | One shell from `apps/web/src/errors.rs`. Debug detail only in debug builds |
 | Which Bilibi | The status bar always shows the stored server role, instance label and colour. A Core Administrator can click it to open Server Instance. Staging also shows the top-bar badge; Every role shows a badge on sign-in. A review or confirmation opens with the instance banner on every instance, production included. Dev and Staging use the operator's `instance.colour` status role. Production uses a neutral badge. Dev and Staging explain the effect of changes in sign-in tooltips and reviews. The operator's `instance.label` keeps the name in words |
 
@@ -382,7 +382,7 @@ How to build each part with the shared components: `apps/base/ui/AGENTS.md`.
 - Keyboard use, visible focus, readable contrast, semantic structure.
 - Loading, empty, error, disabled and permission-denied states are part of the design.
 - `prefers-reduced-motion: reduce` collapses CSS motion at the platform level. Components add no motion variants.
-- Pages stay understandable when a connection drops. Server-rendered content stays, and reconnection is announced.
+- Pages stay understandable when a connection drops. Server-rendered content stays, and a drop that lasts longer than two seconds is announced; a shorter one resumes quietly.
 
 ## Planned
 

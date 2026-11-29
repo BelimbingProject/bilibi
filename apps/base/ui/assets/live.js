@@ -28,8 +28,9 @@
 //     the status region says how many, so nothing is discarded silently. A
 //     reconnect no longer reloads the page for fresh assets (the old
 //     development reload is gone): a resumed socket patches the DOM in place,
-//     so scroll, focus, open dialogs and drafts stay (BilibiLive.hold names
-//     the work a hook carries across the drop, such as a resumable upload).
+//     so scroll, focus and drafts stay, and a dialog the server still renders
+//     stays open (BilibiLive.hold names the work a hook carries across the
+//     drop, such as a resumable upload).
 //     The server can still send the page back through its address when the
 //     session ended or its company changed.
 //
