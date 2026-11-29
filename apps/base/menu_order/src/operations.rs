@@ -284,6 +284,7 @@ fn no_input() -> Value {
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/menu_order.customisations", Provenance { module:"base/menu_order", source:file!(), line:line!() }, &bilibi_labels::CustomisationSection {
     title: "Menu order",
     personal: false,
+    audit_kinds: &["menu_order"],
     undo: None,
     changes: Some(bilibi_labels::Changes {
         purpose: "Arrange the staff menu's items among their siblings for everyone in this tenant.",

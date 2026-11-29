@@ -18,9 +18,10 @@ pub use erasure::{
     Cleared, DueEvidence, Minimum,
 };
 pub use read::{
-    list_actions, list_mutations, oversight_activity, recent_mutations, subject_history,
-    toggle_retained, ActionEntry, ActionPage, ActionQuery, MutationEntry, MutationPage,
-    MutationQuery, RecentMutation, EVENT_FAMILIES, MAX_COUNT, MAX_PAGE_SIZE, MAX_SEARCH,
+    kinds_history, list_actions, list_mutations, oversight_activity, recent_mutations,
+    subject_history, toggle_retained, ActionEntry, ActionPage, ActionQuery, MutationEntry,
+    MutationPage, MutationQuery, RecentMutation, EVENT_FAMILIES, MAX_COUNT, MAX_PAGE_SIZE,
+    MAX_SEARCH,
 };
 pub use verification::{
     advance_verification, latest_verification, request_verification, ChainBreak, ChainReport,

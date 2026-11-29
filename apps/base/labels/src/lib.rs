@@ -92,7 +92,6 @@ inventory::submit! {
                     settings: services.get("base/settings.store")?,
                     display: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?, directory: services.get("base/principal_directory.directory")?,
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?, sections, previews,
-                    receipt_sources: catalog.entries::<ReceiptSource>(RECEIPT_SOURCES)?.iter().map(|entry| entry.get::<ReceiptSource>()).collect::<Result<Vec<_>, _>>()?,
                 }))))
             } },
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
@@ -164,13 +163,10 @@ bilibi_menu::contribute!(
         "Company customisations",
         "/admin/customisations"
     )
-    .icon("settings")
+    .icon("grommet-system")
     .under("admin")
     .requires(bilibi_menu::Requirement::Capability(CUSTOMISATIONS_VIEW))
     .order(64)
 );
 
 inventory::submit! { bilibi_module_registry::Consumer::new::<ReceiptSource>(RECEIPT_SOURCES, "base/labels", |_| Ok(())) }
-
-inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.labels.receipt_set", provenance!(), &bilibi_agent_api::page::PageBinding { service: CUSTOMISATIONS, event: "customisation.receipt_label_set", contract: "base.labels.set" }) }
-inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.labels.receipt_clear", provenance!(), &bilibi_agent_api::page::PageBinding { service: CUSTOMISATIONS, event: "customisation.receipt_label_clear", contract: "base.labels.clear" }) }

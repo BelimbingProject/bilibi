@@ -40,6 +40,9 @@ pub struct CustomisationSection {
     /// person reviews and undoes their own; every other section shows on the
     /// Company customisations page.
     pub personal: bool,
+    /// The audit kinds this section's changes are recorded under, so the
+    /// company page's History control lists them. Empty for a personal section.
+    pub audit_kinds: &'static [&'static str],
     pub undo: Option<Undo>,
     pub changes: Option<Changes>,
 }
@@ -174,6 +177,7 @@ fn label_choices(reads: &[Value]) -> Vec<Choice> {
 inventory::submit! { bilibi_module_registry::Contribution::new(SECTIONS, "base/labels.customisations", bilibi_module_registry::Provenance { module: "base/labels", source: file!(), line: line!() }, &CustomisationSection {
     title: "Labels",
     personal: false,
+    audit_kinds: &["label"],
     undo: Some(Undo { read: "base.labels.list", read_input: empty_input, action: Some(UndoAction { operation: "base.labels.clear", event: "customisation.labels", label: "Restore default", detail: "The module's original word will be shown again." }), rows: label_rows }),
     changes: Some(Changes {
         purpose: "Show your own word for a menu item, a record type or a field.",

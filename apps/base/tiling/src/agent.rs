@@ -364,6 +364,7 @@ fn choices(reads: &[Value]) -> Vec<bilibi_labels::Choice> {
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/tiling.customisations", provenance!(), &bilibi_labels::CustomisationSection {
     title:"Shared workspaces",
     personal: false,
+    audit_kinds: &["shared_workspace"],
     undo: Some(bilibi_labels::Undo { read: MANAGE, read_input: empty, action: Some(bilibi_labels::UndoAction { operation: WITHDRAW, event: UNDO, label: "Withdraw workspace", detail: "This removes the workspace from the people it was shared with." }), rows }),
     changes:Some(bilibi_labels::Changes {
         purpose:"Publish and withdraw shared tile layouts for the current company.",

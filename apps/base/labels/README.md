@@ -46,16 +46,13 @@ Two pages list customisations, so each person reviews their own and an administr
 | **Administration › Company customisations** | `/admin/customisations` | `base.labels.customisations.view` | Label overrides, active and archived custom fields, shared list views and workspaces, tenant settings, menu order, print layouts, templates and [installation branding](../branding/README.md#change-it) where access allows. |
 | **My settings › Customisations** | `/settings/customisations` | any signed-in person | Your own pins, landing page and dashboard arrangement. |
 
-The company page has two tabs, kept in the address as `tab`:
-
-- **Current** (`?tab=current`, the default) lists every customisation with its undo action.
-- **History** (`?tab=history`) lists every change to these settings: who made it, when, and the values before and after. **Latest changes** and **Older changes** page through it.
+The company page lists every customisation with its undo action in one table. Its header has the standard **History** control (the [record-history embed](../audit_views/README.md#record-history-recordhistory-embed) without a record), which shows the latest changes under the audit kinds each section declares in `audit_kinds`, to readers with `admin.audit.log.list`. Undo stays on the rows; the agent read `base.labels.receipts` still returns grouped receipts.
 
 Use **Restore default** on a label override, **Archive** on an active field or **Restore** on an archived field, **Withdraw workspace** on a published layout, **Remove pin** on a shortcut or **Restore default** on a personal landing page or dashboard region. Each action requires the owning module's write permission. A notice names any sections you lack permission to read.
 
 The company page shows the recorded change time when [Audit can match the current revision](../audit/README.md#record-revision-attribution). Its **Changed by** column requires `admin.audit.log.list` and otherwise displays **Restricted**. A person's own page has no **Changed by** column. Use the owner’s editor or agent operations to create or edit a customisation.
 
-A module contributes one `CustomisationSection` under `SECTIONS` for each kind of customisation it owns. Set `personal: true` only when every row is the signed-in person's own preference (the owner's read returns only the caller's rows); any other section shows on the company page. The section has two parts and declares at least one:
+A module contributes one `CustomisationSection` under `SECTIONS` for each kind of customisation it owns. Declare the audit `audit_kinds` its changes are recorded under (empty when `personal`). Set `personal: true` only when every row is the signed-in person's own preference (the owner's read returns only the caller's rows); any other section shows on the company page. The section has two parts and declares at least one:
 
 | Part | Feeds | Declares |
 | --- | --- | --- |

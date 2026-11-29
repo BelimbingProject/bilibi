@@ -562,6 +562,33 @@ pub async fn list_mutations(
     })
 }
 
+/// The latest mutations of any record written under one of `kinds`, newest
+/// first: the trail of a whole set of records, such as the company's
+/// customisations, where `subject_history` reads one record's.
+pub async fn kinds_history(
+    client: &impl GenericClient,
+    scope: &Scope,
+    kinds: &[String],
+    limit: i64,
+) -> Result<Vec<MutationEntry>> {
+    if kinds.is_empty() || kinds.iter().any(String::is_empty) || !(1..=200).contains(&limit) {
+        return Err(Error::Invalid);
+    }
+    Ok(client
+        .query(
+            &format!(
+                "SELECT {MUTATION_COLUMNS} FROM base_audit_mutations m \
+                 WHERE m.tenant_id=$1 AND m.auditable_type=ANY($2) \
+                 ORDER BY m.occurred_at DESC, m.id DESC LIMIT $3"
+            ),
+            &[&scope.tenant(), &kinds, &limit],
+        )
+        .await?
+        .iter()
+        .map(MutationEntry::from_row)
+        .collect())
+}
+
 /// The latest mutations of one record, newest first. A record may be known under several
 /// kinds (its current one and a legacy one), so `kinds` is a list.
 pub async fn subject_history(

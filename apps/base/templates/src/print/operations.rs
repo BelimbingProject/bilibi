@@ -295,6 +295,7 @@ fn preview_path(row: &bilibi_labels::CustomisationRow) -> Option<String> {
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/templates.print-layouts", crate::provenance!(), &bilibi_labels::CustomisationSection {
     title: "Print layouts",
     personal: false,
+    audit_kinds: &[AUDIT_KIND],
     undo: Some(bilibi_labels::Undo {
         read: OVERRIDES, read_input: override_rows,
         action: Some(bilibi_labels::UndoAction { operation: RESTORE, event: UNDO_EVENT, label: "Restore inherited layout", detail: "The current revision stays in history." }),

@@ -544,6 +544,7 @@ fn choices(reads: &[Value]) -> Vec<bilibi_labels::Choice> {
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/branding.customisations", provenance(line!()), &bilibi_labels::CustomisationSection {
     title: "Brand",
     personal: false,
+    audit_kinds: &["base/settings"],
     undo: Some(bilibi_labels::Undo { read: "base.branding.get", read_input: empty_input_value, action: None, rows }),
     changes: Some(bilibi_labels::Changes {
         purpose: "Show this installation's own name, logo and accent colour.",

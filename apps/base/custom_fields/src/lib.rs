@@ -302,6 +302,7 @@ fn customisation_choices(reads: &[serde_json::Value]) -> Vec<bilibi_labels::Choi
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/custom_fields.customisations", provenance!(), &bilibi_labels::CustomisationSection {
     title: "Custom fields",
     personal: false,
+    audit_kinds: &["custom_field"],
     undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.archive", event: "customisation.fields", label: "Archive", detail: "The field is hidden and records keep their saved values. Approved watchers that use this field may stop running and require review and reapproval." }), rows: customisation_rows }),
     changes: Some(bilibi_labels::Changes {
         purpose: "Add your own typed fields to a kind of record, rename them, and archive or bring back the ones you no longer use.",
@@ -319,6 +320,7 @@ inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "b
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/custom_fields.archived_customisations", provenance!(), &bilibi_labels::CustomisationSection {
     title: "Archived custom fields",
     personal: false,
+    audit_kinds: &["custom_field"],
     undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.restore", event: "customisation.fields_restore", label: "Restore", detail: "The field and its saved values become available again. Watchers already marked for review still need reapproval." }), rows: archived_customisation_rows }),
     changes: None,
 }) }

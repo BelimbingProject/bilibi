@@ -520,8 +520,9 @@ fn no_input() -> Value {
     json!({})
 }
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/settings_editor.customisations", Provenance { module: "base/settings_editor", source: file!(), line: line!() }, &bilibi_labels::CustomisationSection {
-    title: "Tenant settings",
+    title: "Company settings",
     personal: false,
+    audit_kinds: &["base/settings"],
     undo: None,
     changes: Some(bilibi_labels::Changes {
         purpose: "Set how a module behaves for this tenant, where its owner lets tenant administrators decide.",

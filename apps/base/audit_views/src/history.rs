@@ -7,7 +7,9 @@
 //! "kinds": "company", "id": "<record id>"}, query: {} }`, with `kinds` the
 //! comma-separated audit record kinds the record is written under (its current
 //! one and a legacy one), `panel` the spec's own element id, which a panel is
-//! not told otherwise, and an optional `title` query. The
+//! not told otherwise, and an optional `title` query. Leave `id` out for a
+//! page that lists a whole set of records (Company customisations): the trail
+//! is then the latest changes to every record under `kinds`. The
 //! embed's access is `admin.audit.log.list`, so a reader without it gets an
 //! empty anchor and no control.
 //!
@@ -38,7 +40,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 const TRAIL: i64 = 5;
-const MAX_KINDS: usize = 8;
+const MAX_KINDS: usize = 16;
 
 pub(crate) struct Panels {
     pub db: Db,
@@ -52,7 +54,8 @@ struct Panel {
     pages: Panels,
     id: String,
     kinds: Vec<String>,
-    record: String,
+    /// `None` reads every record under `kinds`.
+    record: Option<String>,
     title: String,
 }
 
@@ -107,12 +110,11 @@ impl Page<Scope, Error> for Panels {
             {
                 return Err(Error::Invalid);
             }
-            let record = request
-                .path
-                .get("id")
-                .filter(|id| !id.is_empty() && id.len() <= 128)
-                .ok_or(Error::Invalid)?
-                .clone();
+            let record = match request.path.get("id") {
+                Some(id) if !id.is_empty() && id.len() <= 128 => Some(id.clone()),
+                Some(_) => return Err(Error::Invalid),
+                None => None,
+            };
             let id = request
                 .path
                 .get("panel")
@@ -125,7 +127,7 @@ impl Page<Scope, Error> for Panels {
                 .filter(|title| !title.is_empty() && title.len() <= 80)
                 .cloned()
                 .unwrap_or_else(|| "Record History".into());
-            if request.path.len() != 3
+            if request.path.len() != 2 + usize::from(record.is_some())
                 || request.query.len() > usize::from(title != "Record History")
             {
                 return Err(Error::Invalid);
@@ -179,9 +181,12 @@ impl Panel {
             .display
             .display(&**client, scope, None, locale)
             .await?;
-        let mut trail =
-            bilibi_audit::subject_history(&**client, scope, &self.kinds, &self.record, TRAIL)
-                .await?;
+        let mut trail = match &self.record {
+            Some(record) => {
+                bilibi_audit::subject_history(&**client, scope, &self.kinds, record, TRAIL).await?
+            }
+            None => bilibi_audit::kinds_history(&**client, scope, &self.kinds, TRAIL).await?,
+        };
         mutations::withhold(&**client, scope, &mut trail).await?;
         let mut entries = Vec::new();
         for entry in &trail {
