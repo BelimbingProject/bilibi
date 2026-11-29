@@ -1,9 +1,9 @@
 //! The brand's operation contracts, its inspection-only rows on the
 //! Company customisations page and its entry in "what can I change here?". An
 //! agent writes the three installation settings only through the reviewed set
-//! and restore operations, which the Brand page (`web.rs`) calls too; the Logo
-//! row of System Settings still takes an image, and the Company customisations
-//! page offers no action.
+//! and restore operations, which the Brand page (`web.rs`) calls too; a person
+//! chooses a logo image on that page, and the Company customisations page
+//! offers no action.
 use crate::{valid_name, Branding, Stored, ACCENT_KEY, LOGO_KEY, MANAGE, NAME_KEY, NAME_MAX_CHARS};
 use bilibi_agent_api::{
     json::Output, Channels, Definitions, Guide, Handler, Operation, OperationClient,

@@ -1,26 +1,27 @@
 //! The image-setting embed (`settings.image`): one Global image setting as a
-//! control another page places beside the thing the image belongs to, so an
-//! installation's logo is changed on its Brand page and not only in its
-//! System Settings row. It is that row's editor without the table: the same
-//! file input, the same Media check and the same Settings write under the
-//! same checks, served by this module's page service.
+//! control its owner's page places beside the thing the image belongs to, so
+//! an installation's logo is changed on its Brand page. The setting has no
+//! System Settings row: its owner contributes an `ImagePanel`, which names
+//! the control and the capability that opens it. The file input, the Media
+//! check and the Settings write are the ones an image row uses, served by
+//! this module's page service.
 //!
 //! A host page mounts it as a panel: `PanelSpec { id: "brand-logo", embed:
 //! image_panel::EMBED, path: {"panel": "brand-logo", "key": "branding.logo"},
 //! query: {"return": "/admin/brand"} }`, with `panel` the spec's own element
-//! id, `key` a Global setting that has an `ImageSetting`, and `return` the
+//! id, `key` a Global setting that has an `ImagePanel`, and `return` the
 //! host page's own path. A saved change reloads `return` with one "Saved."
 //! message, so the host draws the new image wherever it shows it; a refusal
-//! stays in the panel. The embed's access is the route's, and each write asks
-//! `authorize_operator` again and rebuilds the field plan, so a reader who may
-//! not change the setting gets an empty anchor and no control.
+//! stays in the panel. The embed opens to the platform operator; the panel
+//! draws only for a holder of its `ImagePanel` capability and each write asks
+//! `authorize_operator` for it again, so a reader who may not change the
+//! setting gets an empty anchor and no control.
 use crate::{
-    form,
     web::{Core, IMAGE_TYPES, IMAGE_UPLOAD},
-    ImageSetting, GLOBAL_MANAGE,
+    ImagePanel, ImageSetting,
 };
 use askama::Template;
-use bilibi_authz::authorize_operator;
+use bilibi_authz::{authorize_operator, effective_capabilities};
 use bilibi_database::{Error, Result};
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
@@ -38,7 +39,7 @@ const SAVED: &str = "Saved.";
 const DENIED: &str = "You do not have permission to change this image.";
 
 /// Stores a chosen file in Media as `image`'s asset, or says why it was not
-/// stored. Shared by the System Settings row and the embed.
+/// stored. Shared by a settings image row and the embed.
 pub(crate) async fn store(
     core: &Core,
     client: &mut tokio_postgres::Client,
@@ -71,7 +72,6 @@ pub(crate) async fn store(
 
 /// What the panel draws of its setting, read for this actor now.
 struct Shown {
-    label: &'static str,
     asset: Option<i64>,
     url: Option<String>,
 }
@@ -80,7 +80,7 @@ struct Panel {
     core: Arc<Core>,
     id: String,
     key: &'static str,
-    image: &'static ImageSetting,
+    setting: &'static ImagePanel,
     back: String,
     notice: Option<&'static str>,
     uploads: Uploads,
@@ -106,7 +106,7 @@ fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)
 }
 
-/// Mounts the panel for `key`, refusing a setting that is not a Global image
+/// Mounts the panel for `key`, refusing a setting that has no `ImagePanel`
 /// and a `return` that is not a path of this site.
 pub(crate) fn mount(
     core: Arc<Core>,
@@ -118,11 +118,11 @@ pub(crate) fn mount(
         .filter(|id| !id.is_empty() && id.len() <= 128)
         .ok_or(Error::Invalid)?
         .clone();
-    let (key, image) = request
+    let (key, setting) = request
         .path
         .get("key")
-        .and_then(|key| core.images.get_key_value(key.as_str()))
-        .map(|(key, image)| (*key, *image))
+        .and_then(|key| core.panels.get_key_value(key.as_str()))
+        .map(|(key, setting)| (*key, *setting))
         .ok_or(Error::Invalid)?;
     let back = request
         .query
@@ -140,27 +140,35 @@ pub(crate) fn mount(
     }
     Ok(Box::new(Panel {
         uploads: Uploads::new(std::iter::once(
-            UploadSpec::new(IMAGE_UPLOAD, image.max_bytes).accept(IMAGE_TYPES),
+            UploadSpec::new(IMAGE_UPLOAD, setting.image.max_bytes).accept(IMAGE_TYPES),
         )),
         core,
         id,
         key,
-        image,
+        setting,
         back,
         notice: None,
     }))
 }
 
 impl Panel {
-    /// The setting as this actor may see it now; `None` when it is withheld
-    /// or is not a Global setting.
+    /// The setting as this actor may see it now; `None` when the actor does
+    /// not hold its capability. No decision is logged: an empty anchor is not
+    /// an access attempt.
     async fn shown(&self, scope: &Scope) -> Result<Option<Shown>> {
         let client = self.core.db.get().await?;
-        let plan = form::plan(&**client, &self.core.settings, scope, Target::Global).await?;
-        let Some(field) = plan.field(self.key) else {
+        if !effective_capabilities(&**client, scope)
+            .await?
+            .contains(self.setting.capability)
+        {
             return Ok(None);
-        };
-        let asset = field.value.as_i64();
+        }
+        let asset = self
+            .core
+            .settings
+            .get_global(&**client, self.key)
+            .await?
+            .as_i64();
         let url = match asset {
             Some(asset) => self
                 .core
@@ -170,31 +178,21 @@ impl Panel {
                 .ok(),
             None => None,
         };
-        Ok(Some(Shown {
-            label: field.editor.label,
-            asset,
-            url,
-        }))
+        Ok(Some(Shown { asset, url }))
     }
 
-    /// Asks the route capability again (logged) and that the field is still
-    /// this actor's to change. `false` leaves the refusal in `notice`.
+    /// Asks the setting's capability again (logged), with operator standing.
+    /// `false` leaves the refusal in `notice`.
     async fn writable(&mut self, scope: &Scope) -> Result<bool> {
         let client = self.core.db.get().await?;
-        match authorize_operator(&**client, scope, GLOBAL_MANAGE).await {
-            Ok(_) => {}
+        match authorize_operator(&**client, scope, self.setting.capability).await {
+            Ok(_) => Ok(true),
             Err(Error::Forbidden) => {
                 self.notice = Some(DENIED);
-                return Ok(false);
+                Ok(false)
             }
-            Err(error) => return Err(error),
+            Err(error) => Err(error),
         }
-        let plan = form::plan(&**client, &self.core.settings, scope, Target::Global).await?;
-        if plan.field(self.key).is_none() {
-            self.notice = Some(DENIED);
-            return Ok(false);
-        }
-        Ok(true)
     }
 
     /// Stores the chosen file and names it in the setting. `true` when saved.
@@ -207,7 +205,7 @@ impl Panel {
             return Ok(false);
         };
         let mut client = self.core.db.get().await?;
-        let asset = match store(&self.core, &mut client, scope, self.image, file).await {
+        let asset = match store(&self.core, &mut client, scope, &self.setting.image, file).await {
             Ok(asset) => asset,
             Err(message) => {
                 self.notice = Some(message);
@@ -285,7 +283,7 @@ impl Panel {
             .render()
             .map_err(|_| Error::Internal);
         };
-        let word = shown.label.to_lowercase();
+        let word = self.setting.label.to_lowercase();
         let (preview, state) = match (shown.url.as_deref(), shown.asset) {
             (Some(url), _) => (
                 render(IdentityImage::company(Some(url)).preview())?,

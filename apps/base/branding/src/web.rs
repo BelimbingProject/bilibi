@@ -5,10 +5,10 @@
 //! which rechecks the capability in its own transaction. The logo is the
 //! settings editor's image control mounted as a panel
 //! (`bilibi_settings_editor::IMAGE_EMBED`): a contract takes no file bytes, so
-//! a chosen image is stored and named by the one path that already does it,
-//! the Logo row of System Settings, drawn here. A saved change reloads the
-//! page, so the top bar, the tab and the accent around it show the brand just
-//! saved.
+//! that panel stores the chosen image in Media and names it in the setting,
+//! under the brand's own capability (the `ImagePanel` in `lib.rs`). A saved
+//! change reloads the page, so the top bar, the tab and the accent around it
+//! show the brand just saved.
 use crate::{operations, Branding, LOGO_KEY, NAME_MAX_CHARS};
 use askama::Template;
 use bilibi_agent_api::{
@@ -22,9 +22,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest, PanelSpec,
     },
-    Accent, AccentPicker, Brand, BrandPreview, Card, CommitStates, CommitStatus, Fact, Facts,
-    FlashMap, Header, Html, IdentityImage, InlineEdit, InlineField, LivePanelAnchor,
-    SectionHeading, StatusKind, NO_FLASH, PRODUCT,
+    Accent, AccentPicker, Brand, Card, CommitStates, CommitStatus, Fact, Facts, FlashMap, Header,
+    Html, IdentityImage, InlineEdit, InlineField, LivePanelAnchor, SectionHeading, StatusKind,
+    NO_FLASH, PRODUCT,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -61,8 +61,8 @@ struct View<'a> {
     sections: Vec<Html>,
 }
 
-/// The Logo fact's value for a reader who cannot open the logo control: the
-/// logo in effect beside what it is.
+/// The Logo fact's value for a reader who may not change the brand: the logo
+/// in effect beside what it is.
 #[derive(Template)]
 #[template(
     source = r#"<div class="mt-1.5 flex flex-wrap items-center gap-3">{% if !preview.is_empty() %}<span class="shrink-0">{{ preview }}</span>{% endif %}<span>{{ state }}</span></div>"#,
@@ -101,8 +101,8 @@ struct Editor {
     pages: Pages,
     statuses: CommitStates,
     flash: Option<(StatusKind, String)>,
-    /// Whether the reader may open the settings editor's logo control, as the
-    /// last render found; it decides `panels`.
+    /// Whether the reader may change the brand, as the last render found; it
+    /// decides `panels`.
     logo_panel: bool,
 }
 
@@ -246,12 +246,7 @@ impl Editor {
             let stored = branding.stored(&**client).await?;
             let logo = branding.logo_url(&**client, stored.logo).await?;
             let edits = operations::may_manage(&client, scope).await?;
-            // The logo control is the settings editor's: it opens to people
-            // who may also manage platform settings, as its row does.
-            self.logo_panel = edits
-                && bilibi_authz::effective_capabilities(&**client, scope)
-                    .await?
-                    .contains(bilibi_settings_editor::GLOBAL_MANAGE);
+            self.logo_panel = edits;
             (
                 Brand {
                     name: stored.name,
@@ -319,16 +314,6 @@ impl Editor {
             disabled: !edits,
         })?);
 
-        let mut preview = render(SectionHeading {
-            title: "Preview",
-            description: "Check the brand in the light and dark themes.",
-            ..SectionHeading::default()
-        })?;
-        preview.push(&render(BrandPreview {
-            id: "brand-preview",
-            brand: &brand,
-        })?);
-
         let sections = vec![
             render(Card {
                 id: "brand-identity-card",
@@ -338,11 +323,6 @@ impl Editor {
             render(Card {
                 id: "brand-accent-card",
                 body: accent,
-                ..Card::default()
-            })?,
-            render(Card {
-                id: "brand-preview-card",
-                body: preview,
                 ..Card::default()
             })?,
         ];

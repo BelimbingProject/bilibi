@@ -163,6 +163,7 @@ pub struct Core {
     pub step_up: Arc<StepUp>,
     pub media: Arc<bilibi_media::Media>,
     pub images: HashMap<&'static str, &'static ImageSetting>,
+    pub panels: HashMap<&'static str, &'static crate::ImagePanel>,
 }
 pub struct Pages(Arc<Core>);
 impl Pages {

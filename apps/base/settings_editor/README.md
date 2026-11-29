@@ -36,11 +36,18 @@ A field is every `base/settings.definitions` contribution with `editor` metadata
 
 Values are read with `Settings::resolve_masked`, so an encrypted value is never decrypted to draw the page; a stored secret shows the keep-current mask. Without a valid `BILIBI_SETTINGS_KEY` an encrypted field is read-only (it can still be cleared by Restore Defaults, which needs no key).
 
-A module can contribute `ImageSetting` under `base/settings_editor.image-settings` with the same ID as one of its settings, in whichever scope that setting has (a company's image, the installation's Global logo). The row shows the current image as a thumbnail; its Value editor becomes a PNG/JPEG/WebP file input backed by Media, with Upload and Remove actions. Real bytes are inspected and the stored setting is the Media asset ID, which the page never shows.
+A module can contribute `ImageSetting` under `base/settings_editor.image-settings` with the same ID as one of its settings, in whichever scope that setting has (a company's image). The row shows the current image as a thumbnail; its Value editor becomes a PNG/JPEG/WebP file input backed by Media, with Upload and Remove actions. Real bytes are inspected and the stored setting is the Media asset ID, which the page never shows.
 
-### Image setting on another page
+### Image setting on its owner's page
 
-**Mount `IMAGE_EMBED` to put one Global image setting's control on your own page**, beside the thing the image belongs to. Branding's Brand page shows the installation logo this way.
+**Contribute an `ImagePanel` and mount `IMAGE_EMBED` to change one Global image setting on your own page**, beside the thing the image belongs to, with no settings row. Branding's Brand page changes the installation logo this way.
+
+```rust
+inventory::submit! { Contribution::new(bilibi_settings_editor::IMAGE_PANELS, "branding.logo", provenance!(), &bilibi_settings_editor::ImagePanel {
+    label: "Logo", capability: MANAGE,
+    image: bilibi_settings_editor::ImageSetting { directory: "branding", max_bytes: LOGO_MAX_BYTES },
+}) }
+```
 
 ```rust
 PanelSpec {
@@ -51,8 +58,10 @@ PanelSpec {
 }
 ```
 
-- Render `LivePanelAnchor { id }` where the control goes and return the spec from `LiveState::panels`. `key` names a Global setting with an `ImageSetting`; `return` is your page's own path.
-- The panel draws the current image, **Add** or **Change** and **Remove**, named after the setting's label. It stores and clears the setting exactly as the row does, after asking `base.settings.global.manage` and the field's capability again.
+- The `ImagePanel` contribution's ID is the setting's key (`base/settings_editor.image-panels`). The setting declares no `editor` and no `ImageSetting`, so System Settings draws no row for it.
+- Render `LivePanelAnchor { id }` where the control goes and return the spec from `LiveState::panels`. `key` names a Global setting with an `ImagePanel`; `return` is your page's own path.
+- The panel draws the current image, **Add** or **Change** and **Remove**, named after the panel's `label`. It checks the file in Media and stores or clears the setting as an image row does.
+- **Your capability alone opens it.** The embed needs the platform operator's standing, the panel draws only for a holder of `capability`, and each write asks `authorize_operator` for it again. `base.settings.global.manage` is not needed.
 - A saved change reloads `return` with one "Saved." message. A refusal stays in the panel. A reader who may not change the setting gets an empty anchor, so show the image yourself for them.
 
 The source is [`src/image_panel.rs`](src/image_panel.rs).

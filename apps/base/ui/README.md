@@ -177,22 +177,20 @@ The label is what people read; the value is what the form submits. The owner sup
 
 The source is [`src/colour.rs`](src/colour.rs), the macro is in [`templates/forms.html`](templates/forms.html), and the browser behaviour is `ColourInput` in [`assets/hooks.js`](assets/hooks.js). The running specimen at `/assets/ui-components.html#specimen-colours` includes inherited, invalid, disabled and required fields.
 
-## Accent picker and brand preview
+## Accent picker
 
-Use **`AccentPicker` to choose the installation accent** and **`BrandPreview` to show a brand in the light and dark themes**.
+Use **`AccentPicker` to choose the installation accent**.
 
 ```rust
-use bilibi_ui::{AccentPicker, BrandPreview};
+use bilibi_ui::AccentPicker;
 
 let picker = AccentPicker { id: "brand-accent", label: "Accent colour", event: "set_accent", value: brand.accent, disabled: false };
-let preview = BrandPreview { id: "brand-preview", brand: &brand };
 ```
 
 - **The picker** draws one button per `Accent`: a dot in that palette, its name and a tick on the one in effect (`aria-pressed`). A click raises `event` with the accent's stored value as `key`; the owner saves it and answers. `disabled` shows the choice without the event.
-- **The preview** draws the brand's wordmark in a top bar, the current menu item and a primary button, once as the light theme shows them and once as the dark theme does, whatever theme the reader is in. Nothing in it can be clicked.
-- **One palette source.** `data-accent-sample` gives an element the steps that `data-accent` gives the page, so neither component uses an inline style or a colour of its own.
+- **One palette source.** `data-accent-sample` gives a dot the steps that `data-accent` gives the page, so the picker uses no inline style or colour of its own.
 
-The source is [`src/accent.rs`](src/accent.rs), the macros are in [`templates/components.html`](templates/components.html) and the look is `.ui-accent-*` and `.ui-brand-*` in [`assets/css/app.css`](assets/css/app.css). The running specimen is `/assets/ui-components.html#specimen-accent`; [Branding's Brand page](../branding/README.md#change-it) is the running use.
+The source is [`src/accent.rs`](src/accent.rs), the macro is in [`templates/components.html`](templates/components.html) and the look is `.ui-accent-*` in [`assets/css/app.css`](assets/css/app.css). The running specimen is `/assets/ui-components.html#specimen-accent`; [Branding's Brand page](../branding/README.md#change-it) is the running use.
 
 ## Inline form cells
 

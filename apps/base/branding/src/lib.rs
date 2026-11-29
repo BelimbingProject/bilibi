@@ -16,7 +16,7 @@ use bilibi_module_registry::{
     Contribution, Module, Provenance, Service,
 };
 use bilibi_settings::{
-    Definition, Editor, ScopeKind, Setting, Settings, Validator, ValueType, DEFINITIONS,
+    Definition, ScopeKind, Setting, Settings, Validator, ValueType, DEFINITIONS,
 };
 use bilibi_ui::{Accent, Brand};
 use serde_json::{json, Value};
@@ -75,10 +75,12 @@ inventory::submit! { Contribution::new(DEFINITIONS, LOGO_KEY, provenance!(), &Se
     default: || Value::Null, nullable: true, encrypted: false,
     minimum: Some(1.0), maximum: None,
     validator: Some(Validator { accepts: logo_accepts, message: "must name a stored logo image" }),
-    editor: Some(Editor { group: "Branding", label: "Logo", help: "Shown on sign-in pages, in the top bar and in email.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+    editor: None,
 })) }
-inventory::submit! { Contribution::new(bilibi_settings_editor::IMAGE_SETTINGS, LOGO_KEY, provenance!(), &bilibi_settings_editor::ImageSetting {
-    directory: "branding", max_bytes: LOGO_MAX_BYTES,
+// The logo control of the Brand page (`web.rs`): no System Settings row.
+inventory::submit! { Contribution::new(bilibi_settings_editor::IMAGE_PANELS, LOGO_KEY, provenance!(), &bilibi_settings_editor::ImagePanel {
+    label: "Logo", capability: MANAGE,
+    image: bilibi_settings_editor::ImageSetting { directory: "branding", max_bytes: LOGO_MAX_BYTES },
 }) }
 inventory::submit! { Contribution::new(DEFINITIONS, ACCENT_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: &[ScopeKind::Global],
@@ -213,7 +215,7 @@ inventory::submit! { Contribution::new(ROUTES, "base/branding.index", provenance
     operation: "index", access: Access::OperatorCapability(MANAGE), framed: true,
 }) }
 // A name or accent change is a contract agents call; the logo control is the
-// settings editor's own panel, with that module's page writes.
+// settings editor's image panel, with that module's page writes.
 inventory::submit! { Contribution::new(PAGE_WRITES, web::PAGES, provenance!(), &PageWrites {
     service: web::PAGES,
     contracts: &[

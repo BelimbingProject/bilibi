@@ -3,9 +3,7 @@
 {% call ui::card(id="specimen-colours", title="Colour input") %}
 {% for colour in colours %}{% call form::colour_input(control=colour) %}{% endcall %}{% endfor %}
 {% endcall %}
-{% call ui::card(id="specimen-accent", title="Accent picker and brand preview", inner_class="space-y-3") %}
+{% call ui::card(id="specimen-accent", title="Accent picker", inner_class="space-y-3") %}
 <div class="space-y-1"><span class="text-xs text-ink-muted">Every palette, the one in effect pressed</span>{% call ui::accent_picker(control=bilibi_ui::AccentPicker::specimen(false)) %}{% endcall %}</div>
 <div class="space-y-1"><span class="text-xs text-ink-muted">Shown to a reader who may not change it</span>{% call ui::accent_picker(control=bilibi_ui::AccentPicker::specimen(true)) %}{% endcall %}</div>
-<div class="space-y-1"><span class="text-xs text-ink-muted">An installation's own name in teal, as the light and the dark theme draw it</span>{% call ui::brand_preview(preview=bilibi_ui::BrandPreview::specimen()) %}{% endcall %}</div>
-<div class="space-y-1"><span class="text-xs text-ink-muted">The default brand</span>{% call ui::brand_preview(preview=bilibi_ui::BrandPreview::new("specimen-brand-preview-default", brand)) %}{% endcall %}</div>
 {% endcall %}
