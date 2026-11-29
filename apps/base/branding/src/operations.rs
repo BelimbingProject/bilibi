@@ -1,8 +1,9 @@
 //! The brand's operation contracts, its inspection-only rows on the
 //! Company customisations page and its entry in "what can I change here?". An
 //! agent writes the three installation settings only through the reviewed set
-//! and restore operations; a person changes the logo in its System Settings row
-//! and the Company customisations page offers no action.
+//! and restore operations, which the Brand page (`web.rs`) calls too; a person
+//! chooses a logo image on that page, and the Company customisations page
+//! offers no action.
 use crate::{valid_name, Branding, Stored, ACCENT_KEY, LOGO_KEY, MANAGE, NAME_KEY, NAME_MAX_CHARS};
 use bilibi_agent_api::{
     json::Output, Channels, Definitions, Guide, Handler, Operation, OperationClient,
@@ -100,7 +101,7 @@ fn accents() -> Vec<&'static str> {
 
 /// Whether the caller may change the brand, without logging a decision: the
 /// read is open to every signed-in person, and most of them may not.
-async fn may_manage(
+pub(crate) async fn may_manage(
     client: &tokio_postgres::Client,
     scope: &Scope,
 ) -> bilibi_database::Result<bool> {
@@ -448,7 +449,7 @@ fn set_input() -> Value {
     json!({"type":"object","properties":{
         "name":{"type":"string","maxLength":NAME_MAX_CHARS * 4,"description":"The installation's display name: up to 40 characters, no @, quotes or angle brackets."},
         "accent":{"type":"string","enum":accents(),"description":"The colour of primary buttons, the current menu item and selections."},
-        "logo_asset_id":{"type":"integer","minimum":1,"maximum":i64::MAX,"description":"A PNG, JPEG or WebP image already stored in Media as this workspace's own. You cannot upload one: a person changes the logo in the Logo row of System Settings. Leave it out to keep the logo."}
+        "logo_asset_id":{"type":"integer","minimum":1,"maximum":i64::MAX,"description":"A PNG, JPEG or WebP image already stored in Media as this workspace's own. You cannot upload one: a person changes the logo on the Brand page (/admin/brand). Leave it out to keep the logo."}
     }})
 }
 fn restore_input() -> Value {
@@ -482,7 +483,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/branding.agent", prove
         Operation { key:"base.branding.restore", title:"Restore the default brand", summary:"Review and return the display name, the logo or the accent colour to its default.", keywords:&["brand","branding","logo","name","accent","restore","default","undo"], capability:MANAGE, input:restore_input, output:write_output, handler:Handler::SafeWrite(&RESTORE), channels:Channels::Every, step_up:&[] },
     ],
     guides: &[Guide { key:"base.branding", title:"Installation brand", summary:"Show this installation's own name, logo and accent colour.", keywords:&["brand","branding","logo","accent","white label"], capability:MANAGE,
-        body:"Use base.branding.get to read the display name, logo and accent colour in effect; `can_manage` says whether this person may change them (the platform operator's administrators). Plan base.branding.set with any of `name` (up to 40 characters), `accent` (one of the listed accents) and `logo_asset_id`, show the returned before and after, then wait for approval. You cannot send image bytes: to change the logo, a person chooses the image in the Logo row of System Settings (/system/settings, Settings for: Global), which stores it at once; `logo_asset_id` takes only an image already stored in Media as this workspace's own. Plan base.branding.restore with `item` (name, logo or accent) to return one part to its default. The brand shows on staff sign-in, the top bar, tab titles and in branded email. A workspace can set its own From name, and a portal has its own title and logo." }],
+        body:"Use base.branding.get to read the display name, logo and accent colour in effect; `can_manage` says whether this person may change them (the platform operator's administrators). Plan base.branding.set with any of `name` (up to 40 characters), `accent` (one of the listed accents) and `logo_asset_id`, show the returned before and after, then wait for approval. You cannot send image bytes: to change the logo, a person chooses the image on the Brand page (/admin/brand, under Administration › Customisations), which stores it at once; `logo_asset_id` takes only an image already stored in Media as this workspace's own. Plan base.branding.restore with `item` (name, logo or accent) to return one part to its default. The brand shows on staff sign-in, the top bar, tab titles and in branded email. A workspace can set its own From name, and a portal has its own title and logo." }],
 }) }
 
 fn customised_items(value: &Value) -> impl Iterator<Item = (Item, &Value)> {
@@ -553,7 +554,7 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/branding.c
     undo: Some(bilibi_labels::Undo { read: "base.branding.get", read_input: empty_input_value, action: None, rows }),
     changes: Some(bilibi_labels::Changes {
         purpose: "Show this installation's own name, logo and accent colour.",
-        limits: "A name of up to 40 characters, one of the listed accent colours, and a PNG, JPEG or WebP logo of at most 1 MiB that a person uploads on System Settings. Only the platform operator's administrators may change it, for every workspace of the installation.",
+        limits: "A name of up to 40 characters, one of the listed accent colours, and a PNG, JPEG or WebP logo of at most 1 MiB that a person uploads on the Brand page. Only the platform operator's administrators may change it, for every workspace of the installation.",
         guide: "base.branding",
         reads: &[bilibi_labels::Read { operation: "base.branding.get", input: empty_input_value }],
         choices,

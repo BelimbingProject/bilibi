@@ -69,6 +69,7 @@ Reuse the shared macros and typed models. Do not hand-write markup or copy class
 | --- | --- | --- |
 | Page, card, section, stack, cluster, narrowing, removable, button, badge, icon | `templates/components.html` and `src/components.rs` | `apps/base/ui` |
 | The brand in the top bar and on credential pages: the installation's own logo and name, or the Bilibi name beside its mark | `wordmark` over the host's `Brand`, sized by `WordmarkSize` | `apps/base/ui`, `apps/base/branding` |
+| The installation accent as a choice | `AccentPicker` (`accent_picker` in `templates/components.html`, `src/accent.rs`) | `apps/base/ui` |
 | Company mark or account picture with a fixed-size fallback | `IdentityImage` and `identity_image` | `apps/base/ui` |
 | Form control | `templates/forms.html` and `src/forms.rs` | `apps/base/ui` |
 | Form layout (`form`, `section`, `fields`, `field_row`, `control_group`) | `templates/forms.html` | `apps/base/ui` |

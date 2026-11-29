@@ -163,6 +163,7 @@ pub struct Core {
     pub step_up: Arc<StepUp>,
     pub media: Arc<bilibi_media::Media>,
     pub images: HashMap<&'static str, &'static ImageSetting>,
+    pub panels: HashMap<&'static str, &'static crate::ImagePanel>,
 }
 pub struct Pages(Arc<Core>);
 impl Pages {
@@ -190,7 +191,7 @@ struct Editor {
 }
 
 pub(super) const IMAGE_UPLOAD: &str = "identity_image";
-const IMAGE_TYPES: [&str; 7] = [
+pub(super) const IMAGE_TYPES: [&str; 7] = [
     ".png",
     ".jpg",
     ".jpeg",
@@ -534,42 +535,15 @@ impl Editor {
             self.row_status = CommitStatus::Error("Choose a PNG, JPEG or WebP image first.".into());
             return Ok(());
         };
-        let stored = self
-            .core
-            .media
-            .put_public_raster_image(
-                &mut client,
-                scope,
-                image.directory,
-                bilibi_media::Upload {
-                    filename: file.name,
-                    bytes: file.bytes,
-                },
-                image.max_bytes,
-            )
-            .await;
-        let asset = match stored {
-            Ok(asset) => asset,
-            Err(bilibi_media::Error::DisallowedType | bilibi_media::Error::InvalidUpload) => {
-                self.flash(
-                    StatusKind::Error,
-                    "That file is not a PNG, JPEG or WebP image.",
-                );
-                self.row_status =
-                    CommitStatus::Error("That file is not a PNG, JPEG or WebP image.".into());
-                return Ok(());
-            }
-            Err(bilibi_media::Error::InvalidSize) => {
-                self.flash(StatusKind::Error, "That image is empty or too large.");
-                self.row_status = CommitStatus::Error("That image is empty or too large.".into());
-                return Ok(());
-            }
-            Err(_) => {
-                self.flash(StatusKind::Error, "The image could not be stored.");
-                self.row_status = CommitStatus::Error("The image could not be stored.".into());
-                return Ok(());
-            }
-        };
+        let asset =
+            match crate::image_panel::store(&self.core, &mut client, scope, image, file).await {
+                Ok(asset) => asset,
+                Err(message) => {
+                    self.flash(StatusKind::Error, message);
+                    self.row_status = CommitStatus::Error(message.into());
+                    return Ok(());
+                }
+            };
         let target = self.target();
         let mut tx = self
             .core
@@ -1504,6 +1478,9 @@ impl Page<Scope, Error> for Pages {
     }
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
+            if request.operation == "image" {
+                return crate::image_panel::mount(self.0.clone(), &request).map(Some);
+            }
             if request.operation != "global" {
                 return Err(Error::NotFound);
             }

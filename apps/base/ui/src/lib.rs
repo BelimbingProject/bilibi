@@ -60,6 +60,7 @@ pub use record_reference::{NamedKind, PickerHit, RecordPicker, RecordState, Rela
 mod portal;
 mod search_multi;
 pub use search_multi::{SearchMultiOption, SearchMultiSelect};
+mod accent;
 mod brand;
 mod section;
 mod settings;
@@ -69,6 +70,7 @@ mod specimen;
 mod statusbar;
 mod step_up_gate;
 mod wordmark;
+pub use accent::AccentPicker;
 pub use brand::{Accent, Brand, PRODUCT};
 pub use softphone::{CallAction, CallPhase, PhoneHealth, Softphone, SoftphoneAction};
 pub mod upload;
