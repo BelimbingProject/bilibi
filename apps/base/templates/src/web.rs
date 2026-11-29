@@ -3,10 +3,10 @@
 //! has not customised yet. It reads the template operations agents call
 //! (`PageContracts::read`), so each read keeps its own capability checks, and it
 //! has no editor: an AI assistant changes and renders templates. A print
-//! layout's sample PDFs are the module's own: a customised version links to
-//! the download of its published revision, and the preview service stages the
-//! packaged layout, which no read returns once the workspace has its own. Both
-//! authorize the reader themselves.
+//! layout's sample PDFs are the module's own downloads, rendered when opened:
+//! one for a published revision and one for the packaged layout, which no read
+//! returns once the workspace has its own. Both authorize the reader
+//! themselves.
 use crate::{
     operations::{owner, slot_text, INSPECT},
     print::preview,
@@ -96,8 +96,7 @@ struct Version {
 
 impl Version {
     fn label(&self) -> String {
-        let unused = if self.in_use { "" } else { " (not in use)" };
-        format!("{}, {}{unused}", self.place, self.language)
+        format!("{}, {}", self.place, self.language)
     }
 }
 
@@ -108,16 +107,39 @@ struct Row {
     kind: Kind,
     label: String,
     used_for: String,
+    /// Platform-controlled wording nobody can customise.
+    fixed: bool,
     versions: Vec<Version>,
 }
 
 impl Row {
+    /// Customised means an override is in use, not only published.
+    fn customised(&self) -> bool {
+        self.versions.iter().any(|version| version.in_use)
+    }
+
     fn status(&self) -> String {
-        if self.versions.is_empty() {
-            return "Standard".into();
+        if self.fixed {
+            return "Fixed".into();
         }
-        let places: Vec<String> = self.versions.iter().map(Version::label).collect();
-        format!("Customised: {}", places.join("; "))
+        let places = |in_use: bool| {
+            self.versions
+                .iter()
+                .filter(|version| version.in_use == in_use)
+                .map(Version::label)
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let (current, earlier) = (places(true), places(false));
+        let mut status = if current.is_empty() {
+            "Standard".to_owned()
+        } else {
+            format!("Customised: {current}")
+        };
+        if !earlier.is_empty() {
+            status.push_str(&format!(" (earlier version customised: {earlier})"));
+        }
+        status
     }
 }
 
@@ -125,7 +147,7 @@ impl Row {
 #[derive(Default)]
 struct Block {
     label: String,
-    note: String,
+    note: &'static str,
     wording: String,
     preview: Option<String>,
     sample_pdf: Option<String>,
@@ -287,6 +309,7 @@ impl Index {
                 kind: Kind::Wording,
                 label: label.into(),
                 used_for: wording_use(entry),
+                fixed: entry["editable"] == false,
                 versions: wording_custom.remove(key).unwrap_or_default(),
             });
         }
@@ -300,6 +323,7 @@ impl Index {
                 kind: Kind::Print,
                 label: label.into(),
                 used_for: format!("{}: printed document", area(key)),
+                fixed: false,
                 versions: print_custom.remove(key).unwrap_or_default(),
             });
         }
@@ -344,7 +368,6 @@ impl Index {
                 });
             }
             Kind::Print => {
-                let contract = templates.print_contract(&row.key)?;
                 for version in &row.versions {
                     let mut block = Block {
                         label: version.label(),
@@ -353,28 +376,16 @@ impl Index {
                     if version.in_use {
                         block.sample_pdf = Some(preview::published_path(version.revision));
                     } else {
-                        block.note = "Made for an earlier version of this document, so new documents do not use it.".into();
+                        block.note = "Made for an earlier version of this document, so new documents do not use it.";
                     }
                     blocks.push(block);
                 }
-                let mut standard = Block {
-                    label: format!("Standard, {}", contract.base_language),
+                let language = templates.print_contract(&row.key)?.base_language;
+                blocks.push(Block {
+                    label: format!("Standard, {language}"),
+                    sample_pdf: Some(preview::standard_path(&row.key)),
                     ..Block::default()
-                };
-                let staged = match contract.packaged(contract.base_language, None) {
-                    Ok(packaged) => {
-                        preview::service()?
-                            .stage(scope, None, contract, &packaged.language, &packaged.layout)
-                            .await
-                    }
-                    Err(problem) => Err(Error::refused(problem.to_string())),
-                };
-                match staged {
-                    Ok(staged) => standard.sample_pdf = Some(staged.path()),
-                    Err(Error::Refused(reason)) => standard.note = reason,
-                    Err(error) => return Err(error),
-                }
-                blocks.push(standard);
+                });
             }
         }
         self.detail = Some(Detail {
@@ -420,8 +431,8 @@ impl Index {
             .rows
             .iter()
             .filter(|row| match status {
-                "standard" => row.versions.is_empty(),
-                "customised" => !row.versions.is_empty(),
+                "standard" => !row.fixed && !row.customised(),
+                "customised" => row.customised(),
                 _ => true,
             })
             .cloned()
@@ -519,7 +530,7 @@ impl Index {
                     body.push(&render(SectionHeading {
                         title: &block.label,
                         id: &format!("{id}-heading"),
-                        description: &block.note,
+                        description: block.note,
                         actions: match &block.sample_pdf {
                             Some(path) => render(Button {
                                 id: &format!("{id}-pdf"),

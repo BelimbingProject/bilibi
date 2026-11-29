@@ -132,6 +132,23 @@ impl Previews {
             .map_err(|problem| Error::refused(problem.to_string()))
     }
 
+    /// One layout's PDF with sample facts, rendered for this request and not kept.
+    async fn sample(
+        &self,
+        client: &tokio_postgres::Client,
+        contract: &PrintContract,
+        language: &str,
+        layout: &str,
+    ) -> Result<FileBody> {
+        let document = self.document(client, contract, language, layout).await?;
+        let bytes = self
+            .artifacts
+            .print_document(client, document)
+            .await
+            .map_err(render_error)?;
+        Ok(pdf(bytes))
+    }
+
     async fn read(&self, scope: &Scope, company: OrganisationId, id: &str) -> Result<FileBody> {
         let mut client = self.db.get().await?;
         let document = self
@@ -147,6 +164,11 @@ impl Previews {
 /// Where the `published` download serves the PDF of one published revision.
 pub(crate) fn published_path(revision: i64) -> String {
     format!("/admin/customisations/print-layouts/{revision}/preview")
+}
+
+/// Where the `standard` download serves the PDF of a contract's packaged layout.
+pub(crate) fn standard_path(key: &str) -> String {
+    format!("/admin/customisations/standard-print-layouts/{key}/preview")
 }
 
 fn pdf(bytes: Vec<u8>) -> FileBody {
@@ -185,13 +207,20 @@ impl Download<Scope, Error> for Previews {
                         .templates
                         .print_revision(&**client, request.scope, revision)
                         .await?;
-                    let document = self.document(&client, contract, &language, &layout).await?;
-                    let bytes = self
-                        .artifacts
-                        .print_document(&client, document)
+                    self.sample(&client, contract, &language, &layout).await
+                }
+                "standard" => {
+                    let key = request.path.get("key").ok_or(Error::NotFound)?;
+                    let contract = self.templates.print_contract(key)?;
+                    let client = self.db.get().await?;
+                    self.templates
+                        .authorize(&**client, request.scope, None, false)
+                        .await?;
+                    let packaged = contract
+                        .packaged(contract.base_language, None)
+                        .map_err(|problem| Error::refused(problem.to_string()))?;
+                    self.sample(&client, contract, &packaged.language, &packaged.layout)
                         .await
-                        .map_err(render_error)?;
-                    Ok(pdf(bytes))
                 }
                 _ => Err(Error::NotFound),
             }
@@ -207,4 +236,9 @@ inventory::submit! { Contribution::new(DOWNLOAD_CONSUMER, "base/templates.print-
 inventory::submit! { Contribution::new(DOWNLOAD_CONSUMER, "base/templates.published-print-preview", crate::provenance!(), &Route {
     path: "/admin/customisations/print-layouts/{revision}/preview", service: DOWNLOADS,
     operation: "published", access: Access::Capability(VIEW),
+}) }
+
+inventory::submit! { Contribution::new(DOWNLOAD_CONSUMER, "base/templates.standard-print-preview", crate::provenance!(), &Route {
+    path: "/admin/customisations/standard-print-layouts/{key}/preview", service: DOWNLOADS,
+    operation: "standard", access: Access::Capability(VIEW),
 }) }
