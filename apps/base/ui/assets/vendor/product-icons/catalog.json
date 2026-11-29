@@ -68,6 +68,7 @@
     "dark": "moon",
     "light": "sun",
     "logout": "arrow-right-on-rectangle",
+    "my-settings": "remix-user-settings-line",
     "settings": "cog-6-tooth",
     "system": "computer-desktop",
     "warning": "exclamation-triangle"
