@@ -18,6 +18,7 @@ navigation in a template.
   A missing parent drops that item and its descendants, listed by `dropped()` and
   logged once, so one bad contributor cannot remove everyone's navigation.
 - Use `visible_staff_tree(&capabilities, owner)` for the staff tree. Pass the actor's effective capabilities and verified installation-owner standing. For a custom `visible_tree(&decide)` call, resolve the actor's `capability_keys()` in one authorization pass before filtering. `tree()` is for diagnostics. A container with no visible child is hidden, so unported sections never render.
+- A page item may also be a parent (`.under("admin.customisations")` on its children): its label opens its page and its chevron expands the group. Use a container only when the group has no page of its own.
 - `Requirement::AnyOf` opens a combined page only. Hiding a link is presentation:
   the route and each operation must enforce their own capability.
 - The staff tree's product order is by contributed label, ignoring case, with ties broken by `(order, id)`. See [`base/menu_order`](../menu_order/README.md) for sidebar overrides.
