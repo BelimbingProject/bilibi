@@ -1500,6 +1500,17 @@
   // change, which live.js turns into the toolbar's event.
   const reset = (control) => {
     let changed = null
+    // A combobox returns to its first option through its hidden value.
+    const combo = control.querySelector('[data-hook="Combobox"]')
+    if (combo) {
+      const value = document.getElementById(combo.dataset.valueId)
+      const first = combo.querySelector('[role="option"]')?.dataset.value ?? ""
+      if (value && value.value !== first) {
+        value.value = first
+        value.dispatchEvent(new Event("change", {bubbles: true}))
+      }
+      return
+    }
     for (const el of control.querySelectorAll("select, input")) {
       if (el.disabled) continue
       if (el.tagName === "SELECT") {

@@ -22,7 +22,7 @@ Run the `tenant-settings` [walkthrough](../../../docs/runtime-parity.md) to exer
 
 ## Table
 
-Settings appear in the shared `FlexTable`, with Setting, Value and Area columns. The company picker uses the same table; per-person settings do not use this module.
+Settings appear in the shared `FlexTable`, with Setting, Value, Applies to and Area columns. Applies to names whose value the row shows: the picked company, This tenant or Global, or "This tenant (inherited)" when the picked scope has no value of its own, so no edit lands on the wrong scope. The company picker uses the same table; per-person settings do not use this module.
 
 - Search matches a setting's name, key, description and current non-secret value as you type. Secret values are never searched or decrypted for the table.
 - Area and Module filters follow search, then Settings scope, in the shared toolbar, wrapping below it on narrow screens. Options come only from settings the person may see in the selected scope; search and both filters combine before sorting and pagination.
@@ -38,7 +38,6 @@ Values are read with `Settings::resolve_masked`, so an encrypted value is never 
 
 A module can contribute `ImageSetting` under `base/settings_editor.image-settings` with the same ID as a company-scoped setting. Its Value editor becomes a PNG/JPEG/WebP file input backed by Media, with Upload and Remove actions; real bytes are inspected and the stored setting is the Media asset ID.
 
-A `StagedImage` contribution under `base/settings_editor.staged-images` shows a standalone upload in Global scope for callers with the declared capability. Use a unique upload input name accepted by `UploadSpec`. It returns a checked Media asset ID for the owner's reviewed operation and leaves the setting untouched.
 
 Saved overrides and runtime state live in `base_settings`; inherited module defaults have no stored row.
 
@@ -64,7 +63,7 @@ The scope picker offers **This tenant** after Global, for everyone on the page: 
 
 ## Company scope (K15)
 
-The scope picker always offers Global and This tenant. Accounts with `base.settings.company.manage` also see the companies Tenancy's organisation directory (`PartyProofs::selectable_organisations`, bound by Core Company) says this actor may manage with that capability: their current workplace, or every company of the tenant with `admin.company.tenant-wide.manage`. Other desks do not widen company-record administration. The select never lists every company: it offers the picked company and at most 20 companies that its "Find a company" box matches (by name, legal name or code), kept in the address as `company_search`. Others see "You do not have permission to manage company settings."; an actor the directory names no company for is told no company is available.
+The scope picker always offers Global and This tenant. Accounts with `base.settings.company.manage` also see the companies Tenancy's organisation directory (`PartyProofs::selectable_organisations`, bound by Core Company) says this actor may manage with that capability: their current workplace, or every company of the tenant with `admin.company.tenant-wide.manage`. Other desks do not widen company-record administration. One "Settings for" combobox holds all of it: typing narrows Global, This tenant and the companies by name. It lists the picked company and at most 200 manageable companies, and the pick is kept in the address as `company`. Others see "You do not have permission to manage company settings."; an actor the directory names no company for is told no company is available.
 
 A picked company is an id, never a proof: `switch_scope` reproves it (`organisation_target`) and every Save and Clear reproves it again plus the company's standing (`PartyProofs::organisation`). A denied, missing or cross-tenant company is refused with "You do not have permission to manage this company's settings."; an archived one with "This company is archived and read-only, so its settings were not changed." and is never offered by the picker. Under a company the page lists the definitions with the company scope (Datetime's `localization.timezone`, gated by `admin.company.update`), marks overrides "Set here", notes "Inherited from global/tenant/the default", writes under `Target::Company` as `settings.company.save`/`restore` and labels the restore button "Clear overrides". The K15 walkthrough (`apps/core/company/examples/k15-owner-binders.rs`) exercises the same seam.
 

@@ -7,7 +7,7 @@
 //! the `filters` event, the pager raises `page` with `page`, and a sortable
 //! heading raises `sort` with `sort`; the owning page applies them and returns
 //! `to_params()` as its canonical query.
-use crate::forms::{field_base_class, Choice, Field, InputKind, MultiSelect};
+use crate::forms::{field_base_class, Choice, Combobox, Field, InputKind, MultiSelect};
 use crate::list_state::{PageCounts, SortDir, FILTERS_FORM};
 use crate::Html;
 use askama::Template;
@@ -77,6 +77,8 @@ pub enum ControlKind {
     Search,
     Select,
     MultiSelect(Box<MultiSelect>),
+    /// A choice the person can type to narrow, posting `filters[key]`.
+    Combobox(Box<Combobox>),
     Date,
     /// A typed value in the filter sheet (text or a number), unlike the
     /// toolbar's one search box.
@@ -122,6 +124,36 @@ impl ToolbarControl {
             .value(value)
             .options(options);
         Self::new(ControlKind::Select, id, label, field)
+    }
+
+    /// A searchable choice posting `filters[key]`, for a scope or record the
+    /// person names by typing. Its label is pinned inside the box, as a
+    /// select's is. Away from its first choice it shows as a chip, whose × returns
+    /// it to that choice.
+    pub fn combobox(
+        id: &str,
+        key: &str,
+        label: &str,
+        value: &str,
+        options: Vec<Choice>,
+        placeholder: &str,
+    ) -> Self {
+        let combo = Combobox::new(id, format!("{FILTERS_FORM}[{key}]"))
+            .label(label)
+            .value(value)
+            .options(options)
+            .placeholder(placeholder)
+            .wrapper_class("mb-0");
+        let mut combo = combo;
+        combo.attrs.required = true;
+        Self {
+            kind: ControlKind::Combobox(Box::new(combo)),
+            id: id.into(),
+            label: label.into(),
+            hint: String::new(),
+            field: Field::default(),
+            identity: String::new(),
+        }
     }
 
     pub fn date(id: &str, key: &str, label: &str, value: &str) -> Self {
@@ -190,6 +222,7 @@ impl ToolbarControl {
         match &mut self.kind {
             ControlKind::Search => self.hint = hint.into(),
             ControlKind::MultiSelect(control) => control.hint = hint.into(),
+            ControlKind::Combobox(control) => control.hint = hint.into(),
             ControlKind::Select | ControlKind::Date | ControlKind::Text => {
                 self.field.hint = hint.into()
             }
@@ -211,6 +244,13 @@ impl ToolbarControl {
     pub fn multi(&self) -> Option<&MultiSelect> {
         match &self.kind {
             ControlKind::MultiSelect(control) => Some(control),
+            _ => None,
+        }
+    }
+
+    pub fn combo(&self) -> Option<&Combobox> {
+        match &self.kind {
+            ControlKind::Combobox(control) => Some(control),
             _ => None,
         }
     }
@@ -241,6 +281,20 @@ impl ToolbarControl {
     pub fn chip(&self) -> Option<FilterChip> {
         let value = match &self.kind {
             ControlKind::Search => return None,
+            ControlKind::Combobox(control) => {
+                // Away from its first choice, so a narrow screen that folds the
+                // control into the sheet still says what the page is about.
+                if control.value.is_empty()
+                    || control.options.first().map(|choice| choice.value.as_str())
+                        == Some(control.value.as_str())
+                {
+                    return None;
+                }
+                control
+                    .selected()
+                    .map(|choice| choice.label.clone())
+                    .unwrap_or_else(|| control.value.clone())
+            }
             ControlKind::Select => {
                 let field = &self.field;
                 let first = if field.prompt.is_empty() {

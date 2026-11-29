@@ -9,7 +9,7 @@ use bilibi_database::Db;
 use bilibi_media::Media;
 use bilibi_module_registry::{Contribution, Module, Provenance, Service};
 use bilibi_settings::{
-    Definition, ScopeKind, Setting, Settings, Validator, ValueType, DEFINITIONS,
+    Definition, Editor, ScopeKind, Setting, Settings, Validator, ValueType, DEFINITIONS,
 };
 use bilibi_ui::{Accent, Brand};
 use serde_json::{json, Value};
@@ -68,11 +68,10 @@ inventory::submit! { Contribution::new(DEFINITIONS, LOGO_KEY, provenance!(), &Se
     default: || Value::Null, nullable: true, encrypted: false,
     minimum: Some(1.0), maximum: None,
     validator: Some(Validator { accepts: logo_accepts, message: "must name a stored logo image" }),
-    editor: None,
+    editor: Some(Editor { group: "Branding", label: "Logo", help: "Shown on sign-in pages, in the top bar and in email.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
-inventory::submit! { Contribution::new(bilibi_settings_editor::STAGED_IMAGES, LOGO_KEY, provenance!(), &bilibi_settings_editor::StagedImage {
-    image: bilibi_settings_editor::ImageSetting { directory: "branding", max_bytes: LOGO_MAX_BYTES },
-    noun: "Logo", capability: MANAGE, input: "brand_logo",
+inventory::submit! { Contribution::new(bilibi_settings_editor::IMAGE_SETTINGS, LOGO_KEY, provenance!(), &bilibi_settings_editor::ImageSetting {
+    directory: "branding", max_bytes: LOGO_MAX_BYTES,
 }) }
 inventory::submit! { Contribution::new(DEFINITIONS, ACCENT_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: &[ScopeKind::Global],
