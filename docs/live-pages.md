@@ -150,10 +150,12 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   the connection banner and the status text appear only when the outage lasts
   longer. The remount after a drop never shows the loading bar, however long
   the outage was. Intents that were in flight when the socket dropped
-  cannot be confirmed; the status region reports their count. The page is never
-  reloaded, in development or production: the remount patches the existing DOM
-  and keeps scroll, focus and drafts, and a dialog the server still renders stays
-  open. A `clear` error on the page removes
+  cannot be confirmed; the status region reports their count. A reconnect no
+  longer reloads the page for fresh assets (the old development reload is
+  gone): the remount patches the existing DOM and keeps scroll, focus and
+  drafts, and a dialog the server still renders stays open. The server can
+  still send the page back through its address when the session ended or its
+  company changed. A `clear` error on the page removes
   `#app`, offers sign-in and stops reconnecting.
 
 Forms raise intent with `data-event`: `params` sends the form values as a

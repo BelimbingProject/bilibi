@@ -25,10 +25,13 @@
 //     the remount after a drop of any length shows no loading bar, so a proxy
 //     closing an idle socket goes unnoticed.
 //     Intents that were in flight when the socket dropped cannot be confirmed;
-//     the status region says how many, so nothing is discarded silently. The
-//     page is never reloaded: a resumed socket patches the DOM in place, so
-//     scroll, focus, open dialogs and drafts stay (BilibiLive.hold names the
-//     work a hook carries across the drop, such as a resumable upload).
+//     the status region says how many, so nothing is discarded silently. A
+//     reconnect no longer reloads the page for fresh assets (the old
+//     development reload is gone): a resumed socket patches the DOM in place,
+//     so scroll, focus, open dialogs and drafts stay (BilibiLive.hold names
+//     the work a hook carries across the drop, such as a resumable upload).
+//     The server can still send the page back through its address when the
+//     session ended or its company changed.
 //
 // Back within a page marked `data-history="params"` is a params update in
 // place; inside a workspace tile no address change adds a history entry.
