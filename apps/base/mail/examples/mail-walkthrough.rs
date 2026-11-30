@@ -63,6 +63,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .extra_headers
         .push(("X-Case-ID".into(), "case-123".into()));
     let rendered = mailer.render(db, &message).await?;
+    assert!(
+        !db.holds(),
+        "standalone rendering must not take a connection"
+    );
+    let direct = mailer.deliver(db, &message).await?;
+    assert_eq!(direct.message_id, rendered.message_id);
+    assert!(
+        !db.holds(),
+        "standalone delivery must not take a connection"
+    );
+    let workspace = mailer.deliver_for(db, 1, &message).await?;
+    assert_eq!(workspace.message_id, rendered.message_id);
+    assert!(
+        !db.holds(),
+        "standalone workspace delivery must not take a connection"
+    );
+    let linked = mailer
+        .deliver_linked_for(db, 1, &message, Some("https://example.test/"))
+        .await?;
+    assert_eq!(linked.message_id, rendered.message_id);
+    assert!(
+        !db.holds(),
+        "standalone linked delivery must not take a connection"
+    );
     println!(
         "transport: {}; dev mailbox: {}",
         mailer.describe(),

@@ -172,6 +172,9 @@ impl Mailer {
         Ok(self.limits(db).await?.into())
     }
     pub async fn render(&self, db: &Db, message: &Message) -> Result<Rendered> {
+        if self.settings.is_none() {
+            return render(message, &self.sender, self.limits);
+        }
         let client = db
             .get()
             .await
