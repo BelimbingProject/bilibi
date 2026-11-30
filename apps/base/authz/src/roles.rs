@@ -316,7 +316,9 @@ pub async fn grantable(
                             vocabulary
                                 .capabilities
                                 .get(key.as_str())
-                                .is_some_and(|cap| cap.definition.audience != crate::Audience::Portal)
+                                .is_some_and(|cap| {
+                                    cap.definition.audience != crate::Audience::Portal
+                                })
                         }))
             })
             .map(|(id, _)| id)
