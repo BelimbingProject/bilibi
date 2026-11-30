@@ -632,7 +632,7 @@ async fn main() -> Result<()> {
     let stopped = Instant::now();
     stop(b, "B").await?;
     check(
-        truth(db, "SELECT count(*)=4 AND bool_and(state='waiting' AND lease_token IS NULL AND available_at<=clock_timestamp() AND last_error='actor_refused') FROM base_resident_readings").await?,
+        truth(db, "SELECT count(*)=4 AND bool_and(state='waiting' AND lease_token IS NULL AND lease_expires_at IS NULL AND available_at<=clock_timestamp() AND last_error='actor_refused') FROM base_resident_readings").await?,
         "every reading waits, due now, with no lease and no new error",
     )?;
     let after: i64 = db
@@ -648,6 +648,10 @@ async fn main() -> Result<()> {
         after - before == 4,
         "all four readers were told to stop and returned",
     )?;
+    check(
+        stopped.elapsed() < Duration::from_secs(LEASE),
+        "worker B returns its leases within one lease interval",
+    )?;
     let c = worker("C", 8)?;
     until(db, 20, "worker C runs every reading", "SELECT count(*)=4 AND bool_and(state='running' AND owner='C' AND lease_expires_at>clock_timestamp()) FROM base_resident_readings").await?;
     until(
@@ -657,10 +661,6 @@ async fn main() -> Result<()> {
         "SELECT count(DISTINCT key)=4 FROM resident_walkthrough_beats WHERE owner='C'",
     )
     .await?;
-    check(
-        stopped.elapsed() < Duration::from_secs(LEASE),
-        "sooner than a lease could have expired",
-    )?;
     check(
         truth(db, "SELECT bool_and(b.last<c.first) FROM (SELECT key, max(at) AS last FROM resident_walkthrough_beats WHERE owner='B' GROUP BY key) b JOIN (SELECT key, min(at) AS first FROM resident_walkthrough_beats WHERE owner='C' GROUP BY key) c USING (key)").await?,
         "worker B's last write precedes worker C's first for every key",
