@@ -164,7 +164,8 @@ impl Recorder {
         }
     }
     /// Current facts about this process: what each runtime sample records.
-    pub async fn process(&self, db: &Db) -> Process {
+    pub async fn process(&self, db: &mut Db) -> Process {
+        db.release();
         runtime::snapshot(db).await
     }
     /// Whether recording is currently on, as last read from settings.
@@ -343,7 +344,7 @@ impl Recorder {
                     _ => self.refresh_policy(&pool.open()).await,
                 },
                 _ = process.tick() => {
-                    let facts = self.process(&pool.open()).await;
+                    let facts = self.process(&mut pool.open()).await;
                     self.submit(Sample::runtime(facts));
                 }
             }

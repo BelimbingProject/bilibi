@@ -141,6 +141,7 @@ pub(super) async fn page(db: &mut Db, pages: &Pages, scope: &Scope) -> Result<St
         .await
         .ok()
         .and_then(|result| result.ok());
+    db.release();
     let hostname = tokio::task::spawn_blocking(|| {
         std::fs::read_to_string("/proc/sys/kernel/hostname")
             .ok()
