@@ -135,7 +135,7 @@ values and as `staff` for "Restricted" in their place (the walkthrough fixture a
 restricts the company tax ID and revenue for staff, which the Companies rows
 show the same way); open `/companies/1` and press History for the trail.
 
-Actions, Data Mutations and record history show "Client identity" separately from "Model (as reported)". Both are evidence; neither replaces the account attribution or grants permissions.
+Actions, Data Mutations and record history show "Client identity" separately from "Model (as reported)". Both are evidence; neither replaces the account attribution or grants permissions. AI writes committed under **Save without asking me** also show a warning **Saved without review** badge on Actions and Data Mutations (`· Saved without review` in record history) and match `"saved without review"` in search (`apps/base/audit/README.md`).
 
 `examples/bounded-evidence.rs` checks the chain per tenant, the list bounds and verification as a queued job; it fails when one does not hold.
 
