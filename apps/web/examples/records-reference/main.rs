@@ -1034,7 +1034,10 @@ async fn main() -> Outcome {
 
     // Fixture setup on the disposable database (see the header).
     db.get().await?.batch_execute(
-        "UPDATE persons SET retired_at=now() WHERE tenant_id=1 AND id=2;
+        "WITH person AS (INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,'records_admin','Records Admin','human') RETURNING id),
+         linked AS (UPDATE users SET person_id=(SELECT id FROM person) WHERE tenant_id=1 AND id=4)
+         INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,id,1 FROM person;
+         UPDATE persons SET retired_at=now() WHERE tenant_id=1 AND id=2;
          UPDATE companies SET deleted_at=now() WHERE tenant_id=1 AND id=62;
          INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,2,'admin.company.view',false),(1,2,'admin.company.list',false) ON CONFLICT DO NOTHING;
          UPDATE companies SET name=rpad('Company 040 Long Name', 160, ' Holdings') WHERE tenant_id=1 AND id=40;
@@ -1248,6 +1251,11 @@ async fn main() -> Outcome {
         json!({"operations": ops}),
     )
     .await?;
+    if over_api["results"][0]["preview"]["result"]["record"]["path"] != "/companies/1"
+        || over_api["results"][0]["preview"]["result"]["record"]["url"] != format!("{origin}/companies/1")
+    {
+        return Err(format!("HTTP plan preview failed: {over_api}").into());
+    }
     println!(
         "   /api/v1/plans preview record: path {} url {}",
         over_api["results"][0]["preview"]["result"]["record"]["path"],
@@ -1269,6 +1277,9 @@ async fn main() -> Outcome {
     } else {
         record
     };
+    if record["path"] != "/companies/1" || record["url"] != format!("{origin}/companies/1") {
+        return Err(format!("MCP plan preview failed: {over_mcp}").into());
+    }
     println!(
         "   MCP plan preview record: path {} url {}",
         record["path"], record["url"]
