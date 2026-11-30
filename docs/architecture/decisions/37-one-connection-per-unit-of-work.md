@@ -42,7 +42,7 @@
 
 - **Nested work joins the outer transaction.** A transaction borrows the unit's connection exclusively, so while it is open the compiler refuses any other use of `db`. A nested owner therefore takes the transaction (`&mut MutationTransaction`, `&Transaction`, or a client borrowed from it) and runs inside it, as the `_in` methods always did.
 - **A callee that must undo only its own part** takes a savepoint of the caller's transaction (`Transaction::savepoint`, or a `SAVEPOINT` the callee releases or rolls back itself, as Grid's bounded reads do). It never opens a transaction of its own.
-- A reviewed write that needs to run its mutation to calculate a preview uses `WriteHandler::simulate_preview`. The plan or job runs the preview through `MutationBoundary::simulate` or `MutationTransaction::simulate`, which roll back the savepoint and discard its callbacks.
+- A reviewed write that needs to run its mutation to calculate a preview uses `WriteHandler::simulate_preview`. The plan or job runs the preview through `MutationBoundary::simulate` or `MutationTransaction::simulate`, which roll back the savepoint and discard its callbacks. The owner can use `WriteHandler::preflight_preview` for authorization decisions that must survive the savepoint rollback. It runs on the caller’s transaction before the savepoint. The simulated write still rechecks authorization.
 - A read handler or plan preview gets the client its door holds (`OperationClient`): the unit's connection, or the door's transaction. Read facades it calls take that client (the `_on` methods).
 
 ### Concurrency inside one unit

@@ -374,6 +374,13 @@ impl Plans {
             .await?;
         match registered.definition.handler {
             Handler::SafeWrite(owner) if references.is_empty() && owner.simulates_preview() => {
+                owner
+                    .preflight_preview(
+                        &crate::TransactionRead(tx.sql(), reservations),
+                        scope,
+                        &op.input,
+                    )
+                    .await?;
                 let preview = match tx {
                     PreviewTransaction::Plain(tx) => {
                         self.boundary

@@ -193,11 +193,19 @@ impl JobContracts {
             .map_err(bilibi_database::Error::from)?;
         let reservations = crate::PreviewReservations::default();
         let output = if owner.simulates_preview() {
-            self.boundary
-                .simulate(&mut tx, scope.mutation_context(key), async |child| {
-                    owner.simulate_preview(child, &scope, input).await
-                })
-                .await?
+            match owner
+                .preflight_preview(&crate::TransactionRead(&tx, &reservations), &scope, input)
+                .await
+            {
+                Ok(()) => {
+                    self.boundary
+                        .simulate(&mut tx, scope.mutation_context(key), async |child| {
+                            owner.simulate_preview(child, &scope, input).await
+                        })
+                        .await?
+                }
+                Err(error) => Err(error),
+            }
         } else {
             owner
                 .preview(&crate::TransactionRead(&tx, &reservations), &scope, input)
@@ -259,6 +267,13 @@ impl JobContracts {
         };
         let reservations = crate::PreviewReservations::default();
         let preview = if owner.simulates_preview() {
+            owner
+                .preflight_preview(
+                    &crate::TransactionRead(tx.sql(), &reservations),
+                    &scope,
+                    input,
+                )
+                .await?;
             tx.simulate(async |child| owner.simulate_preview(child, &scope, input).await)
                 .await?
         } else {
