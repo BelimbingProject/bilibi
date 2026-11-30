@@ -76,7 +76,7 @@ Each is named, owned by the host and enforced by its shape:
 | Types (compile time) | Module code has only the unit it was given. `Db` yields only its own connection, and a transaction borrows it exclusively. |
 | Crates (CI, `scripts/db-hosts.py`) | Only named host crates depend on `bilibi-database-pool`, where `Pool` and `Pool::open` live, or on `deadpool-postgres`. Any crate may use the pool crate in a walkthrough (a dev-dependency): a walkthrough's `main` is a host. Runtime crates cannot depend on fixtures, which can open outside checking connections. |
 | Clippy (CI) | `tokio_postgres::connect` and `Config::connect` (a raw connection beside the pool), except at named host sites. |
-| Escape hatches (CI, `scripts/exceptions.py`) | A pull request that adds `Independent` or `Background` explains it under `## Exceptions`. |
+| Escape hatches (CI, `scripts/exceptions.py`) | A pull request that adds `Independent`, `Background` or `Notifications` explains it under `## Exceptions`. |
 | Run time (backstop) | A task that holds a connection or is waiting for one cannot start a second pooled checkout. The refusal names both call sites. The same check enforces checkout order for the independent pool. |
 
 ## Consequences
