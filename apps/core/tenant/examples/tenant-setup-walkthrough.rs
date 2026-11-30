@@ -445,6 +445,195 @@ async fn main() -> Result<(), Error> {
         None => checks.check("a text tenant setting exists to set", false),
     }
 
+    println!("== 5b. desk assignment is tenant setup for the operator, never for Staff");
+    app.services
+        .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
+        .reconcile()
+        .await?;
+    let client = db.get().await?;
+    let manager_person: i64 = client
+        .query_one(
+            "INSERT INTO persons(tenant_id,code,name,kind,email) VALUES($1,'other_manager','Other Manager','human','manager@other.example.test') RETURNING id",
+            &[&CUSTOMER],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "UPDATE users SET person_id=$2 WHERE tenant_id=$1 AND id=5",
+            &[&CUSTOMER, &manager_person],
+        )
+        .await?;
+    drop(client);
+    let desk_set = plans
+        .commit(
+            &setup,
+            &authority,
+            &[PlannedOperation {
+                key: "core.user.desk.set".into(),
+                input: json!({"company_id": 100, "person_id": manager_person, "assigned": true}),
+            }],
+        )
+        .await;
+    println!(
+        "  operator core.user.desk.set: {:?}",
+        desk_set.as_ref().err()
+    );
+    let desk_exists: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=100)",
+            &[&CUSTOMER, &manager_person],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "the setup operator assigns a desk in tenant 2's own company",
+        desk_set.is_ok() && desk_exists,
+    );
+    let plan_forbidden = |result: &Result<Value, bilibi_agent_api::Error>| match result {
+        Err(bilibi_agent_api::Error::PlanRejected(results)) => {
+            results[0]["error"]["code"] == "missing_capability"
+        }
+        Err(
+            bilibi_agent_api::Error::Forbidden
+            | bilibi_agent_api::Error::Backend(bilibi_database::Error::Forbidden),
+        ) => true,
+        _ => false,
+    };
+    let trade_desk = plans
+        .commit(
+            &setup,
+            &authority,
+            &[PlannedOperation {
+                key: "core.user.desk.set".into(),
+                input: json!({"company_id": trade, "person_id": manager_person, "assigned": true}),
+            }],
+        )
+        .await;
+    checks.check(
+        "core.user.desk.set refuses a trade organisation for the setup operator",
+        plan_forbidden(&trade_desk),
+    );
+    let manager_version: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT version FROM users WHERE tenant_id=$1 AND id=5",
+            &[&CUSTOMER],
+        )
+        .await?
+        .get(0);
+    let rename_refused = users
+        .update_account(
+            &setup,
+            5,
+            manager_version,
+            bilibi_user::AccountField::Name,
+            "Renamed by operator",
+        )
+        .await;
+    checks.check(
+        "admin.user.update stays closed to the setup operator",
+        matches!(
+            rename_refused,
+            Err(bilibi_user::AccountError::Access(
+                bilibi_database::Error::Forbidden
+            ))
+        ),
+    );
+    let client = db.get().await?;
+    let staff_role: i64 = client
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND is_system AND code=$2",
+            &[&CUSTOMER, &bilibi_authz::STAFF_ROLE],
+        )
+        .await?
+        .get(0);
+    let staff_hash = bilibi_user::hash_password(password)?;
+    let staff_identity: i64 = client
+        .query_one(
+            "INSERT INTO user_identities(kind,email,password_hash,last_tenant_id) VALUES('staff','staff.only@customer.example.test',$1,$2) RETURNING id",
+            &[&staff_hash, &CUSTOMER],
+        )
+        .await?
+        .get(0);
+    let staff_person: i64 = client
+        .query_one(
+            "INSERT INTO persons(tenant_id,code,name,kind,email) VALUES($1,'staff_only','Staff Only','human','staff.only@customer.example.test') RETURNING id",
+            &[&CUSTOMER],
+        )
+        .await?
+        .get(0);
+    let staff_user: i64 = client
+        .query_one(
+            "INSERT INTO users(tenant_id,identity_id,person_id,name) VALUES($1,$2,$3,'Staff Only') RETURNING id",
+            &[&CUSTOMER, &staff_identity, &staff_person],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES($1,$2,$3)",
+            &[&CUSTOMER, &staff_user, &staff_role],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES($1,$2,100)",
+            &[&CUSTOMER, &staff_person],
+        )
+        .await?;
+    drop(client);
+    let staff_login = app
+        .user
+        .login("staff.only@customer.example.test", password)
+        .await?;
+    let staff_scope = app.security.guard(&staff_login.token).await?;
+    let staff_browser = Browser {
+        app: &app,
+        token: &staff_login.token,
+    };
+    let client = db.get().await?;
+    let staff_has_company_update =
+        bilibi_authz::holds_proof(&**client, &staff_scope, bilibi_company::UPDATE).await?;
+    let staff_has_desk_manage =
+        bilibi_authz::holds_proof(&**client, &staff_scope, bilibi_user::DESK_MANAGE).await?;
+    drop(client);
+    checks.check(
+        "a Staff-only account holds admin.company.update but not admin.user.desk.manage",
+        staff_has_company_update && !staff_has_desk_manage,
+    );
+    let staff_remove = plans
+        .commit(
+            &staff_scope,
+            &staff_browser,
+            &[PlannedOperation {
+                key: "core.user.desk.set".into(),
+                input: json!({"company_id": 100, "person_id": manager_person, "assigned": false}),
+            }],
+        )
+        .await;
+    let staff_assign = users
+        .set_desk(&staff_scope, 100, manager_person, true)
+        .await;
+    let desk_kept: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=100)",
+            &[&CUSTOMER, &manager_person],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "a Staff-only account cannot change desks through core.user.desk.set",
+        plan_forbidden(&staff_remove)
+            && matches!(staff_assign, Err(bilibi_database::Error::Forbidden))
+            && desk_kept,
+    );
+
     println!("== 6. tenant 2's audit trail names the operator and the operator tenant");
     let audit = db
         .get()
@@ -456,7 +645,12 @@ async fn main() -> Result<(), Error> {
         .await?;
     let kinds: Vec<(String, i64)> = audit.iter().map(|row| (row.get(0), row.get(1))).collect();
     println!("  {kinds:?}");
-    for kind in ["company", "user.invitation", "authz.principal_role"] {
+    for kind in [
+        "company",
+        "user.desk",
+        "user.invitation",
+        "authz.principal_role",
+    ] {
         checks.check(
             &format!("{kind} changes are attributed to the operator of tenant 1"),
             kinds.iter().any(|(recorded, _)| recorded == kind),

@@ -65,13 +65,14 @@ fn boot(extra: Option<&'static Contribution>) -> bilibi_module_registry::Result<
 
 /// Keys Staff must not hold. Administration pages the documented menu
 /// names, by the key each asks for: Users (`/users`), Roles
-/// (`/authz/roles`), Suppressions. `admin.user.update`, which edits an
-/// account and gives or takes a desk. `reports.manage`, which edits the
-/// Reports settings. `core.activity.all.view`, which reads other people's
-/// private activities (Core Activity's README: no contributed role holds it).
+/// (`/authz/roles`), Suppressions. `admin.user.update` edits an account and
+/// `admin.user.desk.manage` gives or takes a desk. `reports.manage` edits the
+/// Reports settings. `core.activity.all.view` reads other people's private
+/// activities (Core Activity's README: no contributed role holds it).
 const WITHHELD: &[&str] = &[
     "admin.user.list",
     "admin.user.update",
+    "admin.user.desk.manage",
     "admin.authz.role.list",
     "core.consent.suppressions.view",
     "reports.manage",
@@ -129,7 +130,27 @@ fn report(vocabulary: &Vocabulary) -> bool {
         .filter(|key| !owner.capabilities.contains(*key))
         .collect();
     println!("Role keys Tenant Owner lacks: {cannot:?}");
-    held.is_empty() && missing.is_empty() && cannot.is_empty()
+    let desk_setup = vocabulary
+        .capabilities
+        .get("admin.user.desk.manage")
+        .is_some_and(|cap| cap.definition.setup);
+    let update_not_setup = vocabulary
+        .capabilities
+        .get("admin.user.update")
+        .is_some_and(|cap| !cap.definition.setup);
+    let desk_roles = owner.capabilities.contains("admin.user.desk.manage")
+        && vocabulary.roles["user_editor"]
+            .capabilities
+            .contains("admin.user.desk.manage");
+    println!(
+        "Desk setup={desk_setup}, user.update non-setup={update_not_setup}, owner+editor hold desk={desk_roles}"
+    );
+    held.is_empty()
+        && missing.is_empty()
+        && cannot.is_empty()
+        && desk_setup
+        && update_not_setup
+        && desk_roles
 }
 
 fn main() -> ExitCode {

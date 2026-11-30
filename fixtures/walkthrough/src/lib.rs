@@ -144,7 +144,7 @@ macro_rules! walkthrough_module_roles {
                     "admin.person.list", "admin.person.view", "admin.person.create", "admin.person.update", "admin.person.retire", "admin.person.system.manage",
                     "admin.affiliation.list", "admin.affiliation.view", "admin.affiliation.create", "admin.affiliation.update", "admin.affiliation.unlink", "admin.affiliation.prove",
                     "admin.address.view", "admin.address.list", "admin.address.create", "admin.address.update", "admin.address.delete",
-                    "admin.user.list", "admin.user.view", "admin.user.create", "admin.user.update", "admin.user.delete",
+                    "admin.user.list", "admin.user.view", "admin.user.create", "admin.user.update", "admin.user.delete", "admin.user.desk.manage",
                     "admin.import.view", "admin.import.create", "admin.person.import", "admin.person.export", "admin.person.bulk-update", "admin.affiliation.import",
                     "grid.reference.view", "workflow.transition.deliver",
                 ] },

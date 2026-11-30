@@ -485,7 +485,9 @@ bilibi_ui::record_fields! { "core/user", pub(crate) mod record_fields {
 pub use accounts::{LANDING_KEY, NAME_MAX};
 pub use bootstrap::{BOOTSTRAP_ACTION, BOOTSTRAP_COMPLETED, CREATE_OWNER_PRINCIPAL};
 pub use company_accounts::CompanyAccount;
-pub use contributions::{CREATE, DELETE, INVITE, LIST, RESET_TWO_FACTOR, UPDATE, VIEW};
+pub use contributions::{
+    CREATE, DELETE, DESK_MANAGE, INVITE, LIST, RESET_TWO_FACTOR, UPDATE, VIEW,
+};
 pub use staff_choices::{
     StaffAssignment, StaffChoice, ASSIGNMENTS, STAFF_CHOICE_MAX, STAFF_SEARCH_MAX,
 };
