@@ -310,6 +310,7 @@ impl Integration {
             .max_body_bytes(16_384);
         let deadline = UNIX_EPOCH + Duration::from_secs(expires_at);
         let mut expired = false;
+        db.release();
         let reply = match self
             .send_if(origin, &call, outgoing, async {
                 let live = match db.get().await {
@@ -317,6 +318,7 @@ impl Integration {
                     Err(_) => None,
                 };
                 expired = SystemTime::now() >= deadline;
+                db.release();
                 !expired && live.as_ref() == Some(&configuration)
             })
             .await

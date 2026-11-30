@@ -391,6 +391,9 @@ async fn main() -> Result<()> {
     ));
 
     println!("== Clearing the tenant override revokes an in-flight valid reply");
+    let original_pool_size = pool.status().max_size;
+    db.release();
+    pool.resize(1);
     // The in-flight delivery is one request and the revocation another: each
     // its own unit of work (ADR 37).
     let delivery = {
@@ -408,6 +411,12 @@ async fn main() -> Result<()> {
             reached.expect("customer receiver saw and verified the request");
         }
     }
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), db.get())
+            .await
+            .is_ok_and(|result| result.is_ok()),
+        "the pending scorer must leave the database slot available"
+    );
     let mut tx = boundary
         .begin(
             db.get_mut().await?,
@@ -418,11 +427,13 @@ async fn main() -> Result<()> {
         .delete(&mut tx, &admin, Target::Tenant, CONSENT)
         .await?;
     tx.commit().await?;
+    db.release();
     receiver.release.notify_one();
     assert!(matches!(
         delivery.await.expect("the delivery task ends"),
         Err(ConnectorError::Score(ScoreFailure::Revoked))
     ));
+    pool.resize(original_pool_size);
     assert!(matches!(
         connector
             .run(db, &admin, "case-opened-44", fields("normal"))
