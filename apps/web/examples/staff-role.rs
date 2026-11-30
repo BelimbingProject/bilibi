@@ -1,7 +1,8 @@
 //! Running proof of the contributed Staff role (`bilibi_authz::STAFF_ROLE`):
 //! the composed catalog boots, its Staff holds the named everyday keys and
-//! none of the named withheld keys, and boot refuses a Staff key that
-//! opens an Administration page or that Tenant Owner lacks. Needs no
+//! none of the named withheld keys, Tenant Owner holds the role keys that
+//! giving Staff needs, and boot refuses a Staff key that opens an
+//! Administration page or that Tenant Owner lacks. Needs no
 //! database; exits non-zero on any unexpected outcome.
 //!
 //!     cargo run -p bilibi-web --example staff-role
@@ -88,10 +89,18 @@ const EVERYDAY: &[&str] = &[
     "teams.manage",
     "reports.share",
 ];
+/// What a customer tenant's owner needs to give Staff: open Roles, read and
+/// copy a role, and assign one (Authz's README, Tenant Owner).
+const OWNER_GIVES: &[&str] = &[
+    "admin.authz.role.list",
+    "admin.authz.role.view",
+    "admin.authz.role.create",
+    "admin.authz.role.update",
+];
 
 /// Prints what the composed Staff holds, by contributing module, and checks
-/// it against the two lists above, which name keys from the menu and the
-/// module READMEs rather than asking the boot check again.
+/// it and Tenant Owner against the lists above, which name keys from the
+/// menu and the module READMEs rather than asking the boot check again.
 fn report(vocabulary: &Vocabulary) -> bool {
     let staff = &vocabulary.roles[STAFF_ROLE];
     let mut by_module: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -114,7 +123,13 @@ fn report(vocabulary: &Vocabulary) -> bool {
         .filter(|key| !staff.capabilities.contains(*key))
         .collect();
     println!("Withheld keys Staff holds: {held:?}; everyday keys Staff lacks: {missing:?}");
-    held.is_empty() && missing.is_empty()
+    let owner = &vocabulary.roles["tenant_owner"];
+    let cannot: Vec<_> = OWNER_GIVES
+        .iter()
+        .filter(|key| !owner.capabilities.contains(*key))
+        .collect();
+    println!("Role keys Tenant Owner lacks: {cannot:?}");
+    held.is_empty() && missing.is_empty() && cannot.is_empty()
 }
 
 fn main() -> ExitCode {
