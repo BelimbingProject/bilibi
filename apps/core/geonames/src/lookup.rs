@@ -5,7 +5,7 @@
 use crate::model::*;
 use crate::query::*;
 use bilibi_database::{Db, MutationBoundary, Result};
-use bilibi_tenancy::{ProofClient, ReadClient};
+use bilibi_tenancy::{ProofClient, ReadClient, UnitRead};
 use std::sync::Arc;
 use tokio_postgres::GenericClient;
 
@@ -20,10 +20,8 @@ pub struct Geonames {
     pub(crate) boundary: Arc<MutationBoundary>,
 }
 
-/// A two-letter ISO country code, trimmed and uppercased.
 /// Whether `iso` names an imported country, on the caller's connection or
-/// transaction. Company validates a jurisdiction with it inside its own
-/// write, where `Geonames::get_country` (a pooled read) cannot join.
+/// transaction. Company validates a jurisdiction with it inside its own write.
 pub async fn country_known(client: &impl GenericClient, iso: &str) -> Result<bool> {
     let Some(iso) = normalize_iso(iso) else {
         return Ok(false);
@@ -34,8 +32,7 @@ pub async fn country_known(client: &impl GenericClient, iso: &str) -> Result<boo
         .is_some())
 }
 /// One imported country by ISO code, on the caller's connection or
-/// transaction. Use it where the caller already holds a connection and
-/// `Geonames::get_country` would take a second one.
+/// transaction.
 pub async fn country_summary(
     client: &(impl ProofClient + ?Sized),
     iso: &str,
@@ -248,8 +245,7 @@ impl Geonames {
 
     /// A country's divisions by name; an invalid country is empty.
     pub async fn list_admin1(&self, db: &Db, country_iso: &str) -> Result<Vec<Admin1Summary>> {
-        self.list_admin1_using(&**db.get().await?, country_iso)
-            .await
+        self.list_admin1_using(&UnitRead(db), country_iso).await
     }
 
     async fn list_admin1_using(
@@ -356,21 +352,11 @@ impl Geonames {
         country_iso: &str,
         prefix: &str,
     ) -> Result<Vec<String>> {
-        self.search_postcodes_using(&**db.get().await?, country_iso, prefix)
+        self.search_postcodes_on(&UnitRead(db), country_iso, prefix)
             .await
     }
 
     pub async fn search_postcodes_on(
-        &self,
-        client: &dyn ReadClient,
-        country_iso: &str,
-        prefix: &str,
-    ) -> Result<Vec<String>> {
-        self.search_postcodes_using(client, country_iso, prefix)
-            .await
-    }
-
-    async fn search_postcodes_using(
         &self,
         client: &dyn ReadClient,
         country_iso: &str,
@@ -410,22 +396,11 @@ impl Geonames {
         query: &str,
         admin1_code: Option<&str>,
     ) -> Result<Vec<String>> {
-        self.search_city_names_using(&**db.get().await?, country_iso, query, admin1_code)
+        self.search_city_names_on(&UnitRead(db), country_iso, query, admin1_code)
             .await
     }
 
     pub async fn search_city_names_on(
-        &self,
-        client: &dyn ReadClient,
-        country_iso: &str,
-        query: &str,
-        admin1_code: Option<&str>,
-    ) -> Result<Vec<String>> {
-        self.search_city_names_using(client, country_iso, query, admin1_code)
-            .await
-    }
-
-    async fn search_city_names_using(
         &self,
         client: &dyn ReadClient,
         country_iso: &str,
@@ -480,21 +455,11 @@ impl Geonames {
         country_iso: &str,
         postcode: &str,
     ) -> Result<Vec<PostcodeSummary>> {
-        self.lookup_postcode_using(&**db.get().await?, country_iso, postcode)
+        self.lookup_postcode_on(&UnitRead(db), country_iso, postcode)
             .await
     }
 
     pub async fn lookup_postcode_on(
-        &self,
-        client: &dyn ReadClient,
-        country_iso: &str,
-        postcode: &str,
-    ) -> Result<Vec<PostcodeSummary>> {
-        self.lookup_postcode_using(client, country_iso, postcode)
-            .await
-    }
-
-    async fn lookup_postcode_using(
         &self,
         client: &dyn ReadClient,
         country_iso: &str,
