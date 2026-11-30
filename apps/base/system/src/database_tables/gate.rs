@@ -29,10 +29,16 @@ impl Gate {
         Ok(())
     }
 
-    /// Records one view: what was opened and how, never a row value.
-    pub async fn viewed(&self, scope: &Scope, view: Value) -> Result<()> {
-        let client = self.db.get().await?;
-        record(&**client, scope, VIEWED, view).await
+    /// Records one view: what was opened and how, never a row value. It
+    /// takes the connection the view already holds: asking the pool for a
+    /// second one is refused (`bilibi_database::Db::get`).
+    pub async fn viewed(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        view: Value,
+    ) -> Result<()> {
+        record(client, scope, VIEWED, view).await
     }
 }
 
