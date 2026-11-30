@@ -612,7 +612,7 @@ impl TenantsPage {
         &self,
         rows: &[TenantRow],
         display: &DisplayContext,
-        may: (bool, bool, bool, bool),
+        may: (bool, bool, bool, bool, bool),
     ) -> Result<Html> {
         let mut flex_rows = Vec::with_capacity(rows.len());
         for row in rows {
@@ -656,6 +656,16 @@ impl TenantsPage {
                         &format!("tenant-{}-suspended-at", row.id),
                     )?,
                 );
+            // Another active tenant's setup opens without switching (ADR 36);
+            // the operator's own tenant is set up from its own pages, and a
+            // suspended one is reactivated first.
+            if may.4 && !row.is_platform_operator && row.status == TenantStatus::Active {
+                flex.actions.push(&render(IconButton {
+                    id: &format!("tenants-open-{}", row.id),
+                    href: &format!("/tenancy/tenants/{}", row.id),
+                    ..IconButton::new("view", &format!("Open {}'s setup", row.name))
+                })?);
+            }
             match row.status {
                 // The operator's own tenant cannot be suspended: nobody could
                 // reactivate it, so the row offers nothing.
@@ -870,6 +880,7 @@ impl TenantsPage {
             self.may(scope, Move::Reactivate.capability()).await?,
             self.rename_allowed(scope, scope.tenant()).await?,
             can_create,
+            self.may(scope, bilibi_tenancy::SETUP).await?,
         );
         let display = self.display(scope).await?;
         let rows = present(

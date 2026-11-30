@@ -265,6 +265,24 @@ async fn effective_in_company(
     if !live {
         return Ok(Effective::default());
     }
+    // A tenant-setup scope (ADR 36) holds the tenant's setup capabilities
+    // while the operator holds the setup capability, and nothing else:
+    // `decide` rules it the same way.
+    if let Some(operator) = scope.setup_operator().filter(|_| user == scope.user()) {
+        let held = Box::pin(effective_grants(client, operator))
+            .await?
+            .allowed
+            .contains(bilibi_tenancy::SETUP);
+        return Ok(Effective {
+            allowed: vocabulary
+                .capabilities
+                .values()
+                .filter(|cap| held && cap.definition.setup)
+                .map(|cap| cap.definition.key)
+                .collect(),
+            ..Effective::default()
+        });
+    }
     let direct = client
         .query(
             "SELECT capability,is_allowed,reach FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability IS DISTINCT FROM $3",

@@ -31,8 +31,11 @@ pub async fn capabilities(client: &impl GenericClient, scope: &Scope) -> Result<
         .collect())
 }
 
+/// A self-service contract acts on the account's own records. A tenant-setup
+/// scope (ADR 36) has no account in the tenant it sets up, so it is refused
+/// every `SIGNED_IN` contract there.
 pub fn signed_in(scope: &Scope) -> bool {
-    scope.user() > 0 && scope.principal().is_none()
+    scope.user() > 0 && scope.principal().is_none() && scope.setup_operator().is_none()
 }
 
 pub fn allows(capability: &str, scope: &Scope, capabilities: &BTreeSet<String>) -> bool {

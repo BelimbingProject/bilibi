@@ -182,7 +182,7 @@ The host owns the machine endpoints; discovered pages cannot claim them
   `include_unavailable`), `GET operations/{key}`, `GET guides/{key}`,
   `POST operations/{key}/call` (`{"input":{…}}`), `POST plans`
   (`{"operations":[…]}`) and `POST plans/commit` (`{"operations":[…]}` with optional `step_up_code`),
-  with status codes and `{"error":…}` bodies. Unknown paths and
+  with status codes and `{"error":…}` bodies. `call`, `plans` and `plans/commit` take an optional `tenant_id`: the platform operator's call then runs on that tenant's setup (`Plans::seal_tenant_setup` and `Plans::tenant_setup`, [ADR 36](../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)); a value that is not a positive id is a malformed request. Unknown paths and
   methods also answer JSON. Bodies are capped at 2 MiB.
 
 Every `/api/v1` request proves the actor live: `AgentAccess::authenticate` maps

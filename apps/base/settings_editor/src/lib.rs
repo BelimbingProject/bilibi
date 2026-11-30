@@ -113,8 +113,9 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/settings_editor", prove
         CapabilityDefinition::tenant(COMPANY_MANAGE),
         CapabilityDefinition::tenant(USER_MANAGE),
         CapabilityDefinition::tenant(SUPPORT_OVERRIDE_MANAGE),
-        CapabilityDefinition::tenant(TENANT_VIEW),
-        CapabilityDefinition::tenant(TENANT_MANAGE),
+        // The tenant's own settings are tenant setup (ADR 36).
+        CapabilityDefinition::tenant(TENANT_VIEW).setup(),
+        CapabilityDefinition::tenant(TENANT_MANAGE).setup(),
         CapabilityDefinition::tenant(SECRET_VIEW),
     ],
     roles: &[],

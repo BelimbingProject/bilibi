@@ -4,6 +4,7 @@ mod operations;
 mod oversight;
 mod oversight_web;
 mod owner_web;
+mod setup_web;
 mod web;
 
 use bilibi_agent_api::{Error as ContractError, Result};
@@ -25,6 +26,8 @@ pub const GET: &str = "core.tenant.tenant.get";
 pub const SUSPEND: &str = "core.tenant.tenant.suspend";
 pub const REACTIVATE: &str = "core.tenant.tenant.reactivate";
 pub const ADD_OWNER: &str = "core.tenant.tenant.add_owner";
+/// The operator console's page of one tenant's setup (`/tenancy/tenants/{id}`, ADR 36).
+pub const SETUP_PAGES: &str = "core/tenant.setup-pages";
 const PAGES: &str = "core/tenant.pages";
 
 /// The composition facade. No caller supplies a tenant or actor to act as.
@@ -384,11 +387,28 @@ inventory::submit! {
                 authorization:services.get("base/tenancy.authorization")?,
             })))) },
             bilibi_module_registry::Service { id:oversight_web::PAGES, factory:oversight_web::service },
+            bilibi_module_registry::Service { id:SETUP_PAGES, factory:|services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope,Error>(Arc::new(setup_web::Pages {
+                db:services.get::<Db>("base/database.pool")?.as_ref().clone(),
+                contracts:services.get(bilibi_agent_api::page::SERVICE)?,
+                authentication:services.get("base/tenancy.authentication")?,
+                authorization:services.get("base/tenancy.authorization")?,
+                users:services.get("core/user.accounts")?,
+                grants:services.get("base/authz.grants")?,
+            })))) },
         ],
     }
 }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::ROUTES, "core/tenant.tenants", bilibi_module_registry::Provenance { module:"core/tenant", source:file!(), line:line!() }, &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method:bilibi_module_registry::contributions::Method::Get, path:"/tenancy/tenants", service:PAGES, operation:"tenants", access:bilibi_module_registry::contributions::Access::AnyOf(&[bilibi_tenancy::LIST,bilibi_tenancy::VIEW]), framed:true,
+}) }
+// One tenant's setup from the operator console (ADR 36), on the one platform
+// setup capability.
+inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::ROUTES, "core/tenant.tenant", bilibi_module_registry::Provenance { module:"core/tenant", source:file!(), line:line!() }, &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method:bilibi_module_registry::contributions::Method::Get, path:"/tenancy/tenants/{id}", service:SETUP_PAGES, operation:"tenant", access:bilibi_module_registry::contributions::Access::OperatorCapability(bilibi_tenancy::SETUP), framed:true,
+}) }
+inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, SETUP_PAGES, bilibi_module_registry::Provenance { module:"core/tenant", source:file!(), line:line!() }, &bilibi_module_registry::contributions::PageWrites {
+    service:SETUP_PAGES, contracts:&[("save_setting","base.settings_editor.tenant.set"),("restore_setting","base.settings_editor.tenant.restore"),("confirm_revoke","core.user.invitation.revoke"),("save_company","core.company.update")],
+    pending:bilibi_module_registry::contributions::Pending::Events { events:&["invite"], reason:"Inviting gives roles by id, as Core User's own invite page does through its facade; core.user.invitation.create names roles by code and cannot give a tenant's custom roles, which have none" },
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PAGES, bilibi_module_registry::Provenance { module:"core/tenant", source:file!(), line:line!() }, &bilibi_module_registry::contributions::PageWrites {
     service:PAGES, contracts:&[("save_field",RENAME),("create",CREATE),("confirm_suspend",SUSPEND),("confirm_reactivate",REACTIVATE),("confirm_owner",ADD_OWNER)], pending:bilibi_module_registry::contributions::Pending::None,

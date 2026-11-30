@@ -11,6 +11,7 @@ pub mod restrictions;
 mod restrictions_web;
 pub mod roles;
 mod roles_web;
+mod setup;
 mod step_up;
 mod step_up_web;
 pub mod vocabulary;
@@ -23,6 +24,7 @@ pub use effective::{
     holds_everything_of, role_page, Effective, RoleChoice,
 };
 pub use reach::{reach_admits, reach_proof, Reach, TEAM_SOURCE};
+pub use setup::{BUSINESS_DATA, OPERATOR_SETUP};
 use std::{
     collections::HashSet,
     sync::{Arc, OnceLock},
@@ -263,6 +265,9 @@ pub(crate) async fn user_judgement(
         via: None,
         reach: Reach::All,
     };
+    if let Some(operator) = scope.setup_operator() {
+        return setup::judgement(client, scope, operator, key).await;
+    }
     Ok(match vocabulary()?.capabilities.get(key) {
         None => denied("denied_unknown_capability"),
         Some(cap) => {
@@ -786,7 +791,8 @@ inventory::submit! { bilibi_module_registry::Module {
 // themselves are `bilibi_tenancy::{LIST, CREATE, SUSPEND, REACTIVATE}`.
 inventory::submit! { bilibi_module_registry::Contribution::new(VOCABULARY,"authz.tenancy",bilibi_module_registry::Provenance {module:"base/authz",source:file!(),line:line!()}, &VocabularyContribution {
     domains:&["admin","tenancy"], verbs:&["list","create","suspend","reactivate","manage","read","rename"],
-    capabilities:&[CapabilityDefinition::platform(bilibi_tenancy::LIST), CapabilityDefinition::platform(bilibi_tenancy::CREATE), CapabilityDefinition::platform(bilibi_tenancy::SUSPEND), CapabilityDefinition::platform(bilibi_tenancy::REACTIVATE), CapabilityDefinition::tenant(bilibi_tenancy::VIEW), CapabilityDefinition::tenant(bilibi_tenancy::RENAME), CapabilityDefinition::tenant(bilibi_tenancy::OVERSIGHT_MANAGE), CapabilityDefinition::tenant(bilibi_tenancy::OVERSIGHT_VIEW), CapabilityDefinition::tenant(bilibi_tenancy::OVERSIGHT_READ)],
+    capabilities:&[CapabilityDefinition::platform(bilibi_tenancy::LIST), CapabilityDefinition::platform(bilibi_tenancy::CREATE), CapabilityDefinition::platform(bilibi_tenancy::SUSPEND), CapabilityDefinition::platform(bilibi_tenancy::REACTIVATE),
+        CapabilityDefinition::platform(bilibi_tenancy::SETUP), CapabilityDefinition::tenant(bilibi_tenancy::VIEW), CapabilityDefinition::tenant(bilibi_tenancy::RENAME), CapabilityDefinition::tenant(bilibi_tenancy::OVERSIGHT_MANAGE), CapabilityDefinition::tenant(bilibi_tenancy::OVERSIGHT_VIEW), CapabilityDefinition::tenant(bilibi_tenancy::OVERSIGHT_READ)],
     roles:&[], system_principals:&[],
 }) }
 bilibi_step_up::declare!(

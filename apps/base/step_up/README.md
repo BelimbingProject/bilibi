@@ -61,6 +61,8 @@ Tenants decide per operation on **Administration › Security › Access › Ste
 
 ## Proofs per channel
 
+A tenant-setup scope (the platform operator on another tenant's setup, `Scope::setup_operator`, [ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)) is checked on the operator's own scope: the operator's factor, window, policy and audit, under the same declared operations as in the tenant.
+
 | Channel | Proof | Window |
 |---|---|---|
 | Web (browser session) | The chosen method's `Provider::prompt`, floated over placeholders at the requested page address | On the session row. Ends on sign-out, termination, expiry or an impersonation switch |

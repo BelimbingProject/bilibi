@@ -7,6 +7,25 @@ use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 
 impl bilibi_company::WorkAccess for crate::UserService {
+    fn staffed<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        scope: &'a Scope,
+    ) -> ProofFuture<'a, Vec<OrganisationId>> {
+        Box::pin(async move {
+            let row = client
+                .query_opt(
+                    "SELECT ARRAY(SELECT DISTINCT company_id FROM user_desks WHERE tenant_id=$1)",
+                    &[&scope.tenant()],
+                )
+                .await?
+                .ok_or(Error::Internal)?;
+            row.get::<_, Vec<i64>>(0)
+                .into_iter()
+                .map(|id| OrganisationId::new(id).map_err(|_| Error::Internal))
+                .collect()
+        })
+    }
     fn companies<'a>(
         &'a self,
         client: &'a dyn ProofClient,

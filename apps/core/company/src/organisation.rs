@@ -109,6 +109,7 @@ pub async fn require_writable(
     id: i64,
     lock: bool,
 ) -> std::result::Result<i64, WriteError> {
+    crate::setup::admit(client, scope, id).await?;
     require_writable_in(client, scope.tenant(), id, lock).await
 }
 /// [`require_writable`] for a system principal with no account scope.
@@ -150,6 +151,7 @@ pub async fn authorize_target(
 ) -> Result<i64> {
     authorize_key(client, scope, capability).await?;
     require_live(client, scope, id).await?;
+    crate::setup::admit(client, scope, id).await?;
     if !reaches(client, scope, id).await? {
         return Err(Error::Forbidden);
     }
@@ -226,6 +228,14 @@ async fn named_matching(
     unarchived: bool,
     search: Option<OrganisationSearch<'_>>,
 ) -> Result<Vec<NamedOrganisation>> {
+    // A tenant-setup scope names only the tenant's own companies (ADR 36).
+    let ids = match crate::setup::own_companies(client, scope).await? {
+        Some(own) => Some(match ids {
+            Some(ids) => ids.into_iter().filter(|id| own.contains(id)).collect(),
+            None => own,
+        }),
+        None => ids,
+    };
     let ids = match search.and_then(|search| search.among) {
         Some(among) => {
             let among: Vec<i64> = among.iter().map(|id| id.get()).collect();
@@ -1017,6 +1027,8 @@ pub async fn search(
         return Err(Error::Invalid);
     }
     authorize_key(client, scope, crate::contributions::LIST).await?;
+    // A tenant-setup scope lists only the tenant's own companies (ADR 36).
+    let own = crate::setup::own_companies(client, scope).await?;
     let masked = restrictions(client, scope).await?;
     // Words match through the indexed `search_vector` (name, code, legal
     // name; none of them restrictable) as Base Search reads them: each word
@@ -1031,7 +1043,7 @@ pub async fn search(
         });
     }
     let filter = format!(
-        "c.tenant_id=$1 AND c.deleted_at IS NULL AND ($2='' OR c.status=$2) AND {}",
+        "c.tenant_id=$1 AND c.deleted_at IS NULL AND ($2='' OR c.status=$2) AND ($5::bigint[] IS NULL OR c.id=ANY($5)) AND {}",
         match (&words, &plain) {
             (Some(_), Some(_)) => "c.search_vector @@ (to_tsquery('simple', $3::text) || plainto_tsquery('simple', $4::text))",
             (Some(_), None) => "c.search_vector @@ to_tsquery('simple', $3::text) AND $4::text IS NULL",
@@ -1041,7 +1053,7 @@ pub async fn search(
     let total: i64 = client
         .query_one(
             &format!("SELECT count(*) FROM companies c WHERE {filter}"),
-            &[&scope.tenant(), &query.status, &words, &plain],
+            &[&scope.tenant(), &query.status, &words, &plain, &own],
         )
         .await?
         .get(0);
@@ -1056,9 +1068,9 @@ pub async fn search(
     // limit, PostgreSQL would otherwise walk the tenant's name index and test
     // every company against the words until the page fills.
     let page = if words.is_some() {
-        format!("WITH matched AS MATERIALIZED (SELECT c.id, c.name FROM companies c WHERE {filter}), page AS (SELECT id FROM matched ORDER BY name, id LIMIT $5 OFFSET $6) SELECT {columns} FROM page JOIN companies c ON c.tenant_id=$1 AND c.id=page.id")
+        format!("WITH matched AS MATERIALIZED (SELECT c.id, c.name FROM companies c WHERE {filter}), page AS (SELECT id FROM matched ORDER BY name, id LIMIT $6 OFFSET $7) SELECT {columns} FROM page JOIN companies c ON c.tenant_id=$1 AND c.id=page.id")
     } else {
-        format!("SELECT {columns} FROM companies c WHERE {filter} ORDER BY c.name, c.id LIMIT $5 OFFSET $6")
+        format!("SELECT {columns} FROM companies c WHERE {filter} ORDER BY c.name, c.id LIMIT $6 OFFSET $7")
     };
     let sql = format!("SELECT {columns},p.name AS parent_name,(t.company_id IS NOT NULL) AS is_primary FROM ({page}) c LEFT JOIN companies p ON p.tenant_id=c.tenant_id AND p.id=c.parent_id AND p.deleted_at IS NULL LEFT JOIN tenant_primary_companies t ON t.tenant_id=c.tenant_id AND t.company_id=c.id ORDER BY c.name, c.id");
     let entries = client
@@ -1069,6 +1081,7 @@ pub async fn search(
                 &query.status,
                 &words,
                 &plain,
+                &own,
                 &query.page_size,
                 &((query.page - 1) * query.page_size),
             ],

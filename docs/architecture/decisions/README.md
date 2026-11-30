@@ -3,7 +3,7 @@
 **Document Type:** Index of architecture decision records
 **Status:** Active
 **Scope:** Decisions that shape Bilibi's architecture
-**Last Updated:** 2026-11-24
+**Last Updated:** 2026-11-30
 
 Each record states one decision, its context and its consequences. The architecture overview is [`../README.md`](../README.md).
 
@@ -48,6 +48,7 @@ Every record carries these header lines: Document Type, Status, Agents, Scope, L
 | Record | Status |
 | --- | --- |
 | [18 Child-granted parent oversight is a read proof, not membership](./18-child-granted-parent-oversight.md) | Accepted; implemented |
+| [36 The platform operator runs a tenant's setup, never its business data](./36-operator-runs-tenant-setup-not-business-data.md) | Proposed |
 
 ### Agents and operations
 

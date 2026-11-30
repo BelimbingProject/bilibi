@@ -160,6 +160,17 @@ BILIBI_ASSIGNMENT_PROOF=disposable cargo run -p bilibi-web --example role-assign
 
 It uses real grants, desks and Company authorization for two people with desks in two companies. It proves different company grants, exact-company revocation, future and expired dates, direct denies, incomplete engagement refusals, scoped grant-all and tenant-only-key refusals, another tenant, preserved unscoped behavior and audit capture. Finance supplies the source, report, retained-download and authenticated MCP proofs for its roles.
 
+## Tenant setup from the operator console
+
+**A capability marked `.setup()` is one the platform operator may use on any tenant from the operator console; every other capability is the tenant's business data and stays closed to it ([ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)).**
+
+- Mark it in the owner's own `VocabularyContribution`: `C::tenant(INVITE).setup()`. Boot refuses the mark on a platform, portal, company-scoped or record-reach capability.
+- One platform capability opens all of it: `admin.tenancy.tenant.setup.manage` (`bilibi_tenancy::SETUP`), held in the operator tenant.
+- For a tenant-setup scope (`Scope::setup_operator`, [Tenancy](../tenancy/README.md#tenant-setup-from-the-operator-console)), `decide` admits a marked capability while the operator holds the setup capability (reason `operator_setup`), decided on the operator's own grants so a direct deny there wins, and denies everything else with `denied_tenant_business_data` before any grant is read. `effective_capabilities` returns the same set.
+- Grants lets the operator give any of the tenant's roles and change any account's roles there: deciding who administers the tenant is setup, and the operator holds no grant in it to compare. A role's own rules (staff capabilities only, company scope, the last full-access holder) still apply, and the operator's own account is never a grant target there.
+- An owner whose records are partly setup bounds the scope itself: Core Company admits only the tenant's own companies ([Core Company](../../core/company/README.md#tenant-setup-from-the-operator-console)).
+- Mark only what configures who works in the tenant and how it is set up; never a capability that reads or changes business records.
+
 ## Administering another account
 
 `holds_everything_of(client, scope, target)` answers whether the actor holds everything `target` holds: tenant-wide, in the actor's current company and in each company where `target` has a company role. A target with a full-access role needs an actor with one; a named system principal compares its own grants and never covers a full-access account. It logs nothing.

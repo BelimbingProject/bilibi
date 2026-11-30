@@ -47,7 +47,9 @@ const fn role(
 // `tenant_owner` receives the whole set as the source grants it.
 inventory::submit! { Contribution::new(VOCABULARY, "core/company", provenance!(), &VocabularyContribution {
     domains: &[], verbs: &[],
-    capabilities: &[C::tenant(VIEW), C::tenant(LIST), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE), C::tenant(TENANT_WIDE)],
+    // A company record and its own fields are tenant setup (ADR 36); the
+    // business records that belong to a company are not.
+    capabilities: &[C::tenant(VIEW).setup(), C::tenant(LIST).setup(), C::tenant(CREATE), C::tenant(UPDATE).setup(), C::tenant(DELETE), C::tenant(TENANT_WIDE).setup()],
     roles: &[role("tenant_owner", "Tenant Owner", &CAPABILITIES)],
     system_principals: &[],
 }) }

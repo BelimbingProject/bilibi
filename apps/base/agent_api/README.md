@@ -52,6 +52,8 @@ A bounded simulation can call `JobContracts::preview_principal` with a freshly a
 
 On `Backend(UnrecoveredTransaction)`, a caller supplying the connection follows [Database's connection recovery contract](../database/README.md#transaction-continuations). The registry and plan service discard the connections they own. Job preview bounds its rollback attempt before returning that error, and job commit marks the caller's transaction poisoned if the owner preview returns it.
 
+**On another tenant's setup.** A platform operator's agent passes `tenant_id` (`TENANT_ARGUMENT`) to MCP `read`, `plan` and `commit`, or in the `/api/v1` body. The door seals the scope for that tenant with `Plans::seal_tenant_setup` and wraps the credential authority with `Plans::tenant_setup` (`TenantSetup`), which proves the credential and then seals it again on the plan's own transaction. The contract, its schema, preview and commit are unchanged; Authz admits only that tenant's setup capabilities, and the write lands in that tenant's audit trail attributed to the operator ([ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)). A page that holds such a scope passes it as the `Call`'s scope; `PageContracts` wraps the browser session the same way. A setup scope plans on no workplace and is refused every `SIGNED_IN` contract.
+
 Agent discovery returns operations and guides in `result`. The HTTP and MCP doors also return `pages`, with links to matching pages and their contributed sections. These links use the same page access rules as the top bar. [Page sections](../menu/README.md#make-a-page-section-searchable).
 
 Search uses one fresh capability snapshot without per-candidate decision logs.
@@ -363,6 +365,7 @@ Each gap is a `Pending` declaration in the owning module, with its reason. A for
 | `core/company.pages` | Company edits, lifecycle, activities, departments, reference types; the create form records activities `core.company.create` does not take |
 | `core/geonames.pages` | Postcode corrections |
 | `core/user.pages`, `core/user.query-pages`, `core/user.administration-pages` | Accounts, passwords, 2FA, notifications, saved queries and account administration |
+| `core/tenant.setup-pages` (`invite`, `confirm_revoke`, `save_company`) | A tenant's setup from the operator console: Core User has no invitation contract and Core Company no contract for a company's own fields yet |
 
 ## Agent connection context
 

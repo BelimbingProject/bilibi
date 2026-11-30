@@ -171,6 +171,9 @@ pub struct ActionEntry {
     /// Self-reporting: the agent's claim about itself, never its identity.
     pub agent_self_report: Option<String>,
     pub client_identity: Option<String>,
+    /// The actor's own tenant when it acted on this tenant's setup from the
+    /// platform operator console (ADR 36) or read it under oversight.
+    pub actor_tenant_id: Option<i64>,
     pub is_retained: bool,
     pub occurred_at: SystemTime,
 }
@@ -288,7 +291,7 @@ pub async fn list_actions(
         ),
         &format!(
             "SELECT a.id,a.actor_type,a.actor_id,a.actor_role,a.impersonator_id,a.system_principal,a.url,a.event,\
-                    coalesce(a.payload,'{{}}'::jsonb),a.trace_id,coalesce(m.is_retained,a.is_retained),a.occurred_at,a.agent_self_report,a.client_identity \
+                    coalesce(a.payload,'{{}}'::jsonb),a.trace_id,coalesce(m.is_retained,a.is_retained),a.occurred_at,a.agent_self_report,a.client_identity,a.actor_tenant_id \
              {from} WHERE {filter} ORDER BY a.occurred_at {direction}, a.id {direction} LIMIT ${l} OFFSET ${o}",
             l = params.len() + 1,
             o = params.len() + 2,
@@ -317,6 +320,7 @@ pub async fn list_actions(
                 occurred_at: row.get(11),
                 agent_self_report: row.get(12),
                 client_identity: row.get(13),
+                actor_tenant_id: row.get(14),
             })
             .collect(),
         total_entries: listed.total,
@@ -426,6 +430,9 @@ pub struct MutationEntry {
     /// Self-reporting: the agent's claim about itself, never its identity.
     pub agent_self_report: Option<String>,
     pub client_identity: Option<String>,
+    /// The actor's own tenant when it changed this tenant's setup from the
+    /// platform operator console (ADR 36).
+    pub actor_tenant_id: Option<i64>,
     pub occurred_at: SystemTime,
     pub withheld: Vec<String>,
 }
@@ -461,6 +468,7 @@ impl MutationEntry {
             occurred_at: row.get(16),
             agent_self_report: row.get(17),
             client_identity: row.get(18),
+            actor_tenant_id: row.get(19),
             withheld: Vec::new(),
         }
     }
@@ -497,7 +505,7 @@ impl MutationEntry {
 const MUTATION_COLUMNS: &str =
     "m.id,m.actor_type,m.actor_id,m.actor_role,m.impersonator_id,m.system_principal,\
  m.auditable_type,m.auditable_id,m.subject_name,m.subject_id,m.subject_identifier,m.source,m.event,\
- coalesce(m.old_values,'{}'::jsonb),coalesce(m.new_values,'{}'::jsonb),m.trace_id,m.occurred_at,m.agent_self_report,m.client_identity";
+ coalesce(m.old_values,'{}'::jsonb),coalesce(m.new_values,'{}'::jsonb),m.trace_id,m.occurred_at,m.agent_self_report,m.client_identity,m.actor_tenant_id";
 
 /// One page of the tenant's mutations in the query's period. An
 /// out-of-range page returns no entries with the counted total.

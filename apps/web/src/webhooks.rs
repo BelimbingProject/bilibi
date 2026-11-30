@@ -309,6 +309,7 @@ pub(crate) fn guest() -> Attribution {
         trace_id: None,
         agent_self_report: None,
         client_identity: None,
+        actor_tenant: None,
     }
 }
 

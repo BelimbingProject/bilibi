@@ -3,11 +3,12 @@
 mod admin;
 mod oversight;
 mod party_identity;
+mod setup;
 pub use admin::{
     platform_operator, provision_platform_operator, provision_tenant, tenant_name_lock,
     CreateOutcome, CreatedTenant, Move, MovePlan, MoveRefusal, NewTenant, Suspension, TenantErrors,
     TenantIdentity, TenantPage, TenantStatus, Tenants, CREATE, LIST, NAME_MAX, PRINCIPAL_PAGE_MAX,
-    REACTIVATE, REASON_MAX, RENAME, SUSPEND, VIEW,
+    REACTIVATE, REASON_MAX, RENAME, SETUP, SUSPEND, VIEW,
 };
 use bilibi_database::{Context, Error, Result};
 use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
@@ -16,6 +17,7 @@ pub use oversight::{
     OVERSIGHT_MANAGE, OVERSIGHT_READ, OVERSIGHT_VIEW,
 };
 pub use party_identity::{PartyIdentity, PartyIdentityProvider, PARTY_CODE_LOOKUP_LIMIT};
+pub use setup::SUSPENDED_SETUP;
 use sha2::{Digest, Sha256};
 use std::{
     future::Future,
@@ -414,13 +416,29 @@ pub struct Scope {
     pub user_name: String,
     pub email: String,
     pub csrf: String,
+    /// The platform operator's own sealed scope while this scope runs another
+    /// tenant's setup from the operator console (ADR 36).
+    setup: Option<Box<Scope>>,
 }
 impl Scope {
     pub fn tenant(&self) -> i64 {
         self.tenant
     }
+    /// The account acted as. In a tenant-setup scope ([`Scope::setup_operator`])
+    /// this is the platform operator's account, which has no membership in
+    /// this tenant: never store it as a reference to one of this tenant's
+    /// accounts.
     pub fn user(&self) -> i64 {
         self.actor.user
+    }
+    /// The platform operator's own scope, in the operator tenant, when this
+    /// scope runs this tenant's setup from the operator console
+    /// (`Authentication::for_tenant_setup`, ADR 36); `None` otherwise. Authz
+    /// admits only the tenant's setup capabilities to such a scope, decided on
+    /// the operator's own grants; its writes are attributed to the operator
+    /// with the operator tenant as `Context::actor_tenant`.
+    pub fn setup_operator(&self) -> Option<&Scope> {
+        self.setup.as_deref()
     }
     pub fn actor(&self) -> &Actor {
         &self.actor
@@ -487,6 +505,9 @@ impl Scope {
     }
     /// Adds transport evidence without changing the sealed actor or grant.
     pub fn with_client_identity(mut self, client: Option<ClientIdentity>) -> Self {
+        if let Some(operator) = self.setup.take() {
+            self.setup = Some(Box::new(operator.with_client_identity(client.clone())));
+        }
         if let Some(agent) = &mut self.agent {
             agent.client_identity = client;
         }
@@ -507,6 +528,9 @@ impl Scope {
     /// browser. Descriptive only; it adds and removes no authority.
     pub fn in_job(mut self) -> Self {
         self.job = true;
+        if let Some(operator) = self.setup.take() {
+            self.setup = Some(Box::new(operator.in_job()));
+        }
         self
     }
     /// Marks an agent scope as arriving over `/mcp` rather than `/api/v1`.
@@ -514,6 +538,9 @@ impl Scope {
     pub fn over_mcp(mut self) -> Self {
         if let Some(agent) = &mut self.agent {
             agent.channel = Channel::Mcp;
+        }
+        if let Some(operator) = self.setup.take() {
+            self.setup = Some(Box::new(operator.over_mcp()));
         }
         self
     }
@@ -527,6 +554,11 @@ impl Scope {
                 accepted: std::sync::Arc::default(),
             })
         });
+        // A tenant-setup scope's code is the operator's, checked on the
+        // operator's own scope (Base Step-up); both carry the same proof.
+        if let Some(operator) = &mut self.setup {
+            operator.step_up.clone_from(&self.step_up);
+        }
         self
     }
     /// The code this request presented for step-up.
@@ -539,6 +571,15 @@ impl Scope {
         self.session_hash.as_deref()
     }
     pub fn mutation_context(&self, action: impl Into<String>) -> Context {
+        // The operator console acting on this tenant's setup: the operator is
+        // the actor, named with its own tenant, and the write lands in this
+        // tenant's audit trail (ADR 36).
+        if let Some(operator) = &self.setup {
+            let mut context = operator.mutation_context(action);
+            context.actor_tenant = Some(operator.tenant);
+            context.tenant = self.tenant;
+            return context;
+        }
         // A principal's writes are system-attributed by name (`System ·
         // <principal>`); it never carries an impersonator or agent facet.
         if let Some(principal) = self.principal() {
@@ -891,6 +932,7 @@ impl Authentication {
             user_name: identity.name,
             email: identity.email,
             csrf,
+            setup: None,
         };
         // The chosen company is a request until its owner confirms the reach
         // on this connection; an id that is not even a company id is nothing.
@@ -956,12 +998,18 @@ impl Authentication {
             user_name: format!("System · {principal}"),
             email: String::new(),
             csrf: uuid::Uuid::new_v4().simple().to_string(),
+            setup: None,
         })
     }
     /// Re-proves a scope an edge already sealed, keeping its impersonator,
     /// agent facet and presented step-up code: owners refresh eligibility with this rather than
     /// `authenticate`, which would drop the operator from the audit pair.
     pub async fn reprove(&self, client: &dyn ProofClient, scope: &Scope) -> Result<Scope> {
+        // A tenant-setup scope is the operator's: prove the operator and the
+        // target tenant again, keeping the operator's facts.
+        if let Some(operator) = &scope.setup {
+            return Box::pin(self.for_tenant_setup(client, operator, scope.tenant)).await;
+        }
         // A principal scope is re-sealed against the live tenant; it carries
         // no agent facet or step-up code to keep.
         if let Some(principal) = scope.principal() {

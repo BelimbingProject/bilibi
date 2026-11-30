@@ -225,8 +225,12 @@ impl PageContracts {
     pub async fn submit(&self, call: &Call<'_>, input: Value) -> Result<Value> {
         let op = self.declared(call, input)?;
         let session = self.session(call);
-        let result =
-            page_write::contract(call.contract, self.plans.submit(call.scope, &session, &op)).await;
+        let authority = self.authority(call, &session);
+        let result = page_write::contract(
+            call.contract,
+            self.plans.submit(call.scope, authority.as_ref(), &op),
+        )
+        .await;
         if matches!(
             result,
             Err(crate::Error::Backend(bilibi_database::Error::Conflict))
@@ -243,9 +247,11 @@ impl PageContracts {
             .map(|input| self.declared(call, input))
             .collect::<Result<Vec<_>>>()?;
         let session = self.session(call);
+        let authority = self.authority(call, &session);
         let result = page_write::contract(
             call.contract,
-            self.plans.commit(call.scope, &session, &operations),
+            self.plans
+                .commit(call.scope, authority.as_ref(), &operations),
         )
         .await;
         if matches!(
@@ -261,8 +267,10 @@ impl PageContracts {
     /// page keeps the input server-side and shows the review.
     pub async fn preview(&self, call: &Call<'_>, input: Value) -> Result<Value> {
         let op = self.declared(call, input)?;
+        let session = self.session(call);
+        let authority = self.authority(call, &session);
         self.plans
-            .preview(&self.session(call), std::slice::from_ref(&op))
+            .preview(authority.as_ref(), std::slice::from_ref(&op))
             .await
     }
 
@@ -270,10 +278,11 @@ impl PageContracts {
     pub async fn commit(&self, call: &Call<'_>, input: Value) -> Result<Value> {
         let op = self.declared(call, input)?;
         let session = self.session(call);
+        let authority = self.authority(call, &session);
         page_write::contract(
             call.contract,
             self.plans
-                .commit(call.scope, &session, std::slice::from_ref(&op)),
+                .commit(call.scope, authority.as_ref(), std::slice::from_ref(&op)),
         )
         .await
     }
@@ -307,6 +316,22 @@ impl PageContracts {
         Session {
             sessions: &self.sessions,
             token: call.credential,
+        }
+    }
+    /// The browser session as the plan's credential. A page that holds a
+    /// tenant-setup scope (the operator console, ADR 36) plans on that
+    /// tenant's setup: the session is proved, then sealed for it again.
+    fn authority<'a>(
+        &'a self,
+        call: &Call<'a>,
+        session: &'a Session<'a>,
+    ) -> Box<dyn PlanAuthority + 'a> {
+        match call.scope.setup_operator() {
+            Some(_) => Box::new(self.plans.tenant_setup(session, call.scope.tenant())),
+            None => Box::new(Session {
+                sessions: session.sessions,
+                token: session.token,
+            }),
         }
     }
 }

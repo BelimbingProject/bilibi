@@ -67,6 +67,11 @@ impl From<tokio_postgres::Error> for InvitationError {
     }
 }
 
+/// Why the operator console refuses to invite the operator's own sign-in into
+/// another tenant (ADR 36): entering a tenant's business data is that
+/// tenant's decision, made by one of its own administrators.
+const OPERATOR_OWN_SIGN_IN: &str =
+    "is your own sign-in. Ask one of this tenant's administrators to invite you";
 /// Why `invite_member` refuses an impersonated session: inviting someone is
 /// account administration, which is never done while viewing as someone else.
 const IMPERSONATING_INVITE: &str = "Invitations cannot be sent while viewing as someone else.";
@@ -96,6 +101,21 @@ fn open_invitation(row: &tokio_postgres::Row) -> OpenInvitation {
         expires_at: row.get(5),
         expired: row.get(6),
     }
+}
+
+/// The operator console never invites the operator's own sign-in into
+/// another tenant (ADR 36).
+fn operator_own_sign_in(scope: &Scope, email: &str) -> std::result::Result<(), InvitationError> {
+    if scope
+        .setup_operator()
+        .is_some_and(|operator| operator.email.eq_ignore_ascii_case(email))
+    {
+        return Err(InvitationError::Validation(vec![field_error(
+            "email",
+            OPERATOR_OWN_SIGN_IN,
+        )]));
+    }
+    Ok(())
 }
 
 /// The checks an invitation passes before any read: no impersonation, a
@@ -331,6 +351,7 @@ impl UserService {
         let email = invitation_shape(scope, input)?;
         let scope = self.fresh(client, scope).await?;
         bilibi_authz::authorize_key(client, &scope, INVITE).await?;
+        operator_own_sign_in(&scope, &email)?;
         if self.already_member(client, &scope, &email).await? {
             return Err(InvitationError::Validation(vec![field_error(
                 "email",
@@ -359,8 +380,11 @@ impl UserService {
 
     /// The roles an inviter may preassign: those of the companies they see
     /// whose every grant they hold at least as far (a full-access role only
-    /// for a full-access inviter). Nothing without role assignment.
-    pub(crate) async fn grantable_roles(
+    /// for a full-access inviter). Nothing without role assignment. The
+    /// platform operator on this tenant's setup (ADR 36) holds no grant here
+    /// to compare and may give any staff role: full access, or one whose
+    /// every capability is a staff one.
+    pub async fn grantable_roles(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
@@ -391,6 +415,27 @@ impl UserService {
             &roles.iter().map(|role| role.id).collect::<Vec<_>>(),
         )
         .await?;
+        if scope.setup_operator().is_some() {
+            let vocabulary = bilibi_authz::vocabulary()?;
+            return Ok(roles
+                .into_iter()
+                .filter(|role| match grants.get(&role.id) {
+                    Some((true, _)) => true,
+                    Some((false, capabilities)) => {
+                        !capabilities.is_empty()
+                            && capabilities.iter().all(|(key, _)| {
+                                vocabulary
+                                    .capabilities
+                                    .get(key.as_str())
+                                    .is_some_and(|cap| {
+                                        cap.definition.audience != bilibi_authz::Audience::Portal
+                                    })
+                            })
+                    }
+                    None => false,
+                })
+                .collect());
+        }
         let actor = bilibi_authz::effective_capabilities_of(client, scope, scope.user()).await?;
         Ok(roles
             .into_iter()
@@ -444,7 +489,11 @@ impl UserService {
             .unwrap_or(7)
             .clamp(1, 60) as i32;
         let tenant = scope.tenant();
-        let inviter = scope.user();
+        // The platform operator inviting from the operator console (ADR 36)
+        // has no account in this tenant to name; the audit trail names the
+        // operator, as it names a deployment's first-owner invitation.
+        let inviter = scope.setup_operator().is_none().then(|| scope.user());
+        operator_own_sign_in(&scope, &email)?;
         if self.already_member(tx.sql(), &scope, &email).await? {
             return Err(InvitationError::Validation(vec![field_error(
                 "email",

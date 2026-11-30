@@ -1139,11 +1139,16 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
             Some(input @ Value::Object(_)) => input,
             _ => return Err(invalid_request()),
         };
-        let answer = app
-            .api
-            .registry
-            .read(&app.db, &agent.scope, &key, &input)
-            .await;
+        let scope = match setup_tenant(&mut fields)? {
+            Some(tenant) => app
+                .api
+                .plans
+                .seal_tenant_setup(&agent.scope, tenant)
+                .await
+                .map_err(api_error)?,
+            None => agent.scope.clone(),
+        };
+        let answer = app.api.registry.read(&app.db, &scope, &key, &input).await;
         if let Ok(answer) = &answer {
             targets.push(agent_targets::read(
                 &app.api.records,
@@ -1157,6 +1162,20 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
     .await;
     let result = with_record_urls(&app, result);
     agent.answer(Some(key), targets, result)
+}
+
+/// The optional `tenant_id` a platform operator sends to run a call on
+/// another tenant's setup (ADR 36); a value that is not a positive id is a
+/// malformed request.
+fn setup_tenant(fields: &mut serde_json::Map<String, Value>) -> Result<Option<i64>, Refusal> {
+    match fields.remove(bilibi_base::agent_api::TENANT_ARGUMENT) {
+        None => Ok(None),
+        Some(tenant) => tenant
+            .as_i64()
+            .filter(|tenant| *tenant > 0)
+            .map(Some)
+            .ok_or_else(invalid_request),
+    }
 }
 
 /// The ordered list exactly as sent; a malformed list is a reviewable input
@@ -1180,17 +1199,23 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
     let result = async {
         let mut fields = body(request).await?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
+        let tenant = setup_tenant(&mut fields)?;
         targets = planned_targets(&app, &operations, None);
         let authority = Grant {
             access: &app.api.access,
             claims: &agent.claims,
             trace: &agent.trace,
         };
-        app.api
-            .plans
-            .preview(&authority, &operations)
-            .await
-            .map_err(api_error)
+        match tenant {
+            Some(tenant) => {
+                app.api
+                    .plans
+                    .preview(&app.api.plans.tenant_setup(&authority, tenant), &operations)
+                    .await
+            }
+            None => app.api.plans.preview(&authority, &operations).await,
+        }
+        .map_err(api_error)
     }
     .await;
     let result = with_record_urls(&app, result);
@@ -1213,6 +1238,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             Some(Value::String(step_up)) => agent.scope.clone().presenting_step_up(&step_up),
             Some(_) => return Err(invalid_request()),
         };
+        let tenant = setup_tenant(&mut fields)?;
         if !fields.is_empty() {
             return Err(invalid_request());
         }
@@ -1221,7 +1247,16 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             claims: &agent.claims,
             trace: &agent.trace,
         };
-        let committed = app.api.plans.commit(&scope, &authority, &operations).await;
+        let committed = match tenant {
+            Some(tenant) => match app.api.plans.seal_tenant_setup(&scope, tenant).await {
+                Ok(scope) => {
+                    let authority = app.api.plans.tenant_setup(&authority, tenant);
+                    app.api.plans.commit(&scope, &authority, &operations).await
+                }
+                Err(error) => Err(error),
+            },
+            None => app.api.plans.commit(&scope, &authority, &operations).await,
+        };
         if let Ok(answer) = &committed {
             targets = planned_targets(&app, &operations, Some(answer));
         }

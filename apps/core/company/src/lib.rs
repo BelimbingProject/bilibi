@@ -29,6 +29,7 @@ mod reference_types;
 mod relationship_operations;
 mod relationship_roles;
 mod relationships;
+mod setup;
 mod web;
 mod work_access;
 pub use work_access::{authorize_work_target, bind_work_access, WorkAccess};
@@ -323,6 +324,7 @@ pub async fn detail(
     id: i64,
 ) -> Result<(Company, HashSet<String>)> {
     bilibi_authz::authorize_proof(client, scope, VIEW).await?;
+    setup::admit(client, scope, id).await?;
     let masked = field_contributions::effective_restrictions_read(client, scope).await?;
     let row = client.query_opt(&format!("SELECT {COLUMNS} FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL"), &[&scope.tenant(),&id]).await?.ok_or(Error::NotFound)?;
     Ok((Company::from_row(&row, &masked), masked))

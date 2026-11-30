@@ -43,6 +43,11 @@ pub struct Context {
     pub client_identity: Option<String>,
     /// The durable agent connection; evidence, never authority.
     pub agent_connection: Option<i64>,
+    /// The actor's own tenant when it is not `tenant`: the platform operator
+    /// running this tenant's setup from the operator console (ADR 36). Audit
+    /// records it as the row's `actor_tenant_id`; `None` for an actor of this
+    /// tenant. Evidence only, never authority.
+    pub actor_tenant: Option<i64>,
 }
 impl Context {
     pub fn user(tenant: i64, user: i64, action: impl Into<String>) -> Self {
@@ -56,6 +61,7 @@ impl Context {
             agent_self_report: None,
             client_identity: None,
             agent_connection: None,
+            actor_tenant: None,
         }
     }
     /// A deployment command acting in one tenant as a named system principal
@@ -75,10 +81,14 @@ impl Context {
             agent_self_report: None,
             client_identity: None,
             agent_connection: None,
+            actor_tenant: None,
         }
     }
     fn validate(&self) -> Result<()> {
         if self.agent_connection.is_some_and(|id| id <= 0)
+            || self.actor_tenant.is_some_and(|tenant| {
+                tenant <= 0 || tenant == self.tenant || self.actor.kind != "user"
+            })
             || self.tenant <= 0
             || self.actor.kind.is_empty()
             || self.actor.id.is_empty()
