@@ -3,7 +3,7 @@
 //! workplaces, and nothing of its trade. Own companies are the primary
 //! company, the companies in its hierarchy (its parent chain and its
 //! descendants) and the companies where any of the tenant's staff has a desk.
-//! Their own fields and addresses are setup. Customers, vendors, prospects and
+//! Their own fields are setup; addresses stay with the tenant. Customers, vendors, prospects and
 //! partners, company relationships, relationship roles and the persons linked
 //! to them are the tenant's business data and stay closed.
 use bilibi_database::{Error, Result};

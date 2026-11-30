@@ -4,9 +4,10 @@
 //!
 //! Every read and write here goes through a tenant-setup scope that Tenancy
 //! seals for this request (`Authentication::for_tenant_setup`): the operator is
-//! the actor, Authz admits only the tenant's setup capabilities, each section
-//! needs its platform capability in the operator tenant, and every write lands
-//! in the tenant's audit trail attributed to the operator. The sections call
+//! the actor, Authz admits only the tenant's setup capabilities, the one platform
+//! capability `admin.tenancy.tenant.setup.manage` opens the page and every
+//! write, and every write lands in the tenant's audit trail attributed to the
+//! operator. The sections call
 //! the same owners as the tenant's own pages: Core User's members and
 //! invitations, Authz's roles, Core Company's own fields and the tenant
 //! settings contracts. Business records are not shown and stay refused.
