@@ -65,11 +65,7 @@ impl Person<'_> {
             .map_err(|error| error.to_string())
     }
     async fn read(&self, key: &str, input: Value) -> Result<Value, String> {
-        let mut client = self
-            .db
-            .get_detached("the walkthrough's own checking connection")
-            .await
-            .map_err(|error| error.to_string())?;
+        let mut client = self.db.get().await.map_err(|error| error.to_string())?;
         self.registry
             .call(&mut **client, &self.scope, key, &input)
             .await

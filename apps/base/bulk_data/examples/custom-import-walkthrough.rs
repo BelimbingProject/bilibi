@@ -102,10 +102,7 @@ impl Person<'_> {
             .app
             .services
             .get::<Registry>("base/agent_api.registry")?;
-        let mut client = self
-            .db
-            .get_detached("the walkthrough's own checking connection")
-            .await?;
+        let mut client = self.db.get().await?;
         Ok(registry
             .call(&mut **client, &self.scope, key, &input)
             .await?["result"]

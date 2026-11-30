@@ -541,9 +541,21 @@ impl BulkData {
         end_read(tx, run).await
     }
 
+    /// [`BulkData::export`] on the caller's own client or transaction, for a
+    /// door that already holds one: no second connection is taken, and the
+    /// read sees the snapshot the caller gave it.
+    pub async fn export_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> Result<ExportRun> {
+        self.export_in(client, scope, id).await
+    }
+
     async fn export_in(
         &self,
-        client: &tokio_postgres::Transaction<'_>,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         id: i64,
     ) -> Result<ExportRun> {
@@ -1190,23 +1202,41 @@ impl BulkData {
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
             .start()
             .await?;
-        let runs = async {
-            bilibi_authz::authorize_key(&tx, scope, VIEW).await?;
-            let company = scope.current_company().ok_or(Error::Forbidden)?.get();
-            let mut runs = tx
-                .query(
-                    &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4"),
-                    &[&scope.tenant(), &scope.user(), &company, &limit.clamp(1, 100)],
-                )
-                .await?
-                .iter()
-                .map(ExportRun::from_row)
-                .collect::<Result<Vec<_>>>()?;
-            self.mark(&tx, scope, &mut runs).await?;
-            Ok(runs)
-        }
-        .await;
+        let runs = self.exports_in(&tx, scope, limit).await;
         end_read(tx, runs).await
+    }
+
+    /// [`BulkData::exports`] on the caller's own client or transaction, for a
+    /// door that already holds one: no second connection is taken, and the
+    /// read sees the snapshot the caller gave it.
+    pub async fn exports_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        limit: i64,
+    ) -> Result<Vec<ExportRun>> {
+        self.exports_in(client, scope, limit).await
+    }
+
+    async fn exports_in(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        limit: i64,
+    ) -> Result<Vec<ExportRun>> {
+        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        let company = scope.current_company().ok_or(Error::Forbidden)?.get();
+        let mut runs = client
+            .query(
+                &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4"),
+                &[&scope.tenant(), &scope.user(), &company, &limit.clamp(1, 100)],
+            )
+            .await?
+            .iter()
+            .map(ExportRun::from_row)
+            .collect::<Result<Vec<_>>>()?;
+        self.mark(client, scope, &mut runs).await?;
+        Ok(runs)
     }
 }
 

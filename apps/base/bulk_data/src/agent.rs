@@ -117,14 +117,15 @@ impl ReadHandler for Read {
     }
     fn call<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let bulk = bulk()?;
-            let mut object = bulk.db.get().await.map_err(Error::from)?;
-            let client: &tokio_postgres::Client = &object;
+            // The caller's own connection (or its transaction): a read never
+            // asks the pool for another.
+            let client = client.sql_client().await?;
             Ok(match self {
                 Self::Types => {
                     let types = bulk.types(client, scope).await?;
@@ -208,7 +209,7 @@ impl ReadHandler for Read {
                 }
                 Self::Export => {
                     let run = bulk
-                        .export(&mut object, scope, id(input, "export_id")?)
+                        .export_on(client, scope, id(input, "export_id")?)
                         .await?;
                     let mut answer = json!(run);
                     answer["label"] = json!(bulk.label(&run.record_type));
@@ -217,9 +218,9 @@ impl ReadHandler for Read {
                     }
                     Output::Data(Data::Json(answer))
                 }
-                Self::Exports => Output::Data(Data::Json(json!(
-                    bulk.exports(&mut object, scope, 50).await?
-                ))),
+                Self::Exports => {
+                    Output::Data(Data::Json(json!(bulk.exports_on(client, scope, 50).await?)))
+                }
                 Self::UpdateFields => {
                     let record_type = input["record_type"].as_str().ok_or(Error::Invalid)?;
                     let fields = bulk.update_fields(client, scope, record_type).await?;
@@ -389,12 +390,13 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // asks the pool for a second connection, and without one it reads
+            // on the client it was given.
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = bulk()?.db.get().await.map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let held = client.sql_client().await?;
+                    self.preview_on(held, scope, input).await
                 }
             }
         })
