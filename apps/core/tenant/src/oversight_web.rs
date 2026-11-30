@@ -164,24 +164,30 @@ impl State {
             .clone())
     }
     async fn body(&mut self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
-        let locale = self
-            .pages
-            .locales
-            .resolve(&**client, scope, None)
-            .await?
-            .locale;
-        let display = self
-            .pages
-            .display
-            .display(&**client, scope, scope.current_company(), locale)
-            .await?;
+        // The contract reads (here and in `editor`) take pooled connections
+        // of their own, so this page holds none while they run: asking the
+        // pool for a second one is refused (`bilibi_database::Db::get`).
         let current = self
             .read(scope, if self.received { RECEIVED } else { GIVEN })
             .await?;
-        let can_manage = bilibi_authz::effective_capabilities(&**client, scope)
-            .await?
-            .contains(OVERSIGHT_MANAGE);
+        let (display, can_manage) = {
+            let client = self.pages.db.get().await?;
+            let locale = self
+                .pages
+                .locales
+                .resolve(&**client, scope, None)
+                .await?
+                .locale;
+            let display = self
+                .pages
+                .display
+                .display(&**client, scope, scope.current_company(), locale)
+                .await?;
+            let can_manage = bilibi_authz::effective_capabilities(&**client, scope)
+                .await?
+                .contains(OVERSIGHT_MANAGE);
+            (display, can_manage)
+        };
         let installed = bilibi_grid::installed().map_err(|_| Error::Internal)?;
         self.current = current.clone();
         let mut rows = Vec::new();
