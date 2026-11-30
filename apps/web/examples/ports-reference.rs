@@ -33,6 +33,8 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const ORDER_LINE: &str = "port_reference/orders.order_line";
 struct SlowFact;
+static FACTS_STARTED: std::sync::LazyLock<tokio::sync::Barrier> =
+    std::sync::LazyLock::new(|| tokio::sync::Barrier::new(2));
 impl PortProvider for SlowFact {
     fn call<'a>(
         &'a self,
@@ -44,9 +46,8 @@ impl PortProvider for SlowFact {
             if scope.tenant() != 1 {
                 return Err(Error::Forbidden);
             }
-            bilibi_ports::on_client!(client, |client| client
-                .query_one("SELECT pg_sleep(0.065)", &[])
-                .await)?;
+            FACTS_STARTED.wait().await;
+            bilibi_ports::on_client!(client, |client| client.query_one("SELECT 1", &[]).await)?;
             bilibi_ports::answer(&RecordFactValue {
                 label: "Slow".into(),
                 value: "ready".into(),
@@ -156,17 +157,15 @@ async fn main() -> Result<()> {
         .authenticate(&**client, 1, 2, "ports".into())
         .await?;
 
-    let started = std::time::Instant::now();
     let facts = ports
         .record_facts(db, &admin, "walkthrough/facts", "1")
         .await;
     assert_eq!(
         facts.len(),
         2,
-        "both delayed facts must finish within the shared deadline"
+        "both concurrent facts must finish within the shared deadline"
     );
-    assert!(started.elapsed() < std::time::Duration::from_millis(100));
-    println!("PASS: both delayed record facts finish within the shared deadline");
+    println!("PASS: both concurrent record facts finish within the shared deadline");
     let client = db.get_mut().await?;
 
     if !ports.available(ORDER_LINE) {
