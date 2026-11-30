@@ -74,23 +74,18 @@ async fn main() -> Result<(), Failure> {
     client.batch_execute("VACUUM ANALYZE companies").await?;
     println!("  inserted {BULK} companies in {:?}", started.elapsed());
 
-    let list = |search: &'static str| {
-        let registry = registry.clone();
-        let manager = manager.clone();
-        let mut db = pool.open();
-        async move {
-            let started = Instant::now();
-            let result = registry
-                .read(
-                    &mut db,
-                    &manager,
-                    "core.company.list",
-                    &json!({"search": search, "page_size": 5}),
-                )
-                .await;
-            println!("  search {search:?} took {:?}", started.elapsed());
-            Ok::<_, Failure>(result)
-        }
+    let list = async |db: &mut bilibi_database::Db, search: &'static str| {
+        let started = Instant::now();
+        let result = registry
+            .read(
+                db,
+                &manager,
+                "core.company.list",
+                &json!({"search": search, "page_size": 5}),
+            )
+            .await;
+        println!("  search {search:?} took {:?}", started.elapsed());
+        result
     };
     let total = |value: &Value| value["meta"]["page"]["total"].as_u64();
     let names = |value: &Value| -> Vec<String> {
@@ -103,29 +98,29 @@ async fn main() -> Result<(), Failure> {
     };
 
     // Matching: whole words and word prefixes of name, code and legal name.
-    let found = list("zebra").await??;
+    let found = list(db, "zebra").await?;
     prove(
         "a name word prefix finds the company",
         total(&found) == Some(1) && names(&found) == ["Zebrafish Holdings"],
     )?;
-    let found = list("Quokka").await??;
+    let found = list(db, "Quokka").await?;
     prove(
         "a legal-name word finds the company, case-insensitively",
         names(&found) == ["Zebrafish Holdings"],
     )?;
-    let found = list("zf_unique").await??;
+    let found = list(db, "zf_unique").await?;
     prove(
         "the code finds the company",
         names(&found) == ["Zebrafish Holdings"],
     )?;
-    let found = list("zebrafish nomatch").await??;
+    let found = list(db, "zebrafish nomatch").await?;
     prove("every word must match", total(&found) == Some(0))?;
-    let found = list("%_\\").await??;
+    let found = list(db, "%_\\").await?;
     prove(
         "punctuation alone matches nothing and never errors",
         total(&found) == Some(0),
     )?;
-    let found = list("bulkfill").await??;
+    let found = list(db, "bulkfill").await?;
     prove(
         "a word shared by the whole large tenant counts every match within the bounds",
         total(&found) == Some(BULK as u64) && names(&found).len() == 5,
@@ -188,21 +183,20 @@ async fn main() -> Result<(), Failure> {
     lock.batch_execute("LOCK TABLE companies IN ACCESS EXCLUSIVE MODE")
         .await?;
     let started = Instant::now();
-    let waited = tokio::time::timeout(Duration::from_secs(5), list("zebra")).await;
+    let waited = tokio::time::timeout(Duration::from_secs(5), list(db, "zebra")).await;
     let elapsed = started.elapsed();
     lock.rollback().await?;
     drop(holder);
     match &waited {
-        Ok(Ok(Err(error))) => println!("  refused after {elapsed:?}: {error}"),
-        Ok(Ok(Ok(_))) => println!("  answered after {elapsed:?}"),
-        Ok(Err(error)) => println!("  failed after {elapsed:?}: {error}"),
+        Ok(Err(error)) => println!("  refused after {elapsed:?}: {error}"),
+        Ok(Ok(_)) => println!("  answered after {elapsed:?}"),
         Err(_) => println!("  still waiting after {elapsed:?}"),
     }
     prove(
         "a search blocked on a locked table is refused within Grid's lock timeout, not held for ever",
-        matches!(waited, Ok(Ok(Err(_)))) && elapsed < Duration::from_secs(3),
+        matches!(waited, Ok(Err(_))) && elapsed < Duration::from_secs(3),
     )?;
-    let found = list("zebra").await??;
+    let found = list(db, "zebra").await?;
     prove(
         "the same search answers once the lock is gone",
         names(&found) == ["Zebrafish Holdings"],
