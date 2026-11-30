@@ -378,7 +378,7 @@ pub(crate) fn valid_call(call: &Call) -> bool {
 pub struct Integration {
     boundary: Arc<MutationBoundary>,
     /// Exchange records commit even when the caller's transaction rolls
-    /// back (ADR 36).
+    /// back (ADR 37).
     independent: Arc<bilibi_database::Independent>,
     settings: Arc<bilibi_settings::Settings>,
     scorers: scorer::Scorers,

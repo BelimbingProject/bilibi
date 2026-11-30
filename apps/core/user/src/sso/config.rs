@@ -434,7 +434,7 @@ impl UserService {
         let client = db.get().await?;
         self.sso_connection_in(&**client, public, enabled).await
     }
-    /// Reads on the caller's connection or transaction (ADR 36).
+    /// Reads on the caller's connection or transaction (ADR 37).
     pub(crate) async fn sso_connection_in(
         &self,
         client: &dyn bilibi_tenancy::ProofClient,

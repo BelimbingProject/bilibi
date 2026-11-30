@@ -2092,7 +2092,7 @@ pub async fn run<S: Side>(
     keepalive.tick().await;
     let mut last_heard = Instant::now();
     loop {
-        // Each event, wake or refresh is one unit of work (ADR 36), opened
+        // Each event, wake or refresh is one unit of work (ADR 37), opened
         // here and ended before the answer goes out to the browser.
         let mut unit = app.pool.open();
         let db = &mut unit;

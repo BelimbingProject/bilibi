@@ -392,7 +392,7 @@ async fn main() -> Result<()> {
 
     println!("== Clearing the tenant override revokes an in-flight valid reply");
     // The in-flight delivery is one request and the revocation another: each
-    // its own unit of work (ADR 36).
+    // its own unit of work (ADR 37).
     let delivery = {
         let (connector, admin, mut other) = (connector.clone(), admin.clone(), pool.open());
         tokio::spawn(async move {

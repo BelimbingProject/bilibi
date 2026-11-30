@@ -39,7 +39,7 @@ cargo metadata --format-version 1 >/dev/null
 python3 scripts/discover-modules.py --pin
 cat .local/composition/manifest.txt
 
-step 'Only hosts reach the process pool (ADR 36)'
+step 'Only hosts reach the process pool (ADR 37)'
 python3 scripts/db-hosts.py
 
 if [[ "$phase" != build ]]; then

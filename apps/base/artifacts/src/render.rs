@@ -90,7 +90,7 @@ pub type HtmlFuture<'a> = Pin<Box<dyn Future<Output = Result<String>> + Send + '
 /// embedded (`data:` URLs), because scripts and every other resource are
 /// blocked. Never print arbitrary user-supplied HTML or URLs, and never log it.
 pub trait HtmlOwner: Owner {
-    /// `client` is the caller's connection or transaction (ADR 36), for the
+    /// `client` is the caller's connection or transaction (ADR 37), for the
     /// owner's own records.
     fn render_html<'a>(
         &'a self,

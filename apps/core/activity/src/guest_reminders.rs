@@ -167,7 +167,7 @@ impl GuestReminderJob {
         let mut delivered = true;
         for row in &targets {
             // Taken again each turn: the mail below returns the connection
-            // while the relay works (ADR 36).
+            // while the relay works (ADR 37).
             let client = db.get_mut().await?;
             let guest: i64 = row.get(0);
             let person = row

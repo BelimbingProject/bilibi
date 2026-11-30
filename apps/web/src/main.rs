@@ -25,13 +25,13 @@ async fn serve() -> Result<()> {
     }
     let url = std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?;
     let pool = pool(&url)?;
-    // A command is one unit of work (ADR 36); the server opens its own per
+    // A command is one unit of work (ADR 37); the server opens its own per
     // request, event, job and tick from the pool.
     let mut command = pool.open();
     let db = &mut command;
     bilibi_web::verify_composition(db).await?;
     // Commands that take the pool open units of their own: this one's
-    // connection goes back first, so the task never holds two (ADR 36).
+    // connection goes back first, so the task never holds two (ADR 37).
     db.release();
     match std::env::args().nth(1).as_deref() {
         Some("migrate") => {

@@ -82,7 +82,7 @@ pub trait OperationClient: bilibi_tenancy::ReadClient {
         None
     }
     /// The door's unit of work, when the read runs on one rather than inside
-    /// a caller's transaction (ADR 36). A read that cannot run inside a
+    /// a caller's transaction (ADR 37). A read that cannot run inside a
     /// transaction (a trial that runs other operations) refuses without it.
     fn unit(&self) -> Option<&bilibi_database::Db> {
         None
@@ -136,7 +136,7 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
     }
 }
 /// The client a read handler gets from [`Registry::read`]: the door's unit
-/// of work (ADR 36), whose one connection is taken on the handler's first
+/// of work (ADR 37), whose one connection is taken on the handler's first
 /// query. Every facade the handler calls on it shares that connection.
 struct UnitRead<'a>(&'a bilibi_database::Db);
 impl bilibi_tenancy::ProofClient for UnitRead<'_> {
@@ -254,7 +254,7 @@ pub trait ReadHandler: Send + Sync {
     }
     /// A read whose owner works on a unit of work of its own (its facades
     /// open their own transactions): its door passes that unit to
-    /// [`ReadHandler::call_unit`] (ADR 36). Pages, `/api/v1`, MCP and queued
+    /// [`ReadHandler::call_unit`] (ADR 37). Pages, `/api/v1`, MCP and queued
     /// jobs can; a read gathered inside another operation's transaction
     /// (`Registry::call_in`, `call_on`) is refused with `channel_not_allowed`.
     fn on_unit(&self) -> bool {
@@ -1198,7 +1198,7 @@ impl Registry {
     }
 
     /// Runs read operation `key` for `scope` on the door's unit of work, as
-    /// the `/api/v1`, MCP, page and job doors and walkthroughs do (ADR 36):
+    /// the `/api/v1`, MCP, page and job doors and walkthroughs do (ADR 37):
     /// the capability check and the handler share its one connection.
     pub async fn read(
         &self,

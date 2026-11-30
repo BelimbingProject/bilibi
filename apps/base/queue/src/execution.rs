@@ -19,7 +19,7 @@ pub type HandlerFuture<'a> = Pin<Box<dyn Future<Output = Outcome> + Send + 'a>>;
 /// A retry/cancel code must be lowercase [a-z][a-z0-9_]{0,63}; error payloads,
 /// panic messages, SQL and business args are never persisted in queue failures.
 ///
-/// `db` is this attempt's unit of work (ADR 36): every read and transaction of
+/// `db` is this attempt's unit of work (ADR 37): every read and transaction of
 /// the job runs on it, and the executor drops it when the attempt ends.
 /// Release it (`Db::release`) before a slow wait outside the database.
 pub trait Handler: Send + Sync {

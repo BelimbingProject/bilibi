@@ -106,7 +106,7 @@ pub async fn set_instance_role(db: &Db, role: &str) -> Result<()> {
 
 /// The walkthrough's own checking connection: a connection of its own,
 /// outside the pool, so the walkthrough can look at and arrange the database
-/// beside the unit of work it drives (ADR 36). Only a walkthrough's `main`
+/// beside the unit of work it drives (ADR 37). Only a walkthrough's `main`
 /// opens one; it derefs to the `tokio_postgres::Client`.
 pub struct Checking(Checked);
 #[doc(hidden)]
@@ -147,7 +147,7 @@ pub async fn checking() -> Result<Checking> {
     let url = std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?;
     #[expect(
         clippy::disallowed_methods,
-        reason = "a walkthrough's own checking connection stays outside the pool it drives (ADR 36)"
+        reason = "a walkthrough's own checking connection stays outside the pool it drives (ADR 37)"
     )]
     let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await?;
     tokio::spawn(connection);
@@ -156,7 +156,7 @@ pub async fn checking() -> Result<Checking> {
 
 /// Another session's open transaction, for a walkthrough that proves how
 /// the app behaves behind a lock it does not hold. It runs in a task of its
-/// own on a unit of its own (ADR 36), as another person's request would; the
+/// own on a unit of its own (ADR 37), as another person's request would; the
 /// walkthrough's own unit never waits on it.
 pub struct Held {
     release: tokio::sync::oneshot::Sender<()>,
@@ -203,7 +203,7 @@ impl Held {
 }
 
 /// Runs two units of work at once, each on a unit of its own in a task of its
-/// own, as two people's requests race (ADR 36): neither task's unit waits on
+/// own, as two people's requests race (ADR 37): neither task's unit waits on
 /// the other's, and their statements really run side by side.
 pub async fn race<FA, A, RA, FB, B, RB>(
     pool: &bilibi_database_pool::Pool,

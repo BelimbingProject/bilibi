@@ -82,7 +82,7 @@ rendering are in the last sections (A5).
 Implement `PdfOwner` (an `Owner` extension) on the same trusted adapter. `generate_pdf`
 authorizes `Create` first, then calls `render_pdf(client, scope, company,
 reference, data)`, where `client` is the caller's connection (a read client,
-ADR 36). The owner selects what the document contains from its own records,
+ADR 37). The owner selects what the document contains from its own records,
 read through `client`, and the request `data`, formats dates and exact numbers into strings, and returns
 complete PDF bytes. `generate_pdf` validates them, then `put` stores them as
 `application/pdf` (reserve, publish, reauthorize, audit). Nothing is rendered
@@ -239,7 +239,7 @@ own render route. `Owned::store_pdf` remains the only way to store bytes you mad
 elsewhere. Implement `HtmlOwner` (an `Owner` extension) on the trusted adapter:
 `render_html(client, scope, company, reference, data)` selects only the data the
 actor may see, reading its own records through `client` (the caller's
-connection, ADR 36), and returns a complete HTML document. Styles, images and fonts must be
+connection, ADR 37), and returns a complete HTML document. Styles, images and fonts must be
 embedded (`data:` URLs). Never print user-supplied HTML or URLs, and never log it.
 
 ```rust,ignore
@@ -372,7 +372,7 @@ Delivery is at least once, completion included: a failing callback retries the w
 job and the retry stores another artifact (retention owns cleanup), so key the
 business effect on `request_id` and do callback writes inside `execution.begin(..)`,
 which fences them against an expired or cancelled lease. Everything runs on
-the job's one unit of work (ADR 36): `pdf_request`, `render_html` and
+the job's one unit of work (ADR 37): `pdf_request`, `render_html` and
 `render_pdf` get its connection as a read client for the owner's own records,
 and `pdf_rendered` gets the unit itself (`db`) for `execution.begin(..)`. `View` needs the Web host's `/pdf/render` route and
 `pdf.render_origin`, so a private host without HTTP renders `Inline` or `Document`.

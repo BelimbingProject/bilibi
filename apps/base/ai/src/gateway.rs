@@ -3,7 +3,7 @@
 //! no connection while the provider works: settings are read on the
 //! caller's unit, which releases its connection before the request,
 //! Integration records the exchange on its own, and the row is written on
-//! the unit's next connection afterwards (ADR 36).
+//! the unit's next connection afterwards (ADR 37).
 use crate::{
     contributions::{
         AUTOMATION_ENABLED, COMPANY_ENABLED, ENABLED, PROVIDERS, PROVIDER_KEYS, TIMEOUT_MAX,
@@ -252,7 +252,7 @@ impl Ai {
             ..Call::default()
         };
         // The model may take its whole deadline: the unit's connection goes
-        // back to the pool meanwhile (ADR 36).
+        // back to the pool meanwhile (ADR 37).
         db.release();
         let sent = tokio::time::timeout(
             deadline + CUT_OFF_GRACE,

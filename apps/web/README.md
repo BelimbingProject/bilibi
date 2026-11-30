@@ -4,7 +4,7 @@ Bilibi serves one staff router and, when `PUBLIC_ORIGIN` and `PUBLIC_BIND_ADDR` 
 
 # Units of work
 
-**Web is the host: it opens one unit of work (`Db`) per request, live event, agent call, webhook, download and command, and hands it down; nothing below it reaches the pool (ADR 36, `apps/base/database/README.md`).**
+**Web is the host: it opens one unit of work (`Db`) per request, live event, agent call, webhook, download and command, and hands it down; nothing below it reaches the pool (ADR 37, `apps/base/database/README.md`).**
 
 - A page, download, link or action gets it as `request.db`; a live page gets one per event, refresh or wake, ended before the answer is written to the socket.
 - A door check that runs before the route (the public site's lookup and budget, trusted proxies, the agent rate gate) uses a short unit of its own that ends before the request's begins. Error pages read branding on a fresh unit after the handler's has ended.

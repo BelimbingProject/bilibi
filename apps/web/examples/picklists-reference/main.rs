@@ -310,7 +310,7 @@ struct Proof {
     boundary: Arc<MutationBoundary>,
     lists: Arc<PickLists>,
     /// For the other people a race or a load needs: each a unit of work of
-    /// its own in a task of its own (ADR 36).
+    /// its own in a task of its own (ADR 37).
     pool: bilibi_database_pool::Pool,
 }
 impl Proof {

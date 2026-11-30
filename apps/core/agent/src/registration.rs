@@ -95,7 +95,7 @@ impl AgentAccess {
             return Err(OAuthError::SlowDown);
         }
         // The fetch may take its whole timeout: the unit's connection goes
-        // back to the pool meanwhile (ADR 36).
+        // back to the pool meanwhile (ADR 37).
         db.release();
         let reply = self
             .integration

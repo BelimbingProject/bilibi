@@ -34,7 +34,7 @@ impl Handler for LocateWorker {
     ) -> HandlerFuture<'a> {
         Box::pin(async move {
             // The job's unit holds the pool's only connection; the read runs
-            // on it and never asks for another (ADR 36).
+            // on it and never asks for another (ADR 37).
             if db.get().await.is_err() {
                 return Outcome::Cancel("no_connection");
             }

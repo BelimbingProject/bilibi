@@ -52,7 +52,7 @@ enum Bootstrap {
 /// on every launch, prints only what changed and reports a refusal without
 /// failing, so the server still starts.
 pub async fn seed(pool: &bilibi_database_pool::Pool, at_startup: bool) -> Result<()> {
-    // This command's unit of work (ADR 36).
+    // This command's unit of work (ADR 37).
     let mut unit = pool.open();
     let db = &mut unit;
     let app = crate::App::new(pool, "http://localhost")?;
@@ -270,7 +270,7 @@ async fn provision(tx: &Transaction<'_>) -> Result<i64> {
 /// `bilibi-web seed-production`: only the module-contributed production
 /// seeds, in dependency order.
 pub async fn production(pool: &bilibi_database_pool::Pool) -> Result<()> {
-    // This command's unit of work (ADR 36).
+    // This command's unit of work (ADR 37).
     let mut unit = pool.open();
     let db = &mut unit;
     let app = crate::App::new(pool, "http://localhost")?;

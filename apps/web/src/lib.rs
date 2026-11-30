@@ -69,7 +69,7 @@ pub struct App {
     moved: Arc<routes::MovedRoutes>,
     credential_paths: Arc<CredentialPaths>,
     /// The process pool: the host opens one unit of work per request,
-    /// live event, job attempt and command from it (ADR 36).
+    /// live event, job attempt and command from it (ADR 37).
     pub pool: Pool,
     pub origin: Arc<str>,
     pub site: Site,
@@ -137,7 +137,7 @@ impl App {
     fn build(pool: &Pool, origin: &str, capture_logs: bool) -> Result<Self> {
         let modules = modules()?;
         let mut services = bilibi_module_registry::Services::default();
-        // Modules get the named separate connections, never the pool (ADR 36).
+        // Modules get the named separate connections, never the pool (ADR 37).
         services.provide("bootstrap.independent", Arc::new(pool.independent()))?;
         services.provide("bootstrap.background", Arc::new(pool.background()))?;
         // What this program is made of, for Base Software's status and reviews.
@@ -829,7 +829,7 @@ async fn logout(
     headers: HeaderMap,
     Form(form): Form<Logout>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -867,7 +867,7 @@ async fn upgrade(
     Query(options): Query<HashMap<String, String>>,
     ws: WebSocketUpgrade,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;

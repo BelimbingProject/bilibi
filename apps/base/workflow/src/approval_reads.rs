@@ -98,7 +98,7 @@ impl ReadHandler for Reads {
         "base/workflow"
     }
     /// Each read proves the live scope and reads in one transaction: the
-    /// door's (ADR 36).
+    /// door's (ADR 37).
     fn requires_transaction(&self) -> bool {
         true
     }

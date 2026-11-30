@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when a crate that is not a host can reach the process pool (ADR 36).
+"""Fail when a crate that is not a host can reach the process pool (ADR 37).
 
 Module and Domain code receives the unit of work (`bilibi_database::Db`) its
 host opened and never reaches the pool, so a missing connection is a compile
@@ -53,7 +53,7 @@ ALLOWED = {
     "postgres": set(),
 }
 WHY = {
-    "bilibi-database-pool": "take the `Db` your caller passed; only a host opens units of work (ADR 36)",
+    "bilibi-database-pool": "take the `Db` your caller passed; only a host opens units of work (ADR 37)",
 }
 
 
@@ -77,7 +77,7 @@ def main():
                 continue
             why = WHY.get(
                 dependency["name"],
-                "reach PostgreSQL through the `Db` your caller passed; `bilibi_database` re-exports its connection types (ADR 36)",
+                "reach PostgreSQL through the `Db` your caller passed; `bilibi_database` re-exports its connection types (ADR 37)",
             )
             print(
                 f"::error file={package['manifest_path']}::{package['name']} depends on {dependency['name']}: {why}."

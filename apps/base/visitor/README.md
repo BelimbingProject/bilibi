@@ -29,7 +29,7 @@ inventory::submit! { Contribution::new(CHANNELS, "cx/chat", provenance!(), &Chan
 // service "cx/chat.visitor" resolves to bilibi_visitor::ChannelService(Arc<dyn VisitorChannel>)
 ```
 
-`VisitorChannel` has five methods. The host calls them only after it has proved the origin, the token and the limits. Each of the first four gets `db`, the unit of work the host opened for that step (ADR 36): read and write your own records through it.
+`VisitorChannel` has five methods. The host calls them only after it has proved the origin, the token and the limits. Each of the first four gets `db`, the unit of work the host opened for that step (ADR 37): read and write your own records through it.
 
 | Method | The Domain decides |
 | --- | --- |

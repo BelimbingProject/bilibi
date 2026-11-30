@@ -113,7 +113,7 @@ pub trait QueuedPdfOwner: PdfOwner + HtmlOwner {
     fn worker_id(&self) -> &'static str;
     /// Resolve the request ID into current data, options and a mode. Read
     /// passwords from the owner's own secure store here, never from the job.
-    /// `client` is the job's own connection (ADR 36).
+    /// `client` is the job's own connection (ADR 37).
     fn pdf_request<'a>(
         &'a self,
         client: &'a dyn bilibi_tenancy::ReadClient,
@@ -125,7 +125,7 @@ pub trait QueuedPdfOwner: PdfOwner + HtmlOwner {
     /// Called once per successful render, at least once per request. An error
     /// retries the whole job and may store another artifact; retention owns
     /// cleanup. Use `rendered.request_id` as the idempotency key. `db` is the
-    /// job's unit of work (ADR 36); write in `execution.begin`'s transaction.
+    /// job's unit of work (ADR 37); write in `execution.begin`'s transaction.
     fn pdf_rendered<'a>(
         &'a self,
         db: &'a mut bilibi_database::Db,

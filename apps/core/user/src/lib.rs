@@ -289,10 +289,10 @@ pub struct UserService {
     pub(crate) persons: std::sync::Arc<bilibi_person::PersonService>,
     pub(crate) affiliations: std::sync::Arc<bilibi_affiliation::AffiliationService>,
     mailer: std::sync::Arc<bilibi_mail::Mailer>,
-    /// Mail sent after a write commits, on a unit of its own (ADR 36).
+    /// Mail sent after a write commits, on a unit of its own (ADR 37).
     background: std::sync::Arc<bilibi_database::Background>,
     /// 2FA proof and failure evidence, which must survive the caller's
-    /// rollback (ADR 36).
+    /// rollback (ADR 37).
     independent: std::sync::Arc<bilibi_database::Independent>,
     templates: std::sync::Arc<bilibi_templates::Templates>,
     settings: std::sync::Arc<bilibi_settings::Settings>,

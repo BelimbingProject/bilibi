@@ -387,7 +387,6 @@ inventory::submit! {
             })))) },
             bilibi_module_registry::Service { id:oversight_web::PAGES, factory:oversight_web::service },
             bilibi_module_registry::Service { id:SETUP_PAGES, factory:|services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope,Error>(Arc::new(setup_web::Pages {
-                db:services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 contracts:services.get(bilibi_agent_api::page::SERVICE)?,
                 authentication:services.get("base/tenancy.authentication")?,
                 authorization:services.get("base/tenancy.authorization")?,

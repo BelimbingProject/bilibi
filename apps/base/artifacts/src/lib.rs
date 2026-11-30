@@ -228,7 +228,7 @@ pub type RenderFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send 
 /// from the caller's `data` and its own records, and returns complete PDF bytes
 /// (use `pdf::render` for text and tables). Never log document contents.
 pub trait PdfOwner: Owner {
-    /// `client` is the caller's connection or transaction (ADR 36), for the
+    /// `client` is the caller's connection or transaction (ADR 37), for the
     /// owner's own records.
     fn render_pdf<'a>(
         &'a self,

@@ -8,7 +8,7 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
-use bilibi_database::pool;
+use bilibi_database_pool::pool;
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
@@ -57,16 +57,18 @@ async fn main() -> Result<(), Error> {
                 .into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     db.get()
         .await?
         .batch_execute(
             "DELETE FROM platform_operator; INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1)",
         )
         .await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35574")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35574")?;
     // The fixture enrols no authenticator; the browser proof exercises 2FA.
     app.services
         .get::<bilibi_step_up::StepUp>(bilibi_step_up::SERVICE)?
@@ -84,25 +86,21 @@ async fn main() -> Result<(), Error> {
 
     // The operator: tenant 1's full-access administrator, who is not a
     // member of tenant 2.
-    let login = app.user.login("admin@example.test", password).await?;
-    let operator = app.security.guard(&login.token).await?;
+    let login = app.user.login(db, "admin@example.test", password).await?;
+    let operator = app.security.guard(db, &login.token).await?;
     let browser = Browser {
         app: &app,
         token: &login.token,
     };
-    let seal = |scope: Scope, tenant: i64| {
-        let db = db.clone();
-        let authentication = authentication.clone();
-        async move {
-            let client = db.get().await?;
-            authentication
-                .for_tenant_setup(&**client, &scope, tenant)
-                .await
-        }
+    let seal = async |db: &bilibi_database::Db, scope: &Scope, tenant: i64| {
+        let client = db.get().await?;
+        authentication
+            .for_tenant_setup(&**client, scope, tenant)
+            .await
     };
 
     println!("== 1. the operator seals tenant {CUSTOMER}'s setup without a membership there");
-    let setup = seal(operator.clone(), CUSTOMER).await?;
+    let setup = seal(db, &operator, CUSTOMER).await?;
     println!(
         "  tenant {} ({}), actor user {} of tenant {}",
         setup.tenant(),
@@ -114,22 +112,22 @@ async fn main() -> Result<(), Error> {
         "the setup scope is tenant 2's and its actor is the operator",
         setup.tenant() == CUSTOMER && setup.setup_operator().map(Scope::tenant) == Some(1),
     );
-    let own = seal(operator.clone(), 1).await;
+    let own = seal(db, &operator, 1).await;
     checks.check(
         "the operator's own tenant is refused (Invalid)",
         matches!(own, Err(bilibi_database::Error::Invalid)),
     );
-    let unknown = seal(operator.clone(), 999_999).await;
+    let unknown = seal(db, &operator, 999_999).await;
     checks.check(
         "an unknown tenant is refused (NotFound)",
         matches!(unknown, Err(bilibi_database::Error::NotFound)),
     );
     let member_login = app
         .user
-        .login("manager@other.example.test", password)
+        .login(db, "manager@other.example.test", password)
         .await?;
-    let member = app.security.guard(&member_login.token).await?;
-    let not_operator = seal(member, 1).await;
+    let member = app.security.guard(db, &member_login.token).await?;
+    let not_operator = seal(db, &member, 1).await;
     checks.check(
         "a tenant 2 administrator, not the operator, cannot seal one (Forbidden)",
         matches!(not_operator, Err(bilibi_database::Error::Forbidden)),
@@ -137,7 +135,7 @@ async fn main() -> Result<(), Error> {
 
     println!("== 2. setup reads are admitted, business reads are refused");
     let listed = registry
-        .read(&db, &setup, "core.company.list", &json!({}))
+        .read(db, &setup, "core.company.list", &json!({}))
         .await;
     let names: Vec<String> = listed
         .as_ref()
@@ -153,7 +151,7 @@ async fn main() -> Result<(), Error> {
         listed.is_ok() && names == ["Private other-tenant company"],
     );
     for business in ["core.person.list", "core.activity.list"] {
-        let refused = registry.read(&db, &setup, business, &json!({})).await;
+        let refused = registry.read(db, &setup, business, &json!({})).await;
         println!("  {business}: {:?}", refused.as_ref().err());
         checks.check(
             &format!("{business} is refused"),
@@ -179,7 +177,7 @@ async fn main() -> Result<(), Error> {
         reason.as_deref() == Some(bilibi_authz::BUSINESS_DATA),
     );
     let pins = registry
-        .read(&db, &setup, "core.user.pins.read", &json!({}))
+        .read(db, &setup, "core.user.pins.read", &json!({}))
         .await;
     checks.check(
         "a self-service contract (core.user.pins.read) is refused",
@@ -203,7 +201,7 @@ async fn main() -> Result<(), Error> {
         .await?
         .get(0);
     let listed = registry
-        .read(&db, &setup, "core.company.list", &json!({}))
+        .read(db, &setup, "core.company.list", &json!({}))
         .await;
     let ids: Vec<i64> = listed
         .as_ref()
@@ -225,19 +223,14 @@ async fn main() -> Result<(), Error> {
         )
     };
     let get = registry
-        .read(
-            &db,
-            &setup,
-            "core.company.get",
-            &json!({"company_id":trade}),
-        )
+        .read(db, &setup, "core.company.get", &json!({"company_id":trade}))
         .await;
     checks.check(
         "core.company.get refuses the trade organisation",
         forbidden(&get),
     );
     let own = registry
-        .read(&db, &setup, "core.company.get", &json!({"company_id":100}))
+        .read(db, &setup, "core.company.get", &json!({"company_id":100}))
         .await;
     checks.check(
         "core.company.get reads the tenant's own company",
@@ -245,7 +238,7 @@ async fn main() -> Result<(), Error> {
     );
     let relationships = registry
         .read(
-            &db,
+            db,
             &setup,
             "core.company.relationship.list",
             &json!({"company_id":100}),
@@ -276,6 +269,7 @@ async fn main() -> Result<(), Error> {
     ] {
         let invited = users
             .invite_member(
+                db,
                 &setup,
                 &bilibi_user::InvitationInput {
                     name: name.into(),
@@ -294,6 +288,7 @@ async fn main() -> Result<(), Error> {
     }
     let own_sign_in = users
         .invite_member(
+            db,
             &setup,
             &bilibi_user::InvitationInput {
                 name: "Alex Admin".into(),
@@ -334,7 +329,7 @@ async fn main() -> Result<(), Error> {
     let authority = plans.tenant_setup(&browser, CUSTOMER);
     let invited = plans
         .commit(
-            &setup,
+            db, &setup,
             &authority,
             &[PlannedOperation {
                 key: "core.user.invitation.create".into(),
@@ -361,7 +356,7 @@ async fn main() -> Result<(), Error> {
         .get(0);
     checks.check("the plan assigns the custom manager role by ID", assigned);
     let open = registry
-        .read(&db, &setup, "core.user.invitation.list", &json!({}))
+        .read(db, &setup, "core.user.invitation.list", &json!({}))
         .await;
     let addresses = open
         .as_ref()
@@ -386,7 +381,7 @@ async fn main() -> Result<(), Error> {
         .get(0);
     let saved = plans
         .commit(
-            &setup,
+            db, &setup,
             &authority,
             &[PlannedOperation {
                 key: "core.company.update".into(),
@@ -414,7 +409,7 @@ async fn main() -> Result<(), Error> {
 
     println!("== 5. a tenant setting through the plan door, as an agent would");
     let settings = registry
-        .read(&db, &setup, "base.settings_editor.tenant.list", &json!({}))
+        .read(db, &setup, "base.settings_editor.tenant.list", &json!({}))
         .await?;
     let text = settings["result"]["settings"]
         .as_array()
@@ -431,6 +426,7 @@ async fn main() -> Result<(), Error> {
         Some(key) => {
             let committed = plans
                 .commit(
+                    db,
                     &setup,
                     &authority,
                     &[PlannedOperation {

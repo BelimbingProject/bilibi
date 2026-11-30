@@ -202,7 +202,7 @@ impl Recorder {
     /// Runs the writer and the background housekeeping (settings refresh and
     /// process sampling) until `shutdown` flips, then flushes what is queued.
     /// Call once per process; a second call is refused. Each write, refresh
-    /// and sample opens its own unit of work from the host's `pool` (ADR 36).
+    /// and sample opens its own unit of work from the host's `pool` (ADR 37).
     pub async fn run(self: Arc<Self>, pool: &Pool, shutdown: watch::Receiver<bool>) -> Result<()> {
         let receiver = self
             .receiver

@@ -3,7 +3,9 @@
 
 Reads the lines this change adds (comment lines excluded) and finds each new
 escape hatch: `#[allow(`, `#[expect(`, `Pending::Every`, `Pending::Events`, `Pending::Temporary`, `Pending::HumanOnly`,
-`begin_view_state(`, `Independent`, `Background`, `Html::raw(` and `|safe`. Every one is
+`begin_view_state(`, an `Independent` or `Background` unit (its service
+lookup, or an `independent….open("…")` / `background….spawn("…", …)`,
+ADR 37), `Html::raw(` and `|safe`. Every one is
 printed to the job summary, so a reviewer sees all exceptions in one place.
 
 The check fails only when a hatch has no line in the pull request body, under
@@ -35,7 +37,7 @@ HATCHES = [
     ("Pending::Temporary", re.compile(r"\bPending::Temporary\b")),
     ("Pending::HumanOnly", re.compile(r"\bPending::HumanOnly\b")),
     ("begin_view_state", re.compile(r"(?<!fn )\bbegin_view_state\(")),
-    # ADR 36: a connection separate from the unit of work, named with its why.
+    # ADR 37: a connection separate from the unit of work, named with its why.
     ("Independent", re.compile(r"(?i)\bindependent\b[\w.()]*\.open\(\s*\"|\bbilibi_database::INDEPENDENT\b|\"base/database\.independent\"")),
     ("Background", re.compile(r"(?i)\bbackground\b[\w.()]*\.spawn\(\s*\"|\bbilibi_database::BACKGROUND\b|\"base/database\.background\"")),
     ("Html::raw", re.compile(r"\bHtml::raw\(")),

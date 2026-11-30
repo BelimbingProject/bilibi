@@ -1,5 +1,5 @@
 //! The process pool, from which a host opens one unit of work per request,
-//! live event, job attempt, tick or command (ADR 36).
+//! live event, job attempt, tick or command (ADR 37).
 //!
 //! Only hosts depend on this crate (`scripts/db-hosts.py`): module and Domain
 //! code receives the unit (`bilibi_database::Db`) its host opened and has no

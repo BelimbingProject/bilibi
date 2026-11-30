@@ -233,14 +233,14 @@ pub struct Window {
 /// The installation owner supplies current enforcement policy. Missing binding fails closed.
 pub trait Enforcement: Send + Sync {
     /// Read on Step-up's own connection (`client`), which it holds for the
-    /// call: a hook never takes a connection of its own (ADR 36).
+    /// call: a hook never takes a connection of its own (ADR 37).
     fn enforced<'a>(&'a self, client: &'a tokio_postgres::Client) -> ProofFuture<'a, bool>;
 }
 
 type Registered = (Method, Arc<dyn Provider>);
 
 pub struct StepUp {
-    /// Step-up's own connections (ADR 36): what a check leaves behind must
+    /// Step-up's own connections (ADR 37): what a check leaves behind must
     /// stay when the caller's write rolls back.
     independent: Arc<Independent>,
     settings: Arc<Settings>,

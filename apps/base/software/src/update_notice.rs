@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::watch, time};
 
 impl Software {
-    /// `db` is the loop's unit of work (ADR 36), released between checks.
+    /// `db` is the loop's unit of work (ADR 37), released between checks.
     pub async fn run_update_checks(self: Arc<Self>, mut db: Db, mut stop: watch::Receiver<bool>) {
         let db = &mut db;
         let mut ticks = time::interval(Duration::from_secs(15 * 60));

@@ -877,7 +877,7 @@ impl Engine {
         sql.commit().await?;
         Ok(page)
     }
-    /// [`Self::my_approvals`] in the caller's transaction (ADR 36).
+    /// [`Self::my_approvals`] in the caller's transaction (ADR 37).
     pub(crate) async fn my_approvals_on(
         &self,
         sql: &tokio_postgres::Transaction<'_>,
@@ -1408,7 +1408,7 @@ impl Engine {
         sql.commit().await?;
         Ok(value)
     }
-    /// [`Self::approval_exceptions`] in the caller's transaction (ADR 36).
+    /// [`Self::approval_exceptions`] in the caller's transaction (ADR 37).
     pub(crate) async fn approval_exceptions_on(
         &self,
         sql: &tokio_postgres::Transaction<'_>,
@@ -1936,7 +1936,7 @@ impl Engine {
         sql.commit().await?;
         Ok(value)
     }
-    /// [`Self::approval_delegations`] in the caller's transaction (ADR 36).
+    /// [`Self::approval_delegations`] in the caller's transaction (ADR 37).
     pub(crate) async fn approval_delegations_on(
         &self,
         sql: &tokio_postgres::Transaction<'_>,
