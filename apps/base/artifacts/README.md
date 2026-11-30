@@ -79,34 +79,29 @@ module-local PDF serializer, and store through `Owned::generate_pdf` or
 printing and signed render URLs are below (A4); AES-256 passwords and queued
 rendering are in the last sections (A5).
 
-Implement `PdfOwner` (an `Owner` extension) on the same trusted adapter. `generate_pdf`
-authorizes `Create` first, then calls `render_pdf(client, scope, company,
-reference, data)`, where `client` is the caller's connection (a read client,
-ADR 37). The owner selects what the document contains from its own records,
-read through `client`, and the request `data`, formats dates and exact numbers into strings, and returns
-complete PDF bytes. `generate_pdf` validates them, then `put` stores them as
-`application/pdf` (reserve, publish, reauthorize, audit). Nothing is rendered
-for an unauthorized actor, and refused output stores nothing.
+Implement `PdfOwner` on the trusted adapter. `generate_pdf` authorizes `Create`, then calls `pdf_data` with the unit's read client to select the facts the actor may see. It releases the connection before calling `render_pdf` with those typed facts, then reacquires it to validate and store the PDF. Storage rechecks authority, so refused output stores nothing.
 
 ```rust,ignore
 impl PdfOwner for DocumentOwner {
-    fn render_pdf<'a>(&'a self, client: &'a dyn ReadClient, scope: &'a Scope,
-        company: OrganisationId, reference: &'a Reference, data: &'a Value) -> RenderFuture<'a> {
+    type PdfData = Document;
+
+    fn pdf_data<'a>(&'a self, client: &'a dyn ReadClient, scope: &'a Scope,
+        company: OrganisationId, reference: &'a Reference, data: &'a Value)
+        -> PdfDataFuture<'a, Self::PdfData> {
         Box::pin(async move {
-            pdf::render(&Document {
+            Ok(Document {
                 title: "Record summary".into(),
                 metadata: Metadata { author: Some("Document owner".into()), ..Default::default() },
-                blocks: vec![
-                    Block::Text("Facts selected by the owning module.".into()),
-                    Block::Table { headers: vec!["Record".into(), "Value".into()],
-                        rows: vec![vec!["A".into(), "12.50".into()]] },
-                    Block::PageBreak,
-                ],
+                blocks: vec![Block::Text("Facts selected by the owning module.".into())],
             })
         })
     }
+
+    fn render_pdf(&self, document: Self::PdfData) -> RenderFuture<'_> {
+        Box::pin(async move { pdf::render(&document) })
+    }
 }
-let metadata = documents.generate_pdf(&mut client, reference, &json!({})).await?;
+let metadata = documents.generate_pdf(db, reference, &json!({})).await?;
 ```
 
 Layout is fixed: A4, built-in Courier 10 pt, 85
@@ -372,9 +367,7 @@ Delivery is at least once, completion included: a failing callback retries the w
 job and the retry stores another artifact (retention owns cleanup), so key the
 business effect on `request_id` and do callback writes inside `execution.begin(..)`,
 which fences them against an expired or cancelled lease. Everything runs on
-the job's one unit of work (ADR 37): `pdf_request`, `render_html` and
-`render_pdf` get its connection as a read client for the owner's own records,
-and `pdf_rendered` gets the unit itself (`db`) for `execution.begin(..)`. `View` needs the Web host's `/pdf/render` route and
+the job's one unit of work (ADR 37): `pdf_request`, `render_html` and `pdf_data` get its connection as a read client for the owner's own records. Document rendering receives the prepared facts after the unit releases its connection; `pdf_rendered` gets the unit itself (`db`) for `execution.begin(..)`. `View` needs the Web host's `/pdf/render` route and
 `pdf.render_origin`, so a private host without HTTP renders `Inline` or `Document`.
 No Domain owner is wired yet: the production worker catalog stays empty.
 

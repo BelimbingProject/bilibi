@@ -82,17 +82,21 @@ impl HtmlOwner for Statements {
     }
 }
 impl PdfOwner for Statements {
-    fn render_pdf<'a>(
+    type PdfData = String;
+    fn pdf_data<'a>(
         &'a self,
         _: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Scope,
         _: OrganisationId,
         reference: &'a Reference,
         _: &'a Value,
-    ) -> RenderFuture<'a> {
+    ) -> bilibi_artifacts::PdfDataFuture<'a, Self::PdfData> {
+        Box::pin(async move { Ok(reference.subject.clone()) })
+    }
+    fn render_pdf(&self, subject: Self::PdfData) -> RenderFuture<'_> {
         Box::pin(async move {
             pdf::render(&pdf::Document {
-                title: format!("Statement {}", reference.subject),
+                title: format!("Statement {subject}"),
                 metadata: Default::default(),
                 blocks: vec![pdf::Block::Text(format!("{MARKER} balance 1,204.50"))],
             })

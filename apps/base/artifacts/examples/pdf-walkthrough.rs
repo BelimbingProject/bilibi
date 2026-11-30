@@ -157,14 +157,19 @@ impl Owner for Items {
 /// The owner, not the caller, decides what the document contains: the internal
 /// note column is never selected, whatever the request data asks for.
 impl PdfOwner for Items {
-    fn render_pdf<'a>(
+    type PdfData = (Reference, Value);
+    fn pdf_data<'a>(
         &'a self,
         _: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Scope,
         _: OrganisationId,
         reference: &'a Reference,
         data: &'a Value,
-    ) -> RenderFuture<'a> {
+    ) -> bilibi_artifacts::PdfDataFuture<'a, Self::PdfData> {
+        Box::pin(async move { Ok((reference.clone(), data.clone())) })
+    }
+    fn render_pdf(&self, facts: Self::PdfData) -> RenderFuture<'_> {
+        let (reference, data) = facts;
         self.renders.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             match data["mode"].as_str() {
@@ -343,7 +348,7 @@ async fn main() -> Result<()> {
     println!("== owner-selected content stored as application/pdf");
     let stored = documents
         .generate_pdf(
-            client,
+            db,
             reference(),
             &json!({"title":"Order 1 (confirmed)","include_note":true,"extra":"Caf\u{e9} \u{a9} 2026"}),
         )
@@ -355,7 +360,7 @@ async fn main() -> Result<()> {
             .map(|m| (&m.id, &m.content_type, m.byte_size)),
     );
     let metadata = stored?;
-    let read = documents.read(client, &metadata.id).await?;
+    let read = documents.read(db.get_mut().await?, &metadata.id).await?;
     std::fs::write(out.join("generated.pdf"), &read.bytes)?;
     println!(
         "read back {} bytes, validate={:?}, sha256 {}",
@@ -369,7 +374,7 @@ async fn main() -> Result<()> {
         "unauthorized same-tenant actor (render not called)",
         store
             .for_owner(&peer, company, &owner)
-            .generate_pdf(client, reference(), &json!({}))
+            .generate_pdf(db, reference(), &json!({}))
             .await
             .map(|m| m.id),
     );
@@ -377,7 +382,7 @@ async fn main() -> Result<()> {
         "cross-tenant actor",
         store
             .for_owner(&other, company, &owner)
-            .generate_pdf(client, reference(), &json!({}))
+            .generate_pdf(db, reference(), &json!({}))
             .await
             .map(|m| m.id),
     );
@@ -388,35 +393,35 @@ async fn main() -> Result<()> {
     show(
         "non-object data",
         documents
-            .generate_pdf(client, reference(), &json!("text"))
+            .generate_pdf(db, reference(), &json!("text"))
             .await
             .map(|m| m.id),
     );
     show(
         "renderer returns HTML",
         documents
-            .generate_pdf(client, reference(), &json!({"mode":"garbage"}))
+            .generate_pdf(db, reference(), &json!({"mode":"garbage"}))
             .await
             .map(|m| m.id),
     );
     show(
         "renderer returns truncated PDF",
         documents
-            .generate_pdf(client, reference(), &json!({"mode":"truncated"}))
+            .generate_pdf(db, reference(), &json!({"mode":"truncated"}))
             .await
             .map(|m| m.id),
     );
     show(
         "unsupported text in owner data",
         documents
-            .generate_pdf(client, reference(), &json!({"extra":"\u{65e5}\u{672c}"}))
+            .generate_pdf(db, reference(), &json!({"extra":"\u{65e5}\u{672c}"}))
             .await
             .map(|m| m.id),
     );
     show(
         "store_pdf rejects non-PDF bytes",
         documents
-            .store_pdf(client, reference(), b"%PDF-1.4 not really")
+            .store_pdf(db.get_mut().await?, reference(), b"%PDF-1.4 not really")
             .await
             .map(|m| m.id),
     );
@@ -425,10 +430,10 @@ async fn main() -> Result<()> {
     show(
         "store_pdf accepts a valid multi-page PDF",
         documents
-            .store_pdf(client, reference(), &multi)
+            .store_pdf(db.get_mut().await?, reference(), &multi)
             .await
             .map(|m| (m.byte_size, m.content_type)),
     );
-    ledger(client).await?;
+    ledger(db.get_mut().await?).await?;
     Ok(())
 }

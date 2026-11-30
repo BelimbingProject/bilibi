@@ -252,14 +252,16 @@ impl<O: QueuedPdfOwner> PdfRenderHandler<O> {
                 if !request.data.is_object() {
                     return failed(&Error::Invalid, "pdf_render_failed");
                 }
-                let Ok(client) = db.get().await else {
-                    return Outcome::Retry("pdf_database_unavailable");
-                };
-                let bytes = match self
+                let facts = match self
                     .owner
-                    .render_pdf(&**client, scope, job.company, &job.reference, &request.data)
+                    .pdf_data(&**client, scope, job.company, &job.reference, &request.data)
                     .await
                 {
+                    Ok(facts) => facts,
+                    Err(error) => return failed(&error, "pdf_render_failed"),
+                };
+                db.release();
+                let bytes = match self.owner.render_pdf(facts).await {
                     Ok(bytes) => bytes,
                     Err(error) => return failed(&error, "pdf_render_failed"),
                 };

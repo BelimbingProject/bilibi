@@ -223,21 +223,23 @@ pub trait Owner: Send + Sync + 'static {
     }
 }
 pub type RenderFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send + 'a>>;
+pub type PdfDataFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 /// Implement on an owner that generates PDFs. Base authorizes `Create` before
-/// calling `render_pdf`, which selects only the data the scope's actor may see
-/// from the caller's `data` and its own records, and returns complete PDF bytes
-/// (use `pdf::render` for text and tables). Never log document contents.
+/// calling `pdf_data` to select visible facts and `render_pdf` to produce bytes.
+/// Use `pdf::render` for text and tables. Never log document contents.
 pub trait PdfOwner: Owner {
+    type PdfData: Send;
     /// `client` is the caller's connection or transaction (ADR 37), for the
     /// owner's own records.
-    fn render_pdf<'a>(
+    fn pdf_data<'a>(
         &'a self,
         client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         reference: &'a Reference,
         data: &'a Value,
-    ) -> RenderFuture<'a>;
+    ) -> PdfDataFuture<'a, Self::PdfData>;
+    fn render_pdf(&self, data: Self::PdfData) -> RenderFuture<'_>;
 }
 /// No storage location or raw database row escapes the facade.
 #[derive(Clone, Debug)]
@@ -542,20 +544,28 @@ impl<O: PdfOwner> Owned<'_, O> {
     /// a private `application/pdf` artifact. Same call rules as `put`.
     pub async fn generate_pdf(
         &self,
-        client: &mut Client,
+        db: &mut bilibi_database::Db,
         reference: Reference,
         data: &Value,
     ) -> Result<Metadata> {
         if !data.is_object() {
             return Err(Error::Invalid);
         }
-        self.authorize(&*client, Operation::Create, Some(&reference))
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.authorize(&**client, Operation::Create, Some(&reference))
             .await?;
-        let bytes = self
+        let facts = self
             .owner
-            .render_pdf(&*client, self.scope, self.company, &reference, data)
+            .pdf_data(&**client, self.scope, self.company, &reference, data)
             .await?;
-        self.store_pdf(client, reference, &bytes).await
+        db.release();
+        let bytes = self.owner.render_pdf(facts).await?;
+        self.store_pdf(
+            db.get_mut().await.map_err(bilibi_database::Error::from)?,
+            reference,
+            &bytes,
+        )
+        .await
     }
 }
 impl<O: Owner> Owned<'_, O> {
