@@ -649,7 +649,6 @@
       this.sidebar = this.el.querySelector('#app-sidebar');
       this.backdrop = this.el.querySelector('#app-sidebar-backdrop');
       this.content = this.el.querySelector('#app-content');
-      this.topbarMain = this.el.querySelector('#app-topbar-main');
       this.statusbar = this.el.querySelector('#app-statusbar');
       this.drag = this.el.querySelector('#app-sidebar-drag');
       this.pinned = this.el.querySelector('#app-pinned');
@@ -889,7 +888,7 @@
     },
 
     onGlobalKey(event) {
-      // The open search is a modal dialog: Escape and Tab are its own.
+      // The open search is a modal dialog: Escape is its own.
       if (this.search?.isOpen()) return;
       if (event.key === 'Escape') {
         if (this.pinnedMenuOpen()) {
@@ -899,19 +898,6 @@
         }
         if (this.controls?.panels().some((panel) => !panel.hidden)) return;
         this.closeDrawer();
-        return;
-      }
-      if (event.key !== 'Tab' || this.desktop() || !this.drawerOpen) return;
-      const nodes = this.focusable();
-      if (nodes.length === 0) return;
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
       }
     },
 
@@ -1288,12 +1274,13 @@
       if (this.sidebar) {
         this.sidebar.toggleAttribute('inert', hideDrawer);
         this.sidebar.setAttribute('aria-hidden', hideDrawer ? 'true' : 'false');
-        this.sidebar.setAttribute('aria-modal', drawerOpen ? 'true' : 'false');
-        this.sidebar.setAttribute('role', drawerOpen ? 'dialog' : 'navigation');
         this.sidebar.style.width = desktop ? `${this.width}px` : '';
       }
       this.drag?.setAttribute('aria-valuenow', String(this.width));
-      for (const region of [this.content, this.statusbar, this.topbarMain]) {
+      // The open drawer overlays and disables only the page body: the top bar,
+      // search included, stays usable, so the drawer is not modal and Tab
+      // moves between the top bar and the menu.
+      for (const region of [this.content, this.statusbar]) {
         if (!region) continue;
         region.toggleAttribute('inert', drawerOpen);
         region.setAttribute('aria-hidden', drawerOpen ? 'true' : 'false');
