@@ -99,6 +99,7 @@ impl Previews {
         let mut unit = self
             .independent
             .open("a read stages the preview, and the read's own transaction never commits");
+        unit.try_get().await?;
         let client = unit.get_mut().await?;
         let company = scope
             .current_company()

@@ -99,7 +99,14 @@ async fn main() -> Result<()> {
     let root = std::env::var("BILIBI_ARTIFACTS_DEMO_ROOT")?;
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
-    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool_with(
+        &std::env::var("DATABASE_URL")?,
+        bilibi_database_pool::PoolLimits {
+            size: 16,
+            wait: std::time::Duration::from_secs(5),
+            independent: 1,
+        },
+    )?;
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
@@ -303,15 +310,38 @@ async fn main() -> Result<()> {
         }
     }
 
+    db.release();
+    let independent = pool.independent();
+    let (held, ready) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let holder = tokio::spawn(async move {
+        let unit = independent.open("the walkthrough occupies the independent pool for a preview admission check");
+        let _client = unit.get().await?;
+        let _ = held.send(());
+        let _ = released.await;
+        assert!(unit.holds());
+        Ok::<(), bilibi_database::Error>(())
+    });
+    ready.await?;
+    assert_eq!(pool.independent_status().available, 0);
+    assert_eq!(pool.independent_status().max_size, 1);
+    let input = json!({
+        "key":contract::KEY,"language":"en","company_id":1,
+        "layout":contract::EN.replace("Production sheet","Private draft sample"),
+    });
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        contracts.read(db, &manager, "base.templates.print.preview", &input),
+    ).await?;
+    assert!(matches!(refused, Err(bilibi_agent_api::Error::Backend(Error::Pool(_)))), "unexpected preview result: {refused:?}");
+    let _ = release.send(());
+    holder.await??;
     let draft = contracts
         .read(
             db,
             &manager,
             "base.templates.print.preview",
-            &json!({
-                "key":contract::KEY,"language":"en","company_id":1,
-                "layout":contract::EN.replace("Production sheet","Private draft sample"),
-            }),
+            &input,
         )
         .await?;
     let path = draft["result"]["preview_path"]

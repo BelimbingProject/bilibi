@@ -116,6 +116,7 @@ impl Privacy {
                 independent = self
                     .independent
                     .open("the reveal audit must survive the surrounding write's rollback");
+                independent.try_get().await?;
                 independent.get_mut().await?
             }
             At::Unit(db) => db.get_mut().await?,
