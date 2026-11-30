@@ -316,7 +316,8 @@ An omitted owner password falls back to the user password.
 ```rust,ignore
 let options = PdfOptions::default().template_version("statement-v1").data_version("run-17")
     .password(Secret::new(password)?, None);
-let artifact = documents.render_inline_with(&mut client, reference, &data, &options).await?;
+let artifact = documents.render_inline_with(db, reference, &data, &options).await?;
+let client = db.get_mut().await?;
 let copy = documents.protect_with_password(&mut client, &artifact, &user, Some(&owner)).await?;
 ```
 
