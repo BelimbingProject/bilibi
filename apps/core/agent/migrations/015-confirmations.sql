@@ -5,6 +5,8 @@ CREATE TABLE core_agent_confirmations (
     id text PRIMARY KEY CHECK (id ~ '^[0-9a-f]{32}$'),
     tenant_id bigint NOT NULL,
     user_id bigint NOT NULL,
+    step_up_tenant_id bigint NOT NULL,
+    step_up_user_id bigint NOT NULL,
     connection_id bigint NOT NULL REFERENCES core_agent_connections(id) ON DELETE CASCADE,
     connection_tenant_id bigint NOT NULL,
     connection_user_id bigint NOT NULL,

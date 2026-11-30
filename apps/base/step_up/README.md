@@ -105,7 +105,7 @@ A tenant-setup scope (the platform operator on another tenant's setup, `Scope::s
 
 On the web `required` replaces `code_required`. `refusal(operation, reason)` builds the answer body.
 
-**The person types the code in Bilibi, not in chat** ([ADR 36](../../../docs/architecture/decisions/36-save-without-asking-on-ai-connections.md)). Codes expire in seconds, so the agent edges (`/mcp`, `/api/v1`) add `confirm_id`, `confirm_url` (`/ai/confirm/{id}`, owned by Core Agent) and `status_operation` to a `step_up_required` answer. The person opens the link, enters the code, and the agent waits on `core.agent.confirm.status`, then repeats the commit. A code passed as `step_up_code` still works.
+**The person types the code in Bilibi, not in chat** ([ADR 37](../../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)). Codes expire in seconds, so the agent edges (`/mcp`, `/api/v1`) add `confirm_id`, `confirm_url` (`/ai/confirm/{id}`, owned by Core Agent) and `status_operation` to a `step_up_required` answer (carrying the target tenant's scope when `core.agent.tenant.switch` requires entry 2FA). The person opens the link, enters the code, and the agent waits on `core.agent.confirm.status`, then repeats the commit. Direct wire `step_up_code` remains supported for the inline review card and CLI clients.
 
 | Method | Use |
 |---|---|

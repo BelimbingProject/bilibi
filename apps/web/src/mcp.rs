@@ -186,7 +186,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     if operation == "mcp.search" {
         outcome = page_hits(&app, &scope, &message, outcome).await;
     } else if operation == "mcp.commit" {
-        outcome = step_up_confirm_link(&app, &scope, outcome).await;
+        outcome = step_up_confirm_link(&app, &scope, &message, outcome).await;
     }
     let targets = targets(&app, &message, &outcome);
     answer(
@@ -199,11 +199,21 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     )
 }
 
-async fn step_up_confirm_link(app: &App, scope: &Scope, mut outcome: Outcome) -> Outcome {
+async fn step_up_confirm_link(
+    app: &App,
+    scope: &Scope,
+    message: &Value,
+    mut outcome: Outcome,
+) -> Outcome {
     if let Outcome::Reply(reply) = &mut outcome {
         if let Some(content) = reply.pointer_mut("/result/structuredContent") {
             if content.get("error").and_then(Value::as_str) == Some("step_up_required") {
-                api::attach_step_up_link(app, scope, content).await;
+                let operations: Vec<PlannedOperation> = message
+                    .pointer("/params/arguments/operations")
+                    .cloned()
+                    .and_then(|list| serde_json::from_value(list).ok())
+                    .unwrap_or_default();
+                api::attach_step_up_link(app, scope, &operations, content).await;
                 reply["result"] = protocol::tool_result(content.clone(), true);
             }
         }

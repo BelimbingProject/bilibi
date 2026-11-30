@@ -950,7 +950,12 @@ impl PlanAuthority for Grant<'_> {
 /// link (`/ai/confirm/{id}`) so the person can type their 2FA code in Bilibi
 /// instead of chat. Returns the refusal unchanged when step-up cannot be
 /// satisfied (impersonating/unavailable) or if creating the row fails.
-pub(crate) async fn attach_step_up_link(app: &App, scope: &Scope, body: &mut Value) {
+pub(crate) async fn attach_step_up_link(
+    app: &App,
+    scope: &Scope,
+    operations: &[PlannedOperation],
+    body: &mut Value,
+) {
     if body.get("error").and_then(Value::as_str) != Some("step_up_required") {
         return;
     }
@@ -966,7 +971,7 @@ pub(crate) async fn attach_step_up_link(app: &App, scope: &Scope, body: &mut Val
     let Ok(created) = app
         .api
         .access
-        .create_step_up_confirmation(scope, operation, reason)
+        .create_step_up_confirmation(scope, operation, reason, operations)
         .await
     else {
         return;
@@ -982,7 +987,7 @@ pub(crate) async fn attach_step_up_link(app: &App, scope: &Scope, body: &mut Val
         map.insert(
             "message".into(),
             json!(format!(
-                "Ask the person to open {confirm_url} in Bilibi to enter their 2FA code, then wait with core.agent.confirm.status and retry the same commit. As a fallback, repeat commit with step_up_code."
+                "Ask the person to open {confirm_url} in Bilibi to enter their 2FA code, then wait with core.agent.confirm.status and retry the same commit."
             )),
         );
     }
@@ -1336,7 +1341,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                 reason,
             })) => {
                 let mut body = bilibi_base::step_up::refusal(operation, reason);
-                attach_step_up_link(&app, &scope, &mut body).await;
+                attach_step_up_link(&app, &scope, &operations, &mut body).await;
                 Err(refusal(StatusCode::FORBIDDEN, body))
             }
             Err(error) => Err(api_error(error)),

@@ -49,6 +49,7 @@ struct ConfirmView<'a> {
     is_auto_save: bool,
     until: Option<Instant>,
     operation_label: String,
+    step_up_tenant_name: Option<&'a str>,
     status: &'a str,
     error: Html,
     step_up: Option<StepUp>,
@@ -142,8 +143,8 @@ impl ConfirmPage {
         let (step_up, ended) = if conf.pending() {
             let methods: Vec<ProofMethod> = self
                 .pages
-                .step_up
-                .enrolled_methods(scope)
+                .access
+                .confirmation_enrolled_methods(scope, conf)
                 .await?
                 .into_iter()
                 .map(|m| ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
@@ -214,6 +215,7 @@ impl ConfirmPage {
             is_auto_save,
             until,
             operation_label,
+            step_up_tenant_name: conf.step_up_tenant_name.as_deref(),
             status: &conf.status,
             error,
             step_up,

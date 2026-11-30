@@ -200,14 +200,10 @@ impl Reviews {
     }
 
     /// Confirms that `id` is a live pending review owned by this exact agent
-    /// connection and browser session, so a card commit can be distinguished
-    /// from an unreviewed commit without trusting a caller-supplied string.
+    /// connection and browser session, so a server-trusted browser review card
+    /// commit can be distinguished from an unreviewed commit.
     pub async fn is_pending(&self, scope: &bilibi_tenancy::Scope, id: &str) -> Result<bool> {
-        if id.len() != 32
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !valid_review_id(id) {
             return Ok(false);
         }
         let agent = scope.agent().ok_or(Error::Forbidden)?;
@@ -223,6 +219,41 @@ impl Reviews {
             .await
             .map_err(bilibi_database::Error::from)?;
         Ok(found.is_some())
+    }
+
+    /// Confirms that `id` is a live pending review owned by this exact agent
+    /// connection and browser session AND that `committed` matches an ordered
+    /// slice/subsequence of that review's `original_operations`.
+    pub async fn matches_pending(
+        &self,
+        scope: &bilibi_tenancy::Scope,
+        id: &str,
+        committed: &[crate::plans::PlannedOperation],
+    ) -> Result<bool> {
+        if !valid_review_id(id) || committed.is_empty() {
+            return Ok(false);
+        }
+        let agent = scope.agent().ok_or(Error::Forbidden)?;
+        let session = agent
+            .browser_session_fingerprint()
+            .ok_or(Error::Forbidden)?;
+        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let Some(row) = client
+            .query_opt(
+                "SELECT original_operations FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
+                &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
+            )
+            .await
+            .map_err(bilibi_database::Error::from)?
+        else {
+            return Ok(false);
+        };
+        let original: Vec<crate::plans::PlannedOperation> = match serde_json::from_value(row.get(0))
+        {
+            Ok(ops) => ops,
+            Err(_) => return Ok(false),
+        };
+        Ok(operations_match_original(committed, &original))
     }
 
     async fn finish(
@@ -392,6 +423,33 @@ impl bilibi_notifications::TodoSource for Reviews {
             })
         })
     }
+}
+
+fn valid_review_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn operations_match_original(
+    committed: &[crate::plans::PlannedOperation],
+    original: &[crate::plans::PlannedOperation],
+) -> bool {
+    if committed.is_empty() || committed.len() > original.len() {
+        return false;
+    }
+    let mut cursor = 0;
+    for op in committed {
+        let Some(offset) = original[cursor..]
+            .iter()
+            .position(|orig| orig.key == op.key && orig.input == op.input)
+        else {
+            return false;
+        };
+        cursor += offset + 1;
+    }
+    true
 }
 
 fn redact_review(card: &mut Value, operations: &mut Value) {
