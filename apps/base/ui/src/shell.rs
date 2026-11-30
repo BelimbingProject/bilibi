@@ -316,11 +316,11 @@ pub struct VersionBadge {
     pub built: Option<BuildTime>,
 }
 
-/// When a build was made. The badge shows it as `ddmm-hh:mm` and the tooltip
+/// When a build was made. The badge shows it as `mmdd-hhmm` and the tooltip
 /// as the one date and time format with its zone; both follow the top-bar time
 /// zone, and the browser formats the `local` mode (`assets/datetime.js`).
 pub struct BuildTime {
-    /// `ddmm-hh:mm` in the company zone and in UTC.
+    /// `mmdd-hhmm` in the company zone and in UTC.
     pub short_company: String,
     pub short_utc: String,
     pub instant: crate::flex_table::Instant,
