@@ -62,6 +62,7 @@ Each is named, owned by the host and enforced by its shape:
 
 | Connection | For | How it is held to its purpose |
 | --- | --- | --- |
+| Web edge checks and error branding | Refresh proxy trust or a listener budget before routing, or render an error after the handler ends | The host drops the edge unit before running the handler and ends the handler's unit before rendering an error. The same runtime backstop enforces the order. |
 | Queue's claim, lease and endings connections | Taking a job, keeping its lease, telling its owner how it ended | Units of the executor itself, never the job's; the job's own unit is separate. A job's fence (`Execution::begin`) runs inside the job's transaction. |
 | `Independent` (`base/database.independent`) | A write that must commit even when the unit's own transaction rolls back: an audited reveal, a spent step-up code, a capture-failure diagnostic, an exchange record | A separate small pool (`DATABASE_INDEPENDENT_POOL_SIZE`). A task that holds an independent connection is refused a pooled one, so the lock order is always pool first, then independent. A new use is an escape hatch the pull request explains. |
 | `Background` (`base/database.background`) | Work a module starts and does not wait for (a sign-in alert, a listener reacting to ended sessions) | Opens a fresh unit in a new task and returns nothing to wait on, so the starter can never hold its connection while waiting for the background one. A new use is an escape hatch the pull request explains. |
