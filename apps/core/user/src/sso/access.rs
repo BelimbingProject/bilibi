@@ -35,6 +35,7 @@ impl UserService {
         if audience.is_empty() || token.len() > 65536 {
             return Err(Error::Unauthorized);
         }
+        db.release();
         let claims = self
             .identities
             .get(&c.config.method)?

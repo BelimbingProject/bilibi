@@ -850,7 +850,7 @@ impl UserService {
     /// end the local session even if discovery or the remote provider is unavailable.
     pub async fn external_logout_destination(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         token: &str,
     ) -> Result<Option<String>> {
@@ -865,7 +865,7 @@ impl UserService {
     }
     async fn external_logout_destination_inner(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         token: &str,
     ) -> Result<Option<String>> {
@@ -886,6 +886,7 @@ impl UserService {
                     .open_owned("core/user.sso.logout", scope.tenant(), scope.user(), &v)
             })
             .transpose()?;
+        db.release();
         self.identities
             .get(&c.config.method)?
             .logout(
@@ -928,6 +929,7 @@ impl UserService {
         token: &str,
     ) -> Result<()> {
         let c = self.sso_connection(db, public, false).await?;
+        db.release();
         let delivery = self
             .identities
             .get(&c.config.method)?
