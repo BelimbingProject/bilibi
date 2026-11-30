@@ -92,6 +92,7 @@ than opening or committing an inner transaction.
 
 - Subscribe to a code-declared PostgreSQL channel through `Notifications` (`bilibi_database::NOTIFICATIONS`). The host opens one listener per channel outside the pool. The subscription yields notices and refresh hints. Read the records from your own unit with normal authorization.
 - A walkthrough that plays two people at once runs each in its own task with its own unit: `bilibi_walkthrough_fixture::race` and `Held` (another session's open transaction). Its own checks use `bilibi_walkthrough_fixture::checking()`, a connection outside the pool.
+- A runtime crate cannot depend on a walkthrough fixture. Fixtures can open connections to arrange data and check assertions outside the app's unit.
 - Clippy refuses `tokio_postgres::connect` outside the few named host sites (`clippy.toml`).
 
 ## The run-time backstop
