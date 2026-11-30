@@ -31,6 +31,9 @@ pub(crate) struct Invite {
     replacing: Option<(i64, String, String)>,
     /// The roles of that invitation this inviter may not give.
     withheld: Vec<String>,
+    /// Until the inviter touches the form, Staff is selected when they may
+    /// give it; the invitation carries exactly what the form then posts.
+    untouched: bool,
 }
 
 impl Invite {
@@ -47,6 +50,7 @@ impl Invite {
             errors: Vec::new(),
             notice: String::new(),
             invited: false,
+            untouched: true,
             again,
             replacing: None,
             withheld: Vec::new(),
@@ -78,6 +82,7 @@ impl Invite {
                     .retain(|role| offered.iter().any(|offer| offer.id == *role));
                 self.replacing = Some((user, input.name.clone(), input.email.clone()));
                 self.input = input;
+                self.untouched = false;
             }
             Ok(None) => {
                 self.notice =
@@ -129,10 +134,14 @@ impl Invite {
         drop(client);
         let can_invite = self.pages.allowed(scope, INVITE).await?;
         let roles = self.grantable_roles(scope).await?;
-        // `invite_member` gives Staff when nothing is picked and the inviter may give it.
-        let staff_default = roles
+        let staff = roles
             .iter()
-            .any(|role| role.is_system && role.code.as_deref() == Some(bilibi_authz::STAFF_ROLE));
+            .find(|role| role.is_system && role.code.as_deref() == Some(bilibi_authz::STAFF_ROLE))
+            .map(|role| role.id);
+        let selected = match staff {
+            Some(staff) if self.untouched => vec![staff],
+            _ => self.input.roles.clone(),
+        };
         let field = |key: &str, label: &str| {
             let field = Field::in_form("invitation", key)
                 .id(format!("invitation-{key}"))
@@ -166,16 +175,14 @@ impl Invite {
             &MultiSelect::in_form("invitation", "roles")
                 .id("invitation-roles")
                 .label("Roles")
-                .placeholder(if staff_default {
-                    "Staff"
-                } else {
-                    "No roles preassigned"
-                })
+                .placeholder("No roles preassigned")
                 .selection_label(":count role selected|:count roles selected")
-                .hint(if staff_default {
-                    "Leave empty to give Staff: every Domain, no Administration. Access starts when the invitation is accepted."
-                } else {
+                .hint(if staff.is_some() {
+                    "Staff opens every Domain and no Administration; it is selected to start with. Clear the roles to send without one. Giving a role may ask for your second factor."
+                } else if roles.is_empty() {
                     "Optional. The selected access starts when the invitation is accepted."
+                } else {
+                    "Optional. The selected access starts when the invitation is accepted. Giving a role may ask for your second factor."
                 })
                 .options(
                     roles
@@ -183,7 +190,7 @@ impl Invite {
                         .map(|role| Choice::new(&role.name, role.id.to_string()))
                         .collect(),
                 )
-                .values(self.input.roles.iter().map(ToString::to_string).collect()),
+                .values(selected.iter().map(ToString::to_string).collect()),
         )?;
         let replacing = self.replacing.as_ref().map(|(_, name, _)| {
             format!("{name} has not accepted yet. Change the roles and send again: the new invitation replaces the open one, and its earlier link stops working.")
@@ -273,6 +280,7 @@ impl LiveState<Scope, Error> for Invite {
                     .collect::<Vec<_>>();
                 roles.sort_unstable();
                 roles.dedup();
+                self.untouched = false;
                 self.input = InvitationInput {
                     name: fields.get("name").cloned().unwrap_or_default(),
                     email: match &self.replacing {

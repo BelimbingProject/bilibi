@@ -319,22 +319,6 @@ pub async fn grantable(
         .collect())
 }
 
-/// The id of this tenant's contributed system role `code` (such as
-/// [`crate::STAFF_ROLE`]), once reconciliation has created it.
-pub async fn system_role(
-    client: &impl GenericClient,
-    scope: &Scope,
-    code: &str,
-) -> Result<Option<i64>> {
-    Ok(client
-        .query_opt(
-            "SELECT id FROM roles WHERE tenant_id=$1 AND code=$2 AND is_system",
-            &[&scope.tenant(), &code],
-        )
-        .await?
-        .map(|row| row.get(0)))
-}
-
 /// One role of this tenant. Another tenant's id and a missing id are the same
 /// `None`, so the answer never confirms that a role exists elsewhere.
 pub async fn get(
