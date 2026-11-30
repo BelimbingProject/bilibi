@@ -235,7 +235,10 @@ impl Show {
             view["filtered_column"] = json!(filtered.map(|column| &column.name));
         }
         if self.recorded.as_ref() != Some(&view) {
-            self.tables.gate.viewed(scope, view.clone()).await?;
+            self.tables
+                .gate
+                .viewed(&**client, scope, view.clone())
+                .await?;
             self.recorded = Some(view);
         }
         let module = self.tables.owners.module(&table.name);

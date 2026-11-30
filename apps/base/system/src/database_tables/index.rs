@@ -94,11 +94,14 @@ impl Index {
             "sort_dir": self.list.sort_dir.map(SortDir::key),
             "searched": !self.list.search.is_empty(),
         });
+        let client = self.tables.gate.db().get().await?;
         if self.recorded.as_ref() != Some(&view) {
-            self.tables.gate.viewed(scope, view.clone()).await?;
+            self.tables
+                .gate
+                .viewed(&**client, scope, view.clone())
+                .await?;
             self.recorded = Some(view);
         }
-        let client = self.tables.gate.db().get().await?;
         let pattern = Pattern::new(&self.list.search);
         let mut entries: Vec<Entry> = catalog::tables(&**client)
             .await?
