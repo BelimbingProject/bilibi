@@ -192,6 +192,11 @@ async fn notifications(url: &str) -> Result<()> {
     let client = unit.get_mut().await?;
     let notifications = pool.notifications();
     let mut listener = notifications.subscribe(CHANNEL).await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.next())
+            .await
+            .is_err()
+    );
     let payload = std::process::id().to_string();
     let pending = client.transaction().await?;
     pending
@@ -214,6 +219,45 @@ async fn notifications(url: &str) -> Result<()> {
     assert!(tokio::time::timeout(WAIT, hear(&mut listener))
         .await
         .map_err(|_| Error::Internal)?);
+    let listener_pid: i32 = client.query_one(
+        "SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND query=$1 AND pid<>pg_backend_pid()",
+        &[&format!("LISTEN \"{CHANNEL}\"")],
+    ).await?.get(0);
+    assert!(client
+        .query_one("SELECT pg_terminate_backend($1)", &[&listener_pid])
+        .await?
+        .get::<_, bool>(0));
+    assert!(matches!(
+        tokio::time::timeout(WAIT, listener.next()).await,
+        Ok(Some(bilibi_database::Notice::Refresh))
+    ));
+    client.batch_execute("CREATE TEMP TABLE notification_gap(value integer); INSERT INTO notification_gap VALUES (1)").await?;
+    let active: i64 = client.query_one(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND query=$1 AND pid<>pg_backend_pid()",
+        &[&format!("LISTEN \"{CHANNEL}\"")],
+    ).await?.get(0);
+    assert_eq!(
+        active, 0,
+        "the write must commit during the listener outage"
+    );
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(8), listener.next()).await,
+        Ok(Some(bilibi_database::Notice::Refresh))
+    ));
+    let count: i64 = client
+        .query_one("SELECT count(*) FROM notification_gap", &[])
+        .await?
+        .get(0);
+    assert_eq!(count, 1);
+    client
+        .query_one("SELECT pg_notify($1,$2)", &[&CHANNEL, &payload])
+        .await?;
+    assert!(tokio::time::timeout(WAIT, hear(&mut listener))
+        .await
+        .map_err(|_| Error::Internal)?);
+    println!(
+        "PASS notifications: reconnect refreshes a commit missed after the disconnect refresh"
+    );
     println!("PASS notifications: the dedicated listener works with the pool full and hears the write at commit");
     Ok(())
 }

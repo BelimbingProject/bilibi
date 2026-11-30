@@ -101,8 +101,9 @@ impl Notifications {
 
 impl Relay {
     async fn run(self, config: Config, channel: &'static str) {
+        let mut established = false;
         loop {
-            let _ = self.read(&config, channel).await;
+            let _ = self.read(&config, channel, &mut established).await;
             self.listening.send_replace(false);
             let _ = self.notices.send(Notice::Refresh);
             tokio::time::sleep(RETRY).await;
@@ -113,7 +114,12 @@ impl Relay {
         clippy::disallowed_methods,
         reason = "The host keeps a dedicated LISTEN connection and exposes only notifications (ADR 37)."
     )]
-    async fn read(&self, config: &Config, channel: &'static str) -> Result<()> {
+    async fn read(
+        &self,
+        config: &Config,
+        channel: &'static str,
+        established: &mut bool,
+    ) -> Result<()> {
         let (client, mut connection) = config.connect(NoTls).await?;
         // drive the connection while LISTEN is sent, then keep reading it for
         // as long as the server holds it open.
@@ -126,6 +132,10 @@ impl Relay {
                 biased;
                 result = &mut listen, if starting => {
                     result?;
+                    if *established {
+                        let _ = self.notices.send(Notice::Refresh);
+                    }
+                    *established = true;
                     self.listening.send_replace(true);
                     starting = false;
                 }
