@@ -22,6 +22,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str =
+    "Saved questions about your records. Each person who runs one sees only what they may see.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "You do not have permission to build reports.";
 /// Own columns a new rows report starts with.
@@ -47,7 +50,7 @@ fn builtins() -> Vec<BuiltinColumn> {
     let mut updated = BuiltinColumn::new("updated", "Updated");
     updated.kind = ColumnType::Datetime;
     vec![
-        BuiltinColumn::new("name", "Name"),
+        BuiltinColumn::new("name", "Label"),
         BuiltinColumn::new("record_type", "Records"),
         BuiltinColumn::new("kind", "Kind"),
         BuiltinColumn::new("sharing", "Shared"),
@@ -121,11 +124,15 @@ impl Index {
     ) -> Result<Option<String>> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
-            "filters" => self
-                .state
-                .apply_filters(&params::form_values(value, FILTERS_FORM)),
+            "filters" => self.state.apply_filters(
+                &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?,
+            ),
             "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(&params::string_values(value)) {
+            "grid" => match self.columns.handle(
+                &params::string_values_checked(value, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?,
+            ) {
                 ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
@@ -147,7 +154,8 @@ impl Index {
         let Some(draft) = self.new.as_mut() else {
             return Ok(None);
         };
-        let fields = params::form_values(value, "report");
+        let fields = params::form_values_checked(value, "report", params::FIELD_LIMIT)
+            .map_err(Error::refused)?;
         draft.name = fields.get("name").cloned().unwrap_or_default();
         draft.record_type = fields.get("record_type").cloned().unwrap_or_default();
         draft.kind = fields.get("kind").cloned().unwrap_or_default();
@@ -347,7 +355,7 @@ impl Index {
         };
         let header = render(Header {
             title: Html::text("Reports"),
-            subtitle: "Saved questions about your records. Each person who runs one sees only what they may see.",
+            subtitle: DESCRIPTION,
             actions,
             ..Header::default()
         })?;
@@ -504,7 +512,7 @@ fn label_for(key: &str) -> &'static str {
     match key {
         "record_type" => "Records",
         "kind" => "Kind",
-        _ => "Name",
+        _ => "Label",
     }
 }
 
@@ -541,7 +549,8 @@ fn new_dialog(draft: &NewDraft, types: &HashMap<String, String>) -> Result<Html>
     }
     let fields = [
         Field::in_form("report", "name")
-            .label("Name")
+            .label("Label")
+            .hint("Example: Open orders by month")
             .value(&draft.name)
             .required()
             .errors(errors("name"))

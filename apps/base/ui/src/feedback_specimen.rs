@@ -19,6 +19,7 @@ pub struct FeedbackSpecimen {
     tabs_narrow: Vec<Tab<'static>>,
     tabs_buttons: Vec<Tab<'static>>,
     tabs_single: Vec<Tab<'static>>,
+    tabs_counted: Vec<Tab<'static>>,
     long_paragraphs: Vec<usize>,
     flash_in_dialog: FlashMap<'static>,
     instance_statuses: Vec<InstanceStatus<'static>>,
@@ -46,7 +47,13 @@ impl FeedbackSpecimen {
     pub fn new() -> Self {
         let link = |label| Tab::link("#component-tabs", label, label == "Overview");
         Self {
-            confirmation_reason: crate::Html::render(&crate::Field::named("reason").id("design-library-confirm-reason").label("Reason (optional)").kind(crate::InputKind::Textarea)).expect("confirmation reason specimen"),
+            confirmation_reason: crate::Html::render(
+                &crate::Field::named("reason")
+                    .id("design-library-confirm-reason")
+                    .label("Reason (optional)")
+                    .kind(crate::InputKind::Textarea),
+            )
+            .expect("confirmation reason specimen"),
             tabs_links: [
                 "Overview",
                 "History",
@@ -71,6 +78,12 @@ impl FeedbackSpecimen {
                 Tab::button("switch-tab", "settings", "Settings", false),
             ],
             tabs_single: vec![Tab::link("#component-tabs", "Overview", true)],
+            tabs_counted: [("Open", "3"), ("Closed", "1,240"), ("All", "10,000+")]
+                .map(|(label, count)| Tab {
+                    count: count.into(),
+                    ..Tab::link("#component-tabs", label, label == "Open")
+                })
+                .into(),
             long_paragraphs: (1..=18).collect(),
             flash_in_dialog: FlashMap {
                 error: "The changes could not be saved.",
@@ -78,13 +91,51 @@ impl FeedbackSpecimen {
                 ..FlashMap::default()
             },
             statusbar_tags: vec![
-                StatusbarTag { id: "design-library-ai-quiet", label: "AI", title: "AI is off", controls: "design-library-ai-panel", state: "off", quiet: true },
-                StatusbarTag { id: "design-library-ai-connected", label: "AI", title: "AI is on", controls: "design-library-ai-panel", state: "on", quiet: false },
+                StatusbarTag {
+                    id: "design-library-ai-quiet",
+                    label: "AI",
+                    title: "AI is off",
+                    controls: "design-library-ai-panel",
+                    state: "off",
+                    quiet: true,
+                },
+                StatusbarTag {
+                    id: "design-library-ai-connected",
+                    label: "AI",
+                    title: "AI is on",
+                    controls: "design-library-ai-panel",
+                    state: "on",
+                    quiet: false,
+                },
             ],
             instance_statuses: vec![
-                InstanceStatus { id: "", tone: StatusKind::Info, role: "development", role_label: "Dev", label: "Dev", title: "You are on Dev.", editable: true },
-                InstanceStatus { id: "", tone: StatusKind::Warning, role: "staging", role_label: "Staging", label: "Training", title: "You are on Training (Staging).", editable: false },
-                InstanceStatus { id: "", tone: StatusKind::Error, role: "production", role_label: "Production", label: "Production", title: "You are on Production.", editable: false },
+                InstanceStatus {
+                    id: "",
+                    tone: StatusKind::Info,
+                    role: "development",
+                    role_label: "Dev",
+                    label: "Dev",
+                    title: "You are on Dev. This is a development copy. Changes here do not affect production.",
+                    editable: true,
+                },
+                InstanceStatus {
+                    id: "",
+                    tone: StatusKind::Warning,
+                    role: "staging",
+                    role_label: "Staging",
+                    label: "Training",
+                    title: "You are on Training (Staging). This is a test copy. Changes here do not affect production.",
+                    editable: false,
+                },
+                InstanceStatus {
+                    id: "",
+                    tone: StatusKind::Error,
+                    role: "production",
+                    role_label: "Production",
+                    label: "Production",
+                    title: "You are on Production.",
+                    editable: false,
+                },
             ],
             instance_badges: vec![
                 InstanceBadge {
@@ -122,7 +173,7 @@ impl FeedbackSpecimen {
                     tone: StatusKind::Error,
                     role: "production",
                     label: "SBG Production",
-                    message: "This is the live system. Changes here change real data.",
+                    message: "",
                     class: "",
                 },
             ],

@@ -19,8 +19,8 @@
 //!   kept in the address; drag is off on coarse pointers and "Move…" is the
 //!   path.
 use crate::{
-    Alert, Button, ButtonVariant, Choice, Field, Form, Html, InputKind, Modal, ModalWidth,
-    StatusKind, Tab, Tabs,
+    calendar::Urgency, Alert, Button, ButtonVariant, Choice, Field, Form, Html, InputKind, Modal,
+    ModalWidth, StatusKind, Tab, Tabs,
 };
 use askama::Template;
 use std::collections::HashMap;
@@ -84,12 +84,14 @@ pub struct BoardCard {
     pub column: String,
     pub title: String,
     /// Up to [`MAX_FACTS`] short lines below the title; more are dropped.
-    pub facts: Vec<String>,
+    pub facts: Vec<Html>,
     pub href: String,
     pub version: String,
     /// The columns this viewer may move it to (for a workflow subject, the
     /// statuses its edges allow for this person). Empty: not movable.
     pub targets: Vec<String>,
+    /// An open card that is late or due soon: drawn with its word.
+    pub urgency: Option<Urgency>,
 }
 
 impl BoardCard {
@@ -102,12 +104,23 @@ impl BoardCard {
             href: String::new(),
             version: String::new(),
             targets: Vec::new(),
+            urgency: None,
         }
     }
 
-    pub fn fact(mut self, fact: impl Into<String>) -> Self {
+    /// Marks an open card as overdue or due soon.
+    pub fn urgency(mut self, urgency: Option<Urgency>) -> Self {
+        self.urgency = urgency;
+        self
+    }
+
+    pub fn fact(self, fact: impl AsRef<str>) -> Self {
+        self.fact_html(Html::text(fact.as_ref()))
+    }
+
+    pub fn fact_html(mut self, fact: Html) -> Self {
         if self.facts.len() < MAX_FACTS {
-            self.facts.push(fact.into());
+            self.facts.push(fact);
         }
         self
     }
@@ -310,7 +323,7 @@ struct CardView {
     dom_id: String,
     id: String,
     title: String,
-    facts: Vec<String>,
+    facts: Vec<Html>,
     href: String,
     version: String,
     column: String,
@@ -318,6 +331,9 @@ struct CardView {
     targets: String,
     movable: bool,
     name: String,
+    /// The box's border and background, and the word that goes with them.
+    surface: &'static str,
+    urgency: &'static str,
 }
 
 struct ColumnView {
@@ -444,10 +460,14 @@ impl View {
             .map(|column| column.label.as_str())
             .unwrap_or_default();
         let mut name = format!("{}, {status}", card.title);
-        for fact in card.facts.iter().take(MAX_FACTS) {
-            name.push_str(&format!(", {fact}"));
+        if let Some(urgency) = card.urgency {
+            name.push_str(&format!(", {}", urgency.label().to_lowercase()));
         }
         CardView {
+            surface: card
+                .urgency
+                .map_or("border-line bg-surface", Urgency::surface),
+            urgency: card.urgency.map_or("", Urgency::label),
             dom_id: format!("{}-card-{}", board.id, sanitized(&card.id)),
             id: card.id.clone(),
             title: card.title.clone(),
@@ -531,10 +551,8 @@ impl View {
             title: &format!("Move {}", card.title),
             cancel_event: MOVE_CANCEL,
             width: ModalWidth::Compact,
-            description: "",
-            role: "",
-            flash: None,
             body: form,
+            ..Modal::default()
         })
     }
 }

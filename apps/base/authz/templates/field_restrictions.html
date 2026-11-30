@@ -1,4 +1,4 @@
-{#- Administration › Authorization › Field Restrictions. The table, dialogs and header
+{#- Administration › Security › Access › Field Restrictions. The table, dialogs and header
     actions are rendered by src/restrictions_web.rs through the shared models;
     this file lays them out. The shell has no flash outlet of its own, so the
     page carries the flash group; an open dialog owns the flash instead. -#}
@@ -6,7 +6,7 @@
 {%- import "feedback.html" as feedback -%}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="field-restrictions-index") %}
-{% call ui::header(subtitle="Restrict who can view or edit each field, by role.", title_actions=title_actions, actions=actions) %}Field Restrictions{% endcall %}
+{% call ui::header(subtitle=crate::restrictions_web::DESCRIPTION, title_actions=title_actions, actions=actions) %}Field Restrictions{% endcall %}
 {% call ui::card(id="field-restrictions-card", inner_class="p-0") %}{{ table }}{% endcall %}
 {{ dialog }}
 {{ confirm }}

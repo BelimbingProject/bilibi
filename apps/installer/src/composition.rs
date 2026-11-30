@@ -1,8 +1,11 @@
 //! What a release is made of, read from the text its own program prints for
 //! `bilibi-web status` (`bilibi_web::status`), and what differs between two
 //! releases. The installer cannot link the program it installs, so it reads
-//! the text; a line it does not understand is skipped.
+//! the text. Release comparisons skip unrecognized lines. Admission rejects
+//! malformed Extension declarations.
+use regex_lite::Regex;
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 
 /// `{"platform": {"version", "release", "commit"}, "domains": [...],
 /// "extensions": [...]}`, each container `{"id", "version", "commit"}`.
@@ -18,15 +21,44 @@ pub fn parse(status: &str) -> Value {
                 Some(("Extensions", rest)) if rest.trim().is_empty() => 2,
                 _ => 0,
             };
-        } else if let Some(container) = container(line) {
+        } else {
             match section {
-                1 => domains.push(container),
-                2 => extensions.push(container),
+                1 => domains.extend(domain(line)),
+                2 => extensions.extend(extension(line)),
                 _ => {}
             }
         }
     }
     json!({"platform": platform, "domains": domains, "extensions": extensions})
+}
+
+pub fn admit(status: &str, mode: &str) -> Result<Value, String> {
+    if !matches!(mode, "shared" | "isolated") {
+        return Err("The saved installation.mode is invalid.".into());
+    }
+    let candidate = parse(status);
+    if candidate["platform"].is_null() {
+        return Err("The release does not report its Platform composition.".into());
+    }
+    let (_, extensions) = status
+        .split_once("\nExtensions:")
+        .ok_or("The release does not report its Extension composition.")?;
+    if extensions.trim() == "none mounted" {
+        return Ok(candidate);
+    }
+    if !extensions.starts_with('\n') || extensions.trim().is_empty() {
+        return Err("The release reports an invalid Extension composition.".into());
+    }
+    for line in extensions.lines().filter(|line| !line.is_empty()) {
+        let extension = container_fields(line)
+            .ok_or("The release reports an invalid Extension declaration.")?;
+        if mode == "shared" && extension.name("code").map(|code| code.as_str()) != Some("reviewed")
+        {
+            let id = &extension["id"];
+            return Err(format!("Extension {id} requires an isolated installation; use an isolated installation, or prepare a code-free release."));
+        }
+    }
+    Ok(candidate)
 }
 
 /// `Bilibi 0.1.1, release v0.1.1, commit abc` and its shorter forms.
@@ -47,10 +79,11 @@ fn platform(line: &str) -> Option<Value> {
     Some(json!({"version": version, "release": release, "commit": commit}))
 }
 
-/// `  finance 0.1.0, commit abc, modules: a, b`, `  finance untagged,
-/// commit abc, modules: a` or `  finance unpinned, modules: a`.
-fn container(line: &str) -> Option<Value> {
+fn domain(line: &str) -> Option<Value> {
     let (id, rest) = line.split_once(", modules:")?.0.trim().split_once(' ')?;
+    let (rest, code) = rest
+        .rsplit_once(", code: ")
+        .map_or((rest, None), |(rest, code)| (rest, Some(code)));
     let (version, commit) = match rest {
         "unpinned" => (None, None),
         _ => match rest.split_once(", commit ") {
@@ -58,7 +91,26 @@ fn container(line: &str) -> Option<Value> {
             None => (None, None),
         },
     };
-    Some(json!({"id": id, "version": version, "commit": commit}))
+    Some(json!({"id": id, "version": version, "commit": commit, "code": code}))
+}
+
+fn container_fields(line: &str) -> Option<regex_lite::Captures<'_>> {
+    static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A  (?P<id>[a-z][a-z0-9]*(?:_[a-z0-9]+)*) (?:unpinned|(?P<version>[^,\x00-\x20\x7F:]+), commit (?P<commit>[A-Za-z0-9]+))(?:, code: (?P<code>reviewed|customer))?, modules: [a-z][a-z0-9]*(?:_[a-z0-9]+)*/[a-z][a-z0-9]*(?:_[a-z0-9]+)*(?:, [a-z][a-z0-9]*(?:_[a-z0-9]+)*/[a-z][a-z0-9]*(?:_[a-z0-9]+)*)*\z")
+            .expect("valid release status grammar")
+    });
+    DECLARATION.captures(line)
+}
+
+fn extension(line: &str) -> Option<Value> {
+    let fields = container_fields(line)?;
+    let version = fields
+        .name("version")
+        .map(|value| value.as_str())
+        .filter(|v| *v != "untagged");
+    let commit = fields.name("commit").map(|value| value.as_str());
+    let code = fields.name("code").map(|value| value.as_str());
+    Some(json!({"id": &fields["id"], "version": version, "commit": commit, "code": code}))
 }
 
 /// What differs from one release to another: a Platform change as
@@ -184,4 +236,21 @@ fn older(a: &Value, b: &Value) -> bool {
             .collect()
     };
     matches!((numbers(a), numbers(b)), (Some(a), Some(b)) if a < b)
+}
+
+/// `bilibi-web status` on a release folder: it proves the program runs on
+/// this machine, and its text names what the release holds.
+pub fn status(dir: &std::path::Path) -> Result<String, String> {
+    let out = crate::layout::release_command("30")?
+        .arg(dir.join("bilibi-web"))
+        .arg("status")
+        .output()
+        .map_err(|error| format!("could not run the copied program: {error}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "the copied program does not run on this server: {}",
+            crate::backup::tail(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

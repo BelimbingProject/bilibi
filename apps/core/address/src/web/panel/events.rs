@@ -73,11 +73,12 @@ impl Panel {
                             event,
                             &listed,
                             attachment,
-                            ("Address kinds updated.", "Failed to update address kinds."),
+                            "Failed to update address kinds.",
                         )
                         .await?;
                     if saved {
                         self.editing_kinds = None;
+                        self.notice(NoticeKind::Success, "Address kinds updated.");
                     }
                 }
             }
@@ -88,18 +89,19 @@ impl Panel {
                 {
                     let mut attachment = listed.attachment.attachment.clone();
                     attachment.is_primary = !attachment.is_primary;
-                    self.write_attachment(
-                        scope,
-                        credential,
-                        event,
-                        &listed,
-                        attachment,
-                        (
-                            "Address setting updated.",
+                    let saved = self
+                        .write_attachment(
+                            scope,
+                            credential,
+                            event,
+                            &listed,
+                            attachment,
                             "Failed to update address setting.",
-                        ),
-                    )
-                    .await?;
+                        )
+                        .await?;
+                    if saved {
+                        self.notice(NoticeKind::Success, "Address setting updated.");
+                    }
                 }
             }
             "save_address_priority" => {
@@ -118,7 +120,7 @@ impl Panel {
                                     event,
                                     &listed,
                                     attachment,
-                                    ("Address setting updated.", "Failed to update priority."),
+                                    "Failed to update priority.",
                                 )
                                 .await?;
                             self.statuses.put(
@@ -219,9 +221,8 @@ impl Panel {
         event: &str,
         listed: &AttachedAddress,
         attachment: AttachmentInput,
-        messages: (&str, &str),
+        failed: &str,
     ) -> Result<bool> {
-        let (saved, failed) = messages;
         match self
             .pages
             .submit(scope,credential,event,owner_contract(self.owner,"core.address.company.update_attachment","core.address.person.update_attachment"),
@@ -229,7 +230,7 @@ impl Panel {
             .await?
         {
             Ok(_) => {
-                self.notice(NoticeKind::Success, saved);
+                self.notice = None;
                 Ok(true)
             }
             Err(error) if fatal(&error) => Err(Error::Unauthorized),

@@ -136,35 +136,6 @@ impl FlashMap<'_> {
     }
 }
 
-/// Which banner a [`ConnectionBanners`] pair renders revealed and unbound, for
-/// presentation only.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Revealed {
-    #[default]
-    None,
-    Client,
-    Server,
-}
-
-impl Revealed {
-    pub fn is_client(&self) -> bool {
-        matches!(self, Self::Client)
-    }
-
-    pub fn is_server(&self) -> bool {
-        matches!(self, Self::Server)
-    }
-
-    /// The `data-connection` binding of the banner for `kind`: a presentation
-    /// copy is bound to no connection event.
-    pub fn binding(&self, kind: &'static str) -> &'static str {
-        match self {
-            Self::None => kind,
-            Self::Client | Self::Server => "",
-        }
-    }
-}
-
 /// A page-level message. Nothing renders while `message` is empty.
 #[derive(Template, Debug, Default)]
 #[template(
@@ -179,7 +150,7 @@ pub struct Flash<'a> {
     pub spinner: bool,
     pub hidden: bool,
     pub auto_dismiss: bool,
-    pub connection: &'a str,
+    pub connection: bool,
 }
 
 impl<'a> Flash<'a> {
@@ -194,8 +165,9 @@ impl<'a> Flash<'a> {
     }
 }
 
-/// The two banners the browser reveals when the connection drops. `id` derives
-/// both banner ids, so a container carries its own pair.
+/// The banner the browser reveals when the connection drops. `id` derives the
+/// banner's id, so a container carries its own. `revealed` renders it already
+/// shown and bound to no connection event, for presentation only.
 #[derive(Template, Debug, Default)]
 #[template(
     source = r#"{% import "feedback.html" as ui %}{% call ui::connection_banners(id=id, revealed=revealed) %}{% endcall %}"#,
@@ -203,11 +175,11 @@ impl<'a> Flash<'a> {
 )]
 pub struct ConnectionBanners<'a> {
     pub id: &'a str,
-    pub revealed: Revealed,
+    pub revealed: bool,
 }
 
 /// The layout's flash outlet: a permanent polite live region at the top right
-/// stacking messages most severe first, with the connection pair.
+/// stacking messages most severe first, with the connection banner.
 #[derive(Template, Debug, Default)]
 #[template(
     source = r#"{% import "feedback.html" as ui %}{% call ui::flash_group(id=id, messages=flash) %}{% endcall %}"#,
@@ -347,7 +319,7 @@ impl ModalWidth {
 /// an open modal is inert.
 #[derive(Template, Debug, Default)]
 #[template(
-    source = r#"{% import "dialog.html" as ui %}{% call ui::modal(id=id, title=title, cancel_event=cancel_event, width=width, description=description, role=role, owns_flash=flash.is_some(), messages=flash.unwrap_or_default()) %}{{ body|safe }}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as ui %}{% call ui::modal(id=id, title=title, cancel_event=cancel_event, width=width, description=description, role=role, owns_flash=flash.is_some(), messages=flash.unwrap_or_default(), close_icon=close_icon) %}{{ body|safe }}{% endcall %}"#,
     ext = "html"
 )]
 pub struct Modal<'a> {
@@ -357,6 +329,7 @@ pub struct Modal<'a> {
     pub width: ModalWidth,
     pub description: &'a str,
     pub role: &'a str,
+    pub close_icon: bool,
     pub flash: Option<FlashMap<'a>>,
     pub body: Html,
 }
@@ -393,6 +366,7 @@ pub struct Tab<'a> {
     pub event: &'a str,
     pub value: &'a str,
     pub label: Html,
+    pub count: String,
 }
 
 impl<'a> Tab<'a> {

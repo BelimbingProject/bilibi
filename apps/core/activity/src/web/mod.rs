@@ -3,10 +3,15 @@
 //! every write calls an operation contract through `PageContracts`
 //! (declared in `PageWrites`). No Bilimbi counterpart; the shapes follow
 //! Core Person's list and record pages and Core Company's record panels.
+mod feed;
 mod form;
+mod guest_person;
 mod list;
 mod panel;
 mod record;
+mod reminder_choices;
+mod reminder_defaults;
+mod series_delete;
 
 use crate::{Activities, Activity, Kind, Status};
 use askama::Template;
@@ -30,6 +35,8 @@ pub struct Pages {
     pub directory: Arc<PrincipalDirectory>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
+    pub step_up: Arc<bilibi_step_up::StepUp>,
+    pub picklists: Arc<bilibi_picklists::PickLists>,
     pub db: Db,
 }
 impl Pages {
@@ -41,6 +48,8 @@ impl Pages {
             directory: self.directory.clone(),
             display: self.display.clone(),
             locales: self.locales.clone(),
+            step_up: self.step_up.clone(),
+            picklists: self.picklists.clone(),
             db: self.db.clone(),
         }
     }
@@ -89,18 +98,24 @@ impl Pages {
 }
 
 /// The reader's clock: how instants are shown, and the zone a date-time
-/// field is read in. Until the browser reports its zone, a reader in the
-/// browser-local mode reads and enters times in the company's zone.
+/// field is read in.
 #[derive(Clone)]
 pub(crate) struct Clock {
     pub display: DisplayContext,
     pub zone: String,
+    ready: bool,
 }
 impl Clock {
     pub async fn new(pages: &Pages, scope: &Scope, browser: Option<&str>) -> Result<Self> {
         let display = pages.display(scope).await?;
         let zone = display.clock(browser, Timestamp::now()).timezone;
-        Ok(Self { display, zone })
+        let ready =
+            display.mode != Mode::Local || browser.is_some_and(bilibi_datetime::valid_timezone);
+        Ok(Self {
+            display,
+            zone,
+            ready,
+        })
     }
     fn tz(&self) -> TimeZone {
         TimeZone::get(&self.zone).unwrap_or(TimeZone::UTC)
@@ -118,34 +133,26 @@ impl Clock {
             i: self.instant(at),
         })
     }
-    /// An instant as text for an inline time fact, in the Platform's format
-    /// and in the zone its editor reads and enters times in.
-    pub fn text(&self, at: Timestamp) -> String {
-        DisplayContext {
-            mode: Mode::Company,
-            timezone: self.zone.clone(),
-            ..self.display.clone()
-        }
-        .render(at, Format::DateTime, Precision::Minute)
-        .text
-    }
     /// The value of a `datetime-local` field.
     pub fn local(&self, at: Option<Timestamp>) -> String {
         at.map(|t| t.to_zoned(self.tz()).strftime("%Y-%m-%dT%H:%M").to_string())
             .unwrap_or_default()
     }
-    /// A `datetime-local` value read in the reader's zone; `Ok(None)` when
-    /// blank.
     pub fn parse(&self, value: &str) -> std::result::Result<Option<Timestamp>, ()> {
+        Self::parse_in_zone(&self.zone, value)
+    }
+
+    fn parse_in_zone(zone: &str, value: &str) -> std::result::Result<Option<Timestamp>, ()> {
         let value = value.trim();
         if value.is_empty() {
             return Ok(None);
         }
+        let zone = TimeZone::get(zone).map_err(|_| ())?;
         let civil = civil::DateTime::strptime("%Y-%m-%dT%H:%M", value)
             .or_else(|_| civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", value))
             .map_err(|_| ())?;
         civil
-            .to_zoned(self.tz())
+            .to_zoned(zone)
             .map(|z| Some(z.timestamp()))
             .map_err(|_| ())
     }
@@ -169,13 +176,10 @@ impl BrowserZone {
     }
     /// The `browser_timezone` event's zone, when valid.
     pub fn accept(&mut self, value: &Value) {
-        self.zone = Some(
-            value["timezone"]
-                .as_str()
-                .filter(|zone| zone.len() <= 64 && bilibi_datetime::valid_timezone(zone))
-                .unwrap_or("Etc/UTC")
-                .to_owned(),
-        );
+        self.zone = value["timezone"]
+            .as_str()
+            .filter(|zone| bilibi_datetime::valid_timezone(zone))
+            .map(str::to_owned);
     }
     /// The request id the hook reports for, empty once it has.
     pub fn request(&self) -> &str {
@@ -228,9 +232,33 @@ pub(crate) fn icon(kind: Kind) -> &'static str {
     }
 }
 
+/// An open activity's timing: overdue once its start or due time has
+/// passed, imminent inside `window` (the tenant's
+/// `Activities::imminent_window`). A closed one, a note and one with no time
+/// are neither.
+pub(crate) fn urgency(
+    activity: &Activity,
+    now: Timestamp,
+    window: jiff::SignedDuration,
+) -> Option<bilibi_ui::calendar::Urgency> {
+    use bilibi_ui::calendar::Urgency;
+    if activity.is_closed() {
+        return None;
+    }
+    let when = activity.starts_at.or(activity.due_at)?;
+    if when < now {
+        Some(Urgency::Overdue)
+    } else if when < now + window {
+        Some(Urgency::Imminent)
+    } else {
+        None
+    }
+}
+
 /// The status as a badge: closed ones neutral or green, open ones overdue in
-/// red and imminent (within a day) in amber.
-pub(crate) fn status_badge(activity: &Activity) -> Result<Html> {
+/// red and imminent (inside the tenant's `window`) in amber.
+pub(crate) fn status_badge(activity: &Activity, window: jiff::SignedDuration) -> Result<Html> {
+    use bilibi_ui::calendar::Urgency;
     let Some(status) = activity.status else {
         return render(Badge::status(BadgeKind::Plain, "Note"));
     };
@@ -240,11 +268,10 @@ pub(crate) fn status_badge(activity: &Activity) -> Result<Html> {
             _ => BadgeKind::Neutral,
         }
     } else {
-        let now = Timestamp::now();
-        match activity.starts_at.or(activity.due_at) {
-            Some(when) if when < now => BadgeKind::Danger,
-            Some(when) if when < now + jiff::SignedDuration::from_hours(24) => BadgeKind::Warning,
-            _ => BadgeKind::Neutral,
+        match urgency(activity, Timestamp::now(), window) {
+            Some(Urgency::Overdue) => BadgeKind::Danger,
+            Some(Urgency::Imminent) => BadgeKind::Warning,
+            None => BadgeKind::Neutral,
         }
     };
     render(Badge::status(kind, status.label()))
@@ -261,8 +288,15 @@ pub(crate) const FIELDS: &[(&str, &str)] = &[
     ("due_at", "Due"),
     ("start_at", "Start"),
     ("outcome", "Outcome"),
+    ("location", "Location"),
+    ("join_url", "Join link"),
+    ("meeting_type", "Meeting type"),
     ("assignee", "Assigned to"),
+    ("guests", "Guests"),
+    ("guest", "Guest"),
     ("shared", "Who can see it"),
+    ("reminders", "Reminders"),
+    ("reminder_email", "Email reminders"),
     ("description", "Description"),
     ("internal_notes", "Internal notes"),
 ];
@@ -275,7 +309,10 @@ pub(crate) fn label(field: &str) -> &'static str {
 
 /// The page field a refusal's input path names (`patch.ends_at` is `ends_at`).
 pub(crate) fn field_of(path: &str) -> &str {
-    path.strip_prefix("patch.").unwrap_or(path)
+    match path.strip_prefix("patch.").unwrap_or(path) {
+        "reminder_minutes" => "reminders",
+        field => field,
+    }
 }
 
 /// Field refusals as one notice, each a sentence with its field's label:
@@ -296,6 +333,10 @@ pub(crate) fn sentences(fields: &std::collections::BTreeMap<String, Vec<String>>
         .join(" ")
 }
 
+/// What a stale version says on a page.
+pub(crate) const STALE: &str =
+    "The activity changed since this page loaded. Reload before trying again.";
+
 /// What a refused contract call says on the page. `Unauthorized` and a
 /// step-up request go back to the host unchanged.
 pub(crate) enum Refusal {
@@ -313,9 +354,7 @@ pub(crate) fn refusal(
             return Err(error)
         }
         E::Forbidden | E::Backend(Error::Forbidden) => Refusal::Message(forbidden.into()),
-        E::Backend(Error::Conflict) | E::PlanRejected(_) => Refusal::Message(
-            "The activity changed since this page loaded. Reload before trying again.".into(),
-        ),
+        E::Backend(Error::Conflict) | E::PlanRejected(_) => Refusal::Message(STALE.into()),
         E::NotFound => Refusal::Message("The activity could not be found.".into()),
         E::InvalidInput(fields) => match fields.get("already_closed") {
             Some(_) => Refusal::Message("This activity is already closed.".into()),
@@ -337,7 +376,9 @@ fn record_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
-            "list" | "detail" => Some("Activities"),
+            "list" => Some("Calendar"),
+            "detail" => Some("Activities"),
+            "feed" => Some("Calendar settings"),
             _ => None,
         }
     }
@@ -382,6 +423,7 @@ impl Pages {
                 record::Detail::new(self.shared(), scope, record_id(request)?, request.framed)
                     .await?,
             ),
+            "feed" => Box::new(feed::Feed::new(self.shared(), request.query)?),
             "company" | "person" | "record" => Box::new(panel::Panel::new(self.shared(), request)?),
             _ => return Err(Error::NotFound),
         })

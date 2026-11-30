@@ -65,9 +65,7 @@ pub fn inline_id(id: &str) -> bool {
 }
 fn initial_status(c: &Value) -> CommitStatus {
     let status = string(c, "status");
-    if status == "saved" {
-        CommitStatus::Saved
-    } else if status.contains("Pending is not allowed") {
+    if status.contains("Pending is not allowed") {
         CommitStatus::Error("Pending is not allowed.".into())
     } else if status.contains("description") {
         CommitStatus::Error("The description could not be saved.".into())
@@ -116,6 +114,7 @@ fn field(c: &Value, state: &State) -> Field {
         "textarea" => InputKind::Textarea,
         "select" => InputKind::Select,
         "checkbox" => InputKind::Checkbox,
+        "switch" => InputKind::Switch,
         "date" => InputKind::Date,
         "time" => InputKind::Time,
         "datetime-local" => InputKind::DatetimeLocal,
@@ -487,8 +486,11 @@ impl View<'_> {
             .state
             .display
             .clock(self.state.browser_zone.as_deref(), jiff::Timestamp::now());
-        let period =
-            bilibi_datetime::Period::parse(|key| self.state.period.get(key).cloned(), clock.today);
+        let period = bilibi_datetime::Period::parse_with_financial_years(
+            |key| self.state.period.get(key).cloned(),
+            clock.today,
+            Some(crate::state::financial_years(clock.today)),
+        );
         let Some(mut filter) = self
             .state
             .period_filters
@@ -498,6 +500,7 @@ impl View<'_> {
         else {
             return Ok(Html::EMPTY);
         };
+        filter = filter.financial_years(Some(crate::state::financial_years(clock.today)));
         filter.set(period, &clock);
         render(filter)
     }

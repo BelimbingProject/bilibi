@@ -11,6 +11,9 @@ use bilibi_ui::{
     BackLink, Button, ButtonVariant, Card, Field, Form, Header, Html, InputKind, StatusKind,
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str =
+    "Bring records in from a CSV file. You map its columns and check every row before anything is written.";
 /// The file input's name: the key the page consumes by.
 const UPLOAD: &str = "csv";
 
@@ -43,7 +46,7 @@ impl Upload {
         drop(object);
         let header = render(Header {
             title: Html::text("New Import"),
-            subtitle: "Bring records in from a CSV file. You map its columns and check every row before anything is written.",
+            subtitle: DESCRIPTION,
             actions: render(BackLink {
                 href: INDEX,
                 id: "import-new-back",
@@ -108,7 +111,8 @@ impl Upload {
         scope: &Scope,
         value: &serde_json::Value,
     ) -> Result<Option<String>> {
-        let form = params::form_values(value, "import");
+        let form = params::form_values_checked(value, "import", params::FIELD_LIMIT)
+            .map_err(Error::refused)?;
         self.record_type = form.get("record_type").cloned().unwrap_or_default();
         self.error = None;
         self.flash = None;

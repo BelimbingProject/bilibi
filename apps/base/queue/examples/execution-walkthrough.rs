@@ -2,8 +2,10 @@
 //! Modes let an operator exercise actual process death, retries and revocation,
 //! and (SP1) a job that runs as a named system principal with a sealed scope.
 use bilibi_authz::{
-    grants::Grants, CapabilityDefinition, SystemPrincipalDefinition, SystemScope,
-    VocabularyContribution, VOCABULARY,
+    authorize_proof,
+    grants::{Direct, Grants},
+    CapabilityDefinition, Reach, SystemPrincipalDefinition, SystemScope, VocabularyContribution,
+    VOCABULARY,
 };
 use bilibi_base::{
     party_ids::OrganisationId,
@@ -22,24 +24,32 @@ use std::{sync::Arc, time::Duration};
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 
 /// The specimen's named system principal, declared for the binding's
-/// capability and for the company secret's editor capability. Declaration
-/// grants nothing: `grant` gives it the durable tenant grants.
+/// capability and for the company secret's principal read capability.
+/// Declaration grants nothing: `grant` gives it the durable tenant grants.
 const PRINCIPAL: &str = "queue-specimen";
-const SECRET_VIEW: &str = "companies.secret.view";
+const SECRET_READ: &str = "companies.secret.read";
+const SECRET_EDIT: &str = "companies.secret.edit";
 /// An encrypted company setting only the granted principal may read.
 const SECRET_KEY: &str = "queue.specimen.secret";
+/// An existing-style definition that falls back to its editor capability.
+const LEGACY_SECRET_KEY: &str = "queue.specimen.legacy-secret";
 /// The fixture company the specimen reads its secret for.
 const COMPANY: i64 = 1;
 inventory::submit! { Contribution::new(VOCABULARY, "queue.execution-walkthrough", Provenance { module: "base/queue", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[], verbs: &[],
-    capabilities: &[CapabilityDefinition::tenant(SECRET_VIEW)],
+    capabilities: &[CapabilityDefinition::tenant(SECRET_READ), CapabilityDefinition::tenant(SECRET_EDIT)],
     roles: &[],
-    system_principals: &[SystemPrincipalDefinition { name: PRINCIPAL, capabilities: &["companies.update", SECRET_VIEW] }],
+    system_principals: &[SystemPrincipalDefinition { name: PRINCIPAL, capabilities: &["companies.update", SECRET_READ] }],
 }) }
-inventory::submit! { Contribution::new(DEFINITIONS, SECRET_KEY, Provenance { module: "base/queue", source: file!(), line: line!() }, &Setting::Definition(Definition {
+inventory::submit! { Contribution::new(DEFINITIONS, SECRET_KEY, Provenance { module: "base/queue", source: file!(), line: line!() }, &Definition {
     value_type: ValueType::String, scopes: &[ScopeKind::Company], default: || Value::Null, nullable: true, encrypted: true,
     minimum: None, maximum: None, validator: None,
-    editor: Some(Editor { group: "Queue specimen", label: "Specimen company secret", help: "A private walkthrough value, stored encrypted.", capability: Some(SECRET_VIEW), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Queue specimen", label: "Specimen company secret", help: "A private walkthrough value, stored encrypted.", capability: Some(SECRET_EDIT), reveal_duration_ms: 5_000 }),
+}.principal_read(SECRET_READ)) }
+inventory::submit! { Contribution::new(DEFINITIONS, LEGACY_SECRET_KEY, Provenance { module: "base/queue", source: file!(), line: line!() }, &Setting::Definition(Definition {
+    value_type: ValueType::String, scopes: &[ScopeKind::Company], default: || Value::Null, nullable: true, encrypted: true,
+    minimum: None, maximum: None, validator: None,
+    editor: Some(Editor { group: "Queue specimen", label: "Legacy specimen secret", help: "An existing-style private walkthrough value.", capability: Some(SECRET_READ), reveal_duration_ms: 5_000 }),
 })) }
 
 fn allowlist(args: Value) -> Result<Value> {
@@ -56,6 +66,7 @@ fn allowlist(args: Value) -> Result<Value> {
                     | "panic"
                     | "invalid"
                     | "heartbeat"
+                    | "slow-fence"
                     | "timeout"
                     | "late-write"
                     | "fenced-write"
@@ -121,8 +132,9 @@ impl Handler for Specimen {
 }
 impl Specimen {
     /// SP1: the company secret through the attempt's sealed scope. Settings
-    /// hands a principal the plaintext only with the definition's capability
-    /// granted; the value itself is never printed. `None` lets the effect run.
+    /// hands a principal the plaintext only with the definition's principal
+    /// read capability granted; the value itself is never printed. `None`
+    /// lets the effect run.
     async fn read_secret(&self, execution: &Execution) -> Option<Outcome> {
         let Some(scope) = execution.scope() else {
             return Some(Outcome::Cancel("scope_missing"));
@@ -161,6 +173,25 @@ impl Specimen {
                     resolved.encrypted && value.is_some(),
                     value.map_or(0, |s| s.chars().count())
                 );
+                let legacy = self
+                    .settings
+                    .get(
+                        &**client,
+                        scope,
+                        Target::Company(company),
+                        LEGACY_SECRET_KEY,
+                    )
+                    .await;
+                match legacy {
+                    Ok(legacy) if legacy.encrypted && legacy.value.is_string() => {
+                        println!("legacy editor-capability fallback read: decrypted=true");
+                    }
+                    Err(Error::Forbidden) => {
+                        println!("legacy editor-capability fallback read refused: Forbidden");
+                        return Some(Outcome::Cancel("legacy_secret_refused"));
+                    }
+                    _ => return Some(Outcome::Retry("owner_unavailable")),
+                }
                 None
             }
             Err(Error::Forbidden) => {
@@ -181,6 +212,17 @@ impl Specimen {
         let mut tx = execution
             .begin(&mut client, "queue.specimen.effect")
             .await?;
+        if mode == "slow-fence" {
+            // The owner's transaction holds the job row for longer than two
+            // heartbeats (a lock wait, a slow database) yet inside the lease:
+            // the renewal waits behind it and the attempt must survive.
+            let millis = std::env::var("QUEUE_DEMO_HOLD")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(2500);
+            println!("fence held open for {millis} ms job={}", execution.job_id);
+            tokio::time::sleep(Duration::from_millis(millis)).await;
+        }
         let id = execution.job_id;
         // The job ID is a durable owner idempotency key. Duplicate delivery
         // returns the existing effect rather than applying it again.
@@ -366,9 +408,16 @@ async fn main() -> Result<()> {
         };
         let executor = Executor::from_services(&services, config)?;
         let (stop, stopped) = tokio::sync::watch::channel(false);
-        let running = tokio::spawn(executor.run(stopped));
+        let mut running = tokio::spawn(executor.run(stopped));
         println!("private worker pid={}", std::process::id());
-        let _ = tokio::signal::ctrl_c().await;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            ended = &mut running => {
+                // The pages of a real process would keep serving here.
+                println!("executor stopped on its own: {ended:?}");
+                return Err(Error::Internal);
+            }
+        }
         let _ = stop.send(true);
         return running.await.map_err(|_| Error::Internal)?;
     }
@@ -403,7 +452,7 @@ async fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if command == "enqueue-system" {
+    if matches!(command.as_str(), "enqueue-system" | "enqueue-delayed") {
         // SP1: the specimen job as the declared principal, the way a scheduler
         // or a connector's poll enqueues unattended work.
         let mode = std::env::args().nth(2).unwrap_or_else(|| "secret".into());
@@ -414,14 +463,34 @@ async fn main() -> Result<()> {
                 system.mutation_context("queue.specimen.enqueue-system"),
             )
             .await?;
-        let job = queue
-            .enqueue_system(
-                &mut tx,
-                &system,
-                "queue/execution-walkthrough",
-                json!({"mode":mode}),
-            )
-            .await?;
+        let job = if command == "enqueue-delayed" {
+            let seconds = std::env::args()
+                .nth(3)
+                .map(|value| value.parse::<u64>().map_err(|_| Error::Invalid))
+                .transpose()?
+                .unwrap_or(60);
+            let at = std::time::SystemTime::now()
+                .checked_add(std::time::Duration::from_secs(seconds))
+                .ok_or(Error::Invalid)?;
+            queue
+                .enqueue_system_at_within(
+                    &mut tx,
+                    &system,
+                    "queue/execution-walkthrough",
+                    json!({"mode":mode}),
+                    at,
+                )
+                .await?
+        } else {
+            queue
+                .enqueue_system(
+                    &mut tx,
+                    &system,
+                    "queue/execution-walkthrough",
+                    json!({"mode":mode}),
+                )
+                .await?
+        };
         tx.commit().await?;
         println!(
             "enqueued job={} mode={mode} principal={PRINCIPAL}",
@@ -431,56 +500,101 @@ async fn main() -> Result<()> {
     }
     if matches!(
         command.as_str(),
-        "grant" | "revoke" | "revoke-secret" | "store-secret"
+        "grant" | "revoke" | "revoke-secret" | "store-secret" | "prove-human"
     ) {
         // The fixture administrator acts; `set_system` is the same audited
         // write the Authz system-principal screen makes.
         let admin = authentication
             .authenticate(&**client, 1, 4, String::new())
             .await?;
+        if command == "store-secret" {
+            // Stored encrypted; the worker later proves it can read it
+            // without this process or the worker printing the value.
+            let company = OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?;
+            let mut tx = boundary
+                .begin(
+                    &mut client,
+                    admin.mutation_context("queue.specimen.store-secret"),
+                )
+                .await?;
+            settings
+                .put(
+                    &mut tx,
+                    &admin,
+                    Target::Company(company),
+                    SECRET_KEY,
+                    json!("specimen-secret-not-for-printing"),
+                )
+                .await?;
+            settings
+                .put(
+                    &mut tx,
+                    &admin,
+                    Target::Company(company),
+                    LEGACY_SECRET_KEY,
+                    json!("legacy-specimen-secret-not-for-printing"),
+                )
+                .await?;
+            tx.commit().await?;
+            println!(
+                "stored {SECRET_KEY} and {LEGACY_SECRET_KEY} for company {COMPANY} (encrypted)"
+            );
+            return Ok(());
+        }
+        // Grants owns its connection, so release the authentication read
+        // before asking it to open one.
+        drop(client);
         match command.as_str() {
             "grant" => {
-                for key in ["companies.update", SECRET_VIEW] {
+                for key in ["companies.update", SECRET_READ] {
                     grants
                         .set_system(&admin, PRINCIPAL, key, Some(true))
                         .await?;
                 }
-                println!("granted {PRINCIPAL}: companies.update, {SECRET_VIEW}");
+                println!("granted {PRINCIPAL}: companies.update, {SECRET_READ}");
             }
             "revoke-secret" => {
                 grants
-                    .set_system(&admin, PRINCIPAL, SECRET_VIEW, None)
+                    .set_system(&admin, PRINCIPAL, SECRET_READ, None)
                     .await?;
-                println!("revoked {PRINCIPAL}: {SECRET_VIEW}");
+                println!("revoked {PRINCIPAL}: {SECRET_READ}");
             }
             "revoke" => {
-                for key in ["companies.update", SECRET_VIEW] {
+                for key in ["companies.update", SECRET_READ] {
                     grants.set_system(&admin, PRINCIPAL, key, None).await?;
                 }
-                println!("revoked {PRINCIPAL}: companies.update, {SECRET_VIEW}");
+                println!("revoked {PRINCIPAL}: companies.update, {SECRET_READ}");
             }
-            _ => {
-                // Stored encrypted; the worker later proves it can read it
-                // without this process or the worker printing the value.
-                let company = OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?;
-                let mut tx = boundary
-                    .begin(
-                        &mut client,
-                        admin.mutation_context("queue.specimen.store-secret"),
-                    )
+            "prove-human" => {
+                grants
+                    .set_direct(&admin, 1, SECRET_READ, Some(Direct::Allow(Reach::All)))
                     .await?;
-                settings
-                    .put(
-                        &mut tx,
-                        &admin,
-                        Target::Company(company),
-                        SECRET_KEY,
-                        json!("specimen-secret-not-for-printing"),
-                    )
+                let client = db.get().await?;
+                let human = authentication
+                    .authenticate(&**client, 1, 1, "walkthrough".into())
                     .await?;
-                tx.commit().await?;
-                println!("stored {SECRET_KEY} for company {COMPANY} (encrypted)");
+                authorize_proof(&**client, &human, SECRET_READ).await?;
+                let editor_capability = settings
+                    .definitions()
+                    .lookup(SECRET_KEY)?
+                    .setting
+                    .definition()
+                    .and_then(|definition| definition.editor.as_ref())
+                    .and_then(|editor| editor.capability)
+                    .ok_or(Error::Internal)?;
+                if editor_capability != SECRET_EDIT
+                    || !matches!(
+                        authorize_proof(&**client, &human, editor_capability).await,
+                        Err(Error::Forbidden)
+                    )
+                {
+                    return Err(Error::Internal);
+                }
+                println!(
+                    "human read-only grant: {SECRET_READ}=allowed editor={editor_capability}=Forbidden"
+                );
             }
+            _ => return Err(Error::Invalid),
         }
         return Ok(());
     }

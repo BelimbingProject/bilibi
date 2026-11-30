@@ -59,35 +59,60 @@ impl InlineSpecimen {
             field.editable = !readonly;
             field
         };
-        // The specimen's date display is day/month/year, derived from the
-        // saved `YYYY-MM-DD` value so an edit shows what was stored.
-        let renewal_display = match values.get("renewal_date").map(String::as_str) {
-            Some(date) => match date.split('-').collect::<Vec<_>>()[..] {
-                [year, month, day] => format!("{day}/{month}/{year}"),
-                _ => date.to_string(),
-            },
-            None => String::new(),
-        };
+        // The specimen shows the saved `YYYY-MM-DD` value in the one date
+        // format, as the shared date input does.
+        let renewal_display = values
+            .get("renewal_date")
+            .map(|date| {
+                crate::forms::Field::named("renewal_date")
+                    .value(date.as_str())
+                    .date_text()
+            })
+            .unwrap_or_default();
         let kind_field = field("kind", "Edit relationship");
         let kind_editor = Field::named("kind")
             .id("inline-kind-input")
             .kind(InputKind::Select)
             .value(&kind_field.value)
-            .options(choices(&[
-                ("Customer", "customer"),
-                ("Vendor", "vendor"),
-                ("Unavailable", "unavailable"),
-            ]))
+            .options(choices(match kind_field.value.as_str() {
+                "vendor" => &[
+                    ("Vendor", "vendor"),
+                    ("Partner", "partner"),
+                    ("Unavailable", "unavailable"),
+                ],
+                "partner" => &[
+                    ("Partner", "partner"),
+                    ("Customer", "customer"),
+                    ("Unavailable", "unavailable"),
+                ],
+                _ => &[
+                    ("Customer", "customer"),
+                    ("Vendor", "vendor"),
+                    ("Unavailable", "unavailable"),
+                ],
+            }))
             .aria_label("Relationship")
             .wrapper_class("mb-0");
         let region_field = field("region", "Edit region");
         let region_editor = Combobox::new("inline-region-input", "region")
             .value(&region_field.value)
-            .options(choices(&[
-                ("Malaysia", "my"),
-                ("Singapore", "sg"),
-                ("Australia", "au"),
-            ]))
+            .options(choices(match region_field.value.as_str() {
+                "sg" => &[
+                    ("Singapore", "sg"),
+                    ("Australia", "au"),
+                    ("Unavailable", "unavailable"),
+                ],
+                "au" => &[
+                    ("Australia", "au"),
+                    ("Malaysia", "my"),
+                    ("Unavailable", "unavailable"),
+                ],
+                _ => &[
+                    ("Malaysia", "my"),
+                    ("Singapore", "sg"),
+                    ("Unavailable", "unavailable"),
+                ],
+            }))
             .wrapper_class("mb-0");
         let region_label = match region_field.value.as_str() {
             "my" => "Malaysia",
@@ -97,6 +122,7 @@ impl InlineSpecimen {
         };
         let kind_label = match kind_field.value.as_str() {
             "vendor" => "Vendor",
+            "partner" => "Partner",
             _ => "Customer",
         };
         Ok(Self {
@@ -145,11 +171,10 @@ pub struct InlineSamples {
     pub form_edit: Html,
     pub edit: Html,
     pub date_read: Html,
-    pub edit_saved: Html,
+    pub edit_hint: Html,
     pub edit_add: Html,
     pub edit_error: Html,
     pub long_read: Html,
-    pub long_saved: Html,
     pub long_error: Html,
     pub choice_read: Html,
     pub choice_error: Html,
@@ -246,12 +271,11 @@ impl InlineSamples {
             date_read: Html::render(&InlineEdit {
                 field: edit("-date", "renewal_date", "Edit renewal date", "2026-12-31")
                     .input_type("date")
-                    .display_value("31/12/2026"),
+                    .display_value("31 Dec 2026"),
             })?,
-            edit_saved: Html::render(&InlineEdit {
-                field: edit("-saved", "name", "Edit company name", "Example Industries")
-                    .hint("The name customers see on documents.")
-                    .status(CommitStatus::Saved),
+            edit_hint: Html::render(&InlineEdit {
+                field: edit("-hint", "name", "Edit company name", "Example Industries")
+                    .hint("The name customers see on documents."),
             })?,
             edit_add: Html::render(&InlineEdit {
                 field: edit("-add", "activity", "Add business activity", "")
@@ -268,10 +292,6 @@ impl InlineSamples {
             })?,
             long_read: Html::render(&InlineLongText {
                 field: long("read"),
-                rows: 4,
-            })?,
-            long_saved: Html::render(&InlineLongText {
-                field: long("saved").allow_empty().status(CommitStatus::Saved),
                 rows: 4,
             })?,
             long_error: Html::render(&InlineLongText {

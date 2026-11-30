@@ -123,12 +123,24 @@ impl Pages {
         let client = self.db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         let display = self.display.display(&**client, scope, None, locale).await?;
-        let mut page = decision_logs::list(&**client, scope, &query(state)).await?;
+        let reach = match scope.principal() {
+            Some(_) => None,
+            None => Some(
+                self.parties
+                    .reachable_organisations(&**client, scope)
+                    .await?
+                    .into_iter()
+                    .map(|company| company.id.get())
+                    .collect::<Vec<_>>(),
+            ),
+        };
+        let reach = reach.as_deref();
+        let mut page = decision_logs::list(&**client, scope, &query(state), reach).await?;
         // An out-of-range page (a stale link, a shrunk filter) lands on the last
         // real page instead of an empty one with no pager.
         let pages = page.total_entries.div_ceil(state.page_size);
         if state.clamp_to_last_page(pages, true) {
-            page = decision_logs::list(&**client, scope, &query(state)).await?;
+            page = decision_logs::list(&**client, scope, &query(state), reach).await?;
         }
         render_page(state, columns, &display, &page.entries, page.total_entries)
     }
@@ -268,10 +280,10 @@ fn row(display: &DisplayContext, log: &DecisionLogSummary) -> Result<FlexRow> {
         })?,
         render(TextCell {
             class: "font-mono text-xs text-ink-muted",
-            text: if log.reason.is_empty() {
-                "—"
-            } else {
-                &log.reason
+            text: &match (log.reason.as_str(), &log.via) {
+                ("", _) => "—".to_owned(),
+                (reason, Some(via)) => format!("{reason} (via {via})"),
+                (reason, None) => reason.to_owned(),
             },
         })?,
         render(TextCell {
@@ -304,7 +316,7 @@ fn render_page(
 ) -> Result<String> {
     let mut html = render(Header {
         title: Html::text("Decision Logs"),
-        subtitle: "See who was allowed or refused access, newest first.",
+        subtitle: DECISION_LOGS_DESCRIPTION,
         ..Header::default()
     })?;
     let form = state.filters_form();
@@ -387,7 +399,19 @@ fn role_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
     params::positive_id(request.path.get("id").map(String::as_str)).ok_or(Error::NotFound)
 }
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DECISION_LOGS_DESCRIPTION: &str = "See who was allowed or refused access, newest first.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        Some(match operation {
+            "decision-logs" => DECISION_LOGS_DESCRIPTION,
+            "roles" => crate::roles_web::DESCRIPTION,
+            "role-create" => crate::roles_web::CREATE_DESCRIPTION,
+            restrictions_web::OPERATION => restrictions_web::DESCRIPTION,
+            crate::step_up_web::OPERATION => crate::step_up_web::DESCRIPTION,
+            _ => return None,
+        })
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "decision-logs" => "Decision Logs",

@@ -21,6 +21,8 @@ use bilibi_ui::{
 use std::sync::Arc;
 
 pub(crate) const INDEX: &str = "/system/database-tables";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(crate) const DESCRIPTION: &str = "Read-only view of the database tables.";
 
 #[derive(Clone)]
 pub(crate) struct DatabaseTables {
@@ -200,9 +202,9 @@ fn plural(value: usize, one: &str, many: &str) -> String {
 }
 
 // Belimbing DatabaseTables Show metadata; tab contents are nested collections.
-bilibi_ui::record_fields! { pub(super) mod fields {
-    TABLE: bilibi_ui::RecordField::new("table", "Table"),
-    MODULE: bilibi_ui::RecordField::new("module", "Module"),
-    MIGRATION: bilibi_ui::RecordField::new("migration", "Migration"),
-    COLUMNS: bilibi_ui::RecordField::new("column_count", "Columns"),
+bilibi_ui::record_fields! { "base/system", pub(super) mod fields {
+    TABLE: bilibi_ui::RecordField::new("table", "Table", bilibi_ui::RecordFieldType::String),
+    MODULE: bilibi_ui::RecordField::new("module", "Module", bilibi_ui::RecordFieldType::String),
+    MIGRATION: bilibi_ui::RecordField::new("migration", "Migration", bilibi_ui::RecordFieldType::String),
+    COLUMNS: bilibi_ui::RecordField::new("column_count", "Columns", bilibi_ui::RecordFieldType::Integer),
 } }

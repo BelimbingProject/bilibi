@@ -194,6 +194,9 @@ impl PageContracts {
         let Some(writes) = self.writes.get(service) else {
             return Permit::Contracts(Vec::new());
         };
+        if matches!(writes.pending, Pending::Events { events, .. } if events.contains(&event)) {
+            return Permit::Pending;
+        }
         let contracts: Vec<_> = writes
             .contracts
             .iter()
@@ -205,7 +208,6 @@ impl PageContracts {
         }
         match writes.pending {
             Pending::Every { .. } => Permit::Pending,
-            Pending::Events { events, .. } if events.contains(&event) => Permit::Pending,
             _ => Permit::Contracts(Vec::new()),
         }
     }
@@ -223,7 +225,36 @@ impl PageContracts {
     pub async fn submit(&self, call: &Call<'_>, input: Value) -> Result<Value> {
         let op = self.declared(call, input)?;
         let session = self.session(call);
-        page_write::contract(call.contract, self.plans.submit(call.scope, &session, &op)).await
+        let result =
+            page_write::contract(call.contract, self.plans.submit(call.scope, &session, &op)).await;
+        if matches!(
+            result,
+            Err(crate::Error::Backend(bilibi_database::Error::Conflict))
+        ) {
+            bilibi_ui::inline::InlineRead::mark_stale();
+        }
+        result
+    }
+
+    /// Commit a form's repeated inputs as one atomic write of the same contract.
+    pub async fn submit_many(&self, call: &Call<'_>, inputs: Vec<Value>) -> Result<Value> {
+        let operations = inputs
+            .into_iter()
+            .map(|input| self.declared(call, input))
+            .collect::<Result<Vec<_>>>()?;
+        let session = self.session(call);
+        let result = page_write::contract(
+            call.contract,
+            self.plans.commit(call.scope, &session, &operations),
+        )
+        .await;
+        if matches!(
+            result,
+            Err(crate::Error::Backend(bilibi_database::Error::Conflict))
+        ) {
+            bilibi_ui::inline::InlineRead::mark_stale();
+        }
+        result
     }
 
     /// The review half of a confirmation: the owner's dry-run preview. The
@@ -258,9 +289,12 @@ impl PageContracts {
                 .get(call.service)
                 .is_some_and(|writes| writes.contracts.contains(&(call.event, call.contract)));
         if !declared {
-            eprintln!(
+            bilibi_module_registry::server_log!(
+                Error,
                 "error: page {} event {} calls {} without declaring it in its page writes",
-                call.service, call.event, call.contract
+                call.service,
+                call.event,
+                call.contract
             );
             return Err(bilibi_database::Error::Internal.into());
         }

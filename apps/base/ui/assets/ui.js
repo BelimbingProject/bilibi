@@ -14,15 +14,15 @@
 //     into a server event. The server stays the one source of truth: a dialog
 //     stays open until the server stops rendering it.
 //
-// The transport reports the socket by dispatching `bilibi:disconnected`
-// (detail.kind "client" or "server") and `bilibi:connected` on window; the
-// banners render hidden and this file reveals the matching pair.
+// The transport reports the socket by dispatching `bilibi:disconnected` and
+// `bilibi:connected` on window; the connection banners render hidden and this
+// file reveals them while the connection is down.
 (() => {
   'use strict';
 
   const hooks = {};
   const instances = new Map();
-  let connection = null;
+  let disconnected = false;
 
   const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -55,19 +55,19 @@
     transition(el, false).then(() => { el.hidden = true; });
   }
 
-  // Connection banners are bound to one kind of drop; a banner that appears
-  // while the drop is on (a dialog opened during an outage) shows at once.
+  // A connection banner that appears while the drop is on (a dialog opened
+  // during an outage) shows at once.
   function applyConnection(el) {
-    if (connection !== null && el.dataset.connection === connection) reveal(el);
+    if (disconnected) reveal(el);
     else conceal(el);
   }
 
-  window.addEventListener('bilibi:disconnected', (event) => {
-    connection = event.detail?.kind === 'server' ? 'server' : 'client';
+  window.addEventListener('bilibi:disconnected', () => {
+    disconnected = true;
     document.querySelectorAll('[data-connection]').forEach(applyConnection);
   });
   window.addEventListener('bilibi:connected', () => {
-    connection = null;
+    disconnected = false;
     document.querySelectorAll('[data-connection]').forEach(applyConnection);
   });
 
@@ -371,6 +371,23 @@
     },
   };
 
+  hooks.RecordBackLink = {
+    apply() {
+      const fallback = new URL(this.el.dataset.backHref, location.href);
+      const value = new URL(location.href).searchParams.get('return_to');
+      let href = this.el.dataset.backHref;
+      if (value && value.startsWith('/') && !value.startsWith('//')) {
+        const target = URL.parse(value, location.origin);
+        if (target?.origin === location.origin && fallback.origin === location.origin && target.pathname === fallback.pathname && !target.pathname.startsWith('//')) {
+          href = target.pathname + target.search;
+        }
+      }
+      if (this.el.getAttribute('href') !== href) this.el.setAttribute('href', href);
+    },
+    mounted() { this.apply(); },
+    updated() { this.apply(); },
+  };
+
   // ---- Hook lifecycle ------------------------------------------------------
   // `fresh` collects the hooks mounted in one pass so a patch that inserts a
   // control never follows its `mounted` with an `updated` for the same change.
@@ -450,6 +467,17 @@
     // The live patcher reports the hooks whose attributes or subtree it rewrote.
     patched(touched) {
       process(observer.takeRecords(), touched);
+    },
+    // A browser-raised message in the shared flash outlet (outside the page body, so a
+    // patch cannot remove it); success clears itself, error and info stay until closed.
+    flash(kind, message) {
+      const region = document.getElementById('live-feedback');
+      const template = region?.querySelector(`[data-local-flash-template="${kind}"]`);
+      const outlet = region?.querySelector('[data-local-flash-outlet]');
+      if (!template || !outlet) return;
+      const flash = template.content.cloneNode(true);
+      flash.querySelector('[data-flash-message]').textContent = message;
+      outlet.replaceChildren(flash);
     },
     registerHook(name, hook) {
       hooks[name] = hook;

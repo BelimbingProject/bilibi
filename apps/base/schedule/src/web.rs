@@ -48,6 +48,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "See every scheduled task and how its last runs went.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "You do not have permission for that action.";
 const TABS: [(&str, &str); 3] = [
@@ -139,7 +141,7 @@ fn builtin(id: &str, label: &str, kind: ColumnType, sort: Option<(&str, &str)>) 
 fn task_builtins() -> Vec<BuiltinColumn> {
     let sortable = |id, label, kind| builtin(id, label, kind, Some((id, "schedule-tasks")));
     vec![
-        sortable("name", "Name", ColumnType::String),
+        sortable("name", "Label", ColumnType::String),
         builtin("source", "Source", ColumnType::String, None),
         builtin("cron", "Schedule", ColumnType::String, None),
         sortable("next_due", "Next run", ColumnType::Datetime),
@@ -152,7 +154,7 @@ fn run_builtins() -> Vec<BuiltinColumn> {
     let sortable = |id, label, kind| builtin(id, label, kind, Some((id, "schedule-runs")));
     vec![
         sortable("started_at", "Started", ColumnType::Datetime),
-        sortable("name", "Name", ColumnType::String),
+        sortable("name", "Label", ColumnType::String),
         sortable("source", "Source", ColumnType::String),
         sortable("status", "Status", ColumnType::String),
         builtin("tenant", "Tenant", ColumnType::String, None),
@@ -249,7 +251,7 @@ impl Command {
     }
     fn detail(self, task: &Task) -> String {
         let print = &task.fingerprint[..12];
-        match self {
+        let detail = match self {
             Self::Enable if task.suppressed => format!(
                 "This version ({print}) is approved, but the task stays paused until you resume it. Any later change to the task needs approval again."
             ),
@@ -260,6 +262,15 @@ impl Command {
             Self::Pause => "Runs already queued are cancelled. You can resume the task later.".into(),
             Self::Disable => "Runs already queued are cancelled, and it will not run again until it is reviewed and enabled.".into(),
             Self::ResetTime => format!("The default is {}. Runs already queued at the old time are cancelled. Its enabled and paused state stays the same.", phrase::show(task.expression,task.timezone,task.timezone,Timestamp::now()).words),
+        };
+        if self == Self::Enable && !task.execution_capabilities.is_empty() {
+            format!(
+                "{detail} Runs as “{}”, limited to: {}. Permissions must be granted separately in Automation access.",
+                task.execution_principal,
+                task.execution_capabilities.join(", ")
+            )
+        } else {
+            detail
         }
     }
 }
@@ -554,7 +565,7 @@ impl Board {
                 self.time_outcomes.put(editor.task.key, status);
                 if saved {
                     self.time_editor = None;
-                    self.flash(StatusKind::Success, "Task time saved.");
+                    self.flash = None;
                 }
             }
             "run_now" => {
@@ -660,7 +671,7 @@ impl Board {
                     {
                         self.time_editor = None;
                     }
-                    self.time_outcomes.put(task.key, CommitStatus::Saved);
+                    self.time_outcomes.put(task.key, CommitStatus::None);
                 }
                 self.outcome(result, success)?;
             }
@@ -836,10 +847,10 @@ impl Board {
         let search = Field::in_form("task", "search")
             .id("schedule-task-search")
             .kind(InputKind::Search)
-            .label("Search task name")
+            .label("Search task label")
             .label_class("sr-only")
             .wrapper_class("mb-0")
-            .placeholder("Search task name…")
+            .placeholder("Search task label…")
             .attr("maxlength", "255")
             .attr("data-debounce", "300")
             .autocomplete("off")
@@ -1140,9 +1151,9 @@ impl Board {
         let mut controls = vec![ToolbarControl::search(
             "schedule-run-search",
             "search",
-            "Search run name",
+            "Search run label",
             &form["search"],
-            "Search run name…",
+            "Search run label…",
         )];
         if operator {
             controls.push(ToolbarControl::search(
@@ -1351,8 +1362,7 @@ fn tenant_summary(task: &Task) -> Option<String> {
             line
         }
         TenantFacts::Own(OwnTenant { granted: false, .. }) => {
-            "Not granted here: an administrator must let the scheduler run in this tenant."
-                .to_owned()
+            "Not granted here: an administrator must allow this task to run here.".to_owned()
         }
         TenantFacts::Own(OwnTenant {
             granted: true,
@@ -1516,14 +1526,14 @@ fn task_status_kind(task: &Task) -> BadgeKind {
 }
 // Schedule board facts: a cell's second line is hidden in compact rows,
 // so each scalar it carries is also a column.
-bilibi_ui::record_fields! { mod task_fields {
-    OVERLAP: bilibi_ui::RecordField::new("overlap", "Overlap policy"),
-    MISFIRE: bilibi_ui::RecordField::new("misfire", "Misfire policy"),
-    LAST_RUNTIME: bilibi_ui::RecordField::new("last_runtime", "Last runtime"),
+bilibi_ui::record_fields! { "base/schedule", mod task_fields {
+    OVERLAP: bilibi_ui::RecordField::new("overlap", "Overlap policy", bilibi_ui::RecordFieldType::String),
+    MISFIRE: bilibi_ui::RecordField::new("misfire", "Misfire policy", bilibi_ui::RecordFieldType::String),
+    LAST_RUNTIME: bilibi_ui::RecordField::new("last_runtime", "Last runtime", bilibi_ui::RecordFieldType::String),
 } }
-bilibi_ui::record_fields! { mod run_fields {
-    RUNTIME: bilibi_ui::RecordField::new("runtime", "Runtime"),
-    TRIGGER: bilibi_ui::RecordField::new("trigger", "Trigger"),
+bilibi_ui::record_fields! { "base/schedule", mod run_fields {
+    RUNTIME: bilibi_ui::RecordField::new("runtime", "Runtime", bilibi_ui::RecordFieldType::String),
+    TRIGGER: bilibi_ui::RecordField::new("trigger", "Trigger", bilibi_ui::RecordFieldType::String),
 } }
 
 fn duration(milliseconds: Option<i32>) -> String {
@@ -1719,6 +1729,9 @@ fn render(fragment: impl Template) -> Result<Html> {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "board").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "board").then_some("Schedule")
     }

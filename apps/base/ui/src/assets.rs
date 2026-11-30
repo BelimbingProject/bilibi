@@ -1,5 +1,5 @@
 //! Embedded public assets, with Phoenix-style digest URLs. Hash the final served bytes, including local references
-//! and the build-specific live reload switch; never hash request input.
+//! and the live transport's limits; never hash request input.
 use askama::Template;
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError};
 use sha2::{Digest, Sha256};
@@ -126,9 +126,54 @@ fn catalogue() -> &'static [StaticAsset] {
                 &include_bytes!("../assets/static/fonts/OFL.txt")[..],
             ),
             (
+                "/fonts/lexend-wordmark.woff2",
+                "font/woff2",
+                &include_bytes!("../assets/static/fonts/lexend-wordmark.woff2")[..],
+            ),
+            (
+                "/fonts/OFL-Lexend.txt",
+                "text/plain; charset=utf-8",
+                &include_bytes!("../assets/static/fonts/OFL-Lexend.txt")[..],
+            ),
+            (
+                "/assets/mail-frame.css",
+                "text/css; charset=utf-8",
+                &include_bytes!("../assets/static/mail-frame.css")[..],
+            ),
+            (
                 "/assets/logo.svg",
                 "image/svg+xml",
                 &include_bytes!("../assets/static/logo.svg")[..],
+            ),
+            (
+                "/assets/brand-icon-lime.svg",
+                "image/svg+xml",
+                &include_bytes!("../assets/static/brand-icon-lime.svg")[..],
+            ),
+            (
+                "/assets/brand-icon-teal.svg",
+                "image/svg+xml",
+                &include_bytes!("../assets/static/brand-icon-teal.svg")[..],
+            ),
+            (
+                "/assets/brand-icon-cyan.svg",
+                "image/svg+xml",
+                &include_bytes!("../assets/static/brand-icon-cyan.svg")[..],
+            ),
+            (
+                "/assets/brand-icon-indigo.svg",
+                "image/svg+xml",
+                &include_bytes!("../assets/static/brand-icon-indigo.svg")[..],
+            ),
+            (
+                "/assets/brand-icon-violet.svg",
+                "image/svg+xml",
+                &include_bytes!("../assets/static/brand-icon-violet.svg")[..],
+            ),
+            (
+                "/assets/brand-icon-fuchsia.svg",
+                "image/svg+xml",
+                &include_bytes!("../assets/static/brand-icon-fuchsia.svg")[..],
             ),
             (
                 "/favicon.svg",
@@ -161,14 +206,6 @@ fn catalogue() -> &'static [StaticAsset] {
             );
         }
         let live = JS
-            .replace(
-                "__BILIBI_DEV_RELOAD__",
-                if cfg!(debug_assertions) {
-                    "true"
-                } else {
-                    "false"
-                },
-            )
             .replace(
                 "__BILIBI_EVENT_LIMIT__",
                 &crate::LIVE_EVENT_LIMIT.to_string(),

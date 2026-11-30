@@ -1,6 +1,6 @@
 //! `/users/{id}`: the account
-//! as read-first facts. Name and email commit in place through the shared
-//! inline editors; the Person is a choice fact over the owner's list, written
+//! as read-first facts. Name commits in place through the shared inline
+//! editor; email is an installation-owned identity fact. The Person is a choice fact over the owner's list, written
 //! through the account binder's commands, which prove and lock the target.
 //! Desks are managed through the shared panel. Every write asks Authz and the
 //! owners again; the mount-time flags only decide what renders.
@@ -8,30 +8,32 @@ use super::*;
 use crate::{
     accounts::AccountField,
     contributions::{DELETE, UPDATE},
-    two_factor, Account, AccountError, LinkError,
+    Account, AccountError, LinkError,
 };
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::{
-    grants::Assignment,
+    grants::{Assignment, Direct},
     roles::{RoleSummary, UPDATE as UPDATE_ROLE},
-    Effective,
+    Effective, Reach,
 };
 use bilibi_database::Error;
 use bilibi_party_ids::PersonId;
 use bilibi_tenancy::OrganisationDirectory;
+use bilibi_tenancy::OrganisationSearch;
 use bilibi_ui::{
     lists::RecordLink,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    ActionLink, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card,
-    Choice, Combobox, CommitStates, CommitStatus, ConfirmDialog, EmptyState, Fact, Facts, Field,
-    FlashGroup, FlexRow, FlexTable, Header, IconButton, InlineChoice, InlineEdit, InlineField,
-    InputKind, ListColumns, Modal, ModalWidth, PageVariant, SecretInput, SectionHeading,
-    StatusKind, StepUp, TableEmpty,
+    ActionLink, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
+    CommitStates, CommitStatus, ConfirmDialog, Fact, Facts, Field, FilterToolbar, FlashGroup,
+    FlexRow, FlexTable, Header, IconButton, InlineChoice, InlineEdit, InlineField, InputKind,
+    ListColumns, PageVariant, SectionHeading, TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 const FORBIDDEN: &str = "You do not have permission to edit users.";
+const OUTRANKED: &str = "You cannot change this account: it has permissions you do not have.";
+const IMPERSONATING: &str = "Accounts cannot be changed while viewing as someone else.";
 const MANAGE_ROLES_FORBIDDEN: &str = "You do not have permission to manage roles.";
 const MANAGE_CAPS_FORBIDDEN: &str = "You do not have permission to manage capabilities.";
 
@@ -43,10 +45,7 @@ struct View {
     header: Html,
     details: Html,
     access: Html,
-    password: Html,
     links: Html,
-    two_factor: Html,
-    sign_in: Html,
     danger: Html,
     dialog: Html,
 }
@@ -54,6 +53,7 @@ struct View {
 #[template(path = "account_actions.html")]
 struct Actions {
     impersonate: Html,
+    recovery: Html,
     back: Html,
 }
 #[derive(Template)]
@@ -71,33 +71,6 @@ struct Muted<'a> {
 )]
 struct Stamp {
     value: Html,
-}
-#[derive(Template)]
-#[template(path = "account_password.html")]
-struct PasswordCard {
-    open: bool,
-    password: Html,
-    confirmation: Html,
-    submit: Html,
-}
-#[derive(Template)]
-#[template(path = "account_sign_in.html")]
-struct SignInCard {
-    until: Html,
-    button: Html,
-}
-#[derive(Template)]
-#[template(path = "account_two_factor.html")]
-struct TwoFactorCard {
-    description: String,
-    button: Html,
-}
-#[derive(Template)]
-#[template(path = "account_reset_two_factor.html")]
-struct ResetBody {
-    event: &'static str,
-    step_up: StepUp,
-    error: Html,
 }
 #[derive(Template)]
 #[template(path = "account_danger.html")]
@@ -124,19 +97,19 @@ struct AccessView {
     assignment_fields: Html,
     can_edit_capabilities: bool,
     control: &'static str,
-    unavailable: Html,
     show_assign: bool,
     role_search: String,
     roles: Vec<RoleOption>,
     selected_roles: usize,
     show_effective: bool,
     effective_count: usize,
+    permission_search: String,
+    permission_filter: Html,
     effective: Vec<DomainGroup>,
     denied: Vec<DomainGroup>,
     cap_control: &'static str,
-    cap_unavailable: Html,
     cap_search: String,
-    caps: Vec<CapOption>,
+    caps: Html,
     selected_caps: usize,
 }
 struct RoleOption {
@@ -157,11 +130,6 @@ struct CapChip {
     control_id: String,
     control_label: String,
 }
-struct CapOption {
-    key: String,
-    dom_id: String,
-    checked: bool,
-}
 fn dom_id(key: &str) -> String {
     key.replace('.', "-")
 }
@@ -171,8 +139,6 @@ enum Pending {
     Delete,
     Unlink(String),
     Authz(AuthzRule),
-    /// Reset 2FA, waiting for the admin's own authenticator code.
-    ResetTwoFactor,
 }
 #[derive(Clone)]
 enum AuthzRule {
@@ -192,7 +158,16 @@ enum AuthzRule {
 impl AuthzRule {
     fn consequence(&self) -> String {
         match self {
-            Self::SetRoles { ids, bounds } => format!("Change {} role assignment(s) on your account for {}, from {} through {}? This may end your access.",ids.len(),bounds.company_id.map(|id|format!("company {id}")).unwrap_or_else(||"every assigned workplace".into()),bounds.valid_from.as_deref().unwrap_or("no start date"),bounds.valid_until.as_deref().unwrap_or("no end date")),
+            Self::SetRoles { ids, bounds } => format!(
+                "Change {} role assignment(s) on your account for {}, from {} through {}? This may end your access.",
+                ids.len(),
+                bounds
+                    .company_id
+                    .map(|id| format!("company {id}"))
+                    .unwrap_or_else(|| "every assigned workplace".into()),
+                bounds.valid_from.as_deref().unwrap_or("no start date"),
+                bounds.valid_until.as_deref().unwrap_or("no end date")
+            ),
             Self::RemoveRole { name, .. } => {
                 format!("The {name} role will be removed from your account.")
             }
@@ -225,10 +200,13 @@ struct AccessUi {
     role_search: String,
     selected_roles: Vec<String>,
     assignment_company: String,
+    /// The grant company's search text; its hits are read for each view.
+    assignment_query: String,
     assignment_from: String,
     assignment_until: String,
     assignment_purpose: String,
     show_effective: bool,
+    permission_search: String,
     cap_search: String,
     selected_caps: Vec<String>,
 }
@@ -241,7 +219,7 @@ struct Loaded {
     can_manage_roles: bool,
     can_delete: bool,
     person: Option<(String, bool)>,
-    persons: Option<Vec<create::PersonChoice>>,
+    persons: Option<Vec<PersonChoice>>,
 }
 impl Loaded {
     fn can_edit(&self) -> bool {
@@ -258,15 +236,11 @@ pub(crate) struct Detail {
     framed: bool,
     statuses: CommitStates,
     flash: Flash,
-    show_password: bool,
-    password_errors: (Vec<String>, Vec<String>),
     pending: Option<Pending>,
     access: AccessUi,
     assignment_columns: ListColumns,
     history: bool,
     desk_person: Option<PersonId>,
-    /// The last authenticator-code error on Reset 2FA. Other failures use the flash.
-    reset_error: String,
 }
 
 impl Detail {
@@ -277,8 +251,6 @@ impl Detail {
             framed,
             statuses: CommitStates::default(),
             flash: Flash::default(),
-            show_password: false,
-            password_errors: (Vec::new(), Vec::new()),
             pending: None,
             access: AccessUi::default(),
             assignment_columns: ListColumns::mount(
@@ -286,8 +258,8 @@ impl Detail {
                 vec![
                     BuiltinColumn::new("role", "Role"),
                     BuiltinColumn::new("company", "Company"),
-                    BuiltinColumn::new("from", "Valid from (UTC)"),
-                    BuiltinColumn::new("until", "Valid until (UTC)"),
+                    BuiltinColumn::new("from", "Valid from"),
+                    BuiltinColumn::new("until", "Valid until"),
                     BuiltinColumn::new("purpose", "Purpose"),
                     BuiltinColumn::new("state", "State"),
                 ],
@@ -295,7 +267,6 @@ impl Detail {
             .map_err(|_| Error::Internal)?,
             history: false,
             desk_person: None,
-            reset_error: String::new(),
         })
     }
 
@@ -337,6 +308,9 @@ impl Detail {
     }
 
     async fn details(&self, scope: &Scope, loaded: &Loaded) -> Result<Html> {
+        let client = self.pages.db.get().await?;
+        let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
+        drop(client);
         let display = self.pages.display(scope).await?;
         let account = &loaded.account;
         let editable = loaded.can_edit();
@@ -370,7 +344,12 @@ impl Detail {
             }
             _ => render(&Muted { text: "None" })?,
         };
-        let mut person_field = self.inline(loaded, "person", "Edit person", &person_value);
+        let mut person_field = self.inline(
+            loaded,
+            "person",
+            words.get(&crate::record_fields::PERSON_ID),
+            &person_value,
+        );
         person_field = person_field.allow_empty();
         let person_editor = match &loaded.persons {
             Some(persons) if person_editable => {
@@ -392,7 +371,7 @@ impl Detail {
                             .value(&person_value)
                             .prompt("None")
                             .options(options)
-                            .aria_label("Person")
+                            .aria_label(words.get(&crate::record_fields::PERSON_ID))
                             .wrapper_class("mb-0"),
                     )?,
                     note: Html::EMPTY,
@@ -411,25 +390,33 @@ impl Detail {
             })?,
             None => render(&Badge::status(BadgeKind::Warning, "unverified"))?,
         };
-        let mut email_field = self.inline(loaded, "email", "Email", &account.email);
-        if !account.home {
-            email_field = email_field.readonly();
-        }
+        let mut email_field = self.inline(
+            loaded,
+            "email",
+            words.get(&crate::record_fields::EMAIL),
+            &account.email,
+        );
+        email_field = email_field.readonly();
         let items = vec![
             Fact {
-                title: crate::record_fields::get("name").label,
+                title: words.get(&crate::record_fields::get("name")),
                 id: "user-view-name",
                 value: render(&InlineEdit {
-                    field: self.inline(loaded, "name", "Name", &account.name),
+                    field: self.inline(
+                        loaded,
+                        "name",
+                        words.get(&crate::record_fields::get("name")),
+                        &account.name,
+                    ),
                 })?,
             },
             Fact {
-                title: crate::record_fields::EMAIL.label,
+                title: words.get(&crate::record_fields::EMAIL),
                 id: "user-view-email",
                 value: render(&InlineEdit { field: email_field })?,
             },
             Fact {
-                title: crate::record_fields::PERSON_ID.label,
+                title: words.get(&crate::record_fields::PERSON_ID),
                 id: "user-view-person",
                 value: render(&InlineChoice {
                     field: person_field,
@@ -438,19 +425,19 @@ impl Detail {
                 })?,
             },
             Fact {
-                title: crate::record_fields::EMAIL_VERIFIED_AT.label,
+                title: words.get(&crate::record_fields::EMAIL_VERIFIED_AT),
                 id: "user-view-email-verified",
                 value: verified,
             },
             Fact {
-                title: crate::record_fields::CREATED_AT.label,
+                title: words.get(&crate::record_fields::CREATED_AT),
                 id: "user-view-created",
                 value: render(&Stamp {
                     value: datetime(&display, "user-created-at", account.created_at)?,
                 })?,
             },
             Fact {
-                title: crate::record_fields::UPDATED_AT.label,
+                title: words.get(&crate::record_fields::UPDATED_AT),
                 id: "user-view-updated",
                 value: render(&Stamp {
                     value: datetime(&display, "user-updated-at", account.updated_at)?,
@@ -477,7 +464,8 @@ impl Detail {
     }
 
     fn read_assignment(&mut self, value: &Value) {
-        self.access.assignment_company = text(value, "assignment_company");
+        self.access.assignment_company = text(value, "assignment[company]");
+        self.access.assignment_query = text(value, "assignment[company_search]");
         self.access.assignment_from = text(value, "assignment_from");
         self.access.assignment_until = text(value, "assignment_until");
         self.access.assignment_purpose = text(value, "assignment_purpose");
@@ -500,34 +488,54 @@ impl Detail {
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Html> {
-        let companies = self
-            .pages
-            .grants
-            .assignable_companies(client, scope)
-            .await?;
-        let mut body = render(
-            &Combobox::new("role-assignment-company", "assignment_company")
-                .label("Company")
-                .placeholder("Every assigned workplace")
-                .value(&self.access.assignment_company)
-                .options(
-                    companies
-                        .into_iter()
-                        .map(|c| Choice::new(c.name, c.id.get().to_string()))
-                        .collect(),
-                )
-                .hint("Leave empty for every workplace. A company grant does not add a desk."),
+        let grants = &self.pages.grants;
+        let chosen = match self
+            .access
+            .assignment_company
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .and_then(|id| bilibi_party_ids::OrganisationId::new(id).ok())
+        {
+            Some(id) => {
+                let ids = [id];
+                grants
+                    .assignable_companies(client, scope, OrganisationSearch::among(&ids))
+                    .await?
+                    .into_iter()
+                    .next()
+            }
+            None => None,
+        };
+        let query = &self.access.assignment_query;
+        let hits = if chosen.is_none() && !query.trim().is_empty() {
+            grants
+                .assignable_companies(client, scope, OrganisationSearch::text(query))
+                .await?
+        } else {
+            Vec::new()
+        };
+        let mut body = super::company_picker(
+            "role-assignment-company",
+            "assignment",
+            "company",
+            "Company (empty: every workplace; a grant adds no desk)",
+            query,
+            &hits,
+            chosen.as_ref(),
+            ("pick_assignment_company", "change_assignment_company"),
+            Vec::new(),
         )?;
         body.push(&render(
             &Field::named("assignment_from")
-                .label("Valid from (UTC)")
+                .label("Valid from")
                 .kind(InputKind::Date)
                 .value(&self.access.assignment_from)
                 .hint("Leave empty to make the assignment effective now."),
         )?);
         body.push(&render(
             &Field::named("assignment_until")
-                .label("Valid until (UTC)")
+                .label("Valid until")
                 .kind(InputKind::Date)
                 .value(&self.access.assignment_until)
                 .hint("Leave empty for no end date. Otherwise access ends after this UTC date."),
@@ -547,8 +555,25 @@ impl Detail {
         can_edit: bool,
         records: &[bilibi_authz::roles::RoleAssignment],
         providers: &[RoleSummary],
+        groups: &[bilibi_authz::roles::GroupAssignment],
     ) -> Result<Html> {
-        let companies = self.pages.grants.visible_companies(client, scope).await?;
+        let locale = self
+            .pages
+            .locales
+            .resolve(client, scope, None)
+            .await?
+            .locale;
+        let display = self
+            .pages
+            .display
+            .display(client, scope, None, locale)
+            .await?;
+        let date = |value: Option<&str>, fallback: &str| {
+            value
+                .and_then(|v| v.parse::<jiff::civil::Date>().ok())
+                .map(|v| display.render_date(v))
+                .unwrap_or_else(|| fallback.to_owned())
+        };
         let mut rows = Vec::new();
         for record in records {
             let key = format!(
@@ -561,7 +586,9 @@ impl Detail {
                     .unwrap_or_default()
             );
             let company = match record.bounds.company_id {
-                Some(id) if companies.contains(&id) => bilibi_company::Directory
+                // A grant's company need not own a role, so name it directly:
+                // `lookup` answers every live company of the tenant.
+                Some(id) => bilibi_company::Directory
                     .lookup(
                         client,
                         scope,
@@ -570,31 +597,18 @@ impl Detail {
                     .await?
                     .map(|c| c.name)
                     .unwrap_or_else(|| format!("Company {id}")),
-                Some(id) => format!("Company {id}"),
-                None => "Every assigned workplace".into(),
+                None => "All workspaces".into(),
             };
             let mut row = FlexRow::new(&key)
                 .slot("role", Html::text(&record.role.name))
                 .slot("company", Html::text(&company))
                 .slot(
                     "from",
-                    Html::text(
-                        record
-                            .bounds
-                            .valid_from
-                            .as_deref()
-                            .unwrap_or("No start date"),
-                    ),
+                    Html::text(&date(record.bounds.valid_from.as_deref(), "No start date")),
                 )
                 .slot(
                     "until",
-                    Html::text(
-                        record
-                            .bounds
-                            .valid_until
-                            .as_deref()
-                            .unwrap_or("No end date"),
-                    ),
+                    Html::text(&date(record.bounds.valid_until.as_deref(), "No end date")),
                 )
                 .slot("purpose", Html::text(&record.bounds.purpose))
                 .slot(
@@ -619,8 +633,49 @@ impl Detail {
             rows.push(
                 FlexRow::new(format!("provider-{}", role.id))
                     .slot("role", Html::text(&role.name))
-                    .slot("company", Html::text("Every assigned workplace"))
+                    .slot("company", Html::text("All workspaces"))
                     .slot("state", Html::text("Managed by sign-in provider")),
+            );
+        }
+        // A role held through a team says which team, unless the team is one
+        // the reader may not see (a company they do not work in): then only
+        // that it comes from one. Its company is the role's scope.
+        let reach: Vec<i64> = if groups.is_empty() {
+            Vec::new()
+        } else {
+            bilibi_company::Directory
+                .reachable(client, scope)
+                .await?
+                .into_iter()
+                .map(|c| c.id.get())
+                .collect()
+        };
+        for held in groups {
+            let company = match held.company_id {
+                Some(id) => bilibi_company::Directory
+                    .lookup(
+                        client,
+                        scope,
+                        bilibi_party_ids::OrganisationId::new(id).map_err(|_| Error::Invalid)?,
+                    )
+                    .await?
+                    .map(|c| c.name)
+                    .unwrap_or_else(|| format!("Company {id}")),
+                None => "All workspaces".into(),
+            };
+            let state = if held.company_id.is_none_or(|id| reach.contains(&id)) {
+                format!("Via {} {}", held.source, held.label)
+            } else {
+                format!("Via a {} in a company you do not work in", held.source)
+            };
+            rows.push(
+                FlexRow::new(format!(
+                    "{}-{}-{}",
+                    held.source, held.group_id, held.role.id
+                ))
+                .slot("role", Html::text(&held.role.name))
+                .slot("company", Html::text(&company))
+                .slot("state", Html::text(&state)),
             );
         }
         let mut table = FlexTable::new(
@@ -644,6 +699,7 @@ impl Detail {
             bilibi_authz::effective_capabilities_of(&**client, scope, user).await?;
         let assignments = bilibi_authz::roles::assignments(&**client, scope, user).await?;
         let providers = bilibi_authz::roles::provider_assignments(&**client, scope, user).await?;
+        let groups = bilibi_authz::roles::group_assignments(&**client, scope, user).await?;
         let actor = bilibi_authz::effective_capabilities_of(&**client, scope, scope.user()).await?;
         let companies = self
             .pages
@@ -672,16 +728,14 @@ impl Detail {
         )
         .await?;
         // The escalation guard: a role is grantable only by an actor holding
-        // everything it grants; a grant-all role only by a grant-all actor.
+        // everything it grants at least as far; a grant-all role only by a
+        // grant-all actor.
         let grantable = |id: i64| -> bool {
             match grants.get(&id) {
                 Some((true, _)) => actor.grant_all,
-                Some((false, capabilities)) => {
-                    actor.grant_all
-                        || capabilities
-                            .iter()
-                            .all(|key| actor.allowed.contains(key.as_str()))
-                }
+                Some((false, capabilities)) => capabilities
+                    .iter()
+                    .all(|(key, reach)| actor.reaches(key, *reach)),
                 None => false,
             }
         };
@@ -702,72 +756,6 @@ impl Detail {
             "none_grantable"
         } else {
             "available"
-        };
-        let grant_all_subject = {
-            let names: Vec<&str> = assignments
-                .iter()
-                .filter(|r| r.effective && r.role.grant_all)
-                .map(|r| r.role.name.as_str())
-                .chain(
-                    providers
-                        .iter()
-                        .filter(|r| r.grant_all)
-                        .map(|r| r.name.as_str()),
-                )
-                .collect();
-            if names.is_empty() {
-                "An assigned role".to_owned()
-            } else {
-                names.join(" and ")
-            }
-        };
-        let can_create_roles = self.pages.allowed(scope, "admin.authz.role.create").await?;
-        let can_list_roles = self.pages.allowed(scope, "admin.authz.role.list").await?;
-        let unavailable = match control {
-            "forbidden" => render(&EmptyState::forbidden("assign roles to this user"))?,
-            "grant_all" => render(&EmptyState::missing(
-                "A role would add nothing",
-                format!("{grant_all_subject} already gives this user every permission."),
-            ))?,
-            "no_roles" => {
-                let mut state = EmptyState::missing(
-                    "No roles exist yet",
-                    if can_create_roles {
-                        "Create one on the Roles page, then assign it here."
-                    } else {
-                        "Ask someone who can create roles to add one."
-                    },
-                );
-                if can_create_roles {
-                    state = state.action(render(&bilibi_ui::ActionLink {
-                        id: "assign-roles-create-link",
-                        icon: "create",
-                        title: "Create a role",
-                        href: "/authz/roles/create",
-                        body: Html::text("Create a role"),
-                        ..bilibi_ui::ActionLink::default()
-                    })?);
-                } else if can_list_roles {
-                    state = state.action(render(&bilibi_ui::ActionLink {
-                        id: "assign-roles-index-link",
-                        icon: "manage",
-                        title: "Open the Roles page",
-                        href: "/authz/roles",
-                        body: Html::text("Roles"),
-                        ..bilibi_ui::ActionLink::default()
-                    })?);
-                }
-                render(&state)?
-            }
-            "all_assigned" => render(&EmptyState::missing(
-                "No roles left to assign",
-                "This user already has every role.",
-            ))?,
-            "none_grantable" => render(&EmptyState::missing(
-                "No roles your account can assign",
-                "You can only assign roles whose permissions you have yourself.",
-            ))?,
-            _ => Html::EMPTY,
         };
         let needle = self.access.role_search.trim().to_lowercase();
         let roles: Vec<RoleOption> = available
@@ -832,7 +820,7 @@ impl Detail {
         let available_caps: Vec<&str> = remaining
             .iter()
             .copied()
-            .filter(|key| actor.grant_all || actor.allowed.contains(key))
+            .filter(|key| actor.reaches(key, Reach::All))
             .collect();
         let cap_control = if !loaded.can_manage {
             "forbidden"
@@ -843,23 +831,11 @@ impl Detail {
         } else {
             "available"
         };
-        let cap_unavailable = match cap_control {
-            "forbidden" => render(&EmptyState::forbidden("add capabilities to this user"))?,
-            "all_in_effect" => render(&EmptyState::missing(
-                "No capabilities left to add",
-                "This user already has, or is denied, every capability.",
-            ))?,
-            "none_grantable" => render(&EmptyState::missing(
-                "No capabilities your account can add",
-                "You can only add capabilities you have yourself.",
-            ))?,
-            _ => Html::EMPTY,
-        };
         let cap_needle = self.access.cap_search.trim().to_lowercase();
-        let caps: Vec<CapOption> = available_caps
+        let caps: Vec<bilibi_ui::PermissionChoice> = available_caps
             .iter()
             .filter(|key| cap_needle.is_empty() || key.to_lowercase().contains(&cap_needle))
-            .map(|key| CapOption {
+            .map(|key| bilibi_ui::PermissionChoice {
                 key: (*key).to_owned(),
                 dom_id: dom_id(key),
                 checked: self.access.selected_caps.iter().any(|k| k == key),
@@ -868,9 +844,7 @@ impl Detail {
         let heading = render(&SectionHeading {
             id: "user-roles-heading",
             title: "Roles & Permissions",
-            count: Some(assignments.len() + providers.len()),
-            description:
-                "Roles set what this user can do; effective permissions show the combined result.",
+            count: Some(assignments.len() + providers.len() + groups.len()),
             ..SectionHeading::default()
         })?;
         let body = render(&AccessView {
@@ -882,6 +856,7 @@ impl Detail {
                     loaded.can_edit_roles(),
                     &assignments,
                     &providers,
+                    &groups,
                 )
                 .await?,
             assignment_fields: if loaded.can_edit_roles() {
@@ -891,19 +866,59 @@ impl Detail {
             },
             can_edit_capabilities: loaded.can_edit(),
             control,
-            unavailable,
             show_assign: self.access.show_assign,
             role_search: self.access.role_search.clone(),
             roles,
             selected_roles: self.access.selected_roles.len(),
             show_effective: self.access.show_effective,
             effective_count: effective_keys.len(),
-            effective: group(&effective_keys, &target.direct_allowed, "permissions"),
-            denied: group(&denied_keys, &target.direct_denied, "denied"),
+            permission_search: self.access.permission_search.clone(),
+            permission_filter: {
+                let mut toolbar = FilterToolbar::new(
+                    "permission-filter",
+                    vec![ToolbarControl::search(
+                        "permission-search-input",
+                        "search",
+                        "Search permissions",
+                        &self.access.permission_search,
+                        "Search permissions",
+                    )],
+                );
+                toolbar.event = "search_permissions";
+                render(&toolbar)?
+            },
+            effective: group(
+                &effective_keys
+                    .iter()
+                    .filter(|k| {
+                        k.to_lowercase()
+                            .contains(&self.access.permission_search.trim().to_lowercase())
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                &target.direct_allowed,
+                "permissions",
+            ),
+            denied: group(
+                &denied_keys
+                    .iter()
+                    .filter(|k| {
+                        k.to_lowercase()
+                            .contains(&self.access.permission_search.trim().to_lowercase())
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                &target.direct_denied,
+                "denied",
+            ),
             cap_control,
-            cap_unavailable,
             cap_search: self.access.cap_search.clone(),
-            caps,
+            caps: render(&bilibi_ui::PermissionChoices {
+                options: caps,
+                hidden_selected: Vec::new(),
+                search: self.access.cap_search.clone(),
+                selected_count: 0,
+            })?,
             selected_caps: self.access.selected_caps.len(),
         })?;
         render(&Card {
@@ -916,70 +931,16 @@ impl Detail {
         })
     }
 
-    fn password_card(&self) -> Result<Html> {
-        let secret = |id: &str, name: &str, label: &str, placeholder: &str, errors: &[String]| {
-            render(
-                &SecretInput::new(id, name, "password")
-                    .label(label)
-                    .errors(errors.to_vec())
-                    .wrapper_class("mb-0")
-                    .autocomplete("new-password")
-                    .attrs(bilibi_ui::Attrs {
-                        placeholder: Some(placeholder.into()),
-                        required: true,
-                        ..bilibi_ui::Attrs::default()
-                    }),
-            )
-        };
-        let body = render(&PasswordCard {
-            open: self.show_password,
-            password: secret(
-                "user-new-password",
-                "password",
-                "New Password",
-                "Enter new password",
-                &self.password_errors.0,
-            )?,
-            confirmation: secret(
-                "user-new-password-confirmation",
-                "password_confirmation",
-                "Confirm New Password",
-                "Confirm new password",
-                &self.password_errors.1,
-            )?,
-            submit: render(&Button {
-                id: "update-password-btn",
-                button_type: "submit",
-                variant: ButtonVariant::Primary,
-                class: "text-sm",
-                working: "Updating…",
-                body: Html::text("Update Password"),
-                ..Button::default()
-            })?,
-        })?;
-        render(&Card {
-            id: "user-password-card",
-            inner_class: "p-5 sm:p-6",
-            body,
-            ..Card::default()
-        })
-    }
-
-    fn dialog(
-        &self,
-        loaded: &Loaded,
-        admin_enrolled: bool,
-        methods: &[bilibi_ui::ProofMethod],
-    ) -> Result<Html> {
+    fn dialog(&self, loaded: &Loaded) -> Result<Html> {
         let name = &loaded.account.name;
         Ok(match &self.pending {
             None => Html::EMPTY,
             Some(Pending::Delete) => render(&ConfirmDialog {
                 id: "delete-user-confirm",
-                consequence: &format!("{name}'s account will be deleted."),
-                detail: "They can no longer sign in. This cannot be undone.",
-                confirm: "Delete",
-                working: "Deleting…",
+                consequence: &format!("{name}'s membership in this workspace will be removed."),
+                detail: "Their portable identity and access to other workspaces remain available.",
+                confirm: "Remove",
+                working: "Removing…",
                 confirm_event: "delete",
                 cancel_event: "cancel_delete",
             })?,
@@ -992,7 +953,6 @@ impl Detail {
                 confirm_event: "unlink",
                 cancel_event: "cancel_unlink",
             })?,
-            Some(Pending::ResetTwoFactor) => self.reset_dialog(loaded, admin_enrolled, methods)?,
             Some(Pending::Authz(rule)) => {
                 let (confirm, working, event) = rule.verb();
                 render(&ConfirmDialog {
@@ -1006,199 +966,6 @@ impl Detail {
                 })?
             }
         })
-    }
-
-    /// The Reset 2FA card, for an admin looking at someone else's account
-    /// that has an authenticator on. Hidden otherwise. Also answers whether
-    /// the admin has 2FA set up, which the confirmation needs.
-    async fn two_factor_card(&self, scope: &Scope, loaded: &Loaded) -> Result<(Html, bool)> {
-        if !loaded.account.home
-            || !loaded.can_edit()
-            || self.id == scope.user()
-            || scope.impersonator().is_some()
-            || !self
-                .pages
-                .users
-                .account_two_factor_on(scope, self.id)
-                .await?
-        {
-            return Ok((Html::EMPTY, false));
-        }
-        let enrolled = self.pages.users.step_up.enrolled(scope).await?;
-        let card = render(&TwoFactorCard {
-            description: format!(
-                "{} has set up 2FA. If they lost access, reset it so they can set it up again.",
-                loaded.account.name
-            ),
-            button: render(&Button {
-                id: "user-reset-two-factor",
-                button_type: "button",
-                event: "request_reset_two_factor",
-                variant: ButtonVariant::Secondary,
-                body: Html::text("Reset 2FA"),
-                ..Button::default()
-            })?,
-        })?;
-        Ok((card, enrolled))
-    }
-
-    /// The sign-in lock, for an administrator who may edit the account, only
-    /// while it holds.
-    async fn sign_in_card(&self, scope: &Scope, loaded: &Loaded) -> Result<Html> {
-        if !loaded.account.home || !loaded.can_edit() {
-            return Ok(Html::EMPTY);
-        }
-        let Some(until) = self
-            .pages
-            .users
-            .sign_in_locked_until(scope, self.id)
-            .await?
-        else {
-            return Ok(Html::EMPTY);
-        };
-        let display = self.pages.display(scope).await?;
-        render(&SignInCard {
-            until: datetime(&display, "user-sign-in-locked-until", until)?,
-            button: render(&Button {
-                id: "user-unlock-sign-in",
-                button_type: "button",
-                event: "unlock-sign-in",
-                variant: ButtonVariant::Secondary,
-                working: "Unlocking…",
-                body: Html::text("Unlock"),
-                ..Button::default()
-            })?,
-        })
-    }
-
-    fn reset_dialog(
-        &self,
-        loaded: &Loaded,
-        enrolled: bool,
-        methods: &[bilibi_ui::ProofMethod],
-    ) -> Result<Html> {
-        let name = &loaded.account.name;
-        let error = if self.reset_error.is_empty() {
-            Html::EMPTY
-        } else {
-            render(&Alert {
-                kind: StatusKind::Error,
-                id: "user-reset-two-factor-error",
-                class: "mb-3",
-                body: Html::text(&self.reset_error),
-            })?
-        };
-        let mut step_up = StepUp::new(enrolled, format!("/users/{}", self.id));
-        step_up.reason = "to reset someone else's 2FA.".into();
-        step_up.body = Html::text(&format!(
-            "{name} will be signed out everywhere, their AI apps will be disconnected, and they will be notified and asked to set up 2FA again. Enter your own 2FA code to confirm."
-        ));
-        step_up.code = render(&bilibi_ui::ProofInput::new(
-            "user-reset-two-factor-code",
-            "code",
-            methods.to_vec(),
-        ))?;
-        step_up.secondary_actions = render(&Button {
-            id: "user-reset-two-factor-cancel",
-            button_type: "button",
-            event: "cancel_reset_two_factor",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        step_up.actions = render(&Button {
-            id: "user-reset-two-factor-confirm",
-            button_type: "submit",
-            variant: ButtonVariant::Danger,
-            working: "Resetting…",
-            body: Html::text("Reset 2FA"),
-            ..Button::default()
-        })?;
-        let body = render(&ResetBody {
-            event: two_factor::RESET_EVENT,
-            step_up,
-            error,
-        })?;
-        render(&Modal {
-            id: "user-reset-two-factor-dialog",
-            title: &format!("Reset 2FA for {name}?"),
-            cancel_event: "cancel_reset_two_factor",
-            width: ModalWidth::Narrow,
-            description: "Nothing changes until you confirm with your code.",
-            role: "",
-            flash: None,
-            body,
-        })
-    }
-
-    /// Runs the `core.user.two_factor.reset` contract with the admin's code
-    /// presented on the request, as an agent's `step_up_code` is.
-    async fn reset_two_factor(
-        &mut self,
-        scope: &Scope,
-        credential: &str,
-        value: &Value,
-    ) -> Result<()> {
-        if !matches!(self.pending, Some(Pending::ResetTwoFactor)) {
-            return Ok(());
-        }
-        let code = text(value, "code");
-        let code = code.trim();
-        if code.is_empty() {
-            self.reset_error = "Enter the 6-digit code from your authenticator app.".into();
-            return Ok(());
-        }
-        let name = self.load(scope).await?.account.name;
-        let presented = scope.clone().presenting_step_up(code);
-        let call = Call {
-            scope: &presented,
-            credential,
-            service: two_factor::PAGES,
-            event: two_factor::RESET_EVENT,
-            contract: two_factor::RESET_KEY,
-        };
-        match self
-            .pages
-            .contracts
-            .submit(&call, json!({"user_id": self.id}))
-            .await
-        {
-            Ok(_) => {
-                self.pending = None;
-                self.reset_error.clear();
-                self.flash.success(format!(
-                    "2FA was reset for {name}. They are signed out, their AI apps are disconnected, and they were notified to set it up again in Settings."
-                ));
-            }
-            Err(ContractError::Backend(Error::StepUpRequired { reason, operation })) => {
-                self.reset_error = match reason {
-                    // Enrolment is the host's prompt: it enrols and comes back.
-                    "not_enrolled" => return Err(Error::StepUpRequired { reason, operation }),
-                    "invalid_code" => "That code was not accepted. Enter the current code from your authenticator app.",
-                    "locked" => "Too many wrong codes. Wait a while, then try again with a fresh code.",
-                    "impersonating" => "2FA cannot be reset while viewing as someone else.",
-                    _ => "Enter the current 6-digit code from your authenticator app.",
-                }
-                .into();
-            }
-            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.pending = None;
-                self.flash.error("You do not have permission to reset 2FA.");
-            }
-            Err(ContractError::InvalidInput(fields)) => {
-                let message = fields
-                    .values()
-                    .flatten()
-                    .next()
-                    .cloned()
-                    .unwrap_or_else(|| "The reset was not accepted.".into());
-                self.pending = None;
-                self.flash.error(message);
-            }
-            Err(ContractError::Backend(error)) => return Err(error),
-            Err(_) => return Err(Error::Internal),
-        }
-        Ok(())
     }
 
     /// The guard of the users list: the capability, never the signed-in
@@ -1235,6 +1002,21 @@ impl Detail {
             subtitle: &subtitle,
             actions: render(&Actions {
                 impersonate: self.impersonate(scope).await?,
+                recovery: if loaded.can_edit()
+                    && account.status == "active"
+                    && account.email_verified
+                    && scope.impersonator().is_none()
+                {
+                    render(&Button {
+                        id: "user-send-recovery",
+                        button_type: "button",
+                        event: "send_recovery",
+                        body: Html::text("Send recovery email"),
+                        ..Button::default()
+                    })?
+                } else {
+                    Html::EMPTY
+                },
                 back: render(&BackLink {
                     href: "/users",
                     id: "user-back",
@@ -1245,11 +1027,6 @@ impl Detail {
         })?;
         let details = self.details(scope, &loaded).await?;
         let access = self.access(scope, &loaded).await?;
-        let password = if !account.home || !loaded.can_manage {
-            Html::EMPTY
-        } else {
-            self.password_card()?
-        };
         self.desk_person = if self.pages.allowed(scope, bilibi_company::VIEW).await? {
             account.links.person
         } else {
@@ -1260,17 +1037,6 @@ impl Detail {
         } else {
             Html::EMPTY
         };
-        let (two_factor, admin_enrolled) = self.two_factor_card(scope, &loaded).await?;
-        let sign_in = self.sign_in_card(scope, &loaded).await?;
-        let methods = self
-            .pages
-            .users
-            .step_up
-            .enrolled_methods(scope)
-            .await?
-            .into_iter()
-            .map(|m| bilibi_ui::ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
-            .collect::<Vec<_>>();
         let danger = if loaded.can_delete && scope.user() != self.id {
             render(&Danger {
                 button: render(&Button {
@@ -1278,7 +1044,7 @@ impl Detail {
                     button_type: "button",
                     event: "request_delete",
                     variant: ButtonVariant::Danger,
-                    body: Html::text("Delete user"),
+                    body: Html::text("Remove user"),
                     ..Button::default()
                 })?,
             })?
@@ -1294,12 +1060,9 @@ impl Detail {
             header,
             details,
             access,
-            password,
             links,
-            two_factor,
-            sign_in,
             danger,
-            dialog: self.dialog(&loaded, admin_enrolled, &methods)?,
+            dialog: self.dialog(&loaded)?,
         })?;
         Ok(LiveBody {
             html: render(&bilibi_ui::Page {
@@ -1341,10 +1104,22 @@ impl Detail {
                 CommitStatus::refusal(label, submitted, &["is not in this workspace"])
             }
             Err(AccountError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            // The host sends the browser to confirm with a code and back.
+            Err(AccountError::Access(error @ Error::StepUpRequired { .. })) => return Err(error),
             Err(AccountError::Access(Error::Forbidden)) => {
                 self.statuses.clear_saved();
                 self.flash.error(FORBIDDEN);
                 CommitStatus::Error(FORBIDDEN.into())
+            }
+            Err(AccountError::Outranked) => {
+                self.statuses.clear_saved();
+                self.flash.error(OUTRANKED);
+                CommitStatus::Error(OUTRANKED.into())
+            }
+            Err(AccountError::Impersonating) => {
+                self.statuses.clear_saved();
+                self.flash.error(IMPERSONATING);
+                CommitStatus::Error(IMPERSONATING.into())
             }
             Err(AccountError::Access(Error::Conflict)) => CommitStatus::refusal(
                 label,
@@ -1369,39 +1144,38 @@ impl Detail {
             .ok_or(Error::Invalid)?;
         let users = self.pages.users.clone();
         match field.as_str() {
-            "name" | "email" => {
-                let kind = AccountField::parse(&field).expect("matched");
-                let label = if kind == AccountField::Name {
-                    "Name"
-                } else {
-                    "Email"
-                };
+            "name" => {
+                let kind = AccountField::Name;
                 let result = users
                     .update_account(scope, self.id, version, kind, &submitted)
                     .await
                     .map(|_| ());
-                self.fact_outcome(&field, label, &submitted, result)
+                self.fact_outcome(&field, "Name", &submitted, result)
             }
             "person" => {
-                let result = if submitted.trim().is_empty() {
-                    users
-                        .unlink(scope, self.id)
-                        .await
-                        .map(|_| ())
-                        .map_err(AccountError::from)
-                } else {
-                    match submitted
-                        .parse::<i64>()
-                        .ok()
-                        .and_then(|id| PersonId::new(id).ok())
-                    {
-                        Some(person) => users
-                            .link_person(scope, self.id, person)
-                            .await
-                            .map(|_| ())
-                            .map_err(AccountError::from),
-                        None => Err(AccountError::NotFound),
+                let person_id = |value: &str| {
+                    if value.is_empty() {
+                        Ok(None)
+                    } else {
+                        value
+                            .parse::<i64>()
+                            .ok()
+                            .and_then(|id| PersonId::new(id).ok())
+                            .map(Some)
+                            .ok_or(AccountError::NotFound)
                     }
+                };
+                let original = value["original"].as_str().ok_or(Error::Invalid)?;
+                let expected = person_id(original).map_err(|_| Error::Invalid)?;
+                let result = match person_id(submitted.trim()) {
+                    Ok(person) => match users
+                        .set_person_link(scope, self.id, person, Some(expected))
+                        .await
+                    {
+                        Err(LinkError::Access(Error::Conflict)) => return Err(Error::Conflict),
+                        result => result.map(|_| ()).map_err(AccountError::from),
+                    },
+                    Err(error) => Err(error),
                 };
                 let label = self.choice_label(scope, "person", &submitted).await;
                 self.fact_outcome("person", "Person", &label, result)
@@ -1421,58 +1195,6 @@ impl Detail {
             }
         }
         submitted.to_owned()
-    }
-
-    async fn update_password(&mut self, scope: &Scope, value: &Value) -> Result<()> {
-        let password = text(value, "password");
-        let confirmation = text(value, "password_confirmation");
-        let mut errors = (Vec::new(), Vec::new());
-        if password.is_empty() {
-            errors.0.push("can't be blank".to_owned());
-        } else if let Err(violation) = crate::password::check_policy(&password) {
-            errors.0.push(violation.to_string());
-        }
-        if confirmation.is_empty() {
-            errors.1.push("can't be blank".to_owned());
-        } else if confirmation != password {
-            errors.1.push("Passwords do not match".to_owned());
-        }
-        if !(errors.0.is_empty() && errors.1.is_empty()) {
-            self.flash.error(
-                errors
-                    .1
-                    .first()
-                    .or(errors.0.first())
-                    .cloned()
-                    .unwrap_or_else(|| "Invalid password.".into()),
-            );
-            self.password_errors = errors;
-            return Ok(());
-        }
-        match self
-            .pages
-            .users
-            .set_password(scope, self.id, &password)
-            .await
-        {
-            Ok(()) => {
-                self.flash
-                    .success("Password updated. This also disconnects their AI apps.");
-                self.password_errors = (Vec::new(), Vec::new());
-                self.show_password = false;
-            }
-            Err(AccountError::Validation(refused)) => {
-                self.password_errors =
-                    (refused.into_iter().map(|e| e.message).collect(), Vec::new());
-                self.flash.error("Invalid password.");
-            }
-            Err(AccountError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(AccountError::Access(Error::Forbidden)) => self
-                .flash
-                .error("You do not have permission to change passwords."),
-            Err(_) => self.flash.error("Failed to update password."),
-        }
-        Ok(())
     }
 
     async fn set_role(
@@ -1548,7 +1270,11 @@ impl Detail {
                 )
                 .await
             }
-            AuthzRule::Deny(key) => grants.set_direct(scope, self.id, key, Some(false)).await,
+            AuthzRule::Deny(key) => {
+                grants
+                    .set_direct(scope, self.id, key, Some(Direct::Deny))
+                    .await
+            }
             AuthzRule::RemoveGrant(key) | AuthzRule::RemoveDenial(key) => {
                 grants.set_direct(scope, self.id, key, None).await
             }
@@ -1608,74 +1334,57 @@ impl Detail {
         match event(value)? {
             "save_field" => self.save_field(scope, value).await?,
             "clear-flash" => self.flash.dismiss(value.get("key").and_then(Value::as_str)),
-            "toggle_change_password" => self.show_password = !self.show_password,
-            "update_password" => {
-                if self
-                    .guard_write(
-                        scope,
-                        UPDATE,
-                        "You do not have permission to change passwords.",
-                    )
-                    .await?
+            "send_recovery" => {
+                match self
+                    .pages
+                    .users
+                    .send_password_recovery(scope, self.id)
+                    .await
                 {
-                    self.update_password(scope, value).await?;
+                    Ok(()) => self.flash.success("Recovery email requested."),
+                    Err(AccountError::Access(Error::Unauthorized)) => {
+                        return Err(Error::Unauthorized)
+                    }
+                    Err(_) => self.flash.error("Recovery email could not be requested."),
                 }
             }
             "request_delete" => {
                 if !self.pages.allowed(scope, DELETE).await? {
                     self.flash
-                        .error("You do not have permission to delete users.");
+                        .error("You do not have permission to remove users.");
                 } else if scope.user() == self.id {
-                    self.flash.error("You cannot delete your own account.");
+                    self.flash.error("You cannot remove your own membership.");
                 } else {
                     self.flash.clear();
                     self.pending = Some(Pending::Delete);
                 }
             }
-            "request_reset_two_factor" => {
-                if !self.pages.allowed(scope, UPDATE).await? {
-                    self.flash.error("You do not have permission to reset 2FA.");
-                } else if scope.user() == self.id {
-                    self.flash
-                        .error("You cannot reset your own 2FA. Ask another admin.");
-                } else {
-                    self.flash.clear();
-                    self.reset_error.clear();
-                    self.pending = Some(Pending::ResetTwoFactor);
-                }
-            }
-            "cancel_reset_two_factor" => {
-                self.pending = None;
-                self.reset_error.clear();
-            }
-            "reset-two-factor" => self.reset_two_factor(scope, credential, value).await?,
-            "unlock-sign-in" => match self.pages.users.unlock_sign_in(scope, self.id).await {
-                Ok(()) => self.flash.success("Sign-in unlocked."),
-                Err(AccountError::NotFound) => self.flash.error("Sign-in is no longer locked."),
-                Err(AccountError::Access(Error::Forbidden)) => self.flash.error(FORBIDDEN),
-                Err(_) => self.flash.error("Failed to unlock sign-in."),
-            },
             "cancel_delete" | "cancel_unlink" | "cancel_authz" => self.pending = None,
             "delete" => {
                 if matches!(self.pending, Some(Pending::Delete)) {
                     self.pending = None;
                     let name = self.load(scope).await?.account.name;
-                    match self.pages.users.delete_account(scope, self.id).await {
+                    match self.pages.users.remove_membership(scope, self.id).await {
                         Ok(()) => {
-                            self.flash.success(format!("{name}'s account was deleted."));
+                            self.flash
+                                .success(format!("{name}'s membership was removed."));
                             return Ok(());
                         }
                         Err(AccountError::Access(Error::Unauthorized)) => {
-                            return Err(Error::Unauthorized)
+                            return Err(Error::Unauthorized);
                         }
                         Err(AccountError::Access(Error::Forbidden)) => self
                             .flash
-                            .error("You do not have permission to delete users."),
+                            .error("You do not have permission to remove users."),
                         Err(AccountError::OwnAccount) => {
-                            self.flash.error("You cannot delete your own account.")
+                            self.flash.error("You cannot remove your own membership.")
                         }
+                        Err(AccountError::Outranked) => self.flash.error(format!(
+                            "You cannot remove {name}: they have permissions you do not have."
+                        )),
+                        Err(AccountError::Impersonating) => self.flash.error(IMPERSONATING),
                         Err(_) => self.flash.error(format!(
-                            "{name} was not deleted. Reload the page and try again."
+                            "{name} was not removed. Reload the page and try again."
                         )),
                     }
                 }
@@ -1697,7 +1406,7 @@ impl Detail {
                             .flash
                             .success(format!("{person} was unlinked from {name}.")),
                         Err(LinkError::Access(Error::Unauthorized)) => {
-                            return Err(Error::Unauthorized)
+                            return Err(Error::Unauthorized);
                         }
                         Err(LinkError::Access(Error::Forbidden)) => self.flash.error(FORBIDDEN),
                         Err(_) => self.flash.error(format!(
@@ -1709,6 +1418,7 @@ impl Detail {
             "toggle_assign_roles" => {
                 if !self.access.show_assign {
                     self.access.assignment_company.clear();
+                    self.access.assignment_query.clear();
                     self.access.assignment_from.clear();
                     self.access.assignment_until.clear();
                     self.access.assignment_purpose.clear();
@@ -1717,13 +1427,23 @@ impl Detail {
                 self.access.show_assign = !self.access.show_assign;
             }
             "search_roles" => self.access.role_search = text(value, "value"),
+            "pick_assignment_company" => {
+                self.access.assignment_company = super::picked_company(value)?.get().to_string();
+                self.access.assignment_query.clear();
+            }
+            "change_assignment_company" => self.access.assignment_company.clear(),
             "select_roles" => {
                 self.access.selected_roles = list(value, "role_ids[]");
                 self.read_assignment(value);
             }
             "assignment_grid" => {
-                self.assignment_columns
-                    .handle(&bilibi_ui::params::string_values(value));
+                self.assignment_columns.handle(
+                    &bilibi_ui::params::string_values_checked(
+                        value,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
+                    .map_err(Error::refused)?,
+                );
             }
             "assign_selected_roles" => {
                 self.read_assignment(value);
@@ -1853,6 +1573,15 @@ impl Detail {
             "toggle_effective_permissions" => {
                 self.access.show_effective = !self.access.show_effective
             }
+            "search_permissions" => {
+                let fields = bilibi_ui::params::form_values_checked(
+                    value,
+                    "filters",
+                    bilibi_ui::params::FIELD_LIMIT,
+                )
+                .map_err(Error::refused)?;
+                self.access.permission_search = fields.get("search").cloned().unwrap_or_default();
+            }
             "search_capabilities" => self.access.cap_search = text(value, "value"),
             "select_capabilities" => self.access.selected_caps = list(value, "capability_keys[]"),
             "add_selected_capabilities" => {
@@ -1874,11 +1603,7 @@ impl Detail {
                             bilibi_authz::effective_capabilities_of(&**client, scope, scope.user())
                                 .await?;
                         drop(client);
-                        if !actor.grant_all
-                            && chosen
-                                .iter()
-                                .any(|key| !actor.allowed.contains(key.as_str()))
-                        {
+                        if chosen.iter().any(|key| !actor.reaches(key, Reach::All)) {
                             self.flash
                                 .error("You cannot grant capabilities you do not hold.");
                         } else {
@@ -1887,7 +1612,12 @@ impl Detail {
                                 match self
                                     .pages
                                     .grants
-                                    .set_direct(scope, self.id, key, Some(true))
+                                    .set_direct(
+                                        scope,
+                                        self.id,
+                                        key,
+                                        Some(Direct::Allow(Reach::All)),
+                                    )
                                     .await
                                 {
                                     Ok(()) => granted += 1,

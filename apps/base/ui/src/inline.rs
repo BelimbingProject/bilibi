@@ -3,21 +3,38 @@
 //! See `docs/inline-editing.md` and the `u5-inline` running-app specimen.
 use crate::Html;
 use askama::Template;
-use std::collections::BTreeMap;
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    future::Future,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum CommitStatus {
     #[default]
     None,
+    /// What an owner reports for a successful write. It draws nothing beside the fact:
+    /// `CommitStates::put` turns it into `Committed`, which the browser answers with the
+    /// shared success flash.
     Saved,
+    /// A `Saved` recorded by `CommitStates::put`; the number identifies that save so the
+    /// browser flashes it once, however often the page is patched or redrawn.
+    Committed(u64),
     Error(String),
+    Conflict {
+        label: String,
+        value: Html,
+    },
 }
 impl CommitStatus {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::None => "none",
-            Self::Saved => "saved",
+            Self::Saved | Self::Committed(_) => "saved",
             Self::Error(_) => "error",
+            Self::Conflict { .. } => "conflict",
         }
     }
     pub fn message(&self) -> &str {
@@ -26,8 +43,33 @@ impl CommitStatus {
             _ => "",
         }
     }
+    pub fn conflict(&self) -> Option<(&str, &Html)> {
+        match self {
+            Self::Conflict { label, value } => Some((label, value)),
+            _ => None,
+        }
+    }
+    pub fn stale(message: impl Into<String>) -> Self {
+        if InlineRead::mark_stale() {
+            Self::Error("The record changed again. Edit this field to try again.".into())
+        } else {
+            Self::Error(message.into())
+        }
+    }
     pub fn present(&self) -> bool {
         *self != Self::None
+    }
+    /// The save this confirmation belongs to; see [`CommitStatus::Committed`].
+    pub fn sequence(&self) -> Option<u64> {
+        match self {
+            Self::Committed(sequence) => Some(*sequence),
+            _ => None,
+        }
+    }
+    /// A refusal, failure or conflict: it stays beside its fact until the fact is committed
+    /// again, and describes the trigger and editor. A save has no text beside the fact.
+    pub fn lasting(&self) -> bool {
+        matches!(self, Self::Error(_) | Self::Conflict { .. })
     }
     /// A write refused for a reason the owner has no noun for. Keep fatal live errors for a lost
     /// session or parent; a failed write reports on its fact and keeps the page.
@@ -54,7 +96,7 @@ impl CommitStatus {
     }
 }
 
-/// Only the most recent commit may say Saved. Refusals stay on their own fact
+/// Only the most recent commit carries a save. Refusals stay on their own fact
 /// until that fact is committed again; a success elsewhere does not clear them.
 #[derive(Clone, Debug, Default)]
 pub struct CommitStates(BTreeMap<String, CommitStatus>);
@@ -64,6 +106,11 @@ impl CommitStates {
     }
     pub fn put(&mut self, field: impl Into<String>, status: CommitStatus) {
         self.clear_saved();
+        let status = if status == CommitStatus::Saved {
+            CommitStatus::Committed(next_sequence())
+        } else {
+            status
+        };
         self.0.insert(field.into(), status);
     }
     /// A write forbidden by a freshly checked capability is the whole outcome:
@@ -71,8 +118,21 @@ impl CommitStates {
     /// re-rendered readonly and its own wording as the `LiveBody` notice.
     /// `Error::Forbidden` would clear the whole live page instead.
     pub fn clear_saved(&mut self) {
-        self.0.retain(|_, status| *status != CommitStatus::Saved);
+        self.0.retain(|_, status| status.kind() != "saved");
     }
+}
+
+/// Unique across pages, sessions and restarts (a browser tab outlives a server), so the
+/// browser can tell a new save from one it has already flashed.
+fn next_sequence() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64);
+    let update = LAST.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+        Some(now.max(last + 1))
+    });
+    update.map_or(now, |last| now.max(last + 1))
 }
 
 #[derive(Template, Clone, Debug)]
@@ -84,10 +144,60 @@ pub struct CommitOutcome {
     pub id: String,
     pub status: CommitStatus,
 }
+impl CommitOutcome {
+    /// Beside a control that draws its own refusal (a picker's errors): the save alone,
+    /// so it raises the shared success flash without repeating the refusal.
+    pub fn saved(id: impl Into<String>, status: CommitStatus) -> Self {
+        Self {
+            id: id.into(),
+            status: if status.lasting() {
+                CommitStatus::None
+            } else {
+                status
+            },
+        }
+    }
+}
 
-/// Common owner-supplied context. `version` is the stored version when editing
-/// begins, carried back unchanged through background patches. The owner must
-/// check it atomically when saving; it is never an authorization proof.
+tokio::task_local! {
+    static INLINE_READ: RefCell<InlineRead>;
+}
+
+#[derive(Clone, Default)]
+pub struct InlineRead {
+    pub fact: String,
+    pub id: String,
+    pub field: String,
+    pub event: String,
+    pub original: String,
+    pub version: Option<String>,
+    pub conflict: bool,
+    pub stale: bool,
+    pub writing: bool,
+}
+
+impl InlineRead {
+    pub fn mark_stale() -> bool {
+        INLINE_READ
+            .try_with(|read| {
+                let mut read = read.borrow_mut();
+                read.stale = read.writing;
+                read.stale
+            })
+            .unwrap_or(false)
+    }
+
+    pub async fn during<T>(self, render: impl Future<Output = T>) -> (T, Self) {
+        INLINE_READ
+            .scope(RefCell::new(self), async {
+                let output = render.await;
+                let read = INLINE_READ.with(RefCell::take);
+                (output, read)
+            })
+            .await
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct InlineField {
     pub id: String,
@@ -95,8 +205,11 @@ pub struct InlineField {
     pub name: String,
     pub label: String,
     pub value: String,
+    pub comparison_value: Option<String>,
     /// Optional read text when the editor value has a native input format.
     pub display_value: Option<String>,
+    pub display_html: Option<Html>,
+    pub timezone: String,
     /// Native input type, defaulting to text for facts.
     pub input_type: &'static str,
     pub version: String,
@@ -126,7 +239,10 @@ impl InlineField {
             name: name.into(),
             label: label.into(),
             value: value.into(),
+            comparison_value: None,
             display_value: None,
+            display_html: None,
+            timezone: String::new(),
             input_type: "text",
             version: String::new(),
             save_event: "save_field".into(),
@@ -175,17 +291,73 @@ impl InlineField {
         self.hint = hint.into();
         self
     }
+    pub fn rendered_status(&self) -> CommitStatus {
+        self.status_with_display(self.display_html.as_ref())
+    }
+
+    pub fn rendered_choice_status(&self, display: &Html) -> CommitStatus {
+        self.status_with_display(Some(display))
+    }
+
+    fn status_with_display(&self, display: Option<&Html>) -> CommitStatus {
+        INLINE_READ
+            .try_with(|read| {
+                let mut read = read.borrow_mut();
+                if read.writing
+                    || self.id != read.fact
+                    || self.id_value != read.id
+                    || self.name != read.field
+                    || self.save_event != read.event
+                {
+                    return self.status.clone();
+                }
+                read.version = Some(self.version.clone());
+                let current = self.comparison_value.as_deref().unwrap_or(&self.value);
+                if !self.editable || current == read.original {
+                    return self.status.clone();
+                }
+                read.conflict = true;
+                let label = self.label.strip_prefix("Edit ").unwrap_or(&self.label);
+                CommitStatus::Conflict {
+                    label: label.into(),
+                    value: display
+                        .cloned()
+                        .unwrap_or_else(|| Html::text(self.display())),
+                }
+            })
+            .unwrap_or_else(|_| self.status.clone())
+    }
+
     /// The trigger's `aria-describedby`: the hint, then the outcome.
-    pub fn described_by(&self) -> String {
+    pub fn described_by(&self, status: &CommitStatus) -> String {
         let mut ids = Vec::new();
         if !self.hint.is_empty() {
             ids.push(format!("{}-hint", self.id));
         }
-        if self.status.present() {
+        if status.lasting() {
             ids.push(format!("{}-status", self.id));
         }
         ids.join(" ")
     }
+    /// The date editor's box text for a `date` field: see
+    /// [`crate::forms::Field::date_text`].
+    pub fn date_text(&self) -> String {
+        crate::forms::date_text(self.input_type, &self.value)
+    }
+
+    /// Whether the editor is the shared typed date or time box.
+    pub fn is_date(&self) -> bool {
+        matches!(self.input_type, "date" | "datetime-local" | "time")
+    }
+
+    pub fn date_placeholder(&self) -> &'static str {
+        if self.placeholder.is_empty() {
+            crate::forms::date_placeholder(self.input_type)
+        } else {
+            ""
+        }
+    }
+
     pub fn display(&self) -> &str {
         if let Some(value) = self.display_value.as_deref() {
             return value;

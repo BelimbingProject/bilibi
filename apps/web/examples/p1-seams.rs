@@ -37,7 +37,7 @@ fn show(nodes: &[Node], depth: usize) {
             "    {}{}{}  [{}]",
             "  ".repeat(depth),
             item.label,
-            item.route.map(|r| format!(" -> {r}")).unwrap_or_default(),
+            node.route.map(|r| format!(" -> {r}")).unwrap_or_default(),
             node.item.provenance.module
         );
         show(&node.children, depth + 1);
@@ -48,6 +48,15 @@ fn flatten(nodes: &[Node], into: &mut Vec<&'static str>) {
         into.push(node.item.item.id);
         flatten(&node.children, into);
     }
+}
+fn find<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
+    nodes.iter().find_map(|node| {
+        if node.item.item.id == id {
+            Some(node)
+        } else {
+            find(&node.children, id)
+        }
+    })
 }
 
 const fn extra(module: &'static str, id: &'static str, item: &'static MenuItem) -> Contribution {
@@ -105,6 +114,42 @@ static ANY_OF: Contribution = extra(
         .requires(Requirement::AnyOf(&["demo.summary.view", "companies.view"])),
 );
 
+// A page the manager may not open, over one child they may open and one they
+// may not; and a container they are refused, over a page open to everyone.
+static GROUP: Contribution = extra(
+    "core/company",
+    "demo.group",
+    &MenuItem::page("demo.group", "Group page", "/group")
+        .under("admin")
+        .requires(Requirement::Capability("demo.group.view")),
+);
+static GROUP_CHILD: Contribution = extra(
+    "core/company",
+    "demo.group.child",
+    &MenuItem::page("demo.group.child", "Group child", "/group/child")
+        .under("demo.group")
+        .requires(Requirement::Capability("companies.view")),
+);
+static GROUP_LOCKED: Contribution = extra(
+    "core/company",
+    "demo.group.locked",
+    &MenuItem::page("demo.group.locked", "Locked child", "/group/locked")
+        .under("demo.group")
+        .requires(Requirement::Capability("demo.group.view")),
+);
+static CLOSED: Contribution = extra(
+    "core/company",
+    "demo.closed",
+    &MenuItem::container("demo.closed", "Closed section")
+        .under("admin")
+        .requires(Requirement::Capability("demo.group.view")),
+);
+static CLOSED_CHILD: Contribution = extra(
+    "core/company",
+    "demo.closed.child",
+    &MenuItem::page("demo.closed.child", "Closed child", "/closed/child").under("demo.closed"),
+);
+
 fn catalog_with(
     modules: &[&'static bilibi_base::module_registry::Module],
     extras: &[&'static Contribution],
@@ -156,7 +201,7 @@ async fn main() -> Result {
     let client: &tokio_postgres::Client = &client;
     client
         .batch_execute(
-            "INSERT INTO user_identities(id,kind,email,password_hash,home_tenant_id,home_user_id,last_tenant_id) OVERRIDING SYSTEM VALUE VALUES(900,'staff','nora@example.test','!',1,900,1),(901,'staff','gary@example.test','!',1,901,1) ON CONFLICT DO NOTHING;
+            "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE VALUES(900,'staff','nora@example.test','!',1),(901,'staff','gary@example.test','!',1) ON CONFLICT DO NOTHING;
              INSERT INTO users(id,tenant_id,identity_id,name) VALUES(900,1,900,'Nora Nocaps') ON CONFLICT DO NOTHING;
              INSERT INTO users(id,tenant_id,identity_id,name,deleted_at) VALUES(901,1,901,'Gone Gary',now()) ON CONFLICT DO NOTHING",
         )
@@ -193,14 +238,14 @@ async fn main() -> Result {
     flatten(&visible(menu, client, &nocaps).await, &mut ids);
     expect(
         ids.is_empty(),
-        "a user with no capability sees no empty Administration heading",
+        "a user with no capability sees no empty section heading",
     )?;
     ids.clear();
     flatten(&visible(menu, client, &manager).await, &mut ids);
     expect(
-        ids.starts_with(&["admin", "admin.company"])
+        ids.starts_with(&["core", "admin.company"])
             && ids[2..].iter().all(|id| id.starts_with("admin.company.")),
-        "a manager sees Administration > Companies and its catalogs only",
+        "a manager sees Core > Companies and its catalogs only",
     )?;
 
     println!("== Menu: contributor defects");
@@ -228,7 +273,20 @@ async fn main() -> Result {
             Ok(_) => expect(false, &format!("{name} must be refused"))?,
         }
     }
-    let catalog = catalog_with(&modules, &[&ORPHAN, &ORPHAN_CHILD, &EMPTY, &ANY_OF])?;
+    let catalog = catalog_with(
+        &modules,
+        &[
+            &ORPHAN,
+            &ORPHAN_CHILD,
+            &EMPTY,
+            &ANY_OF,
+            &GROUP,
+            &GROUP_CHILD,
+            &GROUP_LOCKED,
+            &CLOSED,
+            &CLOSED_CHILD,
+        ],
+    )?;
     let tolerant = Menu::from_catalog(&catalog)?;
     for dropped in tolerant.dropped() {
         println!("  warning: {dropped}");
@@ -247,6 +305,31 @@ async fn main() -> Result {
     expect(
         ids.contains(&"demo.combined"),
         "any-of opens for a user holding one listed capability",
+    )?;
+
+    println!("== Menu: a page that is also a parent");
+    let tree = visible(&tolerant, client, &manager).await;
+    show(&tree, 0);
+    expect(
+        find(&tree, "demo.group").is_some_and(|group| {
+            group.route.is_none()
+                && group.children.len() == 1
+                && group.children[0].item.item.id == "demo.group.child"
+                && group.children[0].route == Some("/group/child")
+        }),
+        "a page the user may not open stays as a plain group over the one child they may open",
+    )?;
+    expect(
+        find(&tree, "admin.company").is_some_and(|node| node.route == Some("/companies")),
+        "a page parent the user may open keeps its link",
+    )?;
+    expect(
+        find(&tree, "demo.closed").is_none() && find(&tree, "demo.closed.child").is_none(),
+        "a container the user is refused hides its whole group",
+    )?;
+    expect(
+        find(&visible(&tolerant, client, &nocaps).await, "demo.group").is_none(),
+        "a page the user may not open is hidden when no child is visible",
     )?;
 
     println!("== PrincipalDirectory: current account adapter");

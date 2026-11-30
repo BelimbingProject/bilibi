@@ -181,7 +181,7 @@ bilibi_menu::contribute!(
     "base/picklists",
     bilibi_menu::MenuItem::page("admin.picklists", "Pick-lists", web::INDEX)
         .icon("queue-list")
-        .under("admin")
+        .under("admin.customisations")
         .requires(bilibi_menu::Requirement::Capability(VIEW))
         .order(60)
 );

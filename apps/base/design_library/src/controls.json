@@ -189,6 +189,13 @@
     "type": "checkbox",
     "label": "Enable synchronization"
   },
+  "sample_switch_field": {
+    "kind": "input",
+    "form": "sample",
+    "key": "switch_field",
+    "type": "switch",
+    "label": "Synchronization"
+  },
   "component-radio-group": {
     "kind": "radio_group",
     "form": "sample",
@@ -673,16 +680,6 @@
     "save_event": "preview-inline-edit",
     "label": "Edit company name"
   },
-  "design-library-inline-edit-saved": {
-    "kind": "inline_edit",
-    "form": "",
-    "key": "",
-    "id": "design-library-inline-edit-saved",
-    "value": "Example Industries",
-    "save_event": "preview-inline-edit",
-    "label": "Edit company name",
-    "status": "saved"
-  },
   "design-library-inline-edit-add": {
     "kind": "inline_edit",
     "form": "",
@@ -703,13 +700,6 @@
     "label": "Edit phone",
     "allow_empty": true,
     "status": "{:error, \"\\\"+60 3\\\" was not saved: Phone should be at most 3 character(s).\"}"
-  },
-  "design-library-commit-status-saved": {
-    "kind": "commit_status",
-    "form": "",
-    "key": "",
-    "id": "design-library-commit-status-saved",
-    "status": "saved"
   },
   "design-library-commit-status-error": {
     "kind": "commit_status",

@@ -21,10 +21,18 @@
 //     navigate, params, Back) show the topbar loading bar after 300ms.
 //   * Reconnect with backoff. A dropped socket reconnects, remounts the current
 //     URL into the existing DOM and then sends the intents raised meanwhile.
+//     A drop the first reconnects repair (two seconds) is not announced, and
+//     the remount after a drop of any length shows no loading bar, so a proxy
+//     closing an idle socket goes unnoticed.
 //     Intents that were in flight when the socket dropped cannot be confirmed;
-//     the status region says how many, so nothing is discarded silently. In
-//     development the reconnect reloads fresh assets only when no draft is held,
-//     nor a resumable upload waiting to carry on (BilibiLive.hold).
+//     the status region says how many, so nothing is discarded silently. A
+//     reconnect no longer reloads the page for fresh assets (the old
+//     development reload is gone): a resumed socket patches the DOM in place,
+//     so scroll, focus and drafts stay, and a dialog the server still renders
+//     stays open (BilibiLive.hold names the work a hook carries across the
+//     drop, such as a resumable upload).
+//     The server can still send the page back through its address when the
+//     session ended or its company changed.
 //
 // Back within a page marked `data-history="params"` is a params update in
 // place; inside a workspace tile no address change adds a history entry.
@@ -34,7 +42,6 @@
 // BilibiUI.patched so each receives exactly one `updated` per patch.
 (() => {
   'use strict';
-  const devReload = __BILIBI_DEV_RELOAD__;
   const eventLimit = __BILIBI_EVENT_LIMIT__;
   const eventTooLarge = __BILIBI_EVENT_TOO_LARGE__;
   const encoder = new TextEncoder();
@@ -51,13 +58,20 @@
   // Change forms normally follow server values outside the focused field.
   // A transport refusal/disconnect must keep their entire draft until retry.
   const preservedForms = new WeakMap(); // form -> latest refused request ID
+  const newerDrafts = new WeakMap();
+  const editedDrafts = new WeakSet();
   let reconnecting = false;
-  let reloadOnReconnect = false;
   let stopped = false; // the server cleared the page: no reconnect
   let unconfirmed = 0; // in-flight intents lost to a dropped socket
-  const holders = new Set(); // hooks holding work a reload would lose (BilibiLive.hold)
+  const holders = new Set(); // hooks holding work only this page carries across a drop (BilibiLive.hold)
   let retryDelay = 500;
   let retryTimer = null;
+  // A drop that the first reconnect or two repair is not announced: the banner
+  // and the status text would flash at someone who did nothing and make a
+  // resumed page look reloaded. Only a longer outage says so.
+  const dropGrace = 2000;
+  let dropTimer = null;
+  let dropShown = false;
   let lastHTML = null;
   let panelPath = null; // Query-owning panels restore only within this record.
   // A page shown in a workspace tile shares the tab's history with the
@@ -67,7 +81,21 @@
   const params = () => Object.fromEntries(new URLSearchParams(location.search));
   const address = () => location.pathname + location.search;
   let shown = address(); // The path and query the page on screen was mounted for.
-  const mountIntent = () => ({type: 'mount', path: location.pathname, params: params()});
+  const addressIntent = () => ({type: 'mount', path: location.pathname, params: params()});
+  const gateSelector = '[data-hook="StepUpGate"]';
+  const draftSelector = 'form[data-preserve-newer-draft]';
+  let stepUpDraft = null;
+  const promptIntent = (prompt, returnTo) => ({
+    type: 'mount',
+    path: prompt.pathname,
+    params: Object.fromEntries(prompt.searchParams),
+    step_up_return: returnTo,
+  });
+  const mountIntent = () => {
+    const gate = document.querySelector(gateSelector);
+    if (!gate?.dataset.stepUpPrompt || shown !== address()) return addressIntent();
+    return promptIntent(new URL(gate.dataset.stepUpPrompt, location.href), gate.dataset.stepUpReturn);
+  };
 
   function connect() {
     if (stopped || !document.querySelector('[data-live]')) return;
@@ -91,15 +119,17 @@
 
   function opened() {
     retryDelay = 500;
+    clearTimeout(dropTimer);
+    dropTimer = null;
+    dropShown = false;
     window.dispatchEvent(new CustomEvent('bilibi:connected'));
-    if (reconnecting && reloadOnReconnect) { location.reload(); return; }
     const resumed = reconnecting;
     reconnecting = false;
-    feedback.classList.remove('rebuilding');
     // The mount at the current URL goes first; intents raised before the socket
     // was open (or while it was down) follow it in the order they were raised.
     const held = queued.splice(0);
-    enqueue(mountIntent(), {loading: true, navigation: !resumed});
+    enqueue(mountIntent(), {loading: !resumed, navigation: !resumed});
+    if (document.hidden) reportVisibility();
     // Hooks that carry work across the drop (resumable uploads) send it now,
     // right behind the remount, which the server answers first.
     if (resumed) window.dispatchEvent(new CustomEvent('bilibi:remounted'));
@@ -116,17 +146,18 @@
   function closed() {
     socket = null;
     if (stopped || !document.getElementById('app')) return;
-    // A development rebuild may reload fresh assets only when there is no
-    // draft to lose. This also protects forms if an old client hits a new
-    // server's hard socket cap instead of receiving a normal refusal.
-    const drafts = [...document.forms].filter((form) => [...form.elements].some(dirty));
+    // Drafts survive the drop: a form's values stay on screen and are kept
+    // until a retry or a later full snapshot releases them.
+    const pending = new Set([...inflight.values(), ...queued].map((entry) => entry.ownerForm));
+    const drafts = [...document.forms].filter((form) => [...form.elements].some(dirty)
+      || (form.matches(draftSelector)
+        && (editedDrafts.has(form) || pending.has(form))));
     for (const form of drafts) {
       const sent = [...inflight.values()].filter((entry) => entry.ownerForm === form).map((entry) => entry.id);
       preserve(form, Math.max(0, ...sent));
     }
-    const hasDraft = drafts.length || [...inflight.values()].some((entry) => entry.form)
+    const hasDraft = stepUpDraft || drafts.length || [...inflight.values()].some((entry) => entry.form)
       || [...holders].some((holds) => holds());
-    reloadOnReconnect = devReload && !hasDraft;
     for (const entry of inflight.values()) {
       settle(entry);
       entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
@@ -134,11 +165,21 @@
     unconfirmed += inflight.size;
     inflight.clear();
     loading();
-    // The shared connection banners reveal themselves from this event.
-    window.dispatchEvent(new CustomEvent('bilibi:disconnected', {detail: {kind: reloadOnReconnect ? 'server' : 'client'}}));
+    // Hooks that carry work across the drop (upload.js) hear of it at once,
+    // and once: a failed reconnect closes again without being a new drop.
+    if (!reconnecting) window.dispatchEvent(new CustomEvent('bilibi:dropped'));
     reconnecting = true;
-    feedback.textContent = reloadOnReconnect ? 'Rebuilding…' : `Live connection lost. Reconnecting…${hasDraft ? ' Your draft is kept.' : ''}`;
-    feedback.classList.toggle('rebuilding', reloadOnReconnect);
+    // The shared connection banner reveals itself from `bilibi:disconnected`,
+    // once the drop has outlasted the grace.
+    // A failed attempt closes again; the clock of the drop is not restarted.
+    if (!dropTimer && !dropShown) {
+      dropTimer = setTimeout(() => {
+        dropTimer = null;
+        dropShown = true;
+        window.dispatchEvent(new CustomEvent('bilibi:disconnected'));
+        feedback.textContent = `Live connection lost. Reconnecting…${hasDraft ? ' Your draft is kept.' : ''}`;
+      }, dropGrace);
+    }
     retry();
   }
 
@@ -150,6 +191,13 @@
     }, retryDelay);
   }
 
+  // A tab out of view tells the server, which stops this page's 15-second
+  // refresh until the tab is shown again; the answer to that is a fresh page.
+  function reportVisibility() {
+    if (document.querySelector('[data-live]')) enqueue({type: 'visibility', hidden: document.hidden});
+  }
+  document.addEventListener('visibilitychange', reportVisibility);
+
   // A tab that comes back or a network that returns need not wait out the backoff.
   for (const name of ['online', 'focus']) {
     window.addEventListener(name, () => { if (reconnecting && !socket && retryTimer) connect(); });
@@ -158,9 +206,18 @@
   function enqueue(intent, meta = {}) {
     const entry = {intent, source: meta.source || null, form: meta.form || null,
       loading: !!meta.loading, navigation: !!meta.navigation, onReply: meta.onReply,
+      prepareOriginal: meta.prepareOriginal,
       history: meta.history === 'replace' ? 'replace' : null};
     entry.ownerForm = entry.form || (entry.source?.tagName === 'FORM' ? entry.source : entry.source?.closest('form'));
     entry.id = ++sequence;
+    if (!entry.prepareOriginal && !encode(entry)) return;
+    if (entry.source) busy(entry.source);
+    queued.push(entry);
+    flush();
+  }
+
+  function encode(entry) {
+    const {intent} = entry;
     entry.wire = JSON.stringify({...intent, request_id: entry.id});
     // Count the actual UTF-8 wire bytes, including escaping and metadata, for
     // every intent (forms, filters, panels and hooks), even while disconnected.
@@ -170,17 +227,23 @@
       showError(eventTooLarge);
       entry.onReply?.({type: 'error', target: intent.target || 'page',
         message: eventTooLarge, clear: false, request_id: entry.id});
-      return;
+      return false;
     }
-    if (entry.source) busy(entry.source);
-    queued.push(entry);
-    flush();
+    return true;
   }
 
   function flush() {
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     while (queued.length) {
-      const entry = queued.shift();
+      const entry = queued[0];
+      if (entry.prepareOriginal && [...inflight.values()].some((sent) =>
+        sent.prepareOriginal && sent.intent.target === entry.intent.target
+        && sent.intent.payload.fact === entry.intent.payload.fact)) break;
+      queued.shift();
+      if (entry.prepareOriginal) {
+        entry.intent.payload.original = entry.prepareOriginal();
+        if (!encode(entry)) continue;
+      }
       inflight.set(entry.id, entry);
       socket.send(entry.wire);
     }
@@ -258,6 +321,7 @@
     const entry = message.request_id == null ? null : inflight.get(message.request_id);
     // Acknowledge before patching: the busy mirror lifts and the control shows
     // whatever the reply renders for it.
+    let draftReleased = false;
     if (entry) {
       inflight.delete(message.request_id);
       settle(entry);
@@ -265,18 +329,28 @@
         if (message.type === 'error') preserve(entry.ownerForm, entry.id);
         // Only a later complete form snapshot releases a refused draft. An
         // older validation reply, upload or button action must not release it.
-        else if ((entry.form || entry.source === entry.ownerForm)
-          && entry.id > (preservedForms.get(entry.ownerForm) || 0)) preservedForms.delete(entry.ownerForm);
+        else if (entry.form || entry.source === entry.ownerForm) {
+          if (entry.id > (preservedForms.get(entry.ownerForm) || 0)) {
+            draftReleased = preservedForms.delete(entry.ownerForm) && entry.ownerForm.matches(draftSelector);
+          }
+          const edit = newerDrafts.get(entry.ownerForm);
+          if (edit && entry.id > edit) {
+            newerDrafts.delete(entry.ownerForm);
+            draftReleased = true;
+          }
+        }
       }
     }
     // A form whose submission the server accepted gives up its draft and shows
     // the stored value; a rejected submission keeps the person's input.
     const options = {
       submitted: entry && entry.form && message.type !== 'error'
-        && !preservedForms.has(entry.form) ? entry.form : null,
+        && !preservedForms.has(entry.form) && !newerDrafts.has(entry.form) ? entry.form : null,
       navigation: !!(entry && entry.navigation),
+      anchor: entry?.navigation && entry.intent.type === 'mount' ? location.hash.slice(1) : '',
     };
-    if (message.redirect && entry?.ownerForm && preservedForms.has(entry.ownerForm)) {
+    if (message.redirect && entry?.ownerForm
+      && (preservedForms.has(entry.ownerForm) || newerDrafts.has(entry.ownerForm))) {
       // A previously sent save may redirect after a newer local refusal.
       // Its answer must not navigate away from that newer, unsent draft.
       const refusal = 'An earlier request was answered while this form changed. Your newer draft is kept. Check the stored value before trying again.';
@@ -285,11 +359,34 @@
       loading();
       return;
     }
+    const gate = document.querySelector(gateSelector);
+    if (message.type === 'page' && message.redirect && gate && entry) {
+      const destination = new URL(message.redirect, location.href);
+      const expected = new URL(gate.dataset.stepUpReturn || location.href, location.href);
+      const sameQuery = destination.search === expected.search;
+      const actionCompleted = !gate.dataset.stepUpPrompt && !destination.search;
+      if (destination.origin === expected.origin && destination.pathname === expected.pathname && (sameQuery || actionCompleted)) {
+        enqueue({type: 'navigate', path: expected.pathname, params: Object.fromEntries(expected.searchParams), step_up_complete: true}, {loading: true});
+        loading();
+        return;
+      }
+    }
     if (message.type === 'page') {
       // Consent replies can hand the browser back to an OAuth client.
       if (message.redirect) { location.assign(message.redirect); return; }
-      if (message.html !== lastHTML) {
-        patch(document.getElementById('app'), message.html, options);
+      const saved = document.getElementById('app-shell')?.bilibiSavedPreferences;
+      let released = false;
+      if (entry && saved) for (const [name, beforeSave] of saved) {
+        if (entry.id > beforeSave) {
+          saved.delete(name);
+          released = true;
+        }
+      }
+      if (released || draftReleased || message.flash || message.html !== lastHTML) {
+        patch(document.getElementById('app'), message.html, {
+          ...options, flash: message.flash, pageUrl: message.url || address(),
+          stepUpComplete: entry?.intent.step_up_complete,
+        });
         lastHTML = message.html;
       }
       panelPath = message.panel_params ? new URL(message.url || location.href, location.href).pathname : null;
@@ -328,6 +425,17 @@
         }
       }
     }
+    // The record's return address belongs to shared navigation, not the page's
+    // query state. Keep it when a live render canonicalizes that same page.
+    if (['page', 'fragment'].includes(message.type) && message.url) {
+      const current = new URL(location.href);
+      const next = new URL(message.url, location.href);
+      const returnTo = current.searchParams.get('return_to');
+      if (returnTo && next.origin === current.origin && next.pathname === current.pathname && !next.searchParams.has('return_to')) {
+        next.searchParams.set('return_to', returnTo);
+        message.url = next.pathname + next.search + next.hash;
+      }
+    }
     if (['page', 'fragment'].includes(message.type) && message.url && message.url !== address()) {
       // Framed pages and background/history corrections replace; a person's
       // action pushes unless the intent explicitly asks to replace.
@@ -341,6 +449,7 @@
       window.dispatchEvent(new CustomEvent(`bilibi:${push.name}`, {detail: push.detail}));
     }
     entry?.onReply?.(message);
+    if (entry?.prepareOriginal) flush();
     loading();
   }
 
@@ -351,6 +460,30 @@
     template.innerHTML = html;
     const next = template.content.firstElementChild;
     if (!next) return;
+    if (options.pageUrl) {
+      const gate = next.querySelector(gateSelector);
+      if (gate) {
+        const returnTo = new URL(gate.dataset.stepUpReturn, location.href);
+        if (stepUpDraft && stepUpDraft.returnTo !== returnTo.href) stepUpDraft = null;
+        const form = root.querySelector(draftSelector);
+        if (form && returnTo.origin === location.origin && returnTo.pathname === location.pathname) {
+          clearTimeout(changeTimers.get(form));
+          stepUpDraft = {form, returnTo: returnTo.href};
+        }
+      } else if (stepUpDraft) {
+        const {form, returnTo} = stepUpDraft;
+        const slot = next.querySelector(draftSelector);
+        const destination = new URL(options.pageUrl, location.href);
+        const expected = new URL(returnTo);
+        if (options.stepUpComplete && slot && slot.id === form.id
+          && destination.origin === expected.origin && destination.pathname === expected.pathname) {
+          preserve(form, 0);
+          slot.replaceWith(form);
+        }
+        stepUpDraft = null;
+      }
+    }
+    if (options.flash) next.insertAdjacentHTML('beforeend', options.flash);
     const focus = captureFocus();
     const scroll = captureScroll(root);
     const context = {
@@ -365,8 +498,18 @@
       if (id) context.lookup.set(id, el);
     }
     morph(root, next, context);
-    if (context.submitted && context.submitted.isConnected) context.submitted.reset();
-    restoreScroll(scroll, options.navigation);
+    if (context.submitted && context.submitted.isConnected) {
+      const form = context.submitted;
+      if (form.hasAttribute('data-draft-saved')) {
+        editedMarkers.delete(form);
+        editedDrafts.delete(form);
+        clearTimeout(changeTimers.get(form));
+        changeSent.delete(form);
+      }
+      form.reset();
+    }
+    const anchor = options.anchor && document.getElementById(options.anchor);
+    restoreScroll(scroll, options.navigation, anchor && root.contains(anchor) ? anchor : null);
     restoreFocus(focus);
     if (window.BilibiUI) window.BilibiUI.patched(context.touched);
   }
@@ -394,11 +537,12 @@
     }
     // A browser-owned subtree and a control awaiting its own reply keep their
     // state; the data-* attributes still follow the server.
-    if (from.hasAttribute('data-live-ignore') || from.hasAttribute('data-live-busy')) {
+    if (from.hasAttribute('data-live-ignore') || from.hasAttribute('data-live-busy') || protectDraft(from)) {
       attributes(from, to, context, (name) => name.startsWith('data-'));
       return from;
     }
-    attributes(from, to, context, (name) => !pinned(from, name, context));
+    const saved = from.bilibiSavedPreferences;
+    attributes(from, to, context, (name) => !saved?.has(name) && !pinned(from, name, context));
     // An iframe's document belongs to the frame; its fallback children never render.
     if (from.tagName !== 'IFRAME') children(from, to, context);
     if (following(from) && dirty(from)) follow(from);
@@ -572,9 +716,13 @@
     return {boxes, x: window.scrollX, y: window.scrollY};
   }
 
-  // A navigation starts at the top like a loaded page; every other patch keeps
-  // the person where they were, including inside a replaced scroll container.
-  function restoreScroll(saved, navigation) {
+  // An addressed section stays in view after the first live mount. Other
+  // navigations start at the top, and ordinary patches keep the scroll position.
+  function restoreScroll(saved, navigation, anchor) {
+    if (anchor) {
+      anchor.scrollIntoView();
+      return;
+    }
     if (navigation) {
       for (const box of saved.boxes) { const el = document.getElementById(box.id); if (el) el.scrollTop = el.scrollLeft = 0; }
       window.scrollTo(0, 0);
@@ -651,22 +799,39 @@
     const owner = el.parentElement && el.parentElement.closest('[data-target]');
     return owner ? owner.dataset.target : 'page';
   }
+  function protectDraft(form) {
+    return newerDrafts.has(form) || (form.matches(draftSelector) && preservedForms.has(form));
+  }
+
   function sendChange(form) {
     clearTimeout(changeTimers.get(form));
     const type = form.dataset.event;
     const values = formValues(form);
     const key = JSON.stringify(values);
     const last = changeSent.get(form);
-    if (last && last.key === key && performance.now() - last.at < 500) return;
+    if (last && last.key === key && performance.now() - last.at < 500
+      && !protectDraft(form)) return;
     changeSent.set(form, {key, at: performance.now()});
     if (type === 'params') enqueue({type: 'params', params: values}, {source: form, loading: true});
     else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form});
   }
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing) return;
+    const control = event.target;
+    const form = control.form;
+    if (!control.hasAttribute('data-change-on-enter') || !form?.matches('[data-event][data-change]')) return;
+    event.preventDefault();
+    sendChange(form);
+  });
   for (const kind of ['input', 'change']) {
     document.addEventListener(kind, (event) => {
       const control = event.target;
       const form = control.form;
       if (!form || !form.dataset.event || !form.hasAttribute('data-change')) return;
+      if (form.matches(draftSelector)) {
+        editedDrafts.add(form);
+        newerDrafts.set(form, ++sequence);
+      }
       if (kind === 'input' && control.dataset.editedMarker) {
         if (!editedMarkers.has(form)) editedMarkers.set(form, new Set());
         editedMarkers.get(form).add(control.dataset.editedMarker);
@@ -684,6 +849,13 @@
   document.addEventListener('click', (event) => {
     // A chart's bar or slice (`Chart::drill`) is an SVG shape, which cannot be
     // a button; it raises its event the same way, with the values it carries.
+    const clear = event.target instanceof Element && event.target.closest('[data-record-picker-form] button[name="record-picker-clear"]');
+    if (clear) {
+      const field = clear.closest('[data-record-picker-form]').querySelector('input[type="hidden"]');
+      field.value = '';
+      field.dispatchEvent(new Event('change', {bubbles: true}));
+      return;
+    }
     const button = event.target instanceof Element && event.target.closest('button[data-event], svg [data-event]');
     if (!button || button.disabled) return;
     const {event: type, field, delta} = button.dataset;
@@ -714,11 +886,19 @@
   window.addEventListener('popstate', () => {
     if (address() === shown) return;
     shown = address();
-    if (panelPath === location.pathname || document.querySelector('#app [data-history="params"]')) {
+    if (!document.querySelector(gateSelector) && (panelPath === location.pathname || document.querySelector('#app [data-history="params"]'))) {
       enqueue({type: 'params', path: location.pathname, params: params()}, {loading: true});
       return;
     }
-    enqueue(mountIntent(), {loading: true, navigation: true});
+    enqueue(addressIntent(), {loading: true, navigation: true});
+  });
+
+  document.addEventListener('click', event => {
+    const link = event.target instanceof Element && event.target.closest('[data-step-up-methods] a[href]');
+    const gate = link && link.closest(gateSelector);
+    if (!gate?.dataset.stepUpPrompt) return;
+    event.preventDefault();
+    enqueue(promptIntent(new URL(link.href), gate.dataset.stepUpReturn), {loading: true});
   });
 
   document.addEventListener('bilibi:navigate', ({detail}) => {
@@ -771,14 +951,15 @@
     const detail = event.detail || {};
     let payload = detail.payload;
     if (!payload) {
-      const {event: type, target: _target, onReply: _onReply, history: _history, ...values} = detail;
+      const {event: type, target: _target, onReply: _onReply, history: _history, prepareOriginal: _prepareOriginal, ...values} = detail;
       if (!type) return;
       payload = {type, ...values};
     }
     const origin = event.target instanceof Element ? event.target : null;
     const owner = origin && origin.closest('[data-target]');
     enqueue({type: 'event', target: detail.target || (owner && owner.dataset.target) || 'page', payload},
-      {onReply: typeof detail.onReply === 'function' ? detail.onReply : null, history: detail.history});
+      {onReply: typeof detail.onReply === 'function' ? detail.onReply : null, history: detail.history,
+        prepareOriginal: typeof detail.prepareOriginal === 'function' ? detail.prepareOriginal : null});
   });
 
   // ---- Uploads -------------------------------------------------------------
@@ -789,6 +970,10 @@
   // named. A frame cannot wait for a remount, since the remounted state holds
   // no entries; sendBytes reports whether it went.
   window.BilibiLive = {
+    preferenceSaved(shell, name) {
+      (shell.bilibiSavedPreferences ||= new Map()).set(name, sequence);
+      if (!document.hidden) reportVisibility();
+    },
     send(intent, meta = {}) {
       if (!['upload', 'upload_cancel'].includes(intent.type)) return;
       enqueue(intent, {source: meta.source, onReply: typeof meta.onReply === 'function' ? meta.onReply : null});
@@ -799,8 +984,8 @@
       return true;
     },
     // A hook that holds work only this page can carry on (files waiting to
-    // resume) registers whether it does; a development reconnect then keeps
-    // the page instead of reloading it. Returns the release.
+    // resume) registers whether it does; a dropped connection then says the
+    // draft is kept. Returns the release.
     hold(holds) {
       holders.add(holds);
       return () => holders.delete(holds);

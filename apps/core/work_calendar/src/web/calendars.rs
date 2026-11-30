@@ -13,6 +13,9 @@ use bilibi_ui::{
 use serde_json::json;
 use std::sync::LazyLock;
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str =
+    "When the business is open: working days and hours, holidays and exceptions.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         page_sizes: PAGE_SIZES.to_vec(),
@@ -27,11 +30,12 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 fn columns() -> Vec<BuiltinColumn> {
     vec![
-        BuiltinColumn::new("code", "Code"),
-        BuiltinColumn::new("name", "Name"),
-        BuiltinColumn::new("status", "Status"),
-        BuiltinColumn::new("timezone", "Zone"),
-        BuiltinColumn::new("holiday_sets", "Holiday sets"),
+        BuiltinColumn::new("code", "Code").grid_field("work_calendars.code"),
+        BuiltinColumn::new("name", "Label").grid_field("work_calendars.name"),
+        BuiltinColumn::new("status", "Status").grid_field("work_calendars.status"),
+        BuiltinColumn::new("timezone", "Zone").grid_field("work_calendars.timezone"),
+        BuiltinColumn::new("holiday_sets", "Holiday sets")
+            .grid_field("work_calendars.holiday_sets"),
     ]
 }
 /// The substitution choices, as the record offers them too.
@@ -202,13 +206,13 @@ impl Calendars {
         }
     }
 
-    fn dialog(&self, draft: &Draft) -> Result<Html> {
+    fn dialog(&self, draft: &Draft, words: &bilibi_grid::RecordWords) -> Result<Html> {
         let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
         let errors = |key: &str| draft.errors.get(key).cloned().unwrap_or_default();
         let field = |key: &str, label: &str| {
             Field::in_form("calendar", key)
                 .id(format!("work-calendar-new-{}", key.replace('_', "-")))
-                .label(label)
+                .label(words.field(key, label))
                 .value(value(key))
                 .errors(errors(key))
         };
@@ -220,7 +224,12 @@ impl Calendars {
                         .attr("maxlength", "64")
                         .required(),
                 )?,
-                render(field("name", "Name").attr("maxlength", "120").required())?,
+                render(
+                    field("name", "Label")
+                        .hint("Example: Office hours")
+                        .attr("maxlength", "120")
+                        .required(),
+                )?,
             ],
             vec![
                 render(
@@ -266,6 +275,10 @@ impl Calendars {
     }
 
     async fn view(&self, scope: &Scope) -> Result<String> {
+        let client = self.pages.db.get().await?;
+        let words = bilibi_grid::RecordWords::load(&**client, scope, "work_calendars").await?;
+        drop(client);
+
         let (can_view, can_manage) = {
             let client = self.pages.db.get().await?;
             let held = effective_capabilities(&**client, scope).await?;
@@ -284,7 +297,7 @@ impl Calendars {
         };
         let header = render(Header {
             title: Html::text("Work Calendars"),
-            subtitle: "When the business is open: working days and hours, holidays and exceptions.",
+            subtitle: DESCRIPTION,
             actions,
             ..Header::default()
         })?;
@@ -362,7 +375,7 @@ impl Calendars {
             ..Card::default()
         })?;
         let dialog = match &self.draft {
-            Some(draft) => self.dialog(draft)?,
+            Some(draft) => self.dialog(draft, &words)?,
             None => Html::EMPTY,
         };
         View {

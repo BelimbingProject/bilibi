@@ -26,9 +26,9 @@ use askama::Template;
 use bilibi_authz::authorize_operator;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_party_ids::OrganisationId;
-use bilibi_settings::{Settings, Target, ValueType};
+use bilibi_settings::{ScopeKind, Settings, Target, ValueType};
 use bilibi_step_up::StepUp;
-use bilibi_tenancy::{NamedOrganisation, PartyProofs, Scope};
+use bilibi_tenancy::{NamedOrganisation, OrganisationSearch, PartyProofs, Scope};
 use bilibi_ui::{
     choices,
     forms::{Field as Control, InputKind},
@@ -36,10 +36,10 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    BuiltinColumn, Button, ButtonVariant, ColumnsOutcome, CommitStatus, ConfirmDialog, EmptyState,
-    Filter, FilterToolbar, FlashMap, FlexRow, FlexTable, Form, Header, Html, IdentityImage,
-    InlineForm, ListColumns, ListSpec, ListState, Pagination, SecretInput, SortDir, StatusKind,
-    ToolbarControl, UploadSpec, Uploads,
+    BuiltinColumn, Button, ButtonVariant, Choice, ColumnsOutcome, CommitStatus, ConfirmDialog,
+    EmptyState, Filter, FilterToolbar, FlashMap, FlexRow, FlexTable, Form, Header, Html,
+    IdentityImage, InlineForm, ListColumns, ListSpec, ListState, Pagination, SecretInput, SortDir,
+    StatusKind, ToolbarControl, UploadSpec, Uploads,
 };
 use serde_json::{json, Value};
 use std::{
@@ -48,7 +48,12 @@ use std::{
 };
 
 const TITLE: &str = "System Settings";
-const COLUMNS: [(&str, &str); 3] = [("setting", "Setting"), ("value", "Value"), ("area", "Area")];
+const COLUMNS: [(&str, &str); 4] = [
+    ("setting", "Setting"),
+    ("value", "Value"),
+    ("scope", "Applies to"),
+    ("area", "Area"),
+];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     Arc::new(ListSpec {
         sortable: COLUMNS
@@ -108,7 +113,8 @@ const UNAVAILABLE: &str = "Settings are unavailable; nothing was changed.";
 /// The scope picker's values besides a company id.
 const GLOBAL: &str = "global";
 const TENANT: &str = "tenant";
-
+const GLOBAL_LABEL: &str = "Global";
+const TENANT_LABEL: &str = "This tenant";
 /// The picked settings scope. A company is an id, never a proof.
 enum Picked {
     Global,
@@ -131,6 +137,14 @@ impl Picked {
             _ => None,
         }
     }
+    /// The scope as the picker and the Applies to column name it.
+    fn label(&self) -> &str {
+        match self {
+            Picked::Global => GLOBAL_LABEL,
+            Picked::Tenant => TENANT_LABEL,
+            Picked::Company(company) => &company.name,
+        }
+    }
     /// The scope's name in audit actions: `settings.<name>.save`, `.restore`.
     fn audit_name(&self) -> &'static str {
         match self {
@@ -149,6 +163,7 @@ pub struct Core {
     pub step_up: Arc<StepUp>,
     pub media: Arc<bilibi_media::Media>,
     pub images: HashMap<&'static str, &'static ImageSetting>,
+    pub panels: HashMap<&'static str, &'static crate::ImagePanel>,
 }
 pub struct Pages(Arc<Core>);
 impl Pages {
@@ -164,17 +179,19 @@ struct Editor {
     pending_restore: Option<Vec<String>>,
     events: Vec<(&'static str, Value)>,
     picked: Picked,
+    /// The text typed into the scope picker; its companies are found for it.
+    company_query: String,
     list: ListState,
     columns: ListColumns,
     editing: Option<String>,
     row_status: CommitStatus,
-    reveal_pending: Option<String>,
+    pending_proof: Option<Value>,
     draft: Option<String>,
     uploads: Uploads,
 }
 
-const IMAGE_UPLOAD: &str = "identity_image";
-const IMAGE_TYPES: [&str; 7] = [
+pub(super) const IMAGE_UPLOAD: &str = "identity_image";
+pub(super) const IMAGE_TYPES: [&str; 7] = [
     ".png",
     ".jpg",
     ".jpeg",
@@ -192,12 +209,16 @@ impl Editor {
             .map(|image| image.max_bytes)
             .max()
             .unwrap_or(1);
+        let uploads = Uploads::new(std::iter::once(
+            UploadSpec::new(IMAGE_UPLOAD, upload_limit).accept(IMAGE_TYPES),
+        ));
         Ok(Self {
             core,
             flash: None,
             pending_restore: None,
             events: Vec::new(),
             picked: Picked::Global,
+            company_query: String::new(),
             list: list(values)?,
             columns: ListColumns::mount(
                 "settings-table",
@@ -209,11 +230,9 @@ impl Editor {
             .map_err(|_| Error::Internal)?,
             editing: None,
             row_status: CommitStatus::None,
-            reveal_pending: None,
+            pending_proof: None,
             draft: None,
-            uploads: Uploads::new(
-                [UploadSpec::new(IMAGE_UPLOAD, upload_limit).accept(IMAGE_TYPES)],
-            ),
+            uploads,
         })
     }
     fn flash(&mut self, kind: StatusKind, message: impl Into<String>) {
@@ -233,7 +252,27 @@ impl Editor {
         self.editing = None;
         self.flash = None;
         self.pending_restore = None;
+        self.pending_proof = None;
         self.uploads.clear(IMAGE_UPLOAD);
+    }
+    /// Whose value a row shows: the picked scope when it holds its own, else
+    /// the scope it is inherited from, so no edit is made to the wrong scope.
+    fn applies_to(&self, field: &Field) -> String {
+        let named = |kind: ScopeKind| match kind {
+            ScopeKind::Global => GLOBAL_LABEL,
+            ScopeKind::Tenant => TENANT_LABEL,
+            ScopeKind::Company => "Company",
+            ScopeKind::User => "User",
+        };
+        if field.overridden {
+            self.picked.label().to_owned()
+        } else if let Some(source) = field.source {
+            format!("{} (inherited)", named(source))
+        } else if matches!(self.picked, Picked::Global) {
+            "Global (default)".to_owned()
+        } else {
+            "Default (inherited)".to_owned()
+        }
     }
     async fn plan(&self, scope: &Scope) -> Result<Plan> {
         let client = self.core.db.get().await?;
@@ -348,17 +387,33 @@ impl Editor {
 
     async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
         let get = |key: &str| payload.get(key).and_then(Value::as_str);
-        match get("type").ok_or(Error::Invalid)? {
+        let event = get("type").ok_or(Error::Invalid)?;
+        if let Some(pending) = &self.pending_proof {
+            if event != "cancel_setting"
+                && (pending["type"].as_str() != Some(event) || get("code").is_none())
+            {
+                return Err(Error::Invalid);
+            }
+        } else if get("code").is_some() {
+            return Err(Error::Invalid);
+        }
+        let code = get("code").unwrap_or_default();
+        let held = self.pending_proof.take();
+        let payload = held.as_ref().unwrap_or(payload);
+        let get = |key: &str| payload.get(key).and_then(Value::as_str);
+        match event {
             "clear-flash" => self.flash = None,
             "filters" => {
-                self.list.apply_filters(
-                    &bilibi_ui::params::form_values_checked(
-                        payload,
-                        "filters",
-                        bilibi_ui::params::FIELD_LIMIT,
-                    )
-                    .map_err(Error::refused)?,
-                );
+                let posted = bilibi_ui::params::form_values_checked(
+                    payload,
+                    "filters",
+                    bilibi_ui::params::FIELD_LIMIT,
+                )
+                .map_err(Error::refused)?;
+                if let Some(typed) = posted.get("company_search") {
+                    self.company_query.clone_from(typed);
+                }
+                self.list.apply_filters(&posted);
                 self.apply_scope(scope).await?;
             }
             "page" => self.list.put_page(get("page")),
@@ -375,7 +430,6 @@ impl Editor {
             }
             "edit_setting" => {
                 self.draft = None;
-                self.reveal_pending = None;
                 self.uploads.clear(IMAGE_UPLOAD);
                 let plan = self.plan(scope).await?;
                 if let Some(field) = plan.field(get("key").unwrap_or_default()) {
@@ -384,18 +438,18 @@ impl Editor {
                 }
             }
             "cancel_setting" => {
+                self.pending_restore = None;
                 self.draft = None;
-                self.reveal_pending = None;
                 self.editing = None;
                 self.row_status = CommitStatus::None;
                 self.uploads.clear(IMAGE_UPLOAD);
             }
             "save_settings" => {
                 self.row_status = CommitStatus::None;
-                let presented = scope
-                    .clone()
-                    .presenting_step_up(get("code").unwrap_or_default());
-                self.save(&presented, payload).await?;
+                let presented = scope.clone().presenting_step_up(code);
+                if let Err(error) = self.save(&presented, payload).await {
+                    return self.proof_refused(error, payload);
+                }
                 if let Some((kind, message)) = &self.flash {
                     if *kind == StatusKind::Error {
                         self.row_status = CommitStatus::Error(message.clone());
@@ -429,7 +483,12 @@ impl Editor {
                 }
             }
             "cancel_restore" => self.pending_restore = None,
-            "restore_defaults" => self.restore(scope).await?,
+            "restore_defaults" => {
+                let presented = scope.clone().presenting_step_up(code);
+                if let Err(error) = self.restore(&presented).await {
+                    return self.proof_refused(error, payload);
+                }
+            }
             "switch_scope" => match get("scope[company_id]") {
                 Some(GLOBAL) => self.pick(Picked::Global),
                 Some(TENANT) => self.pick(Picked::Tenant),
@@ -440,16 +499,15 @@ impl Editor {
                 let key = get("key").unwrap_or_default();
                 let plan = self.plan(scope).await?;
                 let client = self.core.db.get().await?;
-                let offered = plan
-                    .field(key)
-                    .is_some_and(|field| field.encrypted() && field.stored_secret);
+                let offered = plan.field(key).is_some_and(Field::revealable);
                 if offered
                     && reveal::available(&**client, &plan, &self.core.settings, scope).await?
                 {
-                    let presented = scope
-                        .clone()
-                        .presenting_step_up(get("code").unwrap_or_default());
-                    self.reveal(&presented, &plan, key).await?;
+                    drop(client);
+                    let presented = scope.clone().presenting_step_up(code);
+                    if let Err(error) = self.reveal(&presented, &plan, key).await {
+                        return self.proof_refused(error, payload);
+                    }
                 } else {
                     // Even a forged request is recorded as a refused reveal.
                     reveal::refuse(&**client, scope, key).await?;
@@ -467,54 +525,25 @@ impl Editor {
             return Ok(());
         }
         let plan = self.plan(scope).await?;
-        let Some(field) = plan.field(key) else {
+        let mut client = self.core.db.get().await?;
+        let (Some(field), Some(&image)) = (plan.field(key), self.core.images.get(key)) else {
             return Ok(());
         };
-        let Some(image) = self.core.images.get(field.key) else {
-            return Ok(());
-        };
-        let Some(file) = self.uploads.consume(IMAGE_UPLOAD).into_iter().next() else {
+        let upload = IMAGE_UPLOAD;
+        let Some(file) = self.uploads.consume(upload).into_iter().next() else {
             self.flash(StatusKind::Error, "Choose a PNG, JPEG or WebP image first.");
             self.row_status = CommitStatus::Error("Choose a PNG, JPEG or WebP image first.".into());
             return Ok(());
         };
-        let mut client = self.core.db.get().await?;
-        let stored = self
-            .core
-            .media
-            .put_public_raster_image(
-                &mut client,
-                scope,
-                image.directory,
-                bilibi_media::Upload {
-                    filename: file.name,
-                    bytes: file.bytes,
-                },
-                image.max_bytes,
-            )
-            .await;
-        let asset = match stored {
-            Ok(asset) => asset,
-            Err(bilibi_media::Error::DisallowedType | bilibi_media::Error::InvalidUpload) => {
-                self.flash(
-                    StatusKind::Error,
-                    "That file is not a PNG, JPEG or WebP image.",
-                );
-                self.row_status =
-                    CommitStatus::Error("That file is not a PNG, JPEG or WebP image.".into());
-                return Ok(());
-            }
-            Err(bilibi_media::Error::InvalidSize) => {
-                self.flash(StatusKind::Error, "That image is empty or too large.");
-                self.row_status = CommitStatus::Error("That image is empty or too large.".into());
-                return Ok(());
-            }
-            Err(_) => {
-                self.flash(StatusKind::Error, "The image could not be stored.");
-                self.row_status = CommitStatus::Error("The image could not be stored.".into());
-                return Ok(());
-            }
-        };
+        let asset =
+            match crate::image_panel::store(&self.core, &mut client, scope, image, file).await {
+                Ok(asset) => asset,
+                Err(message) => {
+                    self.flash(StatusKind::Error, message);
+                    self.row_status = CommitStatus::Error(message.into());
+                    return Ok(());
+                }
+            };
         let target = self.target();
         let mut tx = self
             .core
@@ -535,7 +564,10 @@ impl Editor {
         if let Err(error) = tx.commit().await {
             return self.refused(error, Some(field));
         }
-        self.flash(StatusKind::Success, "Company image uploaded.");
+        self.flash(
+            StatusKind::Success,
+            format!("{} uploaded.", field.editor.label),
+        );
         self.editing = None;
         self.row_status = CommitStatus::None;
         Ok(())
@@ -575,7 +607,10 @@ impl Editor {
             return self.refused(error, Some(field));
         }
         self.uploads.clear(IMAGE_UPLOAD);
-        self.flash(StatusKind::Success, "Company image removed.");
+        self.flash(
+            StatusKind::Success,
+            format!("{} removed.", field.editor.label),
+        );
         self.editing = None;
         Ok(())
     }
@@ -627,7 +662,10 @@ impl Editor {
         }
         for (field, _) in &steps {
             if let Err(error) = self.require_change_step_up(scope, field).await {
-                return self.step_up_refused(error, field);
+                return match error {
+                    Error::StepUpRequired { .. } | Error::Unauthorized => Err(error),
+                    error => self.refused(error, Some(field)),
+                };
             }
         }
         let (mut written, mut cleared) = (0, 0);
@@ -677,12 +715,13 @@ impl Editor {
     }
 
     async fn restore(&mut self, scope: &Scope) -> Result<()> {
-        let Some(held) = self.pending_restore.take() else {
-            return Ok(());
-        };
         if !self.writable(scope).await? {
+            self.pending_restore = None;
             return Ok(());
         }
+        let Some(held) = &self.pending_restore else {
+            return Ok(());
+        };
         // Asked now, not read off the page: a save since the dialog opened may
         // already have cleared one, and a revoked field is no longer shown.
         let plan = self.plan(scope).await?;
@@ -699,6 +738,7 @@ impl Editor {
                 };
             }
         }
+        self.pending_restore = None;
         if !fields.is_empty() {
             let target = self.target();
             let action = format!("settings.{}.restore", self.picked.audit_name());
@@ -731,8 +771,7 @@ impl Editor {
         Ok(())
     }
 
-    /// A protected field asks for the holder's code before any write. The row
-    /// presents the proof on this request; restore retains the host prompt.
+    /// A protected field asks for the holder's code before any write.
     async fn require_change_step_up(&self, scope: &Scope, field: &Field) -> Result<()> {
         let Some(guard) = self.core.step_up.guarding_setting(field.key) else {
             return Ok(());
@@ -746,22 +785,36 @@ impl Editor {
             )
             .await
     }
-    fn step_up_refused(&mut self, error: Error, field: &Field) -> Result<()> {
-        match error {
-            Error::Unauthorized => Err(error),
-            Error::StepUpRequired { reason, .. } => {
-                let message = match reason {
-                    "invalid_code" => "That code was not accepted. Enter the current code from your authenticator app.",
-                    "locked" => "Too many wrong codes. Wait a while, then try again with a fresh code.",
-                    "not_enrolled" => "Set up 2FA before changing this setting.",
-                    "impersonating" => "This setting cannot be changed while viewing as someone else.",
-                    _ => "Enter the current 6-digit code from your authenticator app.",
-                };
-                self.flash(StatusKind::Error, message);
-                Ok(())
+    fn proof_refused(&mut self, error: Error, input: &Value) -> Result<()> {
+        let Error::StepUpRequired { reason, .. } = error else {
+            return Err(error);
+        };
+        let message = match reason {
+            "invalid_code" => "That code was not accepted. Enter a current 2FA code.",
+            "locked" => "Too many wrong codes. Wait a while, then try again with a fresh code.",
+            "impersonating" => "This action is unavailable while viewing as someone else.",
+            "unavailable" => "No 2FA method is available.",
+            _ => "",
+        };
+        if matches!(reason, "impersonating" | "unavailable") {
+            self.flash(StatusKind::Error, message);
+        } else {
+            let event = input["type"].as_str().ok_or(Error::Internal)?;
+            let mut pending = json!({"type": event});
+            match event {
+                "save_settings" => {
+                    let key = self.editing.as_deref().ok_or(Error::Internal)?;
+                    let field = format!("settings[{key}]");
+                    pending[field.as_str()] = input.get(&field).cloned().ok_or(Error::Internal)?;
+                }
+                "request_secret_reveal" => pending["key"] = input["key"].clone(),
+                "restore_defaults" => {}
+                _ => return Err(Error::Internal),
             }
-            error => self.refused(error, Some(field)),
+            self.pending_proof = Some(pending);
+            self.flash = (!message.is_empty()).then(|| (StatusKind::Error, message.into()));
         }
+        Ok(())
     }
 
     /// A refused or failed write is a flash, never a page-clearing error; only
@@ -793,8 +846,7 @@ impl Editor {
         Ok(())
     }
 
-    /// Shows one stored secret after Base Step-up; a required check stays in
-    /// the cell, without releasing plaintext or losing the current editor.
+    /// Shows one stored secret after Base Step-up.
     async fn reveal(&mut self, scope: &Scope, plan: &Plan, key: &str) -> Result<()> {
         let client = self.core.db.get().await?;
         let reveal = Reveal {
@@ -807,7 +859,7 @@ impl Editor {
                     .field(key)
                     .map_or(10_000, |field| field.editor.reveal_duration_ms);
                 self.flash = None;
-                self.reveal_pending = None;
+                self.editing = Some(key.into());
                 self.row_status = CommitStatus::None;
                 self.events.push((
                     "secret:reveal",
@@ -815,14 +867,8 @@ impl Editor {
                 ));
             }
             Err(Refusal::StepUp(error)) => {
-                if let Some(field) = plan.field(key) {
-                    self.editing = Some(key.into());
-                    self.reveal_pending = Some(key.into());
-                    self.step_up_refused(error, field)?;
-                    if let Some((_, message)) = &self.flash {
-                        self.row_status = CommitStatus::Error(message.clone());
-                    }
-                }
+                self.editing = Some(key.into());
+                return Err(error);
             }
             Err(Refusal::AuditUnavailable) => self.flash(
                 StatusKind::Error,
@@ -835,7 +881,57 @@ impl Editor {
         Ok(())
     }
 
+    async fn render_proof(&self, scope: &Scope, input: &Value) -> Result<String> {
+        let methods = self
+            .core
+            .step_up
+            .enrolled_methods(scope)
+            .await?
+            .into_iter()
+            .map(|m| bilibi_ui::ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
+            .collect::<Vec<_>>();
+        let mut step = bilibi_ui::StepUp::new(!methods.is_empty(), "/system/settings");
+        step.code = render(bilibi_ui::ProofInput::new(
+            "settings-action-code",
+            "code",
+            methods,
+        ))?;
+        step.actions = render(Button {
+            button_type: "submit",
+            variant: ButtonVariant::Primary,
+            body: Html::text("Confirm"),
+            ..Button::default()
+        })?;
+        step.secondary_actions = render(Button {
+            button_type: "button",
+            event: "cancel_setting",
+            body: Html::text("Cancel"),
+            ..Button::default()
+        })?;
+        let mut body = Html::EMPTY;
+        if let Some((kind, message)) = &self.flash {
+            body.push(&render(bilibi_ui::Alert {
+                kind: *kind,
+                body: Html::text(message),
+                ..Default::default()
+            })?);
+        }
+        body.push(&render(step)?);
+        let form = render(Form {
+            id: "settings-action-proof",
+            event: input["type"].as_str().ok_or(Error::Internal)?,
+            body,
+            ..Default::default()
+        })?;
+        let gate = bilibi_ui::StepUpGate::action("Settings", "Security check", form)
+            .map_err(|_| Error::Internal)?;
+        Ok(render(gate)?.to_string())
+    }
+
     async fn render(&mut self, scope: &Scope) -> Result<String> {
+        if let Some(input) = &self.pending_proof {
+            return self.render_proof(scope, input).await;
+        }
         self.list
             .filters
             .insert("company".into(), self.picked.value());
@@ -845,15 +941,7 @@ impl Editor {
         let keyed = self.core.settings.encryption_available();
         // Below Global, restoring clears overrides so the values inherit.
         let inherits = !matches!(self.picked, Picked::Global);
-        let methods = self
-            .core
-            .step_up
-            .enrolled_methods(scope)
-            .await?
-            .into_iter()
-            .map(|m| bilibi_ui::ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
-            .collect::<Vec<_>>();
-        let enrolled = !methods.is_empty();
+        let enrolled = self.core.step_up.enrolled(scope).await?;
         let mut protected_override = false;
         let mut rows = Vec::new();
         let wanted = self.list.search.trim().to_lowercase();
@@ -882,6 +970,7 @@ impl Editor {
             match sort_key {
                 "value" => displayed(field, self.core.images.contains_key(field.key)),
                 "area" => field.editor.group.into(),
+                "scope" => self.applies_to(field),
                 _ => field.editor.label.into(),
             }
             .to_lowercase()
@@ -912,8 +1001,10 @@ impl Editor {
         let counts = page.counts;
         for field in page.entries {
             let editing = self.editing.as_deref() == Some(field.key);
-            let revealing = editing && self.reveal_pending.as_deref() == Some(field.key);
             let image = self.core.images.get(field.key).copied();
+            // The current image at text height beside its value, so a row
+            // shows what it holds and stays one line.
+            let mut thumbnail = Html::EMPTY;
             let control = if image.is_some() {
                 let url = match field.value.as_i64() {
                     Some(asset) => self
@@ -924,17 +1015,24 @@ impl Editor {
                         .ok(),
                     None => None,
                 };
-                let preview = render(IdentityImage::company(url.as_deref()).preview())?;
+                let preview = match url.as_deref() {
+                    Some(url) => render(IdentityImage::company(Some(url)).preview())?,
+                    None => Html::EMPTY,
+                };
+                if let (false, Some(url)) = (editing, url.as_deref()) {
+                    thumbnail = render(IdentityImage::company(Some(url)))?;
+                }
                 let input = render(
                     self.uploads
                         .input(IMAGE_UPLOAD, format!("input-{}", field.dom()))
-                        .label("Replacement image")
+                        .label(format!("New {}", field.editor.label.to_lowercase()))
                         .hint("PNG, JPEG or WebP, up to 1 MiB."),
                 )?;
                 render(ImageControl {
                     preview,
                     input,
                     has_image: field.value.as_i64().is_some(),
+                    label: field.editor.label.to_lowercase(),
                 })?
             } else {
                 control(
@@ -947,13 +1045,7 @@ impl Editor {
             let save = render(Button {
                 variant: ButtonVariant::Primary,
                 button_type: "submit",
-                body: Html::text(if image.is_some() {
-                    "Upload"
-                } else if revealing {
-                    "Show stored value"
-                } else {
-                    "Save"
-                }),
+                body: Html::text(if image.is_some() { "Upload" } else { "Save" }),
                 ..Button::default()
             })?;
             let cancel = render(Button {
@@ -975,36 +1067,13 @@ impl Editor {
                     })
                 })
                 .transpose()?;
-            let protected = revealing
-                || if let Some(guard) = self.core.step_up.guarding_setting(field.key) {
-                    self.core
-                        .step_up
-                        .required(scope, guard.operation.key)
-                        .await?
-                } else {
-                    false
-                };
-            let (body, actions) = if protected {
-                let mut step = bilibi_ui::StepUp::new(enrolled, "/system/settings");
-                step.body = control;
-                step.code = render(bilibi_ui::ProofInput::new(
-                    format!("code-{}", field.dom()),
-                    "code",
-                    methods.clone(),
-                ))?;
-                step.actions = save;
-                step.secondary_actions = cancel;
-                (render(step)?, Html::EMPTY)
-            } else {
-                let mut actions = vec![save];
-                if let Some(remove) = remove {
-                    actions.push(remove);
-                }
-                actions.push(cancel);
-                (control, actions.into_iter().collect())
-            };
+            let mut actions = vec![save];
+            if let Some(remove) = remove {
+                actions.push(remove);
+            }
+            actions.push(cancel);
             let form_id = format!("form-{}", field.dom());
-            let mut body = body;
+            let mut body = control;
             body.push(&render(
                 Control::named("key")
                     .kind(InputKind::Hidden)
@@ -1014,14 +1083,12 @@ impl Editor {
                 id: &form_id,
                 event: if image.is_some() {
                     "save_image_setting"
-                } else if revealing {
-                    "request_secret_reveal"
                 } else {
                     "save_settings"
                 },
                 class: "ui-compact-controls",
                 body,
-                actions,
+                actions: actions.into_iter().collect(),
                 ..Form::default()
             })?;
             let cell = render(InlineForm {
@@ -1067,7 +1134,19 @@ impl Editor {
                         ),
                     })?,
                 )
-                .slot("value", cell)
+                .slot(
+                    "value",
+                    if thumbnail.is_empty() {
+                        cell
+                    } else {
+                        render(Thumbnailed {
+                            id: format!("thumbnail-{}", field.dom()),
+                            thumbnail,
+                            cell,
+                        })?
+                    },
+                )
+                .slot("scope", Html::text(&self.applies_to(field)))
                 .slot("area", Html::text(field.editor.group));
             row.dom_id = Some(format!("setting-{}", field.dom()));
             rows.push(row);
@@ -1140,39 +1219,58 @@ impl Editor {
             subtitle: "",
             ..Header::default()
         })?;
-        let mut options = vec![
-            ("Global".to_owned(), GLOBAL.to_owned()),
-            ("This tenant".to_owned(), TENANT.to_owned()),
-        ];
+        // One combobox offers Global, this tenant and the companies the
+        // directory finds for the typed text, never every company of the
+        // tenant; with nothing typed the picked company leads its first page.
+        // A pick is reproved on the switch.
+        let needle = self.company_query.trim().to_lowercase();
+        let mut options: Vec<(String, String)> = [(GLOBAL_LABEL, GLOBAL), (TENANT_LABEL, TENANT)]
+            .into_iter()
+            .filter(|(label, _)| label.to_lowercase().contains(&needle))
+            .map(|(label, value)| (label.to_owned(), value.to_owned()))
+            .collect();
         let companies = if plan.capabilities.contains(COMPANY_MANAGE) {
             Some(
                 self.core
                     .parties
-                    .selectable_organisations(&**client, scope, COMPANY_MANAGE)
+                    .selectable_organisations(
+                        &**client,
+                        scope,
+                        COMPANY_MANAGE,
+                        OrganisationSearch::text(&self.company_query),
+                    )
                     .await?,
             )
         } else {
             None
         };
+        if let Some(company) = self.picked.company() {
+            if needle.is_empty()
+                && !companies
+                    .iter()
+                    .flatten()
+                    .any(|found| found.id == company.id)
+            {
+                options.push((company.name.clone(), company.id.get().to_string()));
+            }
+        }
         options.extend(
             companies
                 .iter()
                 .flatten()
                 .map(|company| (company.name.clone(), company.id.get().to_string())),
         );
-        let options: Vec<(&str, &str)> = options
-            .iter()
-            .map(|(label, value)| (label.as_str(), value.as_str()))
-            .collect();
-        controls.push(ToolbarControl::select(
+        controls.push(ToolbarControl::combobox(
             "settings-company",
             "company",
-            "Settings scope",
-            &self.picked.value(),
+            "Settings for",
+            &Choice::new(self.picked.label(), self.picked.value()),
+            GLOBAL,
+            &self.company_query,
             choices(&options),
         ));
         let scopes = if let Some(companies) = companies {
-            if companies.is_empty() {
+            if companies.is_empty() && needle.is_empty() {
                 render(Withheld {
                     state: EmptyState::missing(
                         "No companies are available to manage.",
@@ -1287,7 +1385,7 @@ fn control(field: &Field, can_reveal: bool, keyed: bool, draft: Option<&str>) ->
             .wrapper_class("mb-0");
         if field.stored_secret {
             secret = secret.stored();
-            if can_reveal {
+            if can_reveal && field.revealable() {
                 secret = secret.stored_reveal("request_secret_reveal", field.key);
             }
         }
@@ -1334,13 +1432,26 @@ struct Withheld {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex items-center gap-3"><span class="shrink-0">{{ preview|safe }}</span><span class="text-xs text-ink-muted">{% if has_image %}Current company image{% else %}The default building icon is in use{% endif %}</span></div><div class="mt-2">{{ input|safe }}</div>"#,
+    source = r#"<div class="flex items-center gap-3"><span class="shrink-0">{{ preview|safe }}</span><span class="text-xs text-ink-muted">{% if has_image %}Current {{ label }}{% else %}No {{ label }} set{% endif %}</span></div><div class="mt-2">{{ input|safe }}</div>"#,
     ext = "html"
 )]
 struct ImageControl {
     preview: Html,
     input: Html,
     has_image: bool,
+    label: String,
+}
+/// A value cell with its image on the value's own line: the image keeps the
+/// trigger's block padding, so both start at the same height.
+#[derive(Template)]
+#[template(
+    source = r#"<div id="{{ id }}" class="flex min-w-0 items-start gap-2"><span class="shrink-0 py-0.5">{{ thumbnail }}</span>{{ cell }}</div>"#,
+    ext = "html"
+)]
+struct Thumbnailed {
+    id: String,
+    thumbnail: Html,
+    cell: Html,
 }
 fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)
@@ -1367,6 +1478,9 @@ impl Page<Scope, Error> for Pages {
     }
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
+            if request.operation == "image" {
+                return crate::image_panel::mount(self.0.clone(), &request).map(Some);
+            }
             if request.operation != "global" {
                 return Err(Error::NotFound);
             }
@@ -1387,6 +1501,8 @@ impl LiveState<Scope, Error> for Editor {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
+                    self.pending_proof = None;
+                    self.pending_restore = None;
                     self.list = list(values)?;
                     self.apply_scope(request.scope).await?;
                 }

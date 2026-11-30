@@ -7,7 +7,15 @@
 //! "kinds": "company", "id": "<record id>"}, query: {} }`, with `kinds` the
 //! comma-separated audit record kinds the record is written under (its current
 //! one and a legacy one), `panel` the spec's own element id, which a panel is
-//! not told otherwise, and an optional `title` query. The
+//! not told otherwise, and an optional `title` query. Leave `id` out for a
+//! page that lists a whole set of records (Company customisations): the trail
+//! is then the latest changes to every record under `kinds`. Such a page says
+//! what its kinds hold with a `records` query, a JSON list of
+//! `{"kind","title","name","filter"}` (`RecordSet`): each entry of the trail is
+//! headed by the title and the entry's values for the `name` fields, and a
+//! kind whose every set has a `filter` lists only the changes whose values
+//! before or after hold one of them
+//! (`[{"kind":"base/settings","title":"Company settings","name":["key"],"filter":{"scope":"tenant"}}]`). The
 //! embed's access is `admin.audit.log.list`, so a reader without it gets an
 //! empty anchor and no control.
 //!
@@ -38,24 +46,114 @@ use serde_json::Value;
 use std::sync::Arc;
 
 const TRAIL: i64 = 5;
-const MAX_KINDS: usize = 8;
+const MAX_KINDS: usize = 16;
+const MAX_RECORDS: usize = 8192;
 
 pub(crate) struct Panels {
     pub db: Db,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
+    /// Other modules' kinds that extend a record kind (`HISTORY_KINDS`).
+    pub extensions: Arc<std::collections::BTreeMap<&'static str, Vec<&'static str>>>,
 }
 
 struct Panel {
     pages: Panels,
     id: String,
     kinds: Vec<String>,
-    record: String,
+    /// `None` reads every record under `kinds`.
+    record: Option<String>,
+    /// What the page's kinds hold; empty for one record.
+    records: Vec<RecordSet>,
     title: String,
+}
+
+/// One set of records among a page's kinds: the changes of `kind` that hold
+/// `filter` (all of them without one), headed by `title` and the values of
+/// the `name` fields.
+struct RecordSet {
+    kind: String,
+    title: String,
+    name: Vec<String>,
+    filter: Option<serde_json::Map<String, Value>>,
+}
+
+impl RecordSet {
+    fn holds(&self, entry: &MutationEntry) -> bool {
+        self.kind == entry.auditable_type
+            && self.filter.as_ref().is_none_or(|filter| {
+                [&entry.old_values, &entry.new_values].iter().any(|values| {
+                    filter
+                        .iter()
+                        .all(|(field, value)| values.get(field) == Some(value))
+                })
+            })
+    }
+
+    fn heading(&self, entry: &MutationEntry) -> String {
+        let named = self.name.iter().filter_map(|field| {
+            let value = entry
+                .new_values
+                .get(field)
+                .or_else(|| entry.old_values.get(field))?;
+            match value {
+                Value::String(text) if !text.is_empty() => Some(text.clone()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            }
+        });
+        std::iter::once(self.title.clone())
+            .chain(named)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+/// The `records` query: each set names one of the panel's kinds, a title, the
+/// fields that name a record and an optional filter of text values.
+fn records(text: &str, kinds: &[String]) -> Result<Vec<RecordSet>> {
+    if text.len() > MAX_RECORDS {
+        return Err(Error::Invalid);
+    }
+    let Ok(Value::Array(sets)) = serde_json::from_str(text) else {
+        return Err(Error::Invalid);
+    };
+    sets.iter()
+        .map(|set| {
+            let kind = set["kind"]
+                .as_str()
+                .filter(|kind| kinds.iter().any(|k| k == kind));
+            let title = set["title"].as_str().filter(|title| !title.is_empty());
+            let name = set["name"].as_array().and_then(|fields| {
+                fields
+                    .iter()
+                    .map(|field| field.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            });
+            let filter = match &set["filter"] {
+                Value::Null => Some(None),
+                Value::Object(fields)
+                    if !fields.is_empty() && fields.values().all(Value::is_string) =>
+                {
+                    Some(Some(fields.clone()))
+                }
+                _ => None,
+            };
+            Some(RecordSet {
+                kind: kind?.to_owned(),
+                title: title?.to_owned(),
+                name: name?,
+                filter: filter?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or(Error::Invalid)
 }
 
 struct Entry {
     id: i64,
+    /// What changed, on a panel that lists several records; empty for one.
+    subject: String,
     badge: BadgeKind,
     event: String,
     when: Html,
@@ -81,23 +179,35 @@ impl Page<Scope, Error> for Panels {
             if request.operation != "record" {
                 return Err(Error::NotFound);
             }
-            let kinds: Vec<String> = request
+            let mut kinds: Vec<String> = request
                 .path
                 .get("kinds")
                 .map(|kinds| kinds.split(',').map(str::trim).map(str::to_owned).collect())
                 .unwrap_or_default();
+            // The kinds other modules write beside these records, under the
+            // same id, join the trail.
+            let extra: Vec<String> = kinds
+                .iter()
+                .filter_map(|kind| self.extensions.get(kind.as_str()))
+                .flatten()
+                .map(|kind| (*kind).to_owned())
+                .collect();
+            for kind in extra {
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
             if kinds.is_empty()
                 || kinds.len() > MAX_KINDS
                 || kinds.iter().any(|kind| kind.is_empty() || kind.len() > 255)
             {
                 return Err(Error::Invalid);
             }
-            let record = request
-                .path
-                .get("id")
-                .filter(|id| !id.is_empty() && id.len() <= 128)
-                .ok_or(Error::Invalid)?
-                .clone();
+            let record = match request.path.get("id") {
+                Some(id) if !id.is_empty() && id.len() <= 128 => Some(id.clone()),
+                Some(_) => return Err(Error::Invalid),
+                None => None,
+            };
             let id = request
                 .path
                 .get("panel")
@@ -110,8 +220,15 @@ impl Page<Scope, Error> for Panels {
                 .filter(|title| !title.is_empty() && title.len() <= 80)
                 .cloned()
                 .unwrap_or_else(|| "Record History".into());
-            if request.path.len() != 3
-                || request.query.len() > usize::from(title != "Record History")
+            let records = match request.query.get("records") {
+                Some(text) if record.is_none() => records(text, &kinds)?,
+                Some(_) => return Err(Error::Invalid),
+                None => Vec::new(),
+            };
+            if request.path.len() != 2 + usize::from(record.is_some())
+                || request.query.len()
+                    > usize::from(title != "Record History")
+                        + usize::from(request.query.contains_key("records"))
             {
                 return Err(Error::Invalid);
             }
@@ -120,10 +237,12 @@ impl Page<Scope, Error> for Panels {
                     db: self.db.clone(),
                     display: self.display.clone(),
                     locales: self.locales.clone(),
+                    extensions: self.extensions.clone(),
                 },
                 id,
                 kinds,
                 record,
+                records,
                 title,
             });
             Ok(Some(state))
@@ -163,9 +282,25 @@ impl Panel {
             .display
             .display(&**client, scope, None, locale)
             .await?;
-        let mut trail =
-            bilibi_audit::subject_history(&**client, scope, &self.kinds, &self.record, TRAIL)
-                .await?;
+        let mut trail = match &self.record {
+            Some(record) => {
+                bilibi_audit::subject_history(&**client, scope, &self.kinds, record, TRAIL).await?
+            }
+            None => {
+                let filters: Vec<(String, Value)> = self
+                    .records
+                    .iter()
+                    .filter(|set| {
+                        self.records
+                            .iter()
+                            .filter(|other| other.kind == set.kind)
+                            .all(|other| other.filter.is_some())
+                    })
+                    .filter_map(|set| Some((set.kind.clone(), Value::Object(set.filter.clone()?))))
+                    .collect();
+                bilibi_audit::kinds_history(&**client, scope, &self.kinds, &filters, TRAIL).await?
+            }
+        };
         mutations::withhold(&**client, scope, &mut trail).await?;
         let mut entries = Vec::new();
         for entry in &trail {
@@ -184,6 +319,12 @@ impl Panel {
             }
             entries.push(Entry {
                 id: entry.id,
+                subject: self
+                    .records
+                    .iter()
+                    .find(|set| set.holds(entry))
+                    .map(|set| set.heading(entry))
+                    .unwrap_or_default(),
                 badge,
                 event,
                 when: present::time(

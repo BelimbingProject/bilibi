@@ -235,7 +235,10 @@ impl Show {
             view["filtered_column"] = json!(filtered.map(|column| &column.name));
         }
         if self.recorded.as_ref() != Some(&view) {
-            self.tables.gate.viewed(scope, view.clone()).await?;
+            self.tables
+                .gate
+                .viewed(&**client, scope, view.clone())
+                .await?;
             self.recorded = Some(view);
         }
         let module = self.tables.owners.module(&table.name);
@@ -306,10 +309,9 @@ impl Show {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn data_tab(
         &mut self,
-        client: &mut deadpool_postgres::Object,
+        client: &mut bilibi_database::Connection,
         table: &catalog::Table,
         found: &[catalog::Column],
         masks: &[Mask],

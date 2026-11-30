@@ -19,11 +19,49 @@ pub async fn restricted(
             .await?
     } else {
         client
-            .query(USER_RESTRICTIONS, &[&scope.tenant(), &scope.user()])
+            .query(
+                USER_RESTRICTIONS,
+                &[&scope.tenant(), &restricted_users(scope)],
+            )
             .await?
     };
     Ok(restriction_rows(rows))
 }
+pub async fn restriction_modes(
+    client: &impl GenericClient,
+    scope: &Scope,
+) -> Result<BTreeMap<String, BTreeMap<String, &'static str>>> {
+    let tenant = scope.tenant();
+    let rows = if scope.principal().is_some() {
+        client
+            .query(
+                "SELECT table_id,field_id,bool_and(mode='mask') FROM field_restrictions WHERE tenant_id=$1 GROUP BY table_id,field_id",
+                &[&tenant],
+            )
+            .await?
+    } else {
+        client
+            .query(
+                "SELECT f.table_id,f.field_id,bool_and(f.mode='mask') FROM field_restrictions f JOIN effective_principal_roles p ON p.tenant_id=f.tenant_id AND p.role_id=f.role_id WHERE f.tenant_id=$1 AND p.user_id=ANY($2) GROUP BY f.table_id,f.field_id",
+                &[&tenant, &restricted_users(scope)],
+            )
+            .await?
+    };
+    let mut result = BTreeMap::<String, BTreeMap<String, &'static str>>::new();
+    for row in rows {
+        let mode = if row.get(2) {
+            crate::restrictions::Mode::Mask
+        } else {
+            crate::restrictions::Mode::Withhold
+        };
+        result
+            .entry(row.get(0))
+            .or_default()
+            .insert(row.get(1), mode.as_str());
+    }
+    Ok(result)
+}
+
 /// The same live restrictions on a reviewed operation's read connection.
 /// Queries stay on the caller's connection, including an uncommitted transaction.
 pub async fn restricted_read(
@@ -36,15 +74,26 @@ pub async fn restricted_read(
             .await?
     } else {
         client
-            .query(USER_RESTRICTIONS, &[&scope.tenant(), &scope.user()])
+            .query(
+                USER_RESTRICTIONS,
+                &[&scope.tenant(), &restricted_users(scope)],
+            )
             .await?
     };
     Ok(restriction_rows(rows))
 }
 
+/// The accounts whose roles' restrictions bind a user scope: the viewed
+/// account and, while impersonating, the operator too, so the session never
+/// reads or writes a field the operator could not.
+fn restricted_users(scope: &Scope) -> Vec<i64> {
+    let mut users = vec![scope.user()];
+    users.extend(scope.impersonator().map(|operator| operator.user()));
+    users
+}
 const SYSTEM_RESTRICTIONS: &str =
     "SELECT DISTINCT table_id,field_id FROM field_restrictions WHERE tenant_id=$1";
-const USER_RESTRICTIONS: &str = "SELECT DISTINCT f.table_id,f.field_id FROM field_restrictions f JOIN effective_principal_roles p ON p.tenant_id=f.tenant_id AND p.role_id=f.role_id WHERE f.tenant_id=$1 AND p.user_id=$2";
+const USER_RESTRICTIONS: &str = "SELECT DISTINCT f.table_id,f.field_id FROM field_restrictions f JOIN effective_principal_roles p ON p.tenant_id=f.tenant_id AND p.role_id=f.role_id WHERE f.tenant_id=$1 AND p.user_id=ANY($2)";
 fn restriction_rows(rows: Vec<tokio_postgres::Row>) -> BTreeMap<String, HashSet<String>> {
     let mut result: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     for row in rows {
@@ -59,7 +108,7 @@ fn restriction_rows(rows: Vec<tokio_postgres::Row>) -> BTreeMap<String, HashSet<
 /// nothing withheld is absent; an identity outside the catalog reaches no
 /// audit kind.
 pub async fn withheld_by_record_type(
-    client: &impl GenericClient,
+    client: &(impl GenericClient + Sync),
     scope: &Scope,
     types: &[&str],
 ) -> Result<BTreeMap<String, HashSet<String>>> {
@@ -68,7 +117,10 @@ pub async fn withheld_by_record_type(
     if restricted.is_empty() || types.is_empty() {
         return Ok(result);
     }
-    let catalog = crate::field_catalog::field_catalog()?;
+    // The tenant's own fields (custom fields) are restrictable too, so read
+    // the tenant catalog: a table whose only restrictable fields are custom
+    // still reaches its audit kinds.
+    let catalog = crate::field_catalog::tenant_catalog(client, scope).await?;
     for table in catalog.tables() {
         for kind in table
             .record_types
@@ -81,7 +133,7 @@ pub async fn withheld_by_record_type(
         for field in &table.fields {
             let owner_restricted = restricted
                 .get(table.id)
-                .is_some_and(|fields| fields.contains(field.id));
+                .is_some_and(|fields| fields.contains(field.id.as_ref()));
             let alias_restricted = field.restriction_aliases.iter().any(|alias| {
                 restricted
                     .get(alias.table)
@@ -98,7 +150,7 @@ pub async fn withheld_by_record_type(
                 result
                     .entry((*kind).to_owned())
                     .or_default()
-                    .insert(field.id.to_owned());
+                    .insert(field.id.to_string());
             }
             for alias in &field.restriction_aliases {
                 for kind in alias
@@ -234,7 +286,7 @@ pub async fn masked(
 ) -> Result<BTreeMap<String, BTreeMap<String, &'static str>>> {
     masked_rows(
         client
-            .query(MASKED, &[&scope.tenant(), &scope.user()])
+            .query(MASKED, &[&scope.tenant(), &restricted_users(scope)])
             .await?,
     )
 }
@@ -246,14 +298,14 @@ pub async fn masks_for_read(
 ) -> Result<BTreeMap<String, &'static str>> {
     Ok(masked_rows(
         client
-            .query(MASKED, &[&scope.tenant(), &scope.user()])
+            .query(MASKED, &[&scope.tenant(), &restricted_users(scope)])
             .await?,
     )?
     .remove(table)
     .unwrap_or_default())
 }
 const MASKED: &str = "SELECT f.table_id,f.field_id FROM field_restrictions f JOIN effective_principal_roles p ON p.tenant_id=f.tenant_id AND p.role_id=f.role_id \
-     WHERE f.tenant_id=$1 AND p.user_id=$2 GROUP BY f.table_id,f.field_id HAVING bool_and(f.mode='mask')";
+     WHERE f.tenant_id=$1 AND p.user_id=ANY($2) GROUP BY f.table_id,f.field_id HAVING bool_and(f.mode='mask')";
 fn masked_rows(
     rows: Vec<tokio_postgres::Row>,
 ) -> Result<BTreeMap<String, BTreeMap<String, &'static str>>> {

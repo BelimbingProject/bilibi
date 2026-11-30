@@ -19,10 +19,10 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, BadgeKind, BuiltinColumn, Button, Card, ColumnsOutcome, CommitStates,
-    CommitStatus, ConfirmDialog, Fact, Facts, FilterToolbar, FlashGroup, FlashMap, FlexRow,
-    FlexTable, Header, Html, InlineEdit, InlineField, ListColumns, ListSpec, ListState, Pagination,
-    SectionHeading, SortDir, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
+    params, BadgeKind, BuiltinColumn, Button, Card, ColumnsOutcome, CommitStates, CommitStatus,
+    ConfirmDialog, Fact, Facts, FilterToolbar, FlashGroup, FlashMap, FlexRow, FlexTable, Header,
+    Html, InlineEdit, InlineField, ListColumns, ListSpec, ListState, Pagination, SectionHeading,
+    SortDir, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
 };
 use std::{
     collections::HashMap,
@@ -30,6 +30,8 @@ use std::{
 };
 
 pub const OPERATION: &str = "step-up";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(crate) const DESCRIPTION: &str = "Choose which actions require 2FA, such as assigning a role.";
 pub const MANAGE: &str = "admin.authz.step-up.manage";
 const PATH: &str = "/authz/step-up";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
@@ -219,11 +221,8 @@ struct OperationCell<'a> {
     key: &'a str,
 }
 
-fn badge(kind: BadgeKind, text: &str) -> Result<Html> {
-    render(Badge::status(kind, text))
-}
-fn mode_badge(mode: Mode) -> Result<Html> {
-    badge(
+fn mode_badge(mode: Mode) -> Html {
+    bilibi_ui::status_badge(
         match mode {
             Mode::Off => BadgeKind::Neutral,
             Mode::On => BadgeKind::Success,
@@ -461,7 +460,7 @@ impl StepUpPolicy {
         } else {
             Mode::Off
         };
-        let mut tenant = mode_badge(rule.effective)?;
+        let mut tenant = mode_badge(rule.effective);
         if rule.choice.is_none() {
             tenant.push(&render(TextCell {
                 class: "ml-1 text-xs text-ink-muted",
@@ -483,14 +482,14 @@ impl StepUpPolicy {
                     key: operation.key,
                 })?,
             )
-            .slot("default", mode_badge(default)?)
+            .slot("default", mode_badge(default))
             .slot("tenant", tenant)
             .slot(
                 "floor",
                 if rule.declared.operation.always {
-                    badge(BadgeKind::Warning, "Always")?
+                    bilibi_ui::status_badge(BadgeKind::Warning, "Always")
                 } else if rule.floor {
-                    badge(BadgeKind::Warning, "Locked on")?
+                    bilibi_ui::status_badge(BadgeKind::Warning, "Locked on")
                 } else {
                     render(TextCell {
                         class: "text-sm text-ink-muted",
@@ -665,7 +664,7 @@ impl StepUpPolicy {
         })?;
         html.push(&render(Header {
             title: Html::text("Step-up 2FA"),
-            subtitle: "Choose which actions require 2FA, such as assigning a role.",
+            subtitle: DESCRIPTION,
             ..Header::default()
         })?);
         // Each tab is this address with its own `tab`, so a refresh or Back

@@ -306,7 +306,7 @@ impl Index {
         }
         let header = render(Header {
             title: Html::text("Pick-lists"),
-            subtitle: "Choices offered in forms. Organisations keep their own values.",
+            subtitle: DESCRIPTION,
             ..Header::default()
         })?;
         let form = self.state.filters_form();
@@ -317,7 +317,7 @@ impl Index {
                 "search",
                 "Search lists",
                 &form["search"],
-                "Search by name...",
+                "Search by label...",
             )],
         ))?;
         let compact = self.columns.mode() == RowMode::Compact;
@@ -1279,7 +1279,12 @@ impl Pages {
     }
 }
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Choices offered in forms. Organisations keep their own values.";
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "index" => Some("Pick-lists"),

@@ -16,19 +16,20 @@ use crate::{
     grants::CreatedRole,
     roles::{self, NewRole, Query, RoleDetails, RoleErrors, RoleSummary, Sort},
     web::{render, Pages, TextCell},
+    Reach,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{NamedOrganisation, Scope};
+use bilibi_tenancy::{NamedOrganisation, OrganisationSearch, Scope};
 use bilibi_ui::{
-    choices,
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
     ColumnsOutcome, CreateButton, Fact, Facts, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow,
-    FlexTable, Header, Html, InputKind, ListColumns, ListSpec, ListState, PageCounts, PageVariant,
-    Pagination, RowMode, SectionHeading, SortDir, StatusKind, TableEmpty, ToolbarControl,
+    FlexTable, Header, Html, InputKind, ListColumns, ListSpec, ListState, NamedKind, PageCounts,
+    PageVariant, Pagination, RecordLink, RecordPicker, RowMode, SectionHeading, SortDir,
+    StatusKind, TableEmpty, ToolbarControl,
 };
 use std::{
     collections::HashMap,
@@ -38,7 +39,7 @@ use std::{
 pub(crate) fn columns() -> ListColumns {
     let builtins = vec![
         {
-            let mut column = BuiltinColumn::new("name", "Name").sortable("name");
+            let mut column = BuiltinColumn::new("name", "Label").sortable("name");
             column.sort_id = Some("roles-sort-name".into());
             column
         },
@@ -85,6 +86,10 @@ pub(crate) fn principal_columns() -> ListColumns {
 }
 
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(crate) const DESCRIPTION: &str = "Manage roles.";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(crate) const CREATE_DESCRIPTION: &str = "Create a role for one of your companies.";
 
 /// Every column opens ascending; an unrecognised rows-per-page value falls
 /// back to 25 and the URL key stays `page_size`.
@@ -135,12 +140,11 @@ fn scope_badge(role: &RoleSummary) -> Badge<'static> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<a href="/authz/roles/{{ id }}" class="font-medium text-ink-strong hover:underline">{{ name }}</a>{% if !description.is_empty() %}<p class="text-xs text-ink-subtle">{{ description }}</p>{% endif %}"#,
+    source = r#"{{ link }}{% if !description.is_empty() %}<p class="text-xs text-ink-subtle">{{ description }}</p>{% endif %}"#,
     ext = "html"
 )]
 struct NameCell<'a> {
-    id: i64,
-    name: &'a str,
+    link: Html,
     description: &'a str,
 }
 
@@ -176,8 +180,14 @@ fn role_row(
     row.dom_id = Some(format!("roles-{}", role.id));
     let cells = vec![
         render(NameCell {
-            id: role.id,
-            name: &role.name,
+            link: render(RecordLink {
+                workspace: false,
+                kind: "",
+                record_id: &row.key,
+                href: &format!("/authz/roles/{}", role.id),
+                class: "font-medium text-ink-strong hover:underline",
+                body: Html::text(&role.name),
+            })?,
             description: if mode == RowMode::Normal {
                 &role.description
             } else {
@@ -255,7 +265,7 @@ impl Pages {
         };
         let mut html = render(Header {
             title: Html::text("Roles"),
-            subtitle: "Manage roles.",
+            subtitle: DESCRIPTION,
             title_actions: Html::EMPTY,
             actions,
         })?;
@@ -370,12 +380,12 @@ impl Pages {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% if grant_all %}<p id="role-grant-all" class="mt-1 text-xs text-ink-subtle">This role can do everything, including anything added later.</p>{% endif %}{% if !capabilities.is_empty() %}<ul id="role-capabilities" class="mt-2 flex flex-wrap gap-1.5">{% for capability in capabilities %}<li class="rounded-md bg-surface-sunken px-2 py-1 font-mono text-xs text-ink-muted">{{ capability }}</li>{% endfor %}</ul>{% elif !grant_all %}<p class="mt-2 rounded-xl border border-line bg-surface px-4 py-6 text-center text-sm text-ink-muted">This role grants no permissions.</p>{% endif %}"#,
+    source = r#"{% if grant_all %}<p id="role-grant-all" class="mt-1 text-xs text-ink-subtle">This role can do everything, including anything added later.</p>{% endif %}{% if !capabilities.is_empty() %}<ul id="role-capabilities" class="mt-2 flex flex-wrap gap-1.5">{% for capability in capabilities %}<li class="rounded-md bg-surface-sunken px-2 py-1 font-mono text-xs text-ink-muted">{{ capability.key }}{% if capability.reach != Reach::All %}<span class="ml-1.5 font-sans text-ink-subtle">· {{ capability.reach.label() }}</span>{% endif %}</li>{% endfor %}</ul>{% elif !grant_all %}<p class="mt-2 rounded-xl border border-line bg-surface px-4 py-6 text-center text-sm text-ink-muted">This role grants no permissions.</p>{% endif %}"#,
     ext = "html"
 )]
 struct CapabilityList<'a> {
     grant_all: bool,
-    capabilities: &'a [String],
+    capabilities: &'a [crate::roles::Granted],
 }
 
 fn section(id: &str, card: &str, title: &str, body: Html) -> Result<Html> {
@@ -512,22 +522,38 @@ fn render_role(
 
 #[derive(Template)]
 #[template(
-    source = r#"<form id="role-form" data-event="create-role" class="space-y-5"><section class="rounded-xl border border-line bg-surface px-6 py-5">{{ company }}{{ name }}{{ code }}{{ description }}</section><div class="flex items-center justify-end gap-3"><a id="role-cancel" href="/authz/roles" class="text-sm font-medium text-ink-muted hover:text-ink">Cancel</a>{{ save }}</div></form>"#,
+    source = r#"<form id="role-form" data-preserve-newer-draft{% if created %} data-draft-saved{% endif %} data-event="role-change" data-change data-submit-event="create-role" class="space-y-5"><section class="rounded-xl border border-line bg-surface px-6 py-5">{{ company }}{{ name }}{{ code }}{{ description }}</section><section class="rounded-xl border border-line bg-surface px-6 py-5">{{ permissions_heading }}{{ permission_search }}{{ permissions }}</section><div class="flex items-center justify-end gap-3"><a id="role-cancel" href="/authz/roles" class="text-sm font-medium text-ink-muted hover:text-ink">Cancel</a>{{ save }}</div></form>"#,
     ext = "html"
 )]
 struct RoleForm {
+    created: bool,
     company: Html,
     name: Html,
     code: Html,
     description: Html,
+    permissions_heading: Html,
+    permission_search: Html,
+    permissions: Html,
     save: Html,
 }
 
+/// Companies as the create form's picker names them.
+const COMPANY: NamedKind<'static> = NamedKind {
+    kind: "core/company",
+    prefix: "company",
+    label: "Company",
+    page: Some("/companies"),
+};
+
+/// The owner company picker: the chosen company, or the typed text and the
+/// companies it finds, never a list of every company.
 fn render_create(
     role: &NewRole,
-    companies: &[NamedOrganisation],
+    picker: &CompanyPicker,
     errors: &RoleErrors,
     created: bool,
+    permission_search: &str,
+    permissions: bilibi_ui::PermissionChoices,
 ) -> Result<String> {
     let field = |key: &str, label: &str, value: &str, errors: &[String]| {
         Field::in_form("role", key)
@@ -535,18 +561,27 @@ fn render_create(
             .value(value)
             .errors(errors.to_vec())
     };
-    let options: Vec<(String, String)> = companies
-        .iter()
-        .map(|company| (company.name.clone(), company.id.get().to_string()))
-        .collect();
-    let company = Field::in_form("role", "company_id")
-        .id("role-company-scope")
-        .kind(InputKind::Select)
-        .label("Company Scope")
-        .prompt("Select a company")
-        .options(choices(&options))
-        .value(role.company_id.map(|id| id.to_string()).unwrap_or_default())
-        .errors(errors.company_id.clone());
+    let company_value = picker
+        .chosen
+        .as_ref()
+        .map_or_else(String::new, |(id, _)| format!("{}:{id}", COMPANY.prefix));
+    let company = RecordPicker::named(
+        COMPANY,
+        "role-company-scope",
+        "role",
+        "company_id",
+        "Company",
+        &picker.query,
+        &picker.hits,
+        picker
+            .chosen
+            .as_ref()
+            .map(|(id, name)| (*id, name.as_str())),
+        ("", ""),
+        errors.company_id.clone(),
+    )
+    .form_choice(Field::in_form("role", "company_id").value(&company_value))
+    .hint("Select the company that this role is for.");
     let mut html = render(FlashGroup {
         id: "flash-group",
         flash: FlashMap {
@@ -555,8 +590,8 @@ fn render_create(
         },
     })?;
     html.push(&render(Header {
-        title: Html::text("Create Role"),
-        subtitle: "Create a role for one of your companies.",
+        title: Html::text("Create role"),
+        subtitle: CREATE_DESCRIPTION,
         actions: render(BackLink {
             href: "/authz/roles",
             id: "role-back",
@@ -566,13 +601,14 @@ fn render_create(
         ..Header::default()
     })?);
     html.push(&render(RoleForm {
+        created,
         company: render(company)?,
-        name: render(field("name", "Name", &role.name, &errors.name))?,
-        code: render(
-            field("code", "Code", &role.code, &errors.code)
-                .placeholder("billing_manager")
-                .hint("Lowercase letters, digits and underscores; must be unique."),
+        name: render(
+            field("name", "Label", &role.name, &errors.name).hint("Example: Sales Manager").attr("data-debounce", "300"),
         )?,
+        code: render(field("code", "Code", &role.code, &errors.code).attr("data-debounce", "300").attr("data-edited-marker", "code_edited").hint(
+            "Lowercase letters, digits and underscores; must be unique; example: sales_manager",
+        ))?,
         description: render(
             field(
                 "description",
@@ -580,14 +616,18 @@ fn render_create(
                 &role.description,
                 &errors.description,
             )
-            .kind(InputKind::Textarea),
+            .kind(InputKind::Textarea)
+            .hint("Describe who should get this role."),
         )?,
+        permissions_heading: render(SectionHeading { title: "Permissions", ..SectionHeading::default() })?,
+        permission_search: render(Field::in_form("role", "permission_search").label("Search permissions").value(permission_search).attr("data-debounce", "300").attr("data-change-on-enter", "true"))?,
+        permissions: render(permissions)?,
         save: render(Button {
             variant: ButtonVariant::Primary,
             id: "role-save",
             button_type: "submit",
             working: "Creating...",
-            body: Html::text("Create Role"),
+            body: Html::text("Create role"),
             ..Button::default()
         })?,
     })?);
@@ -605,7 +645,15 @@ fn render_create(
 /// will, so nothing changes under the reader when the socket attaches.
 pub(crate) async fn create_view(pages: &Pages, scope: &Scope) -> Result<String> {
     let form = RoleCreate::mount(pages.clone(), scope).await?;
-    render_create(&form.role, &form.companies, &form.errors, false)
+    let picker = form.picker(scope).await?;
+    render_create(
+        &form.role,
+        &picker,
+        &form.errors,
+        false,
+        &form.permission_search,
+        form.permission_choices(scope).await?,
+    )
 }
 
 /// Filters, sorting and paging stay in the URL for links and Back; column
@@ -712,12 +760,38 @@ enum CreateEvent {
     CreateRole {
         #[serde(rename = "role[company_id]", default)]
         company_id: String,
+        #[serde(rename = "role[company_id_search]", default)]
+        company_search: String,
         #[serde(rename = "role[name]", default)]
         name: String,
         #[serde(rename = "role[code]", default)]
         code: String,
         #[serde(rename = "role[description]", default)]
         description: String,
+        #[serde(default)]
+        code_edited: bool,
+        #[serde(rename = "role[permission_search]", default)]
+        permission_search: String,
+        #[serde(rename = "capability_keys[]", default)]
+        capabilities: Vec<String>,
+    },
+    RoleChange {
+        #[serde(rename = "role[company_id]", default)]
+        company_id: String,
+        #[serde(rename = "role[company_id_search]", default)]
+        company_search: String,
+        #[serde(rename = "role[name]", default)]
+        name: String,
+        #[serde(rename = "role[code]", default)]
+        code: String,
+        #[serde(rename = "role[description]", default)]
+        description: String,
+        #[serde(default)]
+        code_edited: bool,
+        #[serde(rename = "role[permission_search]", default)]
+        permission_search: String,
+        #[serde(rename = "capability_keys[]", default)]
+        capabilities: Vec<String>,
     },
     ClearFlash {
         key: String,
@@ -727,45 +801,174 @@ enum CreateEvent {
 /// Mounted create form. The form keeps what was typed while it is refused;
 /// a created role lands on its detail page, which is where its capabilities
 /// are read, or on the list, or back here with a cleared form for an actor
-/// who may open neither. The company options are read at mount and again
-/// after each submission, so a company that left scope meanwhile is refused
-/// as a field error, as in the source.
+/// who may open neither. The owner company is found by search, and the chosen
+/// one is read again after each submission, so a company that left scope
+/// meanwhile is refused as a field error, as in the source.
 pub(crate) struct RoleCreate {
     pub(crate) pages: Pages,
     pub(crate) role: NewRole,
-    pub(crate) companies: Vec<NamedOrganisation>,
+    /// The owner company's search text; its hits are read on each view.
+    pub(crate) company_query: String,
     pub(crate) errors: RoleErrors,
     pub(crate) created: bool,
+    editing_code: bool,
+    permission_search: String,
+    selected_capabilities: Vec<String>,
+}
+/// The owner company picker's state for one view.
+pub(crate) struct CompanyPicker {
+    query: String,
+    hits: Vec<(i64, String)>,
+    chosen: Option<(i64, String)>,
 }
 impl RoleCreate {
     pub(crate) async fn mount(pages: Pages, scope: &Scope) -> Result<Self> {
-        let companies = Self::companies(&pages, scope).await?;
         // Belimbing preselects nothing; the actor's current workplace is the one
         // choice that is certainly in scope, so it is offered first.
-        let own = scope.current_company().map(|id| id.get());
+        let own = match scope.current_company() {
+            Some(id) => {
+                let ids = [id];
+                Self::companies(&pages, scope, OrganisationSearch::among(&ids))
+                    .await?
+                    .first()
+                    .map(|company| company.id.get())
+            }
+            None => None,
+        };
         let role = NewRole {
-            company_id: own.filter(|id| companies.iter().any(|c| c.id.get() == *id)),
+            company_id: own,
             ..NewRole::default()
         };
         Ok(Self {
             pages,
             role,
-            companies,
+            company_query: String::new(),
             errors: RoleErrors::default(),
             created: false,
+            editing_code: false,
+            permission_search: String::new(),
+            selected_capabilities: Vec::new(),
         })
     }
-    /// The tenant's unarchived companies: an archived one is read-only and
-    /// create would refuse it, so the picker never offers it.
-    async fn companies(pages: &Pages, scope: &Scope) -> Result<Vec<NamedOrganisation>> {
+    fn suggested_code(name: &str) -> String {
+        let code = name
+            .chars()
+            .flat_map(char::to_lowercase)
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>();
+        code.split('_')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("_")
+    }
+    async fn permission_choices(&self, scope: &Scope) -> Result<bilibi_ui::PermissionChoices> {
+        let options = self.visible_permissions(scope).await?;
+        Ok(bilibi_ui::PermissionChoices {
+            hidden_selected: self
+                .selected_capabilities
+                .iter()
+                .filter(|key| !options.iter().any(|option| &option.key == *key))
+                .cloned()
+                .collect(),
+            options,
+            search: self.permission_search.clone(),
+            selected_count: self.selected_capabilities.len(),
+        })
+    }
+
+    async fn visible_permissions(&self, scope: &Scope) -> Result<Vec<bilibi_ui::PermissionChoice>> {
+        let client = self.pages.db.get().await?;
+        if !crate::decide(&**client, scope, "admin.authz.role.update")
+            .await?
+            .allowed
+        {
+            return Ok(Vec::new());
+        }
+        let effective =
+            crate::effective_capabilities_in_company(&**client, scope, scope.user(), None).await?;
+        let operator = match scope.impersonator() {
+            Some(operator) => Some(
+                crate::effective_capabilities_in_company(&**client, scope, operator.user(), None)
+                    .await?,
+            ),
+            None => None,
+        };
+        let query = self.permission_search.trim().to_lowercase();
+        Ok(crate::vocabulary()?
+            .capabilities
+            .iter()
+            .filter(|(key, cap)| {
+                cap.definition.audience != crate::Audience::Portal
+                    && cap.definition.audience != crate::Audience::Owner
+                    && effective.reaches(key, Reach::All)
+                    && operator
+                        .as_ref()
+                        .is_none_or(|held| held.reaches(key, Reach::All))
+                    && key.to_lowercase().contains(&query)
+            })
+            .map(|(key, _)| bilibi_ui::PermissionChoice {
+                key: (*key).to_owned(),
+                dom_id: key.replace('.', "-"),
+                checked: self
+                    .selected_capabilities
+                    .iter()
+                    .any(|selected| selected == key),
+            })
+            .collect())
+    }
+
+    /// The tenant's unarchived companies `search` finds: an archived one is
+    /// read-only and create would refuse it, so the picker never offers it.
+    async fn companies(
+        pages: &Pages,
+        scope: &Scope,
+        search: OrganisationSearch<'_>,
+    ) -> Result<Vec<NamedOrganisation>> {
         let client = pages.db.get().await?;
-        Ok(pages
+        pages
             .parties
-            .organisations_in_scope(&**client, scope)
+            .find_organisations(&**client, scope, search)
+            .await
+    }
+    /// Whether `id` is a company the picker would offer.
+    async fn offered(&self, scope: &Scope, id: i64) -> Result<Option<NamedOrganisation>> {
+        let Ok(id) = OrganisationId::new(id) else {
+            return Ok(None);
+        };
+        let ids = [id];
+        Ok(
+            Self::companies(&self.pages, scope, OrganisationSearch::among(&ids))
+                .await?
+                .into_iter()
+                .next(),
+        )
+    }
+    pub(crate) async fn picker(&self, scope: &Scope) -> Result<CompanyPicker> {
+        let chosen = match self.role.company_id {
+            Some(id) => self
+                .offered(scope, id)
+                .await?
+                .map(|company| (company.id.get(), company.name)),
+            None => None,
+        };
+        let hits = if chosen.is_none() && !self.company_query.trim().is_empty() {
+            Self::companies(
+                &self.pages,
+                scope,
+                OrganisationSearch::text(&self.company_query),
+            )
             .await?
             .into_iter()
-            .filter(|company| !company.archived)
-            .collect())
+            .map(|company| (company.id.get(), company.name))
+            .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(CompanyPicker {
+            query: self.company_query.clone(),
+            hits,
+            chosen,
+        })
     }
 }
 
@@ -779,25 +982,74 @@ impl LiveState<Scope, Error> for RoleCreate {
                     match serde_json::from_value::<CreateEvent>(value.clone())
                         .map_err(|_| Error::Invalid)?
                     {
-                        CreateEvent::CreateRole {
+                        CreateEvent::RoleChange {
                             company_id,
+                            company_search,
                             name,
                             code,
                             description,
+                            code_edited,
+                            permission_search,
+                            mut capabilities,
                         } => {
+                            capabilities.sort_unstable();
+                            capabilities.dedup();
+                            self.selected_capabilities = capabilities;
+                            self.permission_search = permission_search;
+                            // A changed code is a deliberate override of the suggestion.
+                            if code_edited {
+                                self.editing_code = true;
+                            }
+                            let company_id = COMPANY.picked(&company_id);
+                            if company_id != self.role.company_id {
+                                self.errors.company_id.clear();
+                            }
+                            self.role = NewRole {
+                                company_id,
+                                name,
+                                code,
+                                description,
+                            };
+                            if !self.editing_code {
+                                self.role.code = Self::suggested_code(&self.role.name);
+                            }
+                            self.company_query = company_search;
+                        }
+                        CreateEvent::CreateRole {
+                            company_id,
+                            company_search,
+                            name,
+                            code,
+                            description,
+                            code_edited,
+                            permission_search,
+                            mut capabilities,
+                        } => {
+                            capabilities.sort_unstable();
+                            capabilities.dedup();
+                            self.selected_capabilities = capabilities;
+                            self.permission_search = permission_search;
                             self.created = false;
-                            self.companies = Self::companies(&self.pages, request.scope).await?;
-                            let company_id = company_id.trim().parse::<i64>().ok();
+                            self.company_query = company_search;
+                            let company_id = COMPANY.picked(&company_id);
+                            if code_edited {
+                                self.editing_code = true;
+                            }
                             self.role = NewRole {
                                 company_id,
                                 name: name.trim().to_owned(),
                                 code: code.trim().to_owned(),
                                 description: description.trim().to_owned(),
                             };
+                            if !self.editing_code {
+                                self.role.code = Self::suggested_code(&self.role.name);
+                            }
                             // The source's `validate_inclusion`: a value the
                             // picker never offered is a field error.
-                            let offered = company_id
-                                .is_some_and(|id| self.companies.iter().any(|c| c.id.get() == id));
+                            let offered = match company_id {
+                                Some(id) => self.offered(request.scope, id).await?.is_some(),
+                                None => false,
+                            };
                             let outcome = if company_id.is_some() && !offered {
                                 let mut errors = roles::validate(&self.role);
                                 errors
@@ -807,7 +1059,11 @@ impl LiveState<Scope, Error> for RoleCreate {
                             } else {
                                 self.pages
                                     .grants
-                                    .create_role(request.scope, &self.role)
+                                    .create_role_with_capabilities(
+                                        request.scope,
+                                        &self.role,
+                                        &self.selected_capabilities,
+                                    )
                                     .await?
                             };
                             match outcome {
@@ -833,6 +1089,10 @@ impl LiveState<Scope, Error> for RoleCreate {
                                         }
                                     }
                                     self.role = NewRole::default();
+                                    self.company_query.clear();
+                                    self.editing_code = false;
+                                    self.permission_search.clear();
+                                    self.selected_capabilities.clear();
                                     self.errors = RoleErrors::default();
                                     self.created = true;
                                 }
@@ -846,8 +1106,16 @@ impl LiveState<Scope, Error> for RoleCreate {
                     }
                 }
             }
+            let picker = self.picker(request.scope).await?;
             Ok(LiveBody {
-                html: render_create(&self.role, &self.companies, &self.errors, self.created)?,
+                html: render_create(
+                    &self.role,
+                    &picker,
+                    &self.errors,
+                    self.created,
+                    &self.permission_search,
+                    self.permission_choices(request.scope).await?,
+                )?,
                 ..LiveBody::default()
             })
         })
@@ -855,11 +1123,11 @@ impl LiveState<Scope, Error> for RoleCreate {
 }
 
 // Role facts, shared with the roles list columns.
-bilibi_ui::record_fields! { pub(crate) mod fields {
-    NAME: bilibi_ui::RecordField::new("name", "Name"),
-    CODE: bilibi_ui::RecordField::new("code", "Code"),
-    SCOPE: bilibi_ui::RecordField::new("is_system", "Scope"),
-    COMPANY: bilibi_ui::RecordField::new("company_id", "Owning company"),
-    GRANT_ALL: bilibi_ui::RecordField::new("grant_all", "Grants all capabilities"),
-    DESCRIPTION: bilibi_ui::RecordField::new("description", "Description").excluded("Long text"),
+bilibi_ui::record_fields! { "base/authz", pub(crate) mod fields {
+    NAME: bilibi_ui::RecordField::new("name", "Label", bilibi_ui::RecordFieldType::String),
+    CODE: bilibi_ui::RecordField::new("code", "Code", bilibi_ui::RecordFieldType::String),
+    SCOPE: bilibi_ui::RecordField::new("is_system", "Scope", bilibi_ui::RecordFieldType::Boolean),
+    COMPANY: bilibi_ui::RecordField::new("company_id", "Owning company", bilibi_ui::RecordFieldType::String),
+    GRANT_ALL: bilibi_ui::RecordField::new("grant_all", "Grants all capabilities", bilibi_ui::RecordFieldType::Boolean),
+    DESCRIPTION: bilibi_ui::RecordField::new("description", "Description", bilibi_ui::RecordFieldType::String).excluded("Long text"),
 } }

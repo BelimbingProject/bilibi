@@ -36,7 +36,7 @@ pub(super) struct Spec {
     kind: Kind,
     form_as: &'static str,
     page_title: &'static str,
-    subtitle: &'static str,
+    pub(super) subtitle: &'static str,
     add_label: &'static str,
     caption: &'static str,
     empty: &'static str,
@@ -80,7 +80,7 @@ pub(super) static DEPARTMENT_TYPES: Spec = Spec {
     new_title: "New Department Type",
     edit_title: "Edit Department Type",
     code_placeholder: "e.g. ENG, HR, FIN",
-    name_placeholder: "e.g. Engineering",
+    name_placeholder: "Example: Engineering",
     not_found: "Department type not found.",
     created: "Department type created.",
     updated: "Department type updated.",
@@ -112,7 +112,7 @@ pub(super) static LEGAL_ENTITY_TYPES: Spec = Spec {
     new_title: "New Legal Entity Type",
     edit_title: "Edit Legal Entity Type",
     code_placeholder: "e.g. LLC, CORP, PT",
-    name_placeholder: "e.g. Limited Liability Company",
+    name_placeholder: "Example: Limited Liability Company",
     not_found: "Legal entity type not found.",
     created: "Legal entity type created.",
     updated: "Legal entity type updated.",
@@ -226,13 +226,20 @@ pub(super) struct ReferenceTypes {
 fn builtins(spec: &Spec) -> Vec<BuiltinColumn> {
     let mut columns = vec![
         BuiltinColumn::new("code", "Code"),
-        BuiltinColumn::new("name", "Name"),
+        BuiltinColumn::new("name", "Label"),
     ];
     if spec.category() {
         columns.push(BuiltinColumn::new("category", "Category"));
     }
     columns.push(BuiltinColumn::new("description", "Description"));
     columns.push(BuiltinColumn::new("is_active", "Status"));
+    if spec.kind == Kind::LegalEntityType {
+        for column in &mut columns {
+            if matches!(column.id.as_str(), "code" | "name" | "is_active") {
+                column.field = format!("legal_entity_types.{}", column.id);
+            }
+        }
+    }
     columns
 }
 pub(super) fn capitalize(text: &str) -> String {
@@ -577,7 +584,13 @@ impl ReferenceTypes {
     fn form(&self, draft: &Draft) -> Result<Html> {
         let spec = self.spec;
         let field = |key: &str| {
+            let identity = if spec.kind == Kind::LegalEntityType && matches!(key, "code" | "name") {
+                format!("legal_entity_types.{key}")
+            } else {
+                String::new()
+            };
             Field::in_form(spec.form_as, key)
+                .grid_field(identity)
                 .id(format!("{}-{}", spec.dom_field, key.replace('_', "-")))
                 .value(draft.values.get(key).cloned().unwrap_or_default())
                 .errors(
@@ -599,8 +612,8 @@ impl ReferenceTypes {
             code = code.value(loaded.clone()).disabled();
         }
         let name = field("name")
-            .label("Name")
-            .placeholder(spec.name_placeholder)
+            .label("Label")
+            .hint(spec.name_placeholder)
             .required();
         let category = spec.category().then(|| {
             field("category")
@@ -614,6 +627,11 @@ impl ReferenceTypes {
             .label("Description");
         let active = (!editing).then(|| {
             Field::in_form(spec.form_as, "is_active")
+                .grid_field(if spec.kind == Kind::LegalEntityType {
+                    "legal_entity_types.is_active"
+                } else {
+                    ""
+                })
                 .id(format!("{}-active", spec.dom_field))
                 .kind(InputKind::Checkbox)
                 .label("Active")

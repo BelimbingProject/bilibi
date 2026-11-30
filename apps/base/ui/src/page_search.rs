@@ -1,6 +1,6 @@
 //! The shell's page search: the top bar's search button (`shell.html`), or `/`
 //! outside a field, opens this dialog, and `assets/shell.js` shows the pages
-//! whose labels match as the person types. Bilibi's own chrome. The host decides which pages the person may open and
+//! whose labels, else description, match as the person types. Bilibi's own chrome. The host decides which pages the person may open and
 //! where each lives; this module only renders them.
 //!
 //! Records come from the module that answers the `shell.search.records` shell
@@ -19,25 +19,32 @@ const OPTION_CLASS: &str = "flex min-w-0 flex-col rounded-md px-2 py-1 text-link
 pub struct SearchPage {
     pub label: String,
     /// Where it lives, outermost first and ending with the page itself
-    /// (`Administration`, `Authorization`, `Roles`); empty for a page that
+    /// (`Administration`, `Security`, `Access`, `Roles`); empty for a page that
     /// sits in no section.
     pub location: Vec<String>,
     pub href: String,
+    /// The page's own description (`Page::description`); empty for none and
+    /// for a section row. Matched after the labels.
+    pub description: String,
     /// A personal settings page, listed under Account.
     pub account: bool,
+    /// Section aliases. `None` identifies a page, whose menu path also matches.
+    pub section_keywords: Option<&'static [&'static str]>,
 }
 
 impl SearchPage {
-    /// The location as shown: `Administration › Authorization › Roles`.
+    /// The location as shown: `Administration › Security › Access › Roles`.
     pub fn path(&self) -> String {
         self.location.join(" › ")
     }
-    /// What a query is matched against, one label per line: the page's own
-    /// and each place it lives under, so a matching section finds its pages.
+    /// The searchable labels, one per line.
     pub fn labels(&self) -> String {
-        std::iter::once(&self.label)
-            .chain(&self.location)
-            .map(String::as_str)
+        let additional: Vec<&str> = match self.section_keywords {
+            Some(keywords) => keywords.to_vec(),
+            None => self.location.iter().map(String::as_str).collect(),
+        };
+        std::iter::once(self.label.as_str())
+            .chain(additional)
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -45,7 +52,7 @@ impl SearchPage {
 
 /// The search dialog over `pages`: Pages first, then `records` (the rendered
 /// `shell.search.records` embed, empty when no module answers it), then
-/// Account.
+/// Account and a group for close page matches.
 pub fn page_search(pages: &[SearchPage], records: Html) -> askama::Result<Html> {
     let label = if records.is_empty() {
         "Search pages"
@@ -79,6 +86,7 @@ pub fn page_search(pages: &[SearchPage], records: Html) -> askama::Result<Html> 
         groups: [
             ("pages", "Pages", group(false)),
             ("account", "Account", group(true)),
+            ("close", "Close matches", Vec::new()),
         ],
         records,
     })
@@ -91,7 +99,7 @@ struct PageSearch<'a> {
     label: &'static str,
     dialog_class: String,
     option_class: &'static str,
-    groups: [(&'static str, &'static str, Vec<&'a SearchPage>); 2],
+    groups: [(&'static str, &'static str, Vec<&'a SearchPage>); 3],
     records: Html,
 }
 

@@ -7,10 +7,10 @@
       this.active = false;
       this.draft = null;
       this.pending = new Set();
-      this.sequence = 0;
       this.long = this.el.dataset.hook === 'InlineLongText';
       this.choice = this.el.dataset.hook === 'InlineChoice';
-      this.date = this.el.dataset.inputType === 'date';
+      this.editorSource = this.editor()?.dataset.editor;
+      this.date = ['date', 'datetime-local', 'time'].includes(this.el.dataset.inputType);
       this.abort = new AbortController();
       const listen = (node, type, callback) => node.addEventListener(type, callback, {signal: this.abort.signal});
       listen(this.el, 'click', (event) => {
@@ -22,7 +22,7 @@
           if (['Enter', ' ', 'F2'].includes(event.key)) {
             event.preventDefault();
             this.start(undefined, event.key === 'F2');
-          } else if (!this.choice && !this.date && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          } else if (!this.choice && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
             event.preventDefault();
             this.start(event.key);
           }
@@ -39,22 +39,64 @@
       listen(this.el, 'keyup', (event) => {
         if (this.active && event.key === 'Escape' && !event.isComposing) this.cancel(true);
       });
-      listen(this.el, 'focusout', () => {
+      listen(this.el, 'focusout', (event) => {
+        // Focus moving within the editor (a tick in its list) is not leaving
+        // it; the microtask below runs before the new element takes focus.
+        if (event.relatedTarget && this.editor()?.contains(event.relatedTarget)) return;
         queueMicrotask(() => {
           if (!this.active || this.editor()?.contains(document.activeElement)) return;
-          if (this.choice) this.cancel(false);
+          // Several choices are ticked one by one: leaving the editor commits them.
+          if (this.choice && !this.ticks()) this.cancel(false);
           else this.commit(false);
         });
       });
       listen(this.el, 'change', (event) => {
-        if ((this.choice || this.date) && this.active && event.target.name === this.el.dataset.field) this.commit(true);
+        const ticks = this.ticks();
+        if (this.active && ticks?.includes(event.target)) {
+          this.choiceOrder = (this.choiceOrder || []).filter(code => code !== event.target.value);
+          if (event.target.checked) this.choiceOrder.push(event.target.value);
+        }
+        // A date's picker has no name: the DateInput hook has already copied
+        // the chosen day into the named hidden value.
+        if ((this.choice || this.date) && !this.ticks() && this.active && (event.target.name === this.el.dataset.field || (this.date && event.target.matches('[data-date-picker]')))) this.commit(true);
       });
       this.updated();
       if (this.el.dataset.initialEdit === 'true') this.start(undefined, false, this.el.dataset.autofocus !== 'false');
     },
     destroyed() { this.abort.abort(); },
     editor() { return this.el.querySelector('[data-role="editor"]'); },
+    // A several-choices editor is a MultiSelect named `<field>[]`: its value
+    // is the ticked codes joined by commas (a code never holds one).
+    ticks() {
+      if (!this.choice) return null;
+      const name = `${this.el.dataset.field}[]`;
+      const boxes = [...(this.editor()?.querySelectorAll('input[type="checkbox"]') || [])].filter((box) => box.name === name);
+      return boxes.length || this.editor()?.querySelector('[data-hook="MultiSelect"]') ? boxes : null;
+    },
     control() {
+      const ticks = this.ticks();
+      if (ticks) {
+        const owner = this;
+        return {
+          get value() {
+            const checked = ticks.filter(box => box.checked).map(box => box.value);
+            const held = owner.choiceOrder || String(owner.el.dataset.value || '').split(',');
+            return [...held.filter(code => checked.includes(code)), ...checked.filter(code => !held.includes(code))].join(',');
+          },
+          set value(text) {
+            const codes = String(text || '').split(',');
+            for (const box of ticks) {
+              if (box.checked !== codes.includes(box.value)) {
+                box.checked = codes.includes(box.value);
+                box.dispatchEvent(new Event('change', {bubbles: true}));
+              }
+            }
+            owner.choiceOrder = codes.filter(code => ticks.some(box => box.checked && box.value === code));
+          },
+          setAttribute: () => {}, removeAttribute: () => {},
+          focus: () => this.editor().querySelector('[aria-expanded]')?.focus(),
+        };
+      }
       return [...(this.editor()?.querySelectorAll('[name]') || [])].find((input) => input.name === this.el.dataset.field);
     },
     trigger() { return this.el.querySelector('[data-role="trigger"]'); },
@@ -64,10 +106,22 @@
         this.active = false;
         this.draft = null;
       }
+      // The patcher updates data-* on the retained editor. Follow the owner's
+      // latest render when idle; an active/refused/pending editor stays intact.
+      // Only its matching successful reply or cancellation releases a draft.
+      const editor = this.editor();
+      const source = editor?.dataset.editor;
+      if (this.choice && editor && !this.active && !this.draft && !this.pending.size
+        && source !== undefined && source !== this.editorSource) {
+        const template = document.createElement('template');
+        template.innerHTML = source;
+        this.editorSource = source;
+        editor.replaceChildren(template.content);
+      }
       // The owner's hint, then the outcome, as the template renders them.
       const describedBy = [
         this.el.querySelector('[data-role="hint"]') && `${this.el.id}-hint`,
-        this.el.dataset.status !== 'none' && `${this.el.id}-status`,
+        ['error', 'conflict'].includes(this.el.dataset.status) && `${this.el.id}-status`,
       ].filter(Boolean).join(' ');
       const trigger = this.trigger();
       if (trigger) {
@@ -77,9 +131,20 @@
         else trigger.removeAttribute('aria-describedby');
       }
       this.editor()?.classList.toggle('hidden', !this.active);
+      const timezoneHint = this.el.querySelector('[data-role="edit-timezone"]');
+      if (timezoneHint) {
+        const timezone = this.active ? this.timezone : undefined;
+        const text = timezone ? `Time zone: ${timezone}` : '';
+        if (timezoneHint.textContent !== text) timezoneHint.textContent = text;
+        timezoneHint.hidden = !timezone;
+        const dateInput = this.editor()?.querySelector('[data-role="input"]');
+        const description = [timezone && timezoneHint.id, describedBy].filter(Boolean).join(' ');
+        if (description) dateInput?.setAttribute('aria-describedby', description);
+        else dateInput?.removeAttribute('aria-describedby');
+      }
       const input = this.control();
       if (input) {
-        input.setAttribute('aria-invalid', String(this.el.dataset.status === 'error'));
+        input.setAttribute('aria-invalid', String(['error', 'conflict'].includes(this.el.dataset.status)));
         if (describedBy) input.setAttribute('aria-describedby', describedBy);
         else input.removeAttribute('aria-describedby');
       }
@@ -87,7 +152,9 @@
       const text = this.el.querySelector('[data-role="text"]');
       if (text) {
         const value = this.el.dataset.displayValue ?? this.el.dataset.value;
-        const placeholder = this.el.querySelector('input[data-role="input"]')?.placeholder || '—';
+        // The field's own empty text, never the editor's hint: a date box's
+        // placeholder is its format ("d mmm yyyy"), not the fact's value.
+        const placeholder = this.el.dataset.placeholder || '—';
         // The source HEEx wraps a long value in line breaks inside its
         // pre-wrap span; a fact shows the value where its field's text sits.
         const displayed = value || placeholder;
@@ -102,20 +169,31 @@
     start(value, atEnd = false, autofocus = true) {
       if (this.el.dataset.editable !== 'true' || this.active) return;
       this.active = true;
-      // An unsuccessful draft keeps its original version until explicit Escape.
-      const draft = this.draft || {value: this.el.dataset.value, version: this.el.dataset.version};
-      this.original = this.el.dataset.value;
-      this.version = draft.version;
+      const current = this.el.dataset.value;
+      const draft = this.draft || {
+        value: current,
+        original: current,
+        comparison: this.el.dataset.comparisonValue ?? current,
+        timezone: this.el.dataset.timezone,
+      };
+      this.original = draft.original;
+      this.comparison = draft.comparison;
+      this.timezone = draft.timezone;
+      this.openedPendingValue = this.pending.has(draft) ? draft.value : undefined;
       const input = this.control();
       if (!input) { this.active = false; return; }
       input.value = value === undefined ? draft.value : value;
       const combo = this.editor().querySelector('[data-hook="Combobox"]');
       combo?.dispatchEvent(new CustomEvent('bilibi:choice-value', {detail: {value: input.value}}));
+      // A date's named input is the hidden value; its typed box shows it.
+      const dateBox = this.editor().querySelector('[data-hook="DateInput"]');
+      dateBox?.dispatchEvent(new CustomEvent('bilibi:date-value', {detail: {value: input.value}}));
+      this.editor().querySelector('[data-hook="SwitchInput"]')?.dispatchEvent(new Event('bilibi:switch-value'));
       this.updated();
       if (!autofocus) return;
-      const focus = this.editor().querySelector('[role="combobox"]') || input;
+      const focus = this.editor().querySelector('[role="combobox"], [role="switch"]') || dateBox?.querySelector('[data-role="input"]') || input;
       focus.focus();
-      if (focus.select && !this.date) {
+      if (focus.select) {
         if (value !== undefined || atEnd) focus.setSelectionRange(focus.value.length, focus.value.length);
         else focus.select();
       }
@@ -131,28 +209,49 @@
       if (!this.active) return;
       const input = this.control();
       const value = this.long || this.choice ? input.value : input.value.trim();
-      const unchanged = value === this.original;
+      const unchanged = value === this.openedPendingValue
+        || (value === this.original && !this.pending.size);
       if (unchanged || (!value.trim() && !this.el.hasAttribute('data-allow-empty'))) {
         this.cancel(returnFocus);
         return;
       }
-      const draft = {value, version: this.version, sequence: ++this.sequence};
+      const draft = {
+        value, original: this.original, comparison: this.comparison, timezone: this.timezone,
+      };
       this.draft = draft;
       this.active = false;
       this.pending.add(draft);
       this.message('');
       this.updated();
       if (returnFocus) this.trigger()?.focus();
-      // onReply is local metadata, never serialized onto the wire. It runs
-      // after the matching server reply has patched the committed value/status.
       this.emit(this.el.dataset.saveEvent, {
-        id: this.el.dataset.id, field: this.el.dataset.field,
-        value, version: draft.version,
+        id: this.el.dataset.id, field: this.el.dataset.field, value,
+        fact: this.el.id, original: draft.comparison,
+        ...(draft.timezone ? {timezone: draft.timezone} : {}),
+        prepareOriginal: () => draft.comparison,
         onReply: (reply) => {
           this.pending.delete(draft);
           if (!this.el.isConnected) return;
-          if (reply.type === 'error') this.message(reply.message || 'The change was not confirmed. Open the field to retry, or press Escape to discard the draft.');
-          if (this.draft === draft && reply.type !== 'error' && this.el.dataset.status === 'saved') this.draft = null;
+          if (reply.type === 'error') {
+            if (this.draft === draft) this.message(reply.message || 'The change was not confirmed. Open the field to retry, or press Escape to discard the draft.');
+          } else if (this.el.dataset.status === 'saved') {
+            if (this.el.dataset.value === draft.value && this.el.dataset.timezone === draft.timezone) {
+              const comparison = this.el.dataset.comparisonValue ?? draft.value;
+              if (this.active && this.timezone === draft.timezone && this.comparison === draft.comparison) {
+                this.original = draft.value;
+                this.comparison = comparison;
+              }
+              for (const pending of this.pending) {
+                if (pending.timezone === draft.timezone && pending.comparison === draft.comparison) {
+                  pending.original = draft.value;
+                  pending.comparison = comparison;
+                }
+              }
+            }
+            if (this.draft === draft) this.draft = null;
+          } else if (this.draft === draft && this.el.dataset.status === 'conflict') {
+            this.draft = null;
+          }
           this.updated();
         },
       });
@@ -165,4 +264,22 @@
     },
   };
   for (const name of ['InlineEdit', 'InlineLongText', 'InlineChoice']) window.BilibiUI.registerHook(name, hook);
+})();
+
+// A successful save has no text beside its fact: it raises the shared success flash,
+// once per save. CommitStates::put gives each save a unique data-save-seq, so a patch
+// or a redrawn list that renders the same save again flashes nothing.
+(() => {
+  'use strict';
+  const flashed = new Set();
+  const flash = (el) => {
+    const key = `${el.id}:${el.dataset.saveSeq}`;
+    if (flashed.has(key)) return;
+    flashed.add(key);
+    window.BilibiUI.flash('success', 'Saved.');
+  };
+  window.BilibiUI.registerHook('SavedFlash', {
+    mounted() { flash(this.el); },
+    updated() { flash(this.el); },
+  });
 })();
