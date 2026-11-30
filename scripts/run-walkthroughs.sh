@@ -235,6 +235,7 @@ WALKTHROUGHS=(
   'web|page-search-descriptions|apps/web|page-search-descriptions|none|BILIBI_PAGE_SEARCH_DEMO=disposable|-'
   'web|live-upload|apps/web|live-upload-walkthrough|none|BILIBI_DISPOSABLE_LIVE_UPLOAD_DEMO=yes|-'
   'web|live-wake|apps/web|live-wake-walkthrough|none|BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes|-'
+  'web|tenant-dialog|apps/web|tenant-dialog-walkthrough|none|BILIBI_DISPOSABLE_TENANT_DIALOG_DEMO=yes|-'
   'web|reports|apps/web|r1-reports|migrate|BILIBI_GRID_DEMO=disposable|-'
   'web|seams|apps/web|p1-seams|migrate||-'
   'web|locale-datetime|apps/web|p4-locale-datetime|migrate|BILIBI_DISPOSABLE_P4_DEMO=yes|-'
