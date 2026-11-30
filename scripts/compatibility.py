@@ -7,6 +7,8 @@ Companion refs are PR-body data, never shell commands or repository overrides.
   compatibility.py                 write the matrix for this event
   compatibility.py affected domains|platform
                                    write affected=true|false for a pull request
+  compatibility.py companion-ref ROLE ID
+                                   print the selected branch ref for one container
 """
 import json
 import os
@@ -45,10 +47,7 @@ def branch_commit(remote, ref):
     raise Refused(f'{remote} has no branch {ref}')
 
 
-def matrix(event, event_name, ref, domains_at):
-    catalogue = load(CATALOGUE)
-    check(catalogue)
-
+def companion_refs(event, event_name, catalogue):
     # Other event types ignore companion directives, including manual runs
     # whose payload might be copied from a pull request.
     overrides = {}
@@ -67,7 +66,14 @@ def matrix(event, event_name, ref, domains_at):
             result = subprocess.run(['git', 'check-ref-format', companion], capture_output=True, check=False)
             expect(result.returncode == 0, f'{label}: invalid companion branch {branch!r}')
             overrides[key] = companion
+    return overrides
 
+
+def matrix(event, event_name, ref, domains_at):
+    catalogue = load(CATALOGUE)
+    check(catalogue)
+
+    overrides = companion_refs(event, event_name, catalogue)
     latest_release = ref.startswith('refs/tags/v') or domains_at == 'latest-release'
     profiles = builds(event_name, ref)
     entries = []
@@ -230,7 +236,18 @@ def main(argv):
         except (OSError, ValueError, KeyError) as refusal:
             raise SystemExit(f'compatibility: {refusal}') from None
         return
-    raise SystemExit('usage: compatibility.py [affected domains|platform]')
+    if len(argv) == 4 and argv[1] == 'companion-ref':
+        try:
+            catalogue = load(CATALOGUE)
+            role, container = argv[2:]
+            expect(container in catalogue.get(role, {}), f'{role}/{container} is not in catalogue.json')
+            event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+            overrides = companion_refs(event, os.environ['GITHUB_EVENT_NAME'], catalogue)
+            print(overrides.get((role, container), 'refs/heads/main'))
+        except (Refused, OSError, ValueError, KeyError) as refusal:
+            raise SystemExit(f'compatibility: {refusal}') from None
+        return
+    raise SystemExit('usage: compatibility.py [affected domains|platform | companion-ref ROLE ID]')
 
 
 if __name__ == '__main__':
