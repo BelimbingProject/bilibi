@@ -144,6 +144,11 @@ static SLOW_TENANT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64:
 /// The owner's handler: everything scheduled goes through `Schedule::run`.
 struct Walkthrough {
     schedule: OnceLock<Arc<Schedule>>,
+    proof: Option<Arc<Proof>>,
+}
+struct Proof {
+    started: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
 }
 impl Handler for Walkthrough {
     fn perform<'a>(
@@ -157,7 +162,18 @@ impl Handler for Walkthrough {
                 return Outcome::Retry("walkthrough_not_ready");
             };
             let outcome = schedule
-                .run(db, execution, args, async move |_db, args| {
+                .run(db, execution, args, async move |db, args| {
+                    if let Some(proof) = &self.proof {
+                        proof.started.notify_one();
+                        proof.resume.notified().await;
+                        let Ok(client) = db.get().await else {
+                            return Outcome::Retry("walkthrough_database_unavailable");
+                        };
+                        if client.simple_query("SELECT 1").await.is_err() {
+                            return Outcome::Retry("walkthrough_database_unavailable");
+                        }
+                        db.release();
+                    }
                     let mut seconds = args["sleep_seconds"].as_u64().unwrap_or(0);
                     // The each-tenant walkthrough makes one tenant slow.
                     if SLOW_TENANT.load(std::sync::atomic::Ordering::Relaxed) == execution.tenant()
@@ -595,6 +611,73 @@ async fn execute_for(
     tokio::time::sleep(Duration::from_secs(seconds)).await;
     let _ = stop.send(true);
     worker.await.map_err(|_| Error::Internal)?
+}
+async fn heartbeat_proof(
+    pool: &bilibi_database_pool::Pool,
+    services: &Services,
+    db: &mut Db,
+    proof: &Proof,
+) -> Result<()> {
+    let key = "schedule/walkthrough.minutely";
+    let (schedule, admin) = admin(services, db).await?;
+    only(services, db, &[key]).await?;
+    let claimed = schedule
+        .run_now(db.get_mut().await?, &admin, key, Timestamp::now())
+        .await?
+        .map_err(|_| Error::Internal)?;
+    let id = claimed.job.id();
+    db.release();
+    pool.resize(1);
+    let executor = Executor::from_services(
+        services,
+        pool,
+        ExecutorConfig {
+            concurrency: 1,
+            poll_interval: Duration::from_millis(100),
+            lease_seconds: 3,
+            max_runtime: Duration::from_secs(15),
+        },
+    )?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(executor.run(stopped));
+    tokio::time::timeout(Duration::from_secs(7), proof.started.notified())
+        .await
+        .map_err(|_| Error::Internal)?;
+    let observer = pool.clone();
+    let observed = tokio::spawn(async move {
+        tokio::time::timeout(Duration::from_secs(7), async move {
+            loop {
+                let unit = observer.open();
+                let client = unit.get().await?;
+                let renewed: bool = client.query_one(
+                    "SELECT state='executing' AND lease_expires_at > attempted_at + interval '4 seconds' FROM base_queue_jobs WHERE id=$1",
+                    &[&id],
+                ).await?.get(0);
+                drop(unit);
+                if renewed {
+                    return Ok::<(), Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.map_err(|_| Error::Internal)?
+    }).await.map_err(|_| Error::Internal)?;
+    proof.resume.notify_one();
+    observed?;
+    tokio::time::timeout(Duration::from_secs(7), async {
+        loop {
+            let client = db.get().await?;
+            let state: String = client.query_one("SELECT state FROM base_queue_jobs WHERE id=$1", &[&id]).await?.get(0);
+            db.release();
+            if state == "completed" {
+                return Ok::<(), Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.map_err(|_| Error::Internal)??;
+    let _ = stop.send(true);
+    worker.await.map_err(|_| Error::Internal)??;
+    println!("one-slot scheduled heartbeat, read and completion succeeded");
+    Ok(())
 }
 async fn execute(
     pool: &bilibi_database_pool::Pool,
@@ -1303,8 +1386,13 @@ async fn main() -> Result<()> {
         }
     };
     bilibi_database::migrate(db, &modules).await?;
+    let proof = (command == "heartbeat-proof").then(|| Arc::new(Proof {
+        started: tokio::sync::Notify::new(),
+        resume: tokio::sync::Notify::new(),
+    }));
     let handler = Arc::new(Walkthrough {
         schedule: OnceLock::new(),
+        proof: proof.clone(),
     });
     let mut services = Services::default();
     services.provide(
@@ -1340,6 +1428,7 @@ async fn main() -> Result<()> {
         "coalesce" => coalesce(&pool, &services, db).await,
         "overlap" => overlap(&pool, &services, db).await,
         "execute" => execute(&pool, &services, db, instant(0)?).await,
+        "heartbeat-proof" => heartbeat_proof(&pool, &services, db, proof.as_deref().ok_or(Error::Internal)?).await,
         "each-tenant" => each_tenant(&pool, &services, db).await,
         "reconcile" => reconcile(&pool, &services, db).await,
         "worker" => live(&pool, &services, db).await,

@@ -181,6 +181,7 @@ impl Schedule {
             .start_run(db, &metadata, occurrence, execution, tenant)
             .await;
         let started = Instant::now();
+        db.release();
         let outcome = owner(db, business).await;
         self.finish_run(
             db,
