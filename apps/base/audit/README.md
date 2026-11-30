@@ -247,6 +247,8 @@ console outcome recorded, and an HTTP/browser smoke of the running app.
 
 `client_identity` (migration `base-audit-008-client-identity`) records the transport client separately on actions and mutations, via the sealed scope or trusted `Context`. It is shown as "Client identity", never authorization or a replacement for "Model (as reported)".
 
+`saved_without_review` (migration `base-audit-018-saved-without-review`) records whether an AI write committed under a connection's **Save without asking me** setting without a review card, on `base_audit_mutations` and `base_audit_actions` (and immutable under erasure). Audit Actions, Data Mutations and Record History show it as a **Saved without review** facet and match `"saved without review"` in search.
+
 ## Record revision attribution
 
 `latest_changes` queries at most 100 record revisions at a time on the caller's connection and within the sealed tenant scope. It selects the latest audit mutation for each kind and record ID whose numeric `new_values.version` equals the requested revision and returns the actor, optional impersonator or system principal, and change time. Revisions with no matching evidence are omitted. Callers must authorize the records and the attribution they display.

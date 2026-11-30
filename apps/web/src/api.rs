@@ -946,6 +946,53 @@ impl PlanAuthority for Grant<'_> {
     }
 }
 
+/// Augments a `step_up_required` JSON refusal with a short Bilibi confirmation
+/// link (`/ai/confirm/{id}`) so the person can type their 2FA code in Bilibi
+/// instead of chat. Returns the refusal unchanged when step-up cannot be
+/// satisfied (impersonating/unavailable) or if creating the row fails.
+pub(crate) async fn attach_step_up_link(
+    app: &App,
+    scope: &Scope,
+    operations: &[PlannedOperation],
+    body: &mut Value,
+) {
+    if body.get("error").and_then(Value::as_str) != Some("step_up_required") {
+        return;
+    }
+    let Some(operation) = body.get("operation").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(reason) = body.get("reason").and_then(Value::as_str) else {
+        return;
+    };
+    if matches!(reason, "impersonating" | "unavailable") {
+        return;
+    }
+    let Ok(created) = app
+        .api
+        .access
+        .create_step_up_confirmation(scope, operation, reason, operations)
+        .await
+    else {
+        return;
+    };
+    let confirm_url = format!("{}/ai/confirm/{}", origin(app), created.id);
+    if let Some(map) = body.as_object_mut() {
+        map.insert("confirm_id".into(), json!(created.id));
+        map.insert("confirm_url".into(), json!(confirm_url));
+        map.insert(
+            "status_operation".into(),
+            json!("core.agent.confirm.status"),
+        );
+        map.insert(
+            "message".into(),
+            json!(format!(
+                "Ask the person to open {confirm_url} in Bilibi to enter their 2FA code, then wait with core.agent.confirm.status and retry the same commit."
+            )),
+        );
+    }
+}
+
 /// `/api/v1` wire errors.
 fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
     use bilibi_base::agent_api::Error as E;
@@ -971,6 +1018,14 @@ fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
         E::PlanRejected(results) => refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"error":"plan_rejected","results":results}),
+        ),
+        E::ReviewRequired { settings_url } => refusal(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": "review_required",
+                "message": format!("Save without asking me is off for this AI connection. Show a review to the person, or point them to {settings_url} to switch it on."),
+                "settings_url": settings_url,
+            }),
         ),
         E::Backend(Error::StepUpRequired { operation, reason }) => refusal(
             StatusCode::FORBIDDEN,
@@ -1024,8 +1079,12 @@ async fn hello(State(app): State<App>, uri: Uri, request: Request) -> Response {
             return Err(invalid_request());
         }
         let instance = app.instance().await.map_err(|error| unavailable(&error))?;
-        bilibi_base::agent_api::hello(&instance, query.get("message").map(String::as_str))
-            .ok_or_else(invalid_request)
+        bilibi_base::agent_api::hello(
+            &instance,
+            Some(&agent.scope),
+            query.get("message").map(String::as_str),
+        )
+        .ok_or_else(invalid_request)
     }
     .await;
     agent.answer(Some("agent_api.hello".into()), Vec::new(), result)
@@ -1239,6 +1298,13 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             Some(_) => return Err(invalid_request()),
         };
         let tenant = setup_tenant(&mut fields)?;
+        let review = match fields.remove("without_review") {
+            None | Some(Value::Bool(false)) => {
+                bilibi_base::agent_api::plans::CommitReview::Standard
+            }
+            Some(Value::Bool(true)) => bilibi_base::agent_api::plans::CommitReview::WithoutReview,
+            Some(_) => return Err(invalid_request()),
+        };
         if !fields.is_empty() {
             return Err(invalid_request());
         }
@@ -1251,16 +1317,35 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             Some(tenant) => match app.api.plans.seal_tenant_setup(&scope, tenant).await {
                 Ok(scope) => {
                     let authority = app.api.plans.tenant_setup(&authority, tenant);
-                    app.api.plans.commit(&scope, &authority, &operations).await
+                    app.api
+                        .plans
+                        .commit_with_review(&scope, &authority, &operations, review)
+                        .await
                 }
                 Err(error) => Err(error),
             },
-            None => app.api.plans.commit(&scope, &authority, &operations).await,
+            None => {
+                app.api
+                    .plans
+                    .commit_with_review(&scope, &authority, &operations, review)
+                    .await
+            }
         };
         if let Ok(answer) = &committed {
             targets = planned_targets(&app, &operations, Some(answer));
         }
-        committed.map_err(api_error)
+        match committed {
+            Ok(answer) => Ok(answer),
+            Err(bilibi_base::agent_api::Error::Backend(Error::StepUpRequired {
+                operation,
+                reason,
+            })) => {
+                let mut body = bilibi_base::step_up::refusal(operation, reason);
+                attach_step_up_link(&app, &scope, &operations, &mut body).await;
+                Err(refusal(StatusCode::FORBIDDEN, body))
+            }
+            Err(error) => Err(api_error(error)),
+        }
     }
     .await;
     let result = with_record_urls(&app, result);

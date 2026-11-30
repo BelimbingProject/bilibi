@@ -225,6 +225,7 @@ impl Media {
                 client_identity: None,
                 agent_connection: None,
                 actor_tenant: None,
+                saved_without_review: false,
             };
             let mut tx = self.boundary.begin(client, context).await?;
             let row = tx

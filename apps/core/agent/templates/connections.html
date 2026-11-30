@@ -10,6 +10,7 @@
 {% if pending.is_some() %}
 {% call dialog::confirm_dialog(id="revoke-connection-dialog", consequence="Disconnect this app?", detail="Access ends immediately. To connect again, approve a new connection.", confirm="Revoke", working="Revoking…", confirm_event="confirm_revoke", cancel_event="cancel_revoke") %}{% endcall %}
 {% endif %}
+{{ auto_save_modal }}
 {% if show_setup %}
 <div id="ai-setup" class="mt-6 space-y-3">
 {% call ui::card(id="ai-connect", title="Connect an AI app") %}

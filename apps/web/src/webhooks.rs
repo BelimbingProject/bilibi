@@ -310,6 +310,7 @@ pub(crate) fn guest() -> Attribution {
         agent_self_report: None,
         client_identity: None,
         actor_tenant: None,
+        saved_without_review: false,
     }
 }
 

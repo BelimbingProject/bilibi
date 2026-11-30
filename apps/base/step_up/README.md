@@ -66,11 +66,11 @@ A tenant-setup scope (the platform operator on another tenant's setup, `Scope::s
 | Channel | Proof | Window |
 |---|---|---|
 | Web (browser session) | The chosen method's `Provider::prompt`, floated over placeholders at the requested page address | On the session row. Ends on sign-out, termination, expiry or an impersonation switch |
-| Agent (`/api/v1`, `/mcp`) | `step_up_code`: the holder's current code, sent with the commit | Per agent connection and holder. Not shared with browsers or other agents |
+| Agent (`/api/v1`, `/mcp`) | Browser confirmation at `/ai/confirm/{id}` (preferred), or wire `step_up_code` sent with the commit (review cards and CLI) | Per agent connection and holder. Not shared with browsers or other agents |
 
 - **Customers.** A customer's portal session proves the same way: the window is on its session row, and the prompt and setup are the portal's pages (`apps/core/portal/README.md`, "Second sign-in step"). An owner writes nothing different for a customer: declare the operation and call `require` with the customer's scope.
 - **Window:** sliding. Each protected action inside it restarts it. The cap counts from the check and wins.
-- **Ask every time:** each action needs its own check. On the web, one check made within 5 minutes covers one such action. For an agent, a code per action.
+- **Ask every time:** each action needs its own check. On the web, one check made within 5 minutes covers one such action. For an agent, either a fresh `step_up_code` per action or one browser confirmation at `/ai/confirm/{id}` (`confirm_for_connection`), which leaves a single-use 5-minute check for that exact operation key.
 - **Codes:** a presented code is verified and used in one step, for the operation and target of the first check that meets it. It then covers the rest of that one request, for example a role change that also gives full access, or every operation in one committed plan. In any later request the same code is refused.
 - **Never:** an impersonating operator or an agent cannot satisfy step-up with anything but the account holder's own code.
 - **Protected browser content:** the host renders the shell and `StepUpGate`, not the protected page owner. After proof, the live transport mounts the requested page in place with its address and filters unchanged. A protected action replaces its source content with the same gate until proof succeeds; the person repeats the action under the owner's normal checks.
@@ -78,15 +78,17 @@ A tenant-setup scope (the platform operator on another tenant's setup, `Scope::s
 
 ## Agent flow
 
-1. The agent commits a plan. A step-up operation answers `403` (API) or an `isError` tool result (MCP):
+**The person types the code in Bilibi, not in chat** ([ADR 37](../../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)).
+
+1. The agent commits a plan. A step-up operation answers `403` (API) or an `isError` tool result (MCP), and the edges (`/mcp`, `/api/v1`) attach `confirm_id`, `confirm_url` (`/ai/confirm/{id}`, owned by Core Agent) and `status_operation` (except when `reason` is `impersonating` or `unavailable`), carrying the target tenant's scope when `core.agent.tenant.switch` requires entry 2FA:
 
    ```json
-   {"error":"step_up_required","operation":"domain.module.thing.approve","reason":"code_required","message":"…"}
+   {"error":"step_up_required","operation":"domain.module.thing.approve","reason":"code_required","confirm_id":"…","confirm_url":"https://…/ai/confirm/…","status_operation":"core.agent.confirm.status","message":"…"}
    ```
 
-2. The agent asks its human for the current code from their 2FA method.
-3. It submits the same write again with `"step_up_code": "123456"`. The owner reruns every check before writing.
-4. That opens the agent's window: later protected commits on that connection pass without a code until the window or cap ends, unless an operation asks every time.
+2. The agent shows `confirm_url` to its human and waits on `core.agent.confirm.status`. The person opens the link in Bilibi and enters their current 2FA code.
+3. Confirming opens the connection's sliding window (and leaves a single-use 5-minute fresh check for that exact operation key if it asks every time). The agent repeats the same commit; the owner reruns every check before writing.
+4. Direct wire `"step_up_code": "123456"` on the repeated commit remains supported for the inline review card and CLI clients, and opens the same agent connection window.
 
 `reason` is one of:
 
@@ -103,7 +105,13 @@ A tenant-setup scope (the platform operator on another tenant's setup, `Scope::s
 | `unavailable` | No usable provider or session adapter is installed |
 | `method_required` | More than one method is enrolled; qualify the code |
 
-On the web `required` replaces `code_required`. `refusal(operation, reason)` builds the answer body.
+On the web `required` replaces `code_required`. `refusal(operation, reason)` builds the base answer body before the agent edge attaches confirmation link fields.
+
+| Method | Use |
+|---|---|
+| `confirm_for_connection(scope, connection, key, target)` | Browser confirmation for an AI connection: spends the code, opens that connection's window, and leaves one 5-minute check for `key` so an every-time operation passes once (migration `base-step-up-002-agent-fresh-check`) |
+| `require_code_for_connection(scope, connection, key, target)` | `require_code` for an `.always()` operation, then opens that connection's window |
+| `operation_label(key)` | The declared label, for a confirmation screen |
 
 ## Audit
 
