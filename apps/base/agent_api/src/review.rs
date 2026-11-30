@@ -589,7 +589,7 @@ pub(crate) async fn open(
     let mut descriptions = Vec::new();
     let mut review_schemas = std::collections::BTreeMap::<&str, Value>::new();
     {
-        let client = crate::UnitRead(db);
+        let client = crate::UnitRead::new(db);
         for op in &operations {
             let mut description = match registry
                 .describe(

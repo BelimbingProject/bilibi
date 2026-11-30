@@ -11,6 +11,7 @@ That holds only while the pool stays out of reach:
 - `deadpool-postgres` is a dependency of `bilibi-database` and
   `bilibi-database-pool` alone: `bilibi_database` re-exports the connection
   types a module sees, so no module can build a pool of its own.
+- Runtime modules cannot depend on the web host, whose app holds the pool.
 - No crate depends on another connection pool.
 
 A dev-dependency is allowed anywhere, and so is any package under a
@@ -44,6 +45,7 @@ HOSTS = {
 ALLOWED = {
     "bilibi-database-pool": HOSTS,
     "deadpool-postgres": {"bilibi-database", "bilibi-database-pool"},
+    "bilibi-web": set(),
     "deadpool": set(),
     "bb8": set(),
     "bb8-postgres": set(),
@@ -55,6 +57,7 @@ ALLOWED = {
     "postgres": set(),
 }
 WHY = {
+    "bilibi-web": "depend on the module that owns the facade; the web host runs modules (ADR 37)",
     "bilibi-database-pool": "take the `Db` your caller passed; only a host opens units of work (ADR 37)",
 }
 
