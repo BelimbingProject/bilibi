@@ -444,7 +444,7 @@ async fn main() -> Result<(), Error> {
     println!("== 5b. desk assignment is tenant setup for the operator, never for Staff");
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let client = db.get().await?;
     let manager_person: i64 = client
@@ -460,9 +460,9 @@ async fn main() -> Result<(), Error> {
             &[&CUSTOMER, &manager_person],
         )
         .await?;
-    drop(client);
     let desk_set = plans
         .commit(
+            db,
             &setup,
             &authority,
             &[PlannedOperation {
@@ -500,6 +500,7 @@ async fn main() -> Result<(), Error> {
     };
     let trade_desk = plans
         .commit(
+            db,
             &setup,
             &authority,
             &[PlannedOperation {
@@ -523,6 +524,7 @@ async fn main() -> Result<(), Error> {
         .get(0);
     let rename_refused = users
         .update_account(
+            db,
             &setup,
             5,
             manager_version,
@@ -581,12 +583,11 @@ async fn main() -> Result<(), Error> {
             &[&CUSTOMER, &staff_person],
         )
         .await?;
-    drop(client);
     let staff_login = app
         .user
-        .login("staff.only@customer.example.test", password)
+        .login(db, "staff.only@customer.example.test", password)
         .await?;
-    let staff_scope = app.security.guard(&staff_login.token).await?;
+    let staff_scope = app.security.guard(db, &staff_login.token).await?;
     let staff_browser = Browser {
         app: &app,
         token: &staff_login.token,
@@ -596,13 +597,13 @@ async fn main() -> Result<(), Error> {
         bilibi_authz::holds_proof(&**client, &staff_scope, bilibi_company::UPDATE).await?;
     let staff_has_desk_manage =
         bilibi_authz::holds_proof(&**client, &staff_scope, bilibi_user::DESK_MANAGE).await?;
-    drop(client);
     checks.check(
         "a Staff-only account holds admin.company.update but not admin.user.desk.manage",
         staff_has_company_update && !staff_has_desk_manage,
     );
     let staff_remove = plans
         .commit(
+            db,
             &staff_scope,
             &staff_browser,
             &[PlannedOperation {
@@ -612,7 +613,7 @@ async fn main() -> Result<(), Error> {
         )
         .await;
     let staff_assign = users
-        .set_desk(&staff_scope, 100, manager_person, true)
+        .set_desk(db, &staff_scope, 100, manager_person, true)
         .await;
     let desk_kept: bool = db
         .get()
