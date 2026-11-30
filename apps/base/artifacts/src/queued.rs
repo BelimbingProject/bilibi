@@ -259,11 +259,8 @@ impl<O: QueuedPdfOwner> PdfRenderHandler<O> {
                     Ok(bytes) => bytes,
                     Err(error) => return failed(&error, "pdf_render_failed"),
                 };
-                let Ok(client) = db.get_mut().await else {
-                    return Outcome::Retry("pdf_database_unavailable");
-                };
                 owned
-                    .persist_pdf(client, reference, &bytes, &request.options)
+                    .persist_pdf(db, reference, &bytes, &request.options)
                     .await
             }
         };

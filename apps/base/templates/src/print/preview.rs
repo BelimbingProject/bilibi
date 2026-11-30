@@ -118,11 +118,13 @@ impl Previews {
             .await
             .map_err(render_error)?;
         unit.release();
-        let bytes = Artifacts::print_prepared(prepared).await.map_err(render_error)?;
+        let bytes = Artifacts::print_prepared(prepared)
+            .await
+            .map_err(render_error)?;
         unit.try_get().await?;
         let client = unit.get_mut().await?;
         let stored = owned
-            .persist_pdf(client, reference, &bytes, &options)
+            .persist_unprotected_pdf(client, reference, &bytes, &options)
             .await
             .map_err(render_error)?;
         Ok(StagedPreview {
@@ -155,9 +157,15 @@ impl Previews {
     ) -> Result<FileBody> {
         let client = db.get().await?;
         let document = self.document(client, contract, language, layout).await?;
-        let prepared = self.artifacts.prepare_document(client, document).await.map_err(render_error)?;
+        let prepared = self
+            .artifacts
+            .prepare_document(client, document)
+            .await
+            .map_err(render_error)?;
         db.release();
-        let bytes = Artifacts::print_prepared(prepared).await.map_err(render_error)?;
+        let bytes = Artifacts::print_prepared(prepared)
+            .await
+            .map_err(render_error)?;
         Ok(pdf(bytes))
     }
 

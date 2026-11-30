@@ -822,7 +822,7 @@ async fn finish(
         Err(error) => return Err(error),
     };
     let client = guard.client().await?;
-    let request = privacy.request(&*client, scope, id).await?;
+    let mut request = privacy.request(&*client, scope, id).await?;
     if request.status != "running" {
         guard.release().await?;
         return Ok(Finish::Done);
@@ -832,6 +832,50 @@ async fn finish(
         return Ok(Finish::Busy);
     }
     requests::eligible(privacy, &*client, scope, request.company).await?;
+    let mut prepared_certificate = None;
+    let mut expected_hold = None;
+    if request.kind == RequestKind::Erasure
+        && request.certificate_artifact.is_none()
+        && documents::unfiled_certificate(privacy, &*client, scope, &request)
+            .await?
+            .is_none()
+    {
+        let grant =
+            privacy
+                .issuer
+                .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
+        let (holds, mut hold) = Holds::acquire(client, scope, &grant).await?;
+        let client = hold.client();
+        let person_hold = holds.person_hold(&*client, &grant).await?;
+        let snapshot = serde_json::to_value(&request).map_err(|_| Error::Internal)?;
+        let (prepared, reference, options, facts) =
+            documents::prepare_certificate(privacy, client, scope, &request).await?;
+        hold.release().await?;
+        guard.release().await?;
+        let bytes = bilibi_artifacts::Artifacts::print_prepared(prepared)
+            .await
+            .map_err(documents::render_error)?;
+        guard = match FinishGuard::take(db, id).await {
+            Ok(guard) => guard,
+            Err(Error::Conflict) => return Ok(Finish::Busy),
+            Err(error) => return Err(error),
+        };
+        let client = guard.client().await?;
+        let fresh = privacy.request(&*client, scope, id).await?;
+        if fresh.status != "running" {
+            guard.release().await?;
+            return Ok(Finish::Done);
+        }
+        if serde_json::to_value(&fresh).map_err(|_| Error::Internal)? != snapshot {
+            guard.release().await?;
+            return Ok(Finish::Busy);
+        }
+        requests::eligible(privacy, &*client, scope, fresh.company).await?;
+        request = fresh;
+        expected_hold = Some(person_hold);
+        prepared_certificate = Some((bytes, reference, options, facts));
+    }
+    let client = guard.client().await?;
     let access = request.kind != RequestKind::Erasure;
     if access && !current_export(&*client, scope, &request).await? {
         // An erasure of the person was approved since the stores read: read again.
@@ -850,10 +894,26 @@ async fn finish(
             privacy
                 .issuer
                 .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
-        let (holds, guard) = Holds::acquire(client, scope, &grant).await?;
-        let guard = hold_guard.insert(guard);
-        let client = guard.client();
-        let forget = holds.person_hold(&*client, &grant).await?.is_none();
+        let (holds, mut hold) = Holds::acquire(client, scope, &grant).await?;
+        let current_hold = holds.person_hold(&*hold.client(), &grant).await?;
+        if expected_hold.is_some_and(|expected| expected != current_hold) {
+            hold.release().await?;
+            drop(hold_guard);
+            guard.release().await?;
+            return Ok(Finish::Busy);
+        }
+        if let Some((_, _, _, facts)) = &prepared_certificate {
+            let (_, _, _, current) =
+                documents::prepare_certificate(privacy, hold.client(), scope, &request).await?;
+            if &current != facts {
+                hold.release().await?;
+                drop(hold_guard);
+                guard.release().await?;
+                return Ok(Finish::Busy);
+            }
+        }
+        let client = hold_guard.insert(hold).client();
+        let forget = current_hold.is_none();
         if forget {
             documents::delete_exports(privacy, client, scope, &grant, request.person).await?;
         }
@@ -877,7 +937,13 @@ async fn finish(
                 match documents::unfiled_certificate(privacy, &*client, scope, &request).await? {
                     Some(id) => id,
                     None => {
-                        Box::pin(documents::certificate(privacy, client, scope, &request)).await?
+                        let Some((bytes, reference, options, _)) = prepared_certificate else {
+                            return Ok(Finish::Busy);
+                        };
+                        Box::pin(documents::store_certificate(
+                            privacy, client, scope, &request, reference, options, &bytes,
+                        ))
+                        .await?
                     }
                 }
             }

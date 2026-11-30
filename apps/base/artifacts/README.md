@@ -296,12 +296,12 @@ and each refusal. It writes `inline.pdf` and `view.pdf` for inspection.
 
 ## Password-protected PDFs (A5)
 
-Every PDF writer goes through `Owned::persist_pdf(client, reference, bytes,
+Every PDF writer goes through `Owned::persist_pdf(db, reference, bytes,
 &PdfOptions)`; `render_inline_with` / `render_view_with` (and the queued handler)
 call it, rather than `store_pdf` plus a module-local encryption step. It validates,
 authorizes `Create`, optionally encrypts, then stores through `put`, so a protected
 request never stores an unprotected copy: if protection is unavailable or fails
-nothing is written. `protect_with_password(client, &source, &user, owner)` stores an
+nothing is written. `protect_with_password(db, &source, &user, owner)` stores an
 encrypted copy of an existing artifact and leaves the source unchanged. Both return
 a `PdfArtifact` (artifact metadata plus template/data version, producer and
 production time; `to_map()` has no path or credential). A protected artifact's
@@ -317,8 +317,7 @@ An omitted owner password falls back to the user password.
 let options = PdfOptions::default().template_version("statement-v1").data_version("run-17")
     .password(Secret::new(password)?, None);
 let artifact = documents.render_inline_with(db, reference, &data, &options).await?;
-let client = db.get_mut().await?;
-let copy = documents.protect_with_password(&mut client, &artifact, &user, Some(&owner)).await?;
+let copy = documents.protect_with_password(db, &artifact, &user, Some(&owner)).await?;
 ```
 
 Encryption runs `qpdf` (10.6 or newer; the walkthrough used 12.3.2) with a

@@ -334,13 +334,7 @@ impl<O: Owner> Owned<'_, O> {
             .await?;
         db.release();
         let bytes = Artifacts::print_prepared(prepared).await?;
-        self.persist_pdf(
-            db.get_mut().await.map_err(bilibi_database::Error::from)?,
-            reference,
-            &bytes,
-            options,
-        )
-        .await
+        self.persist_pdf(db, reference, &bytes, options).await
     }
 }
 
@@ -400,13 +394,7 @@ impl<O: HtmlOwner> Owned<'_, O> {
             .await?;
         db.release();
         let bytes = Artifacts::print_prepared(prepared).await?;
-        self.persist_pdf(
-            db.get_mut().await.map_err(bilibi_database::Error::from)?,
-            reference,
-            &bytes,
-            options,
-        )
-        .await
+        self.persist_pdf(db, reference, &bytes, options).await
     }
 
     pub async fn prepare_html(
@@ -513,12 +501,6 @@ impl<O: HtmlOwner> Owned<'_, O> {
             }
         };
         drop(issued);
-        self.persist_pdf(
-            db.get_mut().await.map_err(bilibi_database::Error::from)?,
-            reference,
-            &bytes,
-            options,
-        )
-        .await
+        self.persist_pdf(db, reference, &bytes, options).await
     }
 }

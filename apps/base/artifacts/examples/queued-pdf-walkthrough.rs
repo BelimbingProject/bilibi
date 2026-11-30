@@ -585,7 +585,7 @@ async fn main() -> Result<()> {
     show(
         "hanging qpdf",
         documents
-            .persist_pdf(&mut c2, reference(), &sample, &options()?)
+            .persist_pdf(db, reference(), &sample, &options()?)
             .await
             .map(|a| a.document.id),
     );
@@ -598,7 +598,7 @@ async fn main() -> Result<()> {
     show(
         "failing qpdf",
         documents
-            .persist_pdf(&mut c2, reference(), &sample, &options()?)
+            .persist_pdf(db, reference(), &sample, &options()?)
             .await
             .map(|a| a.document.id),
     );
@@ -612,7 +612,7 @@ async fn main() -> Result<()> {
     println!("== 8. protect an existing PDF; password rules; refusals");
     let plain = documents
         .persist_pdf(
-            &mut c2,
+            db,
             reference(),
             &sample,
             &PdfOptions::default()
@@ -624,7 +624,7 @@ async fn main() -> Result<()> {
     let user = Secret::new(PASSWORD)?;
     let owner_secret = Secret::new("owner secret 5521")?;
     let protected = documents
-        .protect_with_password(&mut c2, &plain, &user, Some(&owner_secret))
+        .protect_with_password(db, &plain, &user, Some(&owner_secret))
         .await?;
     println!("protected copy: {}", protected.to_map());
     let again = documents.read(&mut c2, &plain.document.id).await?;
@@ -658,7 +658,7 @@ async fn main() -> Result<()> {
     show(
         "protecting an already protected copy",
         documents
-            .protect_with_password(&mut c2, &protected, &user, None)
+            .protect_with_password(db, &protected, &user, None)
             .await
             .map(|a| a.document.id),
     );
@@ -670,7 +670,7 @@ async fn main() -> Result<()> {
         "peer (not the document's account) protecting",
         store_service
             .for_owner(&peer, company, &owner)
-            .protect_with_password(&mut c2, &plain, &user, None)
+            .protect_with_password(db, &plain, &user, None)
             .await
             .map(|a| a.document.id),
     );

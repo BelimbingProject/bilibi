@@ -26,7 +26,8 @@ use bilibi_queue::Queue;
 use bilibi_settings::Settings;
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 pub use render::{
-    HtmlFuture, HtmlOwner, InlineDocument, PdfPaper, PreparedInlineDocument, Served, RENDER_HEADERS, RENDER_ROUTE,
+    HtmlFuture, HtmlOwner, InlineDocument, PdfPaper, PreparedInlineDocument, Served,
+    RENDER_HEADERS, RENDER_ROUTE,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -621,23 +622,58 @@ impl<O: Owner> Owned<'_, O> {
     /// unprotected copy. Passwords reach only the tool's private job file.
     pub async fn persist_pdf(
         &self,
-        client: &mut Client,
+        db: &mut bilibi_database::Db,
         reference: Reference,
         bytes: &[u8],
         options: &PdfOptions,
     ) -> Result<PdfArtifact> {
         options.validate()?;
         pdf::validate(bytes)?;
-        self.authorize(&*client, Operation::Create, Some(&reference))
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.authorize(&**client, Operation::Create, Some(&reference))
             .await?;
         let protected = match options.passwords() {
             None => None,
             Some((user, owner)) => {
-                let tool = self.store.protect_tool(&*client).await?;
+                let tool = self.store.protect_tool(&**client).await?;
+                db.release();
                 Some(protect::encrypt(&tool, bytes, user, owner).await?)
             }
         };
         let bytes = protected.as_deref().unwrap_or(bytes);
+        self.publish_pdf(
+            db.get_mut().await.map_err(bilibi_database::Error::from)?,
+            reference,
+            bytes,
+            options,
+        )
+        .await
+    }
+
+    pub async fn persist_unprotected_pdf(
+        &self,
+        client: &mut Client,
+        reference: Reference,
+        bytes: &[u8],
+        options: &PdfOptions,
+    ) -> Result<PdfArtifact> {
+        options.validate()?;
+        if options.passwords().is_some() {
+            return Err(Error::Invalid);
+        }
+        pdf::validate(bytes)?;
+        self.publish_pdf(client, reference, bytes, options).await
+    }
+
+    async fn publish_pdf(
+        &self,
+        client: &mut Client,
+        reference: Reference,
+        bytes: &[u8],
+        options: &PdfOptions,
+    ) -> Result<PdfArtifact> {
+        self.authorize(&*client, Operation::Create, Some(&reference))
+            .await?;
         let metadata = match (options.retention(), options.expiry()) {
             (Some(retention), _) => {
                 self.put_retained(client, reference, bytes, PDF, retention.clone())
@@ -661,20 +697,32 @@ impl<O: Owner> Owned<'_, O> {
     /// unchanged. Reads (and audits) the source, then writes like `persist_pdf`.
     pub async fn protect_with_password(
         &self,
-        client: &mut Client,
+        db: &mut bilibi_database::Db,
         source: &PdfArtifact,
         user: &Secret,
         owner: Option<&Secret>,
     ) -> Result<PdfArtifact> {
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let document = self.read(client, &source.document.id).await?;
         if document.metadata.content_type != PDF {
             return Err(Error::InvalidPdf);
         }
         let reference = document.metadata.reference.clone();
-        self.authorize(&*client, Operation::Create, Some(&reference))
+        self.authorize(&**client, Operation::Create, Some(&reference))
             .await?;
-        let tool = self.store.protect_tool(&*client).await?;
+        let tool = self.store.protect_tool(&**client).await?;
+        db.release();
         let encrypted = protect::encrypt(&tool, &document.bytes, user, owner).await?;
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+        let current = self.read(client, &source.document.id).await?;
+        if current.metadata.sha256 != document.metadata.sha256
+            || current.metadata.content_type != PDF
+            || current.metadata.reference.subject != reference.subject
+            || current.metadata.reference.kind != reference.kind
+            || current.metadata.byte_size != document.metadata.byte_size
+        {
+            return Err(Error::InvalidPdf);
+        }
         let metadata = self.put(client, reference, &encrypted, PDF).await?;
         let produced_at = self.clock(&*client).await?;
         Ok(source.encrypted_copy(metadata, self.scope.user(), produced_at))

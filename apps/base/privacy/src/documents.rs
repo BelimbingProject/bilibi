@@ -201,7 +201,7 @@ impl HtmlOwner for RequestDocuments {
 /// as the request's `finish_error` (`runner::finish_code`).
 pub(crate) const PDF_ENGINE_UNAVAILABLE: &str = "pdf_engine_unavailable";
 pub(crate) const PDF_RENDER_TIMED_OUT: &str = "pdf_render_timed_out";
-fn render_error(error: bilibi_artifacts::Error) -> Error {
+pub(crate) fn render_error(error: bilibi_artifacts::Error) -> Error {
     match error {
         bilibi_artifacts::Error::PdfEngineUnavailable => {
             Error::Refused(PDF_ENGINE_UNAVAILABLE.into())
@@ -400,12 +400,17 @@ fn reason_text(reason: KeptReason) -> &'static str {
 /// and counts, every record kept with its reason and end date, the legal
 /// holds that kept them, and who received and approved the request. It never
 /// shows how the identity was checked.
-pub(crate) async fn certificate(
+pub(crate) async fn prepare_certificate(
     privacy: &Privacy,
     client: &mut Client,
     scope: &Scope,
     request: &RequestView,
-) -> Result<String> {
+) -> Result<(
+    bilibi_artifacts::PreparedInlineDocument,
+    Reference,
+    PdfOptions,
+    Value,
+)> {
     // Printed in UTC, named: the certificate outlives any reader's zone.
     let utc = |at: &str| {
         at.parse::<jiff::Timestamp>().map_or_else(
@@ -521,11 +526,23 @@ pub(crate) async fn certificate(
         .prepare_html(client, &reference, &data, &options)
         .await
         .map_err(render_error)?;
-    let bytes = bilibi_artifacts::Artifacts::print_prepared(prepared)
-        .await
-        .map_err(render_error)?;
+    Ok((prepared, reference, options, data))
+}
+
+pub(crate) async fn store_certificate(
+    privacy: &Privacy,
+    client: &mut Client,
+    scope: &Scope,
+    request: &RequestView,
+    reference: Reference,
+    options: PdfOptions,
+    bytes: &[u8],
+) -> Result<String> {
+    let owned = privacy
+        .artifacts
+        .for_owner(scope, request.company, &DOCUMENTS);
     let rendered = owned
-        .persist_pdf(client, reference, &bytes, &options)
+        .persist_unprotected_pdf(client, reference, bytes, &options)
         .await
         .map_err(render_error)?;
     Ok(rendered.document.id)
