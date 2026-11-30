@@ -775,6 +775,7 @@ async fn authorize_update_target(
     // The review includes the current field values. Require Company view before
     // placing those values in the plan response.
     bilibi_authz::authorize_proof(client, scope, VIEW).await?;
+    crate::setup::admit(client, scope, company_id).await?;
     let row = client
         .query_opt(
             "SELECT version,status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",

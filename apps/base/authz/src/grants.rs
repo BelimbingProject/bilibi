@@ -210,7 +210,7 @@ impl Grants {
         bounds: &Assignment,
     ) -> Result<()> {
         bounds.validate()?;
-        self.verify_user(client, actor, actor.user()).await?;
+        self.verify_actor(client, actor).await?;
         authorize_key(client, actor, "admin.authz.role.update").await?;
         self.verify_role_target(client, actor, user).await?;
         let row = client.query_opt("SELECT grant_all,requires_engagement FROM roles WHERE tenant_id=$1 AND id=$2 FOR SHARE", &[&actor.tenant(), &role]).await?.ok_or(Error::Invalid)?;
@@ -249,14 +249,23 @@ impl Grants {
                 .iter()
                 .map(|r| (r.get(0), Reach::parse(r.get(1)).unwrap_or(Reach::All)))
                 .collect();
-            let actor_grants = crate::effective_capabilities_in_company(
-                client,
-                actor,
-                actor.user(),
-                bounds.company_id,
-            )
-            .await?;
-            if grant_all && !actor_grants.grant_all {
+            // The platform operator running this tenant's setup (ADR 36)
+            // gives any of the tenant's roles: deciding who administers the
+            // tenant is setup, and the operator holds no grant in this tenant
+            // to compare. The role's own rules still apply.
+            let actor_grants = match actor.setup_operator() {
+                Some(_) => None,
+                None => Some(
+                    crate::effective_capabilities_in_company(
+                        client,
+                        actor,
+                        actor.user(),
+                        bounds.company_id,
+                    )
+                    .await?,
+                ),
+            };
+            if grant_all && actor_grants.as_ref().is_some_and(|held| !held.grant_all) {
                 return Err(Error::Forbidden);
             }
             for (key, reach) in keys {
@@ -270,7 +279,10 @@ impl Grants {
                 {
                     return Err(Error::Refused("This role contains tenant-wide permissions and cannot be limited to one company.".into()));
                 }
-                if !actor_grants.may_give(&key, reach) {
+                if actor_grants
+                    .as_ref()
+                    .is_some_and(|held| !held.may_give(&key, reach))
+                {
                     return Err(Error::Forbidden);
                 }
             }
@@ -321,9 +333,10 @@ impl Grants {
         actor: &Scope,
         user: i64,
     ) -> Result<()> {
-        if !crate::effective_capabilities_in_company(client, actor, user, None)
-            .await?
-            .grant_all
+        if actor.setup_operator().is_some()
+            || !crate::effective_capabilities_in_company(client, actor, user, None)
+                .await?
+                .grant_all
         {
             return Ok(());
         }
@@ -461,7 +474,7 @@ impl Grants {
         rule: Option<Direct>,
     ) -> Result<()> {
         self.known(key)?;
-        self.verify_user(tx.sql(), actor, actor.user()).await?;
+        self.verify_actor(tx.sql(), actor).await?;
         authorize_key(tx.sql(), actor, "admin.authz.role.update").await?;
         self.verify_user(tx.sql(), actor, user).await?;
         if rule == Some(Direct::Deny) {
@@ -601,7 +614,7 @@ impl Grants {
             self.staff_key(key, false)?;
             self.reach_supported(key, reach)?;
         }
-        self.verify_user(tx.sql(), actor, actor.user()).await?;
+        self.verify_actor(tx.sql(), actor).await?;
         authorize_key(tx.sql(), actor, "admin.authz.role.update").await?;
         tx.sql()
             .query_opt(
@@ -799,7 +812,7 @@ impl Grants {
         role: &NewRole,
         capabilities: &[(String, Reach)],
     ) -> Result<RoleErrors> {
-        self.verify_user(client, actor, actor.user()).await?;
+        self.verify_actor(client, actor).await?;
         authorize_key(client, actor, crate::roles::CREATE).await?;
         let mut errors = RoleErrors::default();
         match self.parties.organisation(client, actor, company).await {
@@ -889,7 +902,7 @@ impl Grants {
         } else {
             "admin.authz.system-principal.revoke"
         };
-        self.verify_user(tx.sql(), actor, actor.user()).await?;
+        self.verify_actor(tx.sql(), actor).await?;
         authorize_key(tx.sql(), actor, gate).await?;
         // A named principal reaches all of the key's records (#683).
         if allowed == Some(true)
@@ -931,6 +944,23 @@ impl Grants {
     ) -> Result<()> {
         self.verify_user(client, actor, user).await
     }
+    /// The acting account proves itself: an account of this tenant, or the
+    /// platform operator on this tenant's setup (ADR 36), who has no account
+    /// here and is proved again with the tenant instead.
+    async fn verify_actor(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+    ) -> Result<()> {
+        if actor.principal().is_some() {
+            return Err(Error::Forbidden);
+        }
+        if actor.setup_operator().is_some() {
+            self.authentication.reprove(client, actor).await?;
+            return Ok(());
+        }
+        self.verify_user(client, actor, actor.user()).await
+    }
     async fn verify_user(
         &self,
         client: &(impl GenericClient + Sync),
@@ -940,6 +970,11 @@ impl Grants {
         // Grant administration is an account's act: a system principal's
         // scope (SP1) never administers grants, its own included.
         if actor.principal().is_some() {
+            return Err(Error::Forbidden);
+        }
+        // A target is always one of this tenant's accounts: the platform
+        // operator on its setup (ADR 36) has none, so it is never a target.
+        if actor.setup_operator().is_some() && user == actor.user() {
             return Err(Error::Forbidden);
         }
         // Grants administer staff accounts; a customer's portal role is

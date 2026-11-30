@@ -43,6 +43,9 @@ pub struct CapabilityDefinition {
     /// applies `Reach::predicate` on its owner field in every read and
     /// rechecks `reach_admits` in every write (`with_reach`).
     pub reach: bool,
+    /// Part of a tenant's setup, which the platform operator may run from the
+    /// operator console (`setup`, ADR 36); `false` for the tenant's business.
+    pub setup: bool,
 }
 impl CapabilityDefinition {
     pub const fn tenant(key: &'static str) -> Self {
@@ -51,6 +54,7 @@ impl CapabilityDefinition {
             audience: Audience::Tenant,
             company_scoped: false,
             reach: false,
+            setup: false,
         }
     }
     pub const fn platform(key: &'static str) -> Self {
@@ -59,6 +63,7 @@ impl CapabilityDefinition {
             audience: Audience::Platform,
             company_scoped: false,
             reach: false,
+            setup: false,
         }
     }
     /// A capability only a customer account may hold, on portal routes,
@@ -69,6 +74,7 @@ impl CapabilityDefinition {
             audience: Audience::Portal,
             company_scoped: false,
             reach: false,
+            setup: false,
         }
     }
     pub const fn owner(key: &'static str) -> Self {
@@ -98,6 +104,7 @@ impl CapabilityDefinition {
             audience: Audience::Tenant,
             company_scoped: true,
             reach: false,
+            setup: false,
         }
     }
     /// Opt in to record reach (#683) only after every owner path applies it:
@@ -108,6 +115,21 @@ impl CapabilityDefinition {
     pub const fn with_reach(self) -> Self {
         Self {
             reach: true,
+            ..self
+        }
+    }
+    /// Marks a tenant capability as part of a tenant's setup (ADR 36): the
+    /// platform operator may then use it on any tenant from the operator
+    /// console, while holding `admin.tenancy.tenant.setup.manage` in the
+    /// operator tenant. Mark only what configures who works in the tenant and
+    /// how it is set up (accounts, invitations, roles, the tenant's own
+    /// company records, settings), never a capability that reads or changes
+    /// business records (orders, invoices, pay, customers, trade
+    /// organisations, people's records). Boot refuses it on a platform,
+    /// portal, company-scoped or record-reach capability.
+    pub const fn setup(self) -> Self {
+        Self {
+            setup: true,
             ..self
         }
     }
@@ -298,6 +320,16 @@ impl Vocabulary {
             }
         }
         for cap in result.capabilities.values() {
+            if cap.definition.setup
+                && (cap.definition.audience != Audience::Tenant
+                    || cap.definition.company_scoped
+                    || cap.definition.reach)
+            {
+                return Err(invalid(format!(
+                    "{} is marked tenant setup, which only a tenant-wide capability without record reach may be",
+                    cap.definition.key
+                )));
+            }
             if cap.definition.reach && cap.definition.audience != Audience::Tenant {
                 return Err(invalid(format!(
                     "{} supports record reach, which only a tenant capability may",
@@ -694,8 +726,9 @@ inventory::submit! { Contribution::new(VOCABULARY,"authz.builtin",Provenance {mo
     domains:&["admin"],
     verbs:&["view","list","create","update","delete","grant","revoke","manage","impersonate"],
     capabilities:&[
-        C::tenant("admin.authz.role.list"), C::tenant("admin.authz.role.view"), C::tenant("admin.authz.role.create"), C::tenant("admin.authz.role.update"), C::tenant("admin.authz.role.delete"),
-        C::tenant("admin.authz.capability.list"), C::tenant("admin.authz.decision-log.list"),
+        // Roles and who holds them are tenant setup (ADR 36).
+        C::tenant("admin.authz.role.list").setup(), C::tenant("admin.authz.role.view").setup(), C::tenant("admin.authz.role.create").setup(), C::tenant("admin.authz.role.update").setup(), C::tenant("admin.authz.role.delete"),
+        C::tenant("admin.authz.capability.list").setup(), C::tenant("admin.authz.decision-log.list"),
         C::tenant("admin.authz.system-principal.list"), C::tenant("admin.authz.system-principal.grant"), C::tenant("admin.authz.system-principal.revoke"),
         C::tenant("admin.authz.field.manage"), C::tenant("admin.authz.step-up.manage"), C::tenant("admin.user.impersonate"),
     ],

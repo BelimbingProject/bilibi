@@ -78,6 +78,7 @@ pub async fn hierarchy(
     scope: &Scope,
     id: i64,
 ) -> Result<Hierarchy> {
+    crate::setup::refuse(scope)?;
     bilibi_authz::authorize_key(client, scope, crate::VIEW).await?;
     organisation::require_live(client, scope, id).await?;
     let max_depth = policy::depth(client, scope).await?;

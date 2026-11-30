@@ -438,6 +438,7 @@ impl StepUp {
     }
     /// Read-only destinations and enrollment, refreshed on every call.
     pub async fn methods(&self, scope: &Scope, back: &str) -> Result<Vec<MethodChoice>> {
+        let scope = acting(scope);
         let mut choices = Vec::new();
         for (method, provider) in self.providers()? {
             let available = {
@@ -479,6 +480,7 @@ impl StepUp {
         method: &str,
         purpose: Purpose<'_>,
     ) -> Result<Challenge> {
+        let scope = acting(scope);
         if scope.impersonator().is_some()
             || purpose.channel != scope.channel()
             || self.declared(purpose.operation).is_none()
@@ -511,6 +513,7 @@ impl StepUp {
         code: &str,
         purpose: Purpose<'_>,
     ) -> Result<Spent> {
+        let scope = acting(scope);
         if scope.impersonator().is_some() || purpose.channel != scope.channel() || code.len() > 256
         {
             return Err(Error::Forbidden);
@@ -578,12 +581,14 @@ impl StepUp {
     /// The bound provider's live enrollment state for this account holder.
     /// Presentation only: mutations still call `require` or `require_code`.
     pub async fn enrolled(&self, scope: &Scope) -> Result<bool> {
+        let scope = acting(scope);
         Ok(!self.enrolled_registered(scope).await?.is_empty())
     }
     /// The methods the account holder is enrolled in, with no presentation
     /// reads: what a protected form needs to take a code, whatever a method's
     /// destinations do.
     pub async fn enrolled_methods(&self, scope: &Scope) -> Result<Vec<Method>> {
+        let scope = acting(scope);
         Ok(self
             .enrolled_registered(scope)
             .await?
@@ -603,6 +608,7 @@ impl StepUp {
     /// Whether policy currently protects an operation, without spending proof.
     /// Used to explain protected fields before a person changes them.
     pub async fn required(&self, scope: &Scope, key: &str) -> Result<bool> {
+        let scope = acting(scope);
         let declared = self.operations.get(key).ok_or(Error::Invalid)?;
         Ok(declared.operation.always
             || (self.enforced().await? && self.mode(scope, declared).await? != Mode::Off))
@@ -628,6 +634,7 @@ impl StepUp {
     /// check that applies is audited (`step_up.passed`, `.refused`, `.failed`)
     /// with the operation, target, channel and actor, never a code.
     pub async fn require(&self, scope: &Scope, key: &str, target: &str) -> Result<()> {
+        let scope = acting(scope);
         let declared = self.declared(key).ok_or(Error::Internal)?;
         let mode = if declared.operation.always {
             // Declared `always`: a fresh code on every action, even where
@@ -658,6 +665,7 @@ impl StepUp {
     /// A recent browser check (including enrollment) cannot replace that code.
     /// Missing codes are audited refusals; presented codes use the normal gate.
     pub async fn require_code(&self, scope: &Scope, key: &str, target: &str) -> Result<()> {
+        let scope = acting(scope);
         let declared = self.declared(key).ok_or(Error::Internal)?;
         if !declared.operation.always {
             return Err(Error::Invalid);
@@ -693,6 +701,7 @@ impl StepUp {
     /// Whether the web session's proof still covers `key`, without using it
     /// or recording anything: for a page that rechecks while open.
     pub async fn holds(&self, scope: &Scope, key: &str) -> Result<bool> {
+        let scope = acting(scope);
         let declared = self.declared(key).ok_or(Error::Internal)?;
         let mode = if declared.operation.always {
             Mode::EveryTime
@@ -710,6 +719,7 @@ impl StepUp {
 
     /// Where a browser that owes a step-up goes, coming back to `back`.
     pub async fn prompt(&self, scope: &Scope, back: &str) -> Result<String> {
+        let scope = acting(scope);
         // Core owns the neutral choice page. With one method preserve its
         // existing destination; multiple methods never select by boot order.
         if self.providers()?.len() == 1 {
@@ -1241,4 +1251,12 @@ async fn lock_policy(tx: &MutationTransaction<'_>, tenant: i64) -> Result<()> {
         )
         .await?;
     Ok(())
+}
+
+/// The scope whose second factor, policy and windows a check uses: the
+/// platform operator's own while it runs another tenant's setup from the
+/// operator console (ADR 36), the scope itself otherwise. The operator's
+/// declared operations are the same as in the tenant.
+fn acting(scope: &Scope) -> &Scope {
+    scope.setup_operator().unwrap_or(scope)
 }

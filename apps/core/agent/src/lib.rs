@@ -335,6 +335,7 @@ impl PendingAuthorization {
             agent_self_report: None,
             client_identity: None,
             agent_connection: None,
+            actor_tenant: None,
         }
     }
 }
@@ -384,6 +385,7 @@ impl Connection {
             agent_self_report: None,
             client_identity: None,
             agent_connection: Some(self.id),
+            actor_tenant: None,
         }
     }
     fn knows(&self, label: &str) -> bool {

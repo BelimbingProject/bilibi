@@ -19,6 +19,10 @@ pub const SUSPEND: &str = "admin.tenancy.tenant.suspend";
 /// Platform capability: reactivate a suspended tenant
 /// (`admin.tenancy.tenant.reactivate`).
 pub const REACTIVATE: &str = "admin.tenancy.tenant.reactivate";
+/// Platform capability: run another tenant's setup from the operator console
+/// (`admin.tenancy.tenant.setup.manage`, ADR 36): its members and invitations,
+/// roles, own companies and settings, never its business data.
+pub const SETUP: &str = "admin.tenancy.tenant.setup.manage";
 /// The longest name a tenant takes, as the source validates.
 pub const VIEW: &str = "tenancy.tenant.view";
 pub const RENAME: &str = "tenancy.tenant.rename";

@@ -15,6 +15,12 @@ pub mod mcp;
 pub mod page;
 mod plan_references;
 pub mod plans;
+/// The door argument (MCP `read`, `plan`, `commit`; the HTTP body of
+/// `/operations/{key}/call`, `/plans` and `/plans/commit`) that runs the call
+/// on another tenant's setup for the platform operator (ADR 36).
+pub const TENANT_ARGUMENT: &str = "tenant_id";
+/// What the tenant argument does, as every door describes it.
+pub const TENANT_ARGUMENT_HELP: &str = "Platform operator only: run this call on another tenant's setup (members, invitations, roles, companies and their own fields, tenant settings) without switching to it. Only those setup operations are admitted there; the tenant's business records stay closed. Read guide core.tenant.setup first.";
 pub mod reach;
 mod reference;
 pub use plan_references::{CreatedRecord, PlanReferences};

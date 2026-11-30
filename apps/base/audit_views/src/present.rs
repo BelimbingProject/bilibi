@@ -67,6 +67,9 @@ pub struct Actor<'a> {
     pub role: Option<&'a str>,
     pub impersonator: Option<i64>,
     pub principal: Option<&'a str>,
+    /// The operator tenant of a platform operator acting on this tenant's
+    /// setup (ADR 36) or reading it under oversight.
+    pub from_tenant: Option<i64>,
 }
 impl<'a> From<&'a ActionEntry> for Actor<'a> {
     fn from(action: &'a ActionEntry) -> Self {
@@ -76,6 +79,7 @@ impl<'a> From<&'a ActionEntry> for Actor<'a> {
             role: action.actor_role.as_deref(),
             impersonator: action.impersonator_id,
             principal: action.system_principal.as_deref(),
+            from_tenant: action.actor_tenant_id,
         }
     }
 }
@@ -87,14 +91,25 @@ impl<'a> From<&'a MutationEntry> for Actor<'a> {
             role: mutation.actor_role.as_deref(),
             impersonator: mutation.impersonator_id,
             principal: mutation.system_principal.as_deref(),
+            from_tenant: mutation.actor_tenant_id,
         }
     }
 }
 
 /// The actor label, shared by every Audit surface: the account acted
 /// as (`User #7`, `Customer #9` for a portal account, `Employee #3`), a principal word, or `System · name`.
+/// An account of another tenant (the platform operator on this tenant's setup,
+/// ADR 36, or a parent under oversight) reads `User #7 of tenant #1`.
 pub fn actor_label(actor: &Actor<'_>) -> String {
     let id = actor.id;
+    if let Some(tenant) = actor.from_tenant.filter(|_| id > 0) {
+        let word = if actor.kind == "agent" {
+            "Employee"
+        } else {
+            "User"
+        };
+        return format!("{word} #{id} of tenant #{tenant}");
+    }
     match actor.kind {
         "user" if id > 0 && actor.role == Some("customer") => format!("Customer #{id}"),
         "user" if id > 0 => format!("User #{id}"),

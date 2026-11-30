@@ -296,6 +296,20 @@ async fn invoke(
     let string = |args: &Map<String, Value>, key: &str| {
         args.get(key).and_then(Value::as_str).map(str::to_owned)
     };
+    // The platform operator's `read`, `plan` or `commit` on another tenant's
+    // setup (ADR 36): taken out first, so the arms below keep one shape.
+    let tenant = match matches!(name, "read" | "plan" | "commit")
+        .then(|| args.remove(crate::TENANT_ARGUMENT))
+        .flatten()
+    {
+        None => None,
+        Some(tenant) => Some(
+            tenant
+                .as_i64()
+                .filter(|tenant| *tenant > 0)
+                .ok_or_else(mismatch)?,
+        ),
+    };
     match name {
         // Reaching here proved the transport and the session; nothing is read.
         "hello" if args.len() <= 1 => {
@@ -350,13 +364,22 @@ async fn invoke(
                 Some(input @ Value::Object(_)) => input,
                 _ => return Err(mismatch()),
             };
-            Ok(registry
-                .read(session.db, session.scope, &key, &input)
-                .await?)
+            let scope = match tenant {
+                Some(tenant) => plans.seal_tenant_setup(session.scope, tenant).await?,
+                None => session.scope.clone(),
+            };
+            Ok(registry.read(session.db, &scope, &key, &input).await?)
         }
         "plan" if args.len() == 1 => {
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
-            Ok(plans.preview(session.authority, &operations).await?)
+            Ok(match tenant {
+                Some(tenant) => {
+                    plans
+                        .preview(&plans.tenant_setup(session.authority, tenant), &operations)
+                        .await?
+                }
+                None => plans.preview(session.authority, &operations).await?,
+            })
         }
         "commit" if (1..=2).contains(&args.len()) => {
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
@@ -369,7 +392,14 @@ async fn invoke(
             if !args.is_empty() {
                 return Err(mismatch());
             }
-            Ok(plans.commit(&scope, session.authority, &operations).await?)
+            Ok(match tenant {
+                Some(tenant) => {
+                    let scope = plans.seal_tenant_setup(&scope, tenant).await?;
+                    let authority = plans.tenant_setup(session.authority, tenant);
+                    plans.commit(&scope, &authority, &operations).await?
+                }
+                None => plans.commit(&scope, session.authority, &operations).await?,
+            })
         }
         "review_status" if (1..=2).contains(&args.len()) => {
             let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
@@ -615,19 +645,19 @@ pub fn tools() -> Vec<Value> {
         tool(
             "read",
             "Call a discovered read operation with its schema-declared inputs. Writes are refused.",
-            json!({"key": {"type": "string"}, "input": {"type": "object"}}),
+            json!({"key": {"type": "string"}, "input": {"type": "object"}, "tenant_id": tenant_argument()}),
             true,
         ),
         tool(
             "plan",
             &format!("Validate writes without changing business records. {}", crate::REVIEW_INSTRUCTIONS),
-            json!({"operations": operations}),
+            json!({"operations": operations, "tenant_id": tenant_argument()}),
             false,
         ),
         tool(
             "commit",
             &format!("Recheck and write the exact unchanged operations after explicit approval. {} Send a requested 2FA code as step_up_code.", crate::REVIEW_INSTRUCTIONS),
-            json!({"operations": operations, "step_up_code": {"type": "string", "description": "The account holder's current authenticator code, only when a commit answered step_up_required."}}),
+            json!({"operations": operations, "step_up_code": {"type": "string", "description": "The account holder's current authenticator code, only when a commit answered step_up_required."}, "tenant_id": tenant_argument()}),
             false,
         ),
         tool(
@@ -649,7 +679,12 @@ fn tool(name: &str, description: &str, mut properties: Value, read: bool) -> Val
         .as_object()
         .map(|p| {
             p.keys()
-                .filter(|key| !matches!(key.as_str(), "step_up_code" | "wait_seconds" | "message"))
+                .filter(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "step_up_code" | "wait_seconds" | "message" | crate::TENANT_ARGUMENT
+                    )
+                })
                 .cloned()
                 .collect()
         })
@@ -676,6 +711,10 @@ fn tool(name: &str, description: &str, mut properties: Value, read: bool) -> Val
             "openWorldHint": false
         }
     })
+}
+/// The optional target of `read`, `plan` and `commit` (ADR 36).
+fn tenant_argument() -> Value {
+    json!({"type": "integer", "minimum": 1, "description": crate::TENANT_ARGUMENT_HELP})
 }
 fn app_tool(name: &str, description: &str, properties: Value) -> Value {
     let mut result = tool(name, description, properties, false);

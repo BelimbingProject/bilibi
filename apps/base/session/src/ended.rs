@@ -323,6 +323,21 @@ impl Sessions {
         if tenant <= 0 {
             return Err(Error::Invalid);
         }
+        // A tenant nobody is signed in to has nothing to end, and a write of
+        // no changes is refused (`MutationTransaction::mutate`). A session
+        // that starts after this read cannot authenticate once the
+        // suspension commits.
+        let signed_in: bool = tx
+            .sql()
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE tenant_id=$1)",
+                &[&tenant],
+            )
+            .await?
+            .get(0);
+        if !signed_in {
+            return Ok(0);
+        }
         let ended = tx
             .mutate(move |sql| {
                 Box::pin(async move {

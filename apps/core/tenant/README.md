@@ -66,6 +66,25 @@ On a fresh disposable database, `BILIBI_TENANT_DEMO=disposable cargo run -p bili
 
 Creating a tenant never moves the caller: they stay in their current tenant, and without a [first owner](#first-owner) nobody has access to the new tenant's business data. See [first-owner setup](../../../docs/server-install.md#the-first-owner-of-a-customer-tenant) for the server command. No general cross-tenant company operation is exposed. The ChatGPT plugin stays a thin adapter and discovers these contracts through the registry.
 
+## A tenant's setup from the operator console
+
+**The platform operator opens another tenant from Tenants (`/tenancy/tenants/{id}`, the row's Open action) and runs its setup there, without a membership and without switching ([ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)).**
+
+The page opens on one platform capability, `admin.tenancy.tenant.setup.manage`.
+
+| Section | What the operator does |
+| --- | --- |
+| Owner | Sees who holds the tenant's Tenant Owner role; Invite owner when nobody does |
+| Members | Lists accounts and open invitations; + Invitation with roles; Revoke an invitation |
+| Roles | Lists the tenant's roles, their access and how many hold each |
+| Companies | Edits the name, legal name, registration number and tax ID of the tenant's own companies (primary, its hierarchy, companies with desks) in place; trade organisations are not shown |
+| Settings | Edits or restores the settings the tenant's administrators manage |
+
+- Every read and write runs under the tenant-setup scope Tenancy seals per request, through the owners the tenant's own pages use: Core User's `list_users` and the `core.user.invitation.create` and `core.user.invitation.revoke` contracts, Authz's role list, Core Company's `save_as`, and the `base.settings_editor.tenant.*` contracts. The Invite dialog keeps its place in the address (`invite`), so a dropped socket or a 2FA return draws it again with what was typed.
+- Writes land in the tenant's audit trail as the operator ("User #7 of tenant #1"). Step-up asks for the operator's own code.
+- The operator's own tenant and a suspended tenant say why they cannot be set up here. The page shows no business records.
+- An agent does the same through the owners' contracts with `tenant_id` (guide `core.tenant.setup`): `core.user.invitation.*`, `base.authz_agent.role.*`, `core.company.update` (own facts), `base.settings_editor.tenant.*`. Revoke and company facts on this page call those contracts; inviting still calls Core User's facade, as its own invite page does, because it gives roles by id and the contract names them by code.
+
 ## Where to go next
 
 See [operation contracts](../../base/agent_api/README.md), [Base Step-up](../../base/step_up/README.md) and [ADR 01](../../../docs/architecture/decisions/01-agent-first-operations.md).

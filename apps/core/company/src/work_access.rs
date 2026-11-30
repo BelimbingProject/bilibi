@@ -19,6 +19,16 @@ pub trait WorkAccess: Send + Sync {
         scope: &'a Scope,
         company: OrganisationId,
     ) -> ProofFuture<'a, bool>;
+    /// Every company of the scope's tenant where any staff account has a
+    /// desk: part of the tenant's own companies a tenant-setup scope reaches
+    /// (ADR 36). The default knows of none.
+    fn staffed<'a>(
+        &'a self,
+        _client: &'a dyn ProofClient,
+        _scope: &'a Scope,
+    ) -> ProofFuture<'a, Vec<OrganisationId>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 static ACCESS: OnceLock<Arc<dyn WorkAccess>> = OnceLock::new();
 pub fn bind_work_access(access: Arc<dyn WorkAccess>) -> bilibi_module_registry::Result<()> {
@@ -39,6 +49,15 @@ pub(crate) async fn companies(
     ids.sort_by_key(|id| id.get());
     ids.dedup();
     Ok(ids)
+}
+pub(crate) async fn staffed(
+    client: &dyn ProofClient,
+    scope: &Scope,
+) -> Result<Vec<OrganisationId>> {
+    match ACCESS.get() {
+        Some(access) => access.staffed(client, scope).await,
+        None => Ok(Vec::new()),
+    }
 }
 pub(crate) async fn reaches(
     client: &dyn ProofClient,

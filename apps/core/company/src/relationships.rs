@@ -111,6 +111,7 @@ pub async fn current(
     target: PartyId,
     role: RelationshipRoleId,
 ) -> Result<Option<Relationship>> {
+    crate::setup::refuse(scope)?;
     bilibi_authz::authorize_proof(client, scope, VIEW).await?;
     let (organisation, person) = split(target);
     client.query_opt(
@@ -455,6 +456,7 @@ pub async fn list_for_company(
     search: &str,
     window: Window,
 ) -> Result<Links> {
+    crate::setup::refuse(scope)?;
     authorize_key(client, scope, VIEW).await?;
     organisation::require_live(client, scope, company.get()).await?;
     let narrow = Narrow::new(
@@ -495,6 +497,7 @@ pub async fn list_for_person(
     search: &str,
     window: Window,
 ) -> Result<Links> {
+    crate::setup::refuse(scope)?;
     authorize_key(client, scope, VIEW).await?;
     // Only companies link to a person, so no person is searched for.
     let narrow = Narrow::new(
@@ -528,6 +531,7 @@ pub async fn read_for_company(
     company: OrganisationId,
     id: RelationshipId,
 ) -> Result<Entry> {
+    crate::setup::refuse(scope)?;
     authorize_key(client, scope, VIEW).await?;
     organisation::require_live(client, scope, company.get()).await?;
     let rows = client
@@ -554,6 +558,7 @@ pub async fn read(
     directory: &PrincipalDirectory,
     id: RelationshipId,
 ) -> Result<Entry> {
+    crate::setup::refuse(scope)?;
     authorize_key(client, scope, VIEW).await?;
     let rows = client
         .query(&select("r.id=$2"), &[&scope.tenant(), &id.get()])
@@ -736,6 +741,7 @@ pub async fn preview_assign(
     proofs: &PartyProofs,
     input: &RelationshipInput,
 ) -> std::result::Result<Outcome<Assignable>, WriteError> {
+    crate::setup::refuse(scope)?;
     check_assign(client, scope, proofs, input, false).await
 }
 /// Assigns a role from a company to an organisation or person as an audited
@@ -748,6 +754,7 @@ pub async fn assign(
     proofs: &PartyProofs,
     input: &RelationshipInput,
 ) -> std::result::Result<Outcome<Relationship>, WriteError> {
+    crate::setup::refuse(scope)?;
     authorize_target(tx.sql(), scope, input.source_organisation_id.get(), UPDATE).await?;
     let target_organisation = match input.target {
         PartyId::Organisation(target) if target != input.source_organisation_id => Some(target),
@@ -861,6 +868,7 @@ pub async fn preview_write(
     id: RelationshipId,
     version: i64,
 ) -> std::result::Result<Relationship, WriteError> {
+    crate::setup::refuse(scope)?;
     let before = raw(client, scope.tenant(), id, false)
         .await?
         .ok_or(WriteError::NotFound)?;
@@ -916,6 +924,7 @@ pub async fn update(
     id: RelationshipId,
     update: &RelationshipUpdate,
 ) -> std::result::Result<Relationship, WriteError> {
+    crate::setup::refuse(scope)?;
     let before = lock_for_write(tx, scope, id, update.version, false).await?;
     write_dates(tx, scope, before, &update.dates).await
 }
@@ -929,6 +938,7 @@ pub async fn end(
     version: i64,
     effective_to: &CalendarDate,
 ) -> std::result::Result<Relationship, WriteError> {
+    crate::setup::refuse(scope)?;
     let before = lock_for_write(tx, scope, id, version, true).await?;
     let dates = EffectiveDates::new(before.dates.from().cloned(), Some(effective_to.clone()))
         .map_err(|_| {
@@ -947,6 +957,7 @@ pub async fn unlink(
     id: RelationshipId,
     version: i64,
 ) -> std::result::Result<Relationship, WriteError> {
+    crate::setup::refuse(scope)?;
     let before = lock_for_write(tx, scope, id, version, true).await?;
     let tenant = scope.tenant();
     let row_id = before.id.get();

@@ -39,6 +39,16 @@ Impersonation (K14): `authenticate_session` takes the operator the durable sessi
 
 Agent self-report (ADR 01): `SelfReport` is an agent's `harness/model-version-effort`, shape-checked by `SelfReport::parse` and sealed on the agent facet by `Scope::for_agent`. `mutation_context` copies it to `Context::agent_self_report` and Audit's `Attribution::from_scope` records it. It is evidence shown under `SelfReport::LABEL`, never authority.
 
+## Tenant setup from the operator console
+
+**`Authentication::for_tenant_setup(client, operator, tenant)` seals a scope that runs another tenant's setup for the platform operator, with no membership there ([ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)).**
+
+- It proves the operator's standing live (`prove_operator`) and that `tenant` is another live, active tenant. It refuses an impersonated session, a system principal, a customer, a scope that is already a setup scope (`Forbidden`), the operator's own tenant (`Invalid`), an unknown tenant (`NotFound`) and a suspended one (`Refused(SUSPENDED_SETUP)`).
+- `Scope::tenant()` is the target tenant. The actor is the operator's account (`Scope::user()`), with no Person, company, affiliation or desk in that tenant: never store it as one of the tenant's accounts. `Scope::setup_operator()` is the operator's own scope; the agent facet, channel and a presented step-up code are the operator's.
+- `reprove` proves the operator and the tenant again. `prove_operator` and `prove_owner` refuse a setup scope.
+- `mutation_context` names the operator as the actor and the operator tenant as `Context::actor_tenant`, in the target tenant's audit trail.
+- The scope grants nothing by itself: Authz admits only capabilities marked tenant setup, while the operator holds the one platform capability `SETUP` (`admin.tenancy.tenant.setup.manage`; see [Authz](../authz/README.md)). Seal it per request and hand it only to the owners of those capabilities.
+
 ## Tenant data and provisioning
 
 ### Child-granted parent oversight

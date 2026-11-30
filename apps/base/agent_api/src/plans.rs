@@ -47,6 +47,35 @@ pub trait PlanAuthority: Send + Sync {
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity>;
 }
 
+/// A credential owner's identity, proved again and then sealed for another
+/// tenant's setup (ADR 36): the platform operator's plan on tenant `tenant`,
+/// from the operator's own console or agent connection. The credential and its
+/// binding stay the operator's; every preview and commit runs on the setup
+/// scope, so Authz admits only that tenant's setup capabilities and the write
+/// lands in that tenant's audit trail, attributed to the operator. Build it
+/// with [`Plans::tenant_setup`] and pass the scope [`Plans::seal_tenant_setup`]
+/// sealed to `commit` and `submit`.
+pub struct TenantSetup<'a> {
+    inner: &'a dyn PlanAuthority,
+    authentication: &'a Authentication,
+    tenant: i64,
+}
+impl PlanAuthority for TenantSetup<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let identity = self.inner.verify(tx).await?;
+            let scope = self
+                .authentication
+                .for_tenant_setup(tx, &identity.scope, self.tenant)
+                .await?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: identity.credential_binding,
+            })
+        })
+    }
+}
+
 pub struct Plans {
     db: Db,
     boundary: Arc<MutationBoundary>,
@@ -125,7 +154,9 @@ impl Plans {
         scope: &Scope,
         operations: &[PlannedOperation],
     ) -> Result<Scope> {
-        if scope.agent().is_none() {
+        // A tenant-setup scope has no workplace in the tenant it sets up: the
+        // setup capabilities are tenant-wide (ADR 36).
+        if scope.agent().is_none() || scope.setup_operator().is_some() {
             return Ok(scope.clone());
         }
         let mut explicit = None;
@@ -172,6 +203,31 @@ impl Plans {
             }
             Err(error) => Err(error),
         }
+    }
+    /// `authority`'s plans on `tenant`'s setup, for the platform operator
+    /// (ADR 36): see [`TenantSetup`].
+    pub fn tenant_setup<'a>(
+        &'a self,
+        authority: &'a dyn PlanAuthority,
+        tenant: i64,
+    ) -> TenantSetup<'a> {
+        TenantSetup {
+            inner: authority,
+            authentication: &self.authentication,
+            tenant,
+        }
+    }
+    /// Seals `scope` (the operator's, as its door authenticated it) for
+    /// `tenant`'s setup on a connection of its own, for a door to pass to
+    /// [`Registry::read`], `commit` or `submit` with [`Plans::tenant_setup`].
+    /// Refused unless the scope holds live platform-operator standing and
+    /// `tenant` is another live, active tenant.
+    pub async fn seal_tenant_setup(&self, scope: &Scope, tenant: i64) -> Result<Scope> {
+        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        self.authentication
+            .for_tenant_setup(&**client, scope, tenant)
+            .await
+            .map_err(Error::from)
     }
     /// The installation every plan and commit names (`instance` in both
     /// answers), so the person's review says where the change lands.

@@ -101,6 +101,7 @@ pub async fn list(
     scope: &Scope,
     include_retired: bool,
 ) -> Result<Vec<RelationshipRole>> {
+    crate::setup::refuse(scope)?;
     authorize_key(client, scope, LIST).await?;
     client
         .query(
@@ -136,6 +137,7 @@ pub async fn get(
     scope: &Scope,
     id: RelationshipRoleId,
 ) -> Result<RelationshipRole> {
+    crate::setup::refuse(scope)?;
     authorize_key(client, scope, VIEW).await?;
     raw(client, scope.tenant(), id, "")
         .await?
@@ -149,6 +151,7 @@ pub async fn by_code(
     scope: &Scope,
     code: &str,
 ) -> Result<Option<RelationshipRole>> {
+    crate::setup::refuse(scope)?;
     bilibi_authz::authorize_proof(client, scope, VIEW).await?;
     client
         .query_opt(
@@ -262,6 +265,7 @@ pub async fn preview(
     scope: &Scope,
     input: &RelationshipRoleInput,
 ) -> Result<std::result::Result<RelationshipRoleInput, Vec<FieldError>>> {
+    crate::setup::refuse(scope)?;
     authorize_key(client, scope, CREATE).await?;
     let input = match validate(input) {
         Ok(input) => input,
@@ -280,6 +284,7 @@ pub async fn create(
     scope: &Scope,
     input: &RelationshipRoleInput,
 ) -> Result<Outcome<RelationshipRole>> {
+    crate::setup::refuse(scope)?;
     authorize_key(tx.sql(), scope, CREATE).await?;
     let input = match validate(input) {
         Ok(input) => input,
@@ -335,6 +340,7 @@ pub async fn preview_update(
     id: RelationshipRoleId,
     update: &RoleUpdate,
 ) -> std::result::Result<Outcome<(RelationshipRole, RoleUpdate)>, WriteError> {
+    crate::setup::refuse(scope)?;
     authorize_key(client, scope, UPDATE).await?;
     let before = lock_version(client, scope.tenant(), id, update.version, false).await?;
     let mut errors = Vec::new();
@@ -360,6 +366,7 @@ pub async fn update(
     id: RelationshipRoleId,
     update: &RoleUpdate,
 ) -> std::result::Result<Outcome<RelationshipRole>, WriteError> {
+    crate::setup::refuse(scope)?;
     authorize_key(tx.sql(), scope, UPDATE).await?;
     let before = lock_version(tx.sql(), scope.tenant(), id, update.version, true).await?;
     let mut errors = Vec::new();
@@ -389,6 +396,7 @@ pub async fn preview_retire(
     id: RelationshipRoleId,
     version: i64,
 ) -> std::result::Result<RelationshipRole, WriteError> {
+    crate::setup::refuse(scope)?;
     authorize_key(client, scope, UPDATE).await?;
     let role = lock_version(client, scope.tenant(), id, version, false).await?;
     if role.retired() {
@@ -410,6 +418,7 @@ pub async fn retire(
     version: i64,
     retired_on: Option<&CalendarDate>,
 ) -> std::result::Result<RelationshipRole, WriteError> {
+    crate::setup::refuse(scope)?;
     authorize_key(tx.sql(), scope, UPDATE).await?;
     let before = lock_version(tx.sql(), scope.tenant(), id, version, true).await?;
     if before.retired() {

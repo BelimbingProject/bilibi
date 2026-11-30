@@ -58,9 +58,8 @@ fn refusal(error: InvitationError) -> bilibi_agent_api::Error {
     }
 }
 
-/// The invitation an input names, its role codes resolved to the roles the
-/// inviter may give (the ones `/users/invite` offers); any other code is a
-/// field error naming its place.
+/// Resolve the invitation's role codes and IDs against the roles the inviter
+/// may give. Custom roles have an ID even when they have no code.
 async fn invitation(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
@@ -70,28 +69,40 @@ async fn invitation(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let offered = if codes.is_empty() {
+    let ids = input["role_ids"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let offered = if codes.is_empty() && ids.is_empty() {
         Vec::new()
     } else {
         users()?.grantable_roles(client, scope).await?
     };
     let mut roles: Vec<bilibi_authz::roles::RoleSummary> = Vec::new();
-    for (at, code) in codes.iter().enumerate() {
-        let field = format!("roles[{at}]");
-        let code = code.as_str().unwrap_or_default().trim();
-        let Some(role) = offered
-            .iter()
-            .find(|role| role.code.as_deref() == Some(code))
-        else {
-            return Err(bilibi_agent_api::invalid(
-                &field,
-                "is not the code of a role you can give; list them with base.authz_agent.role.list",
-            ));
-        };
-        if roles.iter().any(|held| held.id == role.id) {
-            return Err(bilibi_agent_api::invalid(&field, "is listed twice"));
+    for (key, values) in [("roles", codes), ("role_ids", ids)] {
+        for (at, value) in values.iter().enumerate() {
+            let field = format!("{key}[{at}]");
+            let role = offered.iter().find(|role| {
+                if key == "roles" {
+                    value
+                        .as_str()
+                        .map(str::trim)
+                        .is_some_and(|code| role.code.as_deref() == Some(code))
+                } else {
+                    value.as_i64() == Some(role.id)
+                }
+            });
+            let Some(role) = role else {
+                return Err(bilibi_agent_api::invalid(
+                    &field,
+                    "is not a role you can give; list them with base.authz_agent.role.list",
+                ));
+            };
+            if roles.iter().any(|held| held.id == role.id) {
+                return Err(bilibi_agent_api::invalid(&field, "is listed twice"));
+            }
+            roles.push(role.clone());
         }
-        roles.push(role.clone());
     }
     Ok((
         InvitationInput {
@@ -282,7 +293,8 @@ fn create_schema() -> Value {
     json!({"type":"object","required":["name","email"],"properties":{
         "name":{"type":"string","maxLength":255,"description":"The person's display name."},
         "email":{"type":"string","format":"email","maxLength":254,"description":"Where the invitation goes. An open invitation to the same address is replaced."},
-        "roles":{"type":"array","items":{"type":"string","maxLength":255},"description":"Codes of the roles to give, such as sales_staff; the access starts when the invitation is accepted. Find them with base.authz_agent.role.list. You can only give a role whose every capability you hold."}
+        "roles":{"type":"array","items":{"type":"string","maxLength":255},"description":"Codes of the roles to give, such as sales_staff; the access starts when the invitation is accepted. Find them with base.authz_agent.role.list. You can only give a role whose every capability you hold."},
+        "role_ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"IDs of roles to give, including custom roles without codes. Find them with base.authz_agent.role.list. Select each role once across roles and role_ids."}
     }})
 }
 fn revoke_schema() -> Value {
@@ -305,5 +317,5 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/user.invitations", Pro
         Operation { key: "core.user.invitation.revoke", title: "Withdraw an invitation", summary: "Withdraw an open invitation so its link stops working, and remove the account it was holding.", keywords: &["invitation", "revoke", "withdraw", "cancel", "member"], capability: INVITE, input: revoke_schema, output: write_output, handler: Handler::SafeWrite(&Write::Revoke), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[Guide { key: "core.user.invitation", title: "Inviting members", summary: "How to invite people to this workspace and give them roles.", keywords: &["invite", "invitation", "member", "user", "role", "onboard"], capability: INVITE,
-        body: "Invite each person with one core.user.invitation.create step (name, email and optional roles); put several steps in one plan or one review_entries call so the person approves them together. Name roles by their code (base.authz_agent.role.list lists them); to make a new role first, use base.authz_agent.role.create in an earlier plan. You can only preassign a role whose every capability you hold, and a full-access role only with full access yourself. Preassigning roles is a two-factor (step-up) operation: a commit may answer step_up_required; ask the person for the current code from their authenticator app and commit the same plan again with step_up_code, which covers every invitation in that plan. Each person gets an email with a link that expires after the workspace's invitation period; inviting the same address again replaces the open invitation. Keep one step per address in a plan: the review refuses a step whose address an earlier step of the same plan already invites (field email), so remove the repeat before asking the person to approve. core.user.invitation.list shows open invitations and core.user.invitation.revoke withdraws one. Invitations are never sent while viewing as someone else." }],
+        body: "Invite each person with one core.user.invitation.create step (name, email and optional roles); put several steps in one plan or one review_entries call so the person approves them together. Use roles for codes or role_ids for IDs (base.authz_agent.role.list lists them); to make a new role first, use base.authz_agent.role.create in an earlier plan. You can only preassign a role whose every capability you hold, and a full-access role only with full access yourself. Preassigning roles is a two-factor (step-up) operation: a commit may answer step_up_required; ask the person for the current code from their authenticator app and commit the same plan again with step_up_code, which covers every invitation in that plan. Each person gets an email with a link that expires after the workspace's invitation period; inviting the same address again replaces the open invitation. Keep one step per address in a plan: the review refuses a step whose address an earlier step of the same plan already invites (field email), so remove the repeat before asking the person to approve. core.user.invitation.list shows open invitations and core.user.invitation.revoke withdraws one. Invitations are never sent while viewing as someone else." }],
 }) }

@@ -114,6 +114,7 @@ pub async fn duplicates(
     scope: &Scope,
     query: &DuplicateQuery,
 ) -> Result<Vec<DuplicateCandidate>> {
+    crate::setup::refuse(scope)?;
     bilibi_authz::authorize_proof(client, scope, crate::LIST).await?;
     find(client, scope, query).await
 }

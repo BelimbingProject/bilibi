@@ -54,6 +54,14 @@ capability in the tenant it reaches every live company of that tenant, in
 `.list` and `.view`; field saves and lifecycle commands use `.update` plus
 company reach. The generic field editor never accepts `status`.
 
+## Tenant setup from the operator console
+
+**The platform operator's tenant-setup scope (`Scope::setup_operator`, [ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)) reaches only the tenant's own companies, never its trade.**
+
+- Own companies are the tenant's workplaces: the primary company, the companies in its hierarchy (the primary company's parent chain and descendants) and the companies where any of its staff has a desk (`WorkAccess::staffed`, answered by Core User).
+- For such a scope `authorize_target`, `detail`, `require_writable` and the directory admit only own companies, and `core.company.list` lists only them (`src/setup.rs`). Their own fields are setup; addresses stay with the tenant.
+- Customers, vendors, prospects and partners, company relationships, relationship roles, duplicate matches and hierarchies are the tenant's business data: their facades refuse a setup scope outright.
+
 ## The current company
 
 **Contacts you trade with, workplaces you work in.** The top bar's **Switch desk** lists the person's explicit desks. A company manager can add or remove desks, including their own, on **People with a desk here** on the company record or **Desks** on the person's record. Both call `core.user.desk.set`; Core User owns the staff-only assignments and their audit. A desk grants no action capabilities.
