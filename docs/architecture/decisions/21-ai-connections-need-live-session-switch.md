@@ -2,7 +2,7 @@
 
 **Document Type:** Architecture decision record
 **Status:** Accepted; implemented
-**Agents:** codex/gpt-daybreak-blue-medium, claude-code/claude-opus-5-5
+**Agents:** codex/gpt-daybreak-blue-medium (author), claude-code/opus-5.5-low (acting membership)
 **Scope:** OAuth agent connections, browser sessions and the AI status control
 **Last Updated:** 2026-11-30
 
