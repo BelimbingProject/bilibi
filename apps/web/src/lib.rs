@@ -140,6 +140,10 @@ impl App {
         // Modules get the named separate connections, never the pool (ADR 37).
         services.provide("bootstrap.independent", Arc::new(pool.independent()))?;
         services.provide("bootstrap.background", Arc::new(pool.background()))?;
+        services.provide(
+            bilibi_database::NOTIFICATIONS,
+            Arc::new(pool.notifications()),
+        )?;
         // What this program is made of, for Base Software's status and reviews.
         services.provide("bootstrap.composition", Arc::new(composition()))?;
         services.install(&modules)?;

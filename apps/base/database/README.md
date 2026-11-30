@@ -90,6 +90,7 @@ than opening or committing an inner transaction.
 | A schedule tick, a resident reading, a performance or Software loop step | `bilibi-schedule`, `bilibi-residents`, `bilibi-perf`, and `bilibi-web` for the Software loops |
 | A command (`bilibi-web migrate`, `seed`, ...) or a walkthrough's `main` | The command; a walkthrough takes the pool crate as a dev-dependency |
 
+- Subscribe to a code-declared PostgreSQL channel through `Notifications` (`bilibi_database::NOTIFICATIONS`). The host opens one listener per channel outside the pool. The subscription yields notices and refresh hints. Read the records from your own unit with normal authorization.
 - A walkthrough that plays two people at once runs each in its own task with its own unit: `bilibi_walkthrough_fixture::race` and `Held` (another session's open transaction). Its own checks use `bilibi_walkthrough_fixture::checking()`, a connection outside the pool.
 - Clippy refuses `tokio_postgres::connect` outside the few named host sites (`clippy.toml`).
 

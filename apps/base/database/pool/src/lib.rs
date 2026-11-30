@@ -14,6 +14,7 @@ use tokio_postgres::NoTls;
 pub struct Pool {
     pool: Raw,
     independent: Raw,
+    config: tokio_postgres::Config,
 }
 impl Pool {
     /// A new unit of work: no connection yet, one on first use, returned
@@ -33,6 +34,9 @@ impl Pool {
     /// (`bilibi_database::BACKGROUND`).
     pub fn background(&self) -> Background {
         host::background(&self.pool)
+    }
+    pub fn notifications(&self) -> bilibi_database::Notifications {
+        host::notifications(&self.pool, self.config.clone())
     }
     pub fn status(&self) -> Status {
         self.pool.status()
@@ -123,5 +127,6 @@ pub fn pool_with(url: &str, limits: PoolLimits) -> Result<Pool> {
     Ok(Pool {
         pool: build(limits.size)?,
         independent: build(limits.independent)?,
+        config,
     })
 }

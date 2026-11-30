@@ -185,6 +185,39 @@ async fn backstop(url: &str) -> Result<()> {
     Ok(())
 }
 
+async fn notifications(url: &str) -> Result<()> {
+    const CHANNEL: &str = "bilibi_unit_work_walkthrough";
+    let pool = pool_with(url, limits(1, 1))?;
+    let mut unit = pool.open();
+    let client = unit.get_mut().await?;
+    let notifications = pool.notifications();
+    let mut listener = notifications.subscribe(CHANNEL).await?;
+    let payload = std::process::id().to_string();
+    let pending = client.transaction().await?;
+    pending
+        .query_one("SELECT pg_notify($1,$2)", &[&CHANNEL, &payload])
+        .await?;
+    let hear = async |listener: &mut bilibi_database::Subscription| {
+        while let Some(notice) = listener.next().await {
+            if matches!(notice, bilibi_database::Notice::Payload(value) if value == payload) {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), hear(&mut listener))
+            .await
+            .is_err()
+    );
+    pending.commit().await?;
+    assert!(tokio::time::timeout(WAIT, hear(&mut listener))
+        .await
+        .map_err(|_| Error::Internal)?);
+    println!("PASS notifications: the dedicated listener works with the pool full and hears the write at commit");
+    Ok(())
+}
+
 /// The limits a child process reads from its environment, as it prints them.
 fn limits_of(url: &str, vars: &[(&str, &str)]) -> Result<Option<String>> {
     let mut child = Command::new(std::env::current_exe().map_err(|_| Error::Internal)?);
@@ -305,6 +338,7 @@ async fn main() -> Result<()> {
 
     one_connection(&url).await?;
     backstop(&url).await?;
+    notifications(&url).await?;
 
     for bad in [limits(0, 1), limits(1, 0)] {
         assert!(matches!(pool_with(&url, bad), Err(Error::Invalid)));

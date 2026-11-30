@@ -357,6 +357,9 @@ impl Background {
 #[doc(hidden)]
 pub mod host {
     use super::{Background, Db, Independent, Kind, Pool};
+    pub fn notifications(_pool: &Pool, config: tokio_postgres::Config) -> crate::Notifications {
+        crate::Notifications::new(config)
+    }
     pub fn unit(pool: &Pool) -> Db {
         Db::new(pool.clone(), Kind::Pooled)
     }
