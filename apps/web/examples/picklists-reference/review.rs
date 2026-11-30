@@ -34,7 +34,7 @@ pub async fn run(
     staff: &Scope,
 ) -> Outcome {
     println!("-- review cases");
-    default_race(pool, proof, admin).await?;
+    default_race(pool, db, proof, admin).await?;
     cap(db).await?;
     audited_tenant(db, app, proof, admin).await?;
     installation_curator(db, app, proof, staff).await?;
@@ -61,7 +61,12 @@ pub async fn run(
     Ok(())
 }
 
-async fn default_race(pool: &bilibi_database_pool::Pool, proof: &Proof, admin: &Scope) -> Outcome {
+async fn default_race(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    proof: &Proof,
+    admin: &Scope,
+) -> Outcome {
     let mut first = bilibi_walkthrough_fixture::checking().await?;
     let mut a = proof
         .boundary
@@ -72,12 +77,9 @@ async fn default_race(pool: &bilibi_database_pool::Pool, proof: &Proof, admin: &
         .set_default(&mut a, admin, CATEGORY, Some("technical"))
         .await?;
     // B asks for another default while A still holds its transaction.
-    let (db, boundary, lists, scope): (_, Arc<MutationBoundary>, _, Scope) = (
-        proof.pool.open(),
-        proof.boundary.clone(),
-        proof.lists.clone(),
-        admin.clone(),
-    );
+    db.release();
+    let (boundary, lists, scope): (Arc<MutationBoundary>, _, Scope) =
+        (proof.boundary.clone(), proof.lists.clone(), admin.clone());
     let b = tokio::spawn({
         let mut db = pool.open();
         async move {
@@ -272,7 +274,7 @@ async fn installation_curator(
 /// asks the bootstrap source for the installation facts. A source that took a
 /// second connection would leave all of them waiting once there are more
 /// callers than connections, so each read must also finish inside a deadline.
-async fn pool_pressure(db: &Db, proof: &Proof, admin: &Scope) -> Outcome {
+async fn pool_pressure(db: &mut Db, proof: &Proof, admin: &Scope) -> Outcome {
     const CALLERS: usize = 40;
     db
         .get()
@@ -282,6 +284,7 @@ async fn pool_pressure(db: &Db, proof: &Proof, admin: &Scope) -> Outcome {
             &[],
         )
         .await?;
+    db.release();
     let started = std::time::Instant::now();
     let mut reads = tokio::task::JoinSet::new();
     for _ in 0..CALLERS {

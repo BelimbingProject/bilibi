@@ -13,7 +13,7 @@ use bilibi_artifacts::{Artifacts, HtmlFuture, HtmlOwner, Operation, Owner, Refer
 use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
-use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::{json, Value};
 use std::{
     os::unix::fs::PermissionsExt,
@@ -45,7 +45,7 @@ impl Owner for Orders {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         _: Operation,

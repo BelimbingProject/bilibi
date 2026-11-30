@@ -3,7 +3,9 @@
 //! `SELECT 1` or `pg_backend_pid()`.
 use bilibi_database::{Db, Error, Result};
 use bilibi_database_pool::{pool, pool_with, Pool, PoolLimits};
+use std::future::{poll_fn, Future};
 use std::process::Command;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(1);
@@ -221,6 +223,31 @@ async fn main() -> Result<()> {
     let pool = pool_with(&url, limits(2, 1))?;
     let (stop_a, held_a) = holder(&pool).await;
     let (stop_b, held_b) = holder(&pool).await;
+    // Both slots are busy. Poll a checkout until it queues, then prove that
+    // another unit in the same task cannot join the queue. Leaving this scope
+    // cancels the pending checkout and must let the next unit try.
+    {
+        let first = pool.open();
+        let second = pool.open();
+        let independent = pool.independent().open("proof of checkout order");
+        let mut waiting = std::pin::pin!(first.get());
+        let mut other = std::pin::pin!(second.get());
+        let mut evidence = std::pin::pin!(independent.get());
+        poll_fn(|cx| {
+            assert!(waiting.as_mut().poll(cx).is_pending());
+            assert!(matches!(
+                other.as_mut().poll(cx),
+                Poll::Ready(Err(error)) if error.to_string().contains("ADR 36")
+            ));
+            assert!(matches!(
+                evidence.as_mut().poll(cx),
+                Poll::Ready(Err(error)) if error.to_string().contains("still waiting")
+            ));
+            Poll::Ready(())
+        })
+        .await;
+    }
+    println!("PASS pending checkout: a second unit is refused before the pool serves the first");
     let started = Instant::now();
     let refused = pid(&pool.open()).await;
     let waited = started.elapsed();

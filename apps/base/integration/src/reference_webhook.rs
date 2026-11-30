@@ -72,6 +72,7 @@ pub fn sign(secret: &[u8], timestamp: i64, nonce: &str, body: &[u8]) -> String {
 impl WebhookHandler for Reference {
     fn verify<'a>(
         &'a self,
+        _db: &'a bilibi_database::Db,
         delivery: &'a Delivery<'a>,
     ) -> crate::webhooks::WebhookFuture<'a, Verified> {
         Box::pin(async move {

@@ -17,7 +17,7 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{
     Ended, Ending, EndingFuture, Execution, Handler, HandlerFuture, Outcome as JobOutcome,
 };
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofFuture, Scope};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
@@ -98,7 +98,7 @@ impl Owner for ExportOwner {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,

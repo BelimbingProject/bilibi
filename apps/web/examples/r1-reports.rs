@@ -2283,7 +2283,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let independent_size = app.pool.independent_status().max_size;
     app.pool.resize_independent(1);
     let audit_session = async |sql: &'static str| {
-        let mut audit = app
+        let audit = app
             .pool
             .independent()
             .open("the walkthrough sets the audit connection's lock timeout");

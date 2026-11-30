@@ -317,9 +317,7 @@ pub(crate) fn guest() -> Attribution {
     }
 }
 
-/// The request as the owner sees it, owned so callbacks can run on their own
-/// task: a panicking handler refuses this delivery instead of dropping the
-/// connection without an audit row.
+/// The request as the owner sees it, with only the delivery metadata and body.
 struct Owned {
     method: String,
     headers: Vec<(String, Vec<u8>)>,
@@ -337,17 +335,18 @@ impl Owned {
     }
 }
 async fn verify(
-    handler: Arc<WebhookService>,
-    owned: Arc<Owned>,
+    db: &mut Db,
+    handler: &WebhookService,
+    owned: &Owned,
 ) -> std::result::Result<Verified, Refused> {
-    tokio::spawn(async move { handler.0.verify(&owned.delivery()).await })
+    db.isolated(async |db| handler.0.verify(db, &owned.delivery()).await)
         .await
         .unwrap_or(Err(Refused))
 }
 async fn handle(
     db: &mut Db,
-    handler: Arc<WebhookService>,
-    owned: Arc<Owned>,
+    handler: &WebhookService,
+    owned: &Owned,
     verified: Verified,
 ) -> std::result::Result<(), Refused> {
     // On the delivery's own unit, with a handler's panic caught there: a
@@ -451,13 +450,13 @@ async fn attempt(
         Ok(body) => body,
         Err(outcome) => return (outcome, Record::Audit),
     };
-    let owned = Arc::new(Owned {
+    let owned = Owned {
         method,
         headers,
         body,
         ip: sender.parse().ok(),
-    });
-    let Ok(verified) = verify(service.clone(), owned.clone()).await else {
+    };
+    let Ok(verified) = verify(db, &service, &owned).await else {
         return (Outcome::VerificationRefused, Record::Audit);
     };
     match boundary
@@ -468,7 +467,7 @@ async fn attempt(
         Ok(None) => return (Outcome::RateLimited, Record::Aggregated),
         Err(_) => return (Outcome::HostUnavailable, Record::Audit),
     }
-    match handle(db, service, owned, verified).await {
+    match handle(db, &service, &owned, verified).await {
         Ok(()) => (Outcome::Accepted, Record::Audit),
         Err(Refused) => (Outcome::HandlerRefused, Record::Audit),
     }

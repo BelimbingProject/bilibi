@@ -16,4 +16,5 @@ too-many-arguments-threshold = 12
 disallowed-methods = [
     { path = "tokio_postgres::connect", reason = "take the `Db` your caller passed; only a host opens units (`bilibi_database_pool::Pool::open`), ADR 36" },
     { path = "tokio_postgres::Config::connect", reason = "take the `Db` your caller passed; only a host opens units (`bilibi_database_pool::Pool::open`), ADR 36" },
+    { path = "tokio_postgres::Config::connect_raw", reason = "take the `Db` your caller passed; only a host opens units (`bilibi_database_pool::Pool::open`), ADR 36" },
 ]

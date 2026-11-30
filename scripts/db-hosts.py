@@ -48,6 +48,9 @@ ALLOWED = {
     "r2d2": set(),
     "r2d2_postgres": set(),
     "sqlx": set(),
+    "sqlx-core": set(),
+    "sqlx-postgres": set(),
+    "postgres": set(),
 }
 WHY = {
     "bilibi-database-pool": "take the `Db` your caller passed; only a host opens units of work (ADR 36)",

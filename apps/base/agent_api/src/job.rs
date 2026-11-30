@@ -86,11 +86,15 @@ pub(crate) fn principal_writes(
 
 pub struct JobContracts {
     registry: Arc<Registry>,
+    boundary: Arc<bilibi_database::MutationBoundary>,
 }
 
 impl JobContracts {
-    pub fn new(registry: Arc<Registry>) -> Self {
-        Self { registry }
+    pub(crate) fn new(
+        registry: Arc<Registry>,
+        boundary: Arc<bilibi_database::MutationBoundary>,
+    ) -> Self {
+        Self { registry, boundary }
     }
 
     /// A write contract a job may call: registered, a reviewed write, open to
@@ -183,14 +187,22 @@ impl JobContracts {
         let Handler::SafeWrite(owner) = registered.definition.handler else {
             return Err(Error::WritesNotEnabled);
         };
-        let tx = client
+        let mut tx = client
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
         let reservations = crate::PreviewReservations::default();
-        let output = owner
-            .preview(&crate::TransactionRead(&tx, &reservations), &scope, input)
-            .await;
+        let output = if owner.simulates_preview() {
+            self.boundary
+                .simulate(&mut tx, scope.mutation_context(key), async |child| {
+                    owner.simulate_preview(child, &scope, input).await
+                })
+                .await?
+        } else {
+            owner
+                .preview(&crate::TransactionRead(&tx, &reservations), &scope, input)
+                .await
+        };
         crate::finish_read_transaction(tx, &output).await?;
         output.map(|output| output.envelope(key))
     }
@@ -246,13 +258,18 @@ impl JobContracts {
             return Err(Error::WritesNotEnabled);
         };
         let reservations = crate::PreviewReservations::default();
-        let preview = owner
-            .preview(
-                &crate::TransactionRead(tx.sql(), &reservations),
-                &scope,
-                input,
-            )
-            .await;
+        let preview = if owner.simulates_preview() {
+            tx.simulate(async |child| owner.simulate_preview(child, &scope, input).await)
+                .await?
+        } else {
+            owner
+                .preview(
+                    &crate::TransactionRead(tx.sql(), &reservations),
+                    &scope,
+                    input,
+                )
+                .await
+        };
         if matches!(
             preview,
             Err(Error::Backend(

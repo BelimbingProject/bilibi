@@ -53,6 +53,12 @@ pub trait ReadClient: ProofClient {
         sql: &'a str,
         params: &'a [&'a (dyn ToSql + Sync)],
     ) -> ProofFuture<'a, Vec<Row>>;
+
+    /// The same connection, when directly available, for an existing read
+    /// API that needs a concrete client. SQL still joins an active transaction.
+    fn connection(&self) -> Option<&tokio_postgres::Client> {
+        None
+    }
 }
 impl<T: GenericClient + Sync> ReadClient for T {
     fn query<'a>(
@@ -61,6 +67,10 @@ impl<T: GenericClient + Sync> ReadClient for T {
         params: &'a [&'a (dyn ToSql + Sync)],
     ) -> ProofFuture<'a, Vec<Row>> {
         Box::pin(async move { Ok(GenericClient::query(self, sql, params).await?) })
+    }
+
+    fn connection(&self) -> Option<&tokio_postgres::Client> {
+        Some(GenericClient::client(self))
     }
 }
 
