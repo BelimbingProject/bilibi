@@ -53,8 +53,8 @@ pub(super) fn application_version(
 }
 
 /// A nightly (`nightly-YYYY-MM-DD`, or `nightly-YYYY-MM-DD-HHMM` when one day
-/// has several) says when it was built: `build ddmm-hh:mm` in the top-bar time
-/// zone from the record's `built_at` instant, or `build ddmm` from the tag's
+/// has several) says when it was built: `build mmdd-hhmm` in the top-bar time
+/// zone from the record's `built_at` instant, or `build mmdd` from the tag's
 /// date when the record has no valid `built_at`.
 fn nightly_badge(
     nightly: &str,
@@ -75,12 +75,12 @@ fn nightly_badge(
     }
     let Some(built) = built else {
         return Some(VersionBadge {
-            text: format!("build {}", date.strftime("%d%m")),
+            text: format!("build {}", date.strftime("%m%d")),
             title: format!("Nightly build, {}", display.render_date(date)),
             built: None,
         });
     };
-    let short = |zone: jiff::tz::TimeZone| built.to_zoned(zone).strftime("%d%m-%H:%M").to_string();
+    let short = |zone: jiff::tz::TimeZone| built.to_zoned(zone).strftime("%m%d-%H%M").to_string();
     let short_utc = short(jiff::tz::TimeZone::UTC);
     let short_company = jiff::tz::TimeZone::get(&display.timezone)
         .map(short)
