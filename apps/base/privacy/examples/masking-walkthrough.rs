@@ -625,15 +625,22 @@ async fn main() -> Result<()> {
     const DECISIONS: &str = "SELECT count(*) FILTER (WHERE allowed), count(*) FILTER (WHERE NOT allowed) FROM authz_decision_log WHERE tenant_id=1 AND user_id=$1 AND capability='privacy.field.reveal'";
     let decided = client.query_one(DECISIONS, &[&viewer.user()]).await?;
     let (allows, denials): (i64, i64) = (decided.get(0), decided.get(1));
-    let mut holder = db.get().await?;
-    let hold = holder.transaction().await?;
+    let hold = db.get_mut().await?.transaction().await?;
     hold.batch_execute("LOCK TABLE persons IN ACCESS EXCLUSIVE MODE")
         .await?;
     let reveal = tokio::spawn({
         let (privacy, viewer) = (privacy.clone(), viewer.clone());
+        let mut unit = pool.open();
         async move {
             privacy
-                .reveal_field(&viewer, "persons", "email", &json!(1), "Ticket REVOKED")
+                .reveal_field(
+                    &mut unit,
+                    &viewer,
+                    "persons",
+                    "email",
+                    &json!(1),
+                    "Ticket REVOKED",
+                )
                 .await
         }
     });
@@ -659,7 +666,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     hold.commit().await?;
-    drop(holder);
+    db.release();
     let outcome = reveal.await?;
     let decided = client.query_one(DECISIONS, &[&viewer.user()]).await?;
     let recorded: i64 = client
