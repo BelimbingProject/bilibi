@@ -4,7 +4,7 @@
 {% import "components.html" as c %}
 {% import "dialog.html" as dialog %}
 {% call dialog::modal(id="tenant-owner-dialog", title=consequence, cancel_event="cancel_owner", width=bilibi_ui::ModalWidth::Compact, description=detail) %}
-{{ body|safe }}
+{{ body }}
 <div class="mt-3 flex flex-wrap justify-end gap-2">
 {% call c::button(id="tenant-owner-dialog-cancel", button_type="button", event="cancel_owner") %}Cancel{% endcall %}
 {% call c::button(id="tenant-owner-dialog-confirm", button_type="button", variant=bilibi_ui::ButtonVariant::Primary, event="confirm_owner", working=working) %}{{ confirm }}{% endcall %}

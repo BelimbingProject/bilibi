@@ -9,6 +9,7 @@
 //! dialog or button and again before it writes, as the source checks `allowed?`
 //! on both. A refusal is a flash, never a page-clearing error. Parent names and
 //! sub-tenant counts are derived from the identity list, not from associations.
+use crate::owner_web::{OwnerDialogDraft, OwnerDraft, OWNER_NONE, OWNER_SELF};
 use crate::{ADD_OWNER, CREATE, LIST, PAGES, REACTIVATE, SUSPEND};
 use askama::Template;
 use bilibi_agent_api::{
@@ -27,8 +28,8 @@ use bilibi_ui::page::{
 use bilibi_ui::{
     params, Badge, BadgeKind, BuiltinColumn, Choice, ColumnType, ColumnsOutcome, CommitStates,
     CommitStatus, CreateButton, Field, FlashMap, FlexRow, FlexTable, Form, Html, IconButton,
-    InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, RadioGroup, SortDir,
-    StatusKind, TableEmpty, NO_FLASH,
+    InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, SortDir, StatusKind,
+    TableEmpty, NO_FLASH,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -302,166 +303,7 @@ impl MoveDraft {
     }
 }
 
-/// The radio values of the first owner choice.
-const OWNER_NONE: &str = "none";
-const OWNER_SELF: &str = "self";
-const OWNER_OTHER: &str = "other";
-
-/// The first owner choice while a dialog is open: nobody, the person's own
-/// sign-in (shown by name and email, never as "me"), or another address.
-#[derive(Clone, Debug)]
-struct OwnerDraft {
-    choice: String,
-    email: String,
-    errors: Vec<String>,
-}
-impl OwnerDraft {
-    fn new(choice: &str) -> Self {
-        Self {
-            choice: choice.into(),
-            email: String::new(),
-            errors: Vec::new(),
-        }
-    }
-    /// Takes the posted choice and address, keeping a known choice only.
-    fn take(&mut self, choice: Option<&str>, email: Option<&str>) {
-        if let Some(choice) =
-            choice.filter(|choice| [OWNER_NONE, OWNER_SELF, OWNER_OTHER].contains(choice))
-        {
-            self.choice = choice.into();
-        }
-        if let Some(email) = email {
-            self.email = email.chars().take(256).collect();
-        }
-        self.errors.clear();
-    }
-    /// The `owner_email` to submit: `Ok(None)` for nobody, or the error shown
-    /// under the address when another person was chosen without one.
-    fn input(&mut self, scope: &Scope) -> Option<Option<String>> {
-        match self.choice.as_str() {
-            OWNER_OTHER if self.email.trim().is_empty() => {
-                self.errors = vec!["Owner email can't be blank.".into()];
-                None
-            }
-            OWNER_OTHER => Some(Some(self.email.trim().to_owned())),
-            // The Add Tenant form always shows the address: one typed with
-            // another choice is refused, never silently dropped.
-            _ if !self.email.trim().is_empty() => {
-                self.errors = vec![
-                    "Owner email is only for Someone else, by email invitation. Choose it, or clear the address.".into(),
-                ];
-                None
-            }
-            OWNER_SELF => Some(Some(scope.email.clone())),
-            _ => Some(None),
-        }
-    }
-    /// The radio group and, for another person, their address. `form` names
-    /// the create form's fields (`tenant[...]`); the owner dialog's are bare.
-    fn render(&self, scope: &Scope, form: Option<&str>, hint: &str) -> Result<Html> {
-        let mut options = Vec::with_capacity(3);
-        if form.is_some() {
-            options.push(Choice::new("No one for now", OWNER_NONE));
-        }
-        options.push(Choice::new(
-            format!("{} ({})", scope.user_name, scope.email),
-            OWNER_SELF,
-        ));
-        options.push(Choice::new(
-            "Someone else, by email invitation",
-            OWNER_OTHER,
-        ));
-        let group = match form {
-            Some(form) => RadioGroup::in_form(form, "owner", options),
-            None => RadioGroup::new("tenant-owner-choice", "owner", options),
-        }
-        .id("tenant-owner-choice")
-        .label("First owner")
-        .hint(hint)
-        .value(self.choice.clone());
-        let mut html = render(group)?;
-        // The owner dialog reports each change and shows the address only
-        // for Someone else. The Add Tenant form reports nothing until Create
-        // (it keeps a typed draft across a remount), so it always shows it.
-        let field = match form {
-            Some(form) => Field::in_form(form, "owner_email").hint(
-                "Only for Someone else: they get an email invitation to set up their own sign-in.",
-            ),
-            None if self.choice == OWNER_OTHER => Field::named("owner_email")
-                .hint("They get an email invitation to set up their own sign-in.")
-                .required(),
-            None => return Ok(html),
-        }
-        .id("tenant-owner-email")
-        .label(fields::OWNER_EMAIL.label)
-        .kind(InputKind::Email)
-        .attr("maxlength", "255")
-        .value(self.email.clone())
-        .errors(self.errors.clone());
-        html.push(&render(field)?);
-        Ok(html)
-    }
-    /// What the person reads after the owner was chosen.
-    fn done(&self, scope: &Scope, tenant: &str) -> String {
-        if self.choice == OWNER_SELF {
-            format!(
-                "{} ({}) is an owner of {tenant}. Choose it from the tenant name in the top bar to work in it.",
-                scope.user_name, scope.email
-            )
-        } else {
-            format!(
-                "An owner invitation for {tenant} is on its way to {}.",
-                self.email.trim()
-            )
-        }
-    }
-}
-
-/// The Choose owner dialog of a tenant with no account.
-struct OwnerDialogDraft {
-    id: i64,
-    name: String,
-    owner: OwnerDraft,
-}
-impl OwnerDialogDraft {
-    fn render(&self, scope: &Scope) -> Result<Html> {
-        let body = render(Form {
-            id: "tenant-owner-form",
-            event: "owner_changed",
-            change: true,
-            body: self.owner.render(
-                scope,
-                None,
-                "The owner can sign in to this tenant and invite its people.",
-            )?,
-            ..Form::default()
-        })?;
-        let (confirm, working) = if self.owner.choice == OWNER_OTHER {
-            ("Send invitation", "Sending…")
-        } else {
-            ("Make owner", "Saving…")
-        };
-        render(OwnerDialog {
-            consequence: &format!("Choose the first owner of {}.", self.name),
-            detail: "Nobody can sign in to it yet. The choice is recorded in the audit trail.",
-            confirm,
-            working,
-            body,
-        })
-    }
-}
-
-#[derive(Template)]
-#[template(path = "tenant_owner.html")]
-struct OwnerDialog<'a> {
-    consequence: &'a str,
-    detail: &'a str,
-    confirm: &'a str,
-    working: &'a str,
-    body: Html,
-}
-
-fn render(fragment: impl Template) -> Result<Html> {
+pub(crate) fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)
 }
 

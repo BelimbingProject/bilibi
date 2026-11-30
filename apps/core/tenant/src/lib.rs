@@ -3,6 +3,7 @@
 mod operations;
 mod oversight;
 mod oversight_web;
+mod owner_web;
 mod web;
 
 use bilibi_agent_api::{Error as ContractError, Result};
