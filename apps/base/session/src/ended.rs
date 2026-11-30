@@ -323,6 +323,19 @@ impl Sessions {
         if tenant <= 0 {
             return Err(Error::Invalid);
         }
+        // A tenant nobody is signed in to ends nothing: a write that reports
+        // no change is refused, so decide that before writing.
+        if tx
+            .sql()
+            .query_opt(
+                "SELECT 1 FROM sessions WHERE tenant_id=$1 LIMIT 1 FOR UPDATE",
+                &[&tenant],
+            )
+            .await?
+            .is_none()
+        {
+            return Ok(0);
+        }
         let ended = tx
             .mutate(move |sql| {
                 Box::pin(async move {

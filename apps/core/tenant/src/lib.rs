@@ -23,6 +23,7 @@ pub const LIST: &str = "core.tenant.tenant.list";
 pub const GET: &str = "core.tenant.tenant.get";
 pub const SUSPEND: &str = "core.tenant.tenant.suspend";
 pub const REACTIVATE: &str = "core.tenant.tenant.reactivate";
+pub const ADD_OWNER: &str = "core.tenant.tenant.add_owner";
 const PAGES: &str = "core/tenant.pages";
 
 /// The composition facade. No caller supplies a tenant or actor to act as.
@@ -32,6 +33,7 @@ pub struct TenantService {
     companies: Arc<CompanyService>,
     step_up: Arc<bilibi_step_up::StepUp>,
     oversight: Arc<bilibi_tenancy::Oversight>,
+    users: Arc<bilibi_user::UserService>,
 }
 
 fn tenant_errors(errors: TenantErrors) -> ContractError {
@@ -63,9 +65,38 @@ fn draft(input: &Value) -> Result<(NewTenant, Vec<String>)> {
         companies,
     ))
 }
+/// An owner refusal on the input field it names.
+fn owner_errors(error: bilibi_user::FirstOwnerError) -> ContractError {
+    match error {
+        bilibi_user::FirstOwnerError::Field(errors) => {
+            let mut fields = BTreeMap::<String, Vec<String>>::new();
+            for error in errors {
+                fields
+                    .entry(error.field.into())
+                    .or_default()
+                    .push(error.message);
+            }
+            ContractError::InvalidInput(fields)
+        }
+        bilibi_user::FirstOwnerError::Access(error) => error.into(),
+    }
+}
+/// The owner an input chooses, or its field errors.
+fn owner_choice(input: &Value) -> Result<Option<bilibi_user::OwnerChoice>> {
+    bilibi_user::OwnerChoice::from_input(input)
+        .map_err(|errors| owner_errors(bilibi_user::FirstOwnerError::Field(errors)))
+}
 fn tenant_json(tenant: &bilibi_tenancy::TenantIdentity) -> Value {
     json!({"id":tenant.id,"parent_id":tenant.parent_id,"name":tenant.name,"name_version":tenant.name_version,"status":tenant.status.as_str(),"is_platform_operator":tenant.is_platform_operator,
         "suspension":tenant.suspension.as_ref().map(|suspension| json!({"at":suspension.at,"reason":suspension.reason}))})
+}
+/// What the owner choice means for access, for the review.
+fn owner_effect(owner: bool) -> &'static str {
+    if owner {
+        "The owner can sign in to the new tenant and invite its people. An invited owner gets access after accepting the email invitation."
+    } else {
+        "Nobody gets access to the new tenant. Choose its first owner later from the Tenants page."
+    }
 }
 /// The move named by a suspend or reactivate operation key.
 fn move_of(key: &str) -> Move {
@@ -192,10 +223,77 @@ impl TenantService {
                 .map(|tenant| tenant_json(&tenant)),
             None => None,
         };
+        let owner = match owner_choice(input)? {
+            Some(choice) => Some(
+                self.users
+                    .review_first_owner(sql, scope, None, &choice)
+                    .await
+                    .map_err(owner_errors)?
+                    .to_json(),
+            ),
+            None => None,
+        };
         Ok(
             json!({"summary":"Create a tenant and its companies", "tenant":{"name":tenant.name,"status":TenantStatus::Active.as_str(),"parent":parent},
-            "companies":companies.iter().enumerate().map(|(index,company)| json!({"name":company.name,"code":company.code,"status":company.status,"primary":index==0})).collect::<Vec<_>>() }),
+            "companies":companies.iter().enumerate().map(|(index,company)| json!({"name":company.name,"code":company.code,"status":company.status,"primary":index==0})).collect::<Vec<_>>(),
+            "owner":owner,"access":owner_effect(owner.is_some()) }),
         )
+    }
+    /// What choosing the first owner of an existing tenant would do.
+    async fn review_owner(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        input: &Value,
+    ) -> Result<Value> {
+        let sql = client.sql_client().await?;
+        let proof = bilibi_authz::authorize_operator(sql, scope, bilibi_tenancy::CREATE).await?;
+        let id = input["tenant_id"].as_i64().ok_or(Error::Invalid)?;
+        let tenant = self
+            .tenants
+            .fetch_on(client, &proof, id)
+            .await?
+            .ok_or(ContractError::NotFound)?;
+        let choice = owner_choice(input)?.ok_or_else(|| {
+            ContractError::InvalidInput(BTreeMap::from([(
+                "owner_email".into(),
+                vec!["can't be blank".into()],
+            )]))
+        })?;
+        let owner = self
+            .users
+            .review_first_owner(sql, scope, Some(id), &choice)
+            .await
+            .map_err(owner_errors)?;
+        Ok(
+            json!({"summary":format!("Choose the first owner of tenant “{}”", tenant.name),"tenant":tenant_json(&tenant),"owner":owner.to_json(),"access":owner_effect(true)}),
+        )
+    }
+    /// Makes the chosen owner the first owner of an existing tenant that has
+    /// no account, seated in its primary company.
+    async fn add_owner_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        input: &Value,
+    ) -> Result<Value> {
+        bilibi_authz::authorize_operator(tx.sql(), scope, bilibi_tenancy::CREATE).await?;
+        let id = input["tenant_id"].as_i64().ok_or(Error::Invalid)?;
+        let choice = owner_choice(input)?.ok_or(Error::Invalid)?;
+        self.step_up
+            .require(scope, ADD_OWNER, "tenant owner")
+            .await?;
+        let company = bilibi_company::primary_company(tx.sql(), id)
+            .await?
+            .ok_or(ContractError::NotFound)?
+            .id
+            .get();
+        let owner = self
+            .users
+            .prepare_first_owner_in(tx, scope, (id, company), &choice)
+            .await
+            .map_err(owner_errors)?;
+        Ok(json!({"tenant_id":id,"owner":owner.to_json()}))
     }
     async fn create_in(
         &self,
@@ -211,6 +309,7 @@ impl TenantService {
             .preview_tenant_companies(tx.sql(), scope, &names)
             .await?
             .map_err(ContractError::InvalidInput)?;
+        let choice = owner_choice(input)?;
         self.step_up.require(scope, CREATE, "new tenant").await?;
         let receipt = match self.tenants.create_in(tx, scope, &new).await? {
             CreateOutcome::Created(receipt) => receipt,
@@ -220,8 +319,26 @@ impl TenantService {
             .companies
             .provision_new_tenant_in(tx, scope, &receipt, &names)
             .await?;
+        let owner = match &choice {
+            Some(choice) => Some(
+                self.users
+                    .prepare_first_owner_in(
+                        tx,
+                        scope,
+                        (
+                            receipt.identity().id,
+                            companies.first().ok_or(Error::Internal)?.id,
+                        ),
+                        choice,
+                    )
+                    .await
+                    .map_err(owner_errors)?
+                    .to_json(),
+            ),
+            None => None,
+        };
         Ok(
-            json!({"tenant":tenant_json(receipt.identity()), "companies":companies.iter().enumerate().map(|(index,company)| json!({"id":company.id,"tenant_id":company.tenant_id,"name":company.name,"code":company.code,"status":company.status,"primary":index==0})).collect::<Vec<_>>() }),
+            json!({"tenant":tenant_json(receipt.identity()), "companies":companies.iter().enumerate().map(|(index,company)| json!({"id":company.id,"tenant_id":company.tenant_id,"name":company.name,"code":company.code,"status":company.status,"primary":index==0})).collect::<Vec<_>>(), "owner":owner }),
         )
     }
 }
@@ -236,19 +353,24 @@ bilibi_step_up::declare!(
 );
 bilibi_step_up::declare!(
     "core/tenant",
+    bilibi_step_up::Operation::new(ADD_OWNER, "Choose the first owner of a tenant").floor()
+);
+bilibi_step_up::declare!(
+    "core/tenant",
     bilibi_step_up::Operation::new(REACTIVATE, "Reactivate a tenant").floor()
 );
 
 inventory::submit! {
     bilibi_module_registry::Module {
         id:"core/tenant", layer:bilibi_module_registry::Layer::Core,
-        dependencies:&["base/agent_api","base/authz","base/audit","base/database","base/datetime","base/grid","base/locale","base/menu","base/module_registry","base/session","base/settings","base/step_up","base/system","base/tenancy","base/ui","core/company"], migrations:&[],
+        dependencies:&["base/agent_api","base/authz","base/audit","base/database","base/datetime","base/grid","base/locale","base/menu","base/module_registry","base/session","base/settings","base/step_up","base/system","base/tenancy","base/ui","core/company","core/user"], migrations:&[],
         services:&[
             bilibi_module_registry::Service { id:SERVICE, factory:|services| {
                 let facade = Arc::new(TenantService {
                     tenants:services.get("base/tenancy.tenants")?, sessions:services.get("base/session.sessions")?, companies:services.get(bilibi_company::SERVICE)?,
                     step_up:services.get(bilibi_step_up::SERVICE)?,
                     oversight:services.get(bilibi_tenancy::OVERSIGHT)?,
+                    users:services.get("core/user.accounts")?,
                 });
                 operations::bind(facade.clone())?;
                 Ok(facade)
@@ -268,7 +390,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     method:bilibi_module_registry::contributions::Method::Get, path:"/tenancy/tenants", service:PAGES, operation:"tenants", access:bilibi_module_registry::contributions::Access::AnyOf(&[bilibi_tenancy::LIST,bilibi_tenancy::VIEW]), framed:true,
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PAGES, bilibi_module_registry::Provenance { module:"core/tenant", source:file!(), line:line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service:PAGES, contracts:&[("save_field",RENAME),("create",CREATE),("confirm_suspend",SUSPEND),("confirm_reactivate",REACTIVATE)], pending:bilibi_module_registry::contributions::Pending::None,
+    service:PAGES, contracts:&[("save_field",RENAME),("create",CREATE),("confirm_suspend",SUSPEND),("confirm_reactivate",REACTIVATE),("confirm_owner",ADD_OWNER)], pending:bilibi_module_registry::contributions::Pending::None,
 }) }
 
 bilibi_menu::contribute!(

@@ -1,6 +1,7 @@
 //! `/tenancy/tenants` (`core/tenant.pages`, operation `tenants`): the platform
-//! tenant list, its Add Tenant dialog and the Suspend and Reactivate row
-//! actions with their reason dialog.
+//! tenant list, its Add Tenant dialog (with the first owner choice), the
+//! Choose owner row action of a tenant with no account, and the Suspend and
+//! Reactivate row actions with their reason dialog.
 //!
 //! The directory reads require operator standing and LIST. The own-tenant
 //! list uses the detail operation with VIEW. The page asks the
@@ -8,7 +9,7 @@
 //! dialog or button and again before it writes, as the source checks `allowed?`
 //! on both. A refusal is a flash, never a page-clearing error. Parent names and
 //! sub-tenant counts are derived from the identity list, not from associations.
-use crate::{CREATE, LIST, PAGES, REACTIVATE, SUSPEND};
+use crate::{ADD_OWNER, CREATE, LIST, PAGES, REACTIVATE, SUSPEND};
 use askama::Template;
 use bilibi_agent_api::{
     page::{Call, PageContracts},
@@ -26,8 +27,8 @@ use bilibi_ui::page::{
 use bilibi_ui::{
     params, Badge, BadgeKind, BuiltinColumn, Choice, ColumnType, ColumnsOutcome, CommitStates,
     CommitStatus, CreateButton, Field, FlashMap, FlexRow, FlexTable, Form, Html, IconButton,
-    InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, SortDir, StatusKind,
-    TableEmpty, NO_FLASH,
+    InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, RadioGroup, SortDir,
+    StatusKind, TableEmpty, NO_FLASH,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -35,7 +36,7 @@ use std::{
 };
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Each tenant is a separate customer with its own data.";
+const DESCRIPTION: &str = "Each tenant is a separate customer with its own data. Switch between the tenants you belong to from the tenant name in the top bar.";
 const DENIED: &str = "You do not have permission to create a tenant.";
 /// The address parameter that says the Add Tenant dialog is open. The dialog
 /// lives in the mounted state, which a dropped socket's remount and a step-up
@@ -43,6 +44,7 @@ const DENIED: &str = "You do not have permission to create a tenant.";
 /// person's typing and nothing was created (issue 995).
 const NEW: &str = "new";
 const MOVE_DENIED: &str = "You do not have permission to change a tenant's status.";
+const OWNER_DENIED: &str = "You do not have permission to choose a tenant's owner.";
 
 /// The source sorts in memory from `id` ascending; the URL carries a changed
 /// sort so Back and reload restore it. There is no paging: every tenant shows.
@@ -72,6 +74,7 @@ bilibi_ui::record_fields! { "core/tenant", pub(crate) mod fields {
     SUSPENSION: bilibi_ui::RecordField::new("suspension", "Suspension", bilibi_ui::RecordFieldType::String),
     PRIMARY_COMPANY: bilibi_ui::RecordField::new("primary_company", "Primary company", bilibi_ui::RecordFieldType::String).excluded("Entered when the tenant is created; no tenant view reads it back"),
     ADDITIONAL_COMPANIES: bilibi_ui::RecordField::new("additional_companies", "Additional companies", bilibi_ui::RecordFieldType::Array).excluded("A list of companies, not a scalar tenant field"),
+    OWNER_EMAIL: bilibi_ui::RecordField::new("owner_email", "Owner email", bilibi_ui::RecordFieldType::String).excluded("The address an owner invitation is sent to; not kept on the tenant"),
 } }
 
 fn builtin(field: bilibi_ui::RecordField) -> BuiltinColumn {
@@ -116,6 +119,7 @@ struct DirectoryTenant {
     status: TenantStatus,
     is_platform_operator: bool,
     suspension: Option<Suspension>,
+    needs_owner: bool,
 }
 
 /// One tenant as the table shows it.
@@ -128,6 +132,7 @@ struct TenantRow {
     children_count: usize,
     status: TenantStatus,
     suspension: Option<Suspension>,
+    needs_owner: bool,
 }
 
 fn present(
@@ -157,6 +162,7 @@ fn present(
             children_count: children.get(&identity.id).copied().unwrap_or(0),
             status: identity.status,
             suspension: identity.suspension.clone(),
+            needs_owner: identity.needs_owner,
         })
         .collect();
     rows.sort_by(|a, b| {
@@ -296,6 +302,165 @@ impl MoveDraft {
     }
 }
 
+/// The radio values of the first owner choice.
+const OWNER_NONE: &str = "none";
+const OWNER_SELF: &str = "self";
+const OWNER_OTHER: &str = "other";
+
+/// The first owner choice while a dialog is open: nobody, the person's own
+/// sign-in (shown by name and email, never as "me"), or another address.
+#[derive(Clone, Debug)]
+struct OwnerDraft {
+    choice: String,
+    email: String,
+    errors: Vec<String>,
+}
+impl OwnerDraft {
+    fn new(choice: &str) -> Self {
+        Self {
+            choice: choice.into(),
+            email: String::new(),
+            errors: Vec::new(),
+        }
+    }
+    /// Takes the posted choice and address, keeping a known choice only.
+    fn take(&mut self, choice: Option<&str>, email: Option<&str>) {
+        if let Some(choice) =
+            choice.filter(|choice| [OWNER_NONE, OWNER_SELF, OWNER_OTHER].contains(choice))
+        {
+            self.choice = choice.into();
+        }
+        if let Some(email) = email {
+            self.email = email.chars().take(256).collect();
+        }
+        self.errors.clear();
+    }
+    /// The `owner_email` to submit: `Ok(None)` for nobody, or the error shown
+    /// under the address when another person was chosen without one.
+    fn input(&mut self, scope: &Scope) -> Option<Option<String>> {
+        match self.choice.as_str() {
+            OWNER_OTHER if self.email.trim().is_empty() => {
+                self.errors = vec!["Owner email can't be blank.".into()];
+                None
+            }
+            OWNER_OTHER => Some(Some(self.email.trim().to_owned())),
+            // The Add Tenant form always shows the address: one typed with
+            // another choice is refused, never silently dropped.
+            _ if !self.email.trim().is_empty() => {
+                self.errors = vec![
+                    "Owner email is only for Someone else, by email invitation. Choose it, or clear the address.".into(),
+                ];
+                None
+            }
+            OWNER_SELF => Some(Some(scope.email.clone())),
+            _ => Some(None),
+        }
+    }
+    /// The radio group and, for another person, their address. `form` names
+    /// the create form's fields (`tenant[...]`); the owner dialog's are bare.
+    fn render(&self, scope: &Scope, form: Option<&str>, hint: &str) -> Result<Html> {
+        let mut options = Vec::with_capacity(3);
+        if form.is_some() {
+            options.push(Choice::new("No one for now", OWNER_NONE));
+        }
+        options.push(Choice::new(
+            format!("{} ({})", scope.user_name, scope.email),
+            OWNER_SELF,
+        ));
+        options.push(Choice::new(
+            "Someone else, by email invitation",
+            OWNER_OTHER,
+        ));
+        let group = match form {
+            Some(form) => RadioGroup::in_form(form, "owner", options),
+            None => RadioGroup::new("tenant-owner-choice", "owner", options),
+        }
+        .id("tenant-owner-choice")
+        .label("First owner")
+        .hint(hint)
+        .value(self.choice.clone());
+        let mut html = render(group)?;
+        // The owner dialog reports each change and shows the address only
+        // for Someone else. The Add Tenant form reports nothing until Create
+        // (it keeps a typed draft across a remount), so it always shows it.
+        let field = match form {
+            Some(form) => Field::in_form(form, "owner_email").hint(
+                "Only for Someone else: they get an email invitation to set up their own sign-in.",
+            ),
+            None if self.choice == OWNER_OTHER => Field::named("owner_email")
+                .hint("They get an email invitation to set up their own sign-in.")
+                .required(),
+            None => return Ok(html),
+        }
+        .id("tenant-owner-email")
+        .label(fields::OWNER_EMAIL.label)
+        .kind(InputKind::Email)
+        .attr("maxlength", "255")
+        .value(self.email.clone())
+        .errors(self.errors.clone());
+        html.push(&render(field)?);
+        Ok(html)
+    }
+    /// What the person reads after the owner was chosen.
+    fn done(&self, scope: &Scope, tenant: &str) -> String {
+        if self.choice == OWNER_SELF {
+            format!(
+                "{} ({}) is an owner of {tenant}. Choose it from the tenant name in the top bar to work in it.",
+                scope.user_name, scope.email
+            )
+        } else {
+            format!(
+                "An owner invitation for {tenant} is on its way to {}.",
+                self.email.trim()
+            )
+        }
+    }
+}
+
+/// The Choose owner dialog of a tenant with no account.
+struct OwnerDialogDraft {
+    id: i64,
+    name: String,
+    owner: OwnerDraft,
+}
+impl OwnerDialogDraft {
+    fn render(&self, scope: &Scope) -> Result<Html> {
+        let body = render(Form {
+            id: "tenant-owner-form",
+            event: "owner_changed",
+            change: true,
+            body: self.owner.render(
+                scope,
+                None,
+                "The owner can sign in to this tenant and invite its people.",
+            )?,
+            ..Form::default()
+        })?;
+        let (confirm, working) = if self.owner.choice == OWNER_OTHER {
+            ("Send invitation", "Sending…")
+        } else {
+            ("Make owner", "Saving…")
+        };
+        render(OwnerDialog {
+            consequence: &format!("Choose the first owner of {}.", self.name),
+            detail: "Nobody can sign in to it yet. The choice is recorded in the audit trail.",
+            confirm,
+            working,
+            body,
+        })
+    }
+}
+
+#[derive(Template)]
+#[template(path = "tenant_owner.html")]
+struct OwnerDialog<'a> {
+    consequence: &'a str,
+    detail: &'a str,
+    confirm: &'a str,
+    working: &'a str,
+    body: Html,
+}
+
 fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)
 }
@@ -349,6 +514,7 @@ struct Draft {
     primary_company: String,
     additional_companies: String,
     company_errors: BTreeMap<String, Vec<String>>,
+    owner: Option<OwnerDraft>,
 }
 
 struct CreateForm {
@@ -357,6 +523,7 @@ struct CreateForm {
     summary: bilibi_ui::ErrorSummary,
     primary_company: Field,
     additional_companies: Field,
+    owner: Html,
 }
 
 #[derive(Template)]
@@ -368,6 +535,7 @@ struct TenantsView<'a> {
     table: Html,
     create: Option<CreateForm>,
     moving: Option<Html>,
+    owning: Option<Html>,
 }
 
 struct TenantsPage {
@@ -376,9 +544,13 @@ struct TenantsPage {
     columns: ListColumns,
     create: Option<Draft>,
     moving: Option<MoveDraft>,
+    owning: Option<OwnerDialogDraft>,
     statuses: CommitStates,
     notice: String,
     flash: Option<(StatusKind, String)>,
+    /// A full reload after the person became an owner, so the top bar's
+    /// tenant switcher (rendered once per page) lists the new tenant.
+    reload: bool,
 }
 
 impl TenantsPage {
@@ -389,9 +561,11 @@ impl TenantsPage {
             columns: ListColumns::mount("tenants", builtins()).map_err(|_| Error::Internal)?,
             create: None,
             moving: None,
+            owning: None,
             statuses: CommitStates::default(),
             notice: String::new(),
             flash: None,
+            reload: false,
         })
     }
 
@@ -540,6 +714,7 @@ impl TenantsPage {
             table: render(table)?,
             create: None,
             moving: None,
+            owning: None,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -549,7 +724,7 @@ impl TenantsPage {
         &self,
         rows: &[TenantRow],
         display: &DisplayContext,
-        may: (bool, bool, bool),
+        may: (bool, bool, bool, bool),
     ) -> Result<Html> {
         let mut flex_rows = Vec::with_capacity(rows.len());
         for row in rows {
@@ -616,6 +791,18 @@ impl TenantsPage {
                 }
                 _ => {}
             }
+            if may.3 && row.needs_owner && row.status == TenantStatus::Active {
+                flex.actions.push(&render(IconButton {
+                    id: &format!("tenants-owner-{}", row.id),
+                    event: "request_owner",
+                    name: "id",
+                    value: &row.id.to_string(),
+                    ..IconButton::new(
+                        "user-plus",
+                        &format!("Choose the first owner of {}", row.name),
+                    )
+                })?);
+            }
             flex_rows.push(flex);
         }
         let mut table = FlexTable::new("tenants", self.columns.flex_columns(), flex_rows)
@@ -632,8 +819,10 @@ impl TenantsPage {
         render(table)
     }
 
-    fn form(&self, identities: &[DirectoryTenant]) -> Option<CreateForm> {
-        let draft = self.create.as_ref()?;
+    fn form(&self, scope: &Scope, identities: &[DirectoryTenant]) -> Result<Option<CreateForm>> {
+        let Some(draft) = self.create.as_ref() else {
+            return Ok(None);
+        };
         let mut parents: Vec<&DirectoryTenant> = identities.iter().collect();
         parents.sort_by_key(|identity| identity.id);
         let mut summary = bilibi_ui::ErrorSummary::new("tenant-create-errors");
@@ -668,7 +857,19 @@ impl TenantsPage {
                 summary.push(id, bilibi_ui::error_sentence(label, &error));
             }
         }
-        Some(CreateForm {
+        let owner = draft
+            .owner
+            .clone()
+            .unwrap_or_else(|| OwnerDraft::new(OWNER_NONE));
+        for error in &owner.errors {
+            summary.push("tenant-owner-email", error.clone());
+        }
+        Ok(Some(CreateForm {
+            owner: owner.render(
+                scope,
+                Some("tenant"),
+                "The owner can sign in to the new tenant and invite its people. You can also choose one later.",
+            )?,
             summary,
             primary_company: Field::in_form("tenant", "primary_company")
                 .id("tenant-primary-company")
@@ -719,7 +920,7 @@ impl TenantsPage {
                 )
                 .value(draft.parent_id.clone())
                 .errors(draft.errors.parent_id.clone()),
-        })
+        }))
     }
 
     async fn body(&mut self, scope: &Scope, rows_changed: bool) -> Result<String> {
@@ -762,6 +963,7 @@ impl TenantsPage {
                         }),
                         None => None,
                     },
+                    needs_owner: row["needs_owner"].as_bool().unwrap_or(false),
                 });
             }
             if rows.is_empty()
@@ -779,6 +981,7 @@ impl TenantsPage {
             self.may(scope, Move::Suspend.capability()).await?,
             self.may(scope, Move::Reactivate.capability()).await?,
             self.rename_allowed(scope, scope.tenant()).await?,
+            can_create,
         );
         let display = self.display(scope).await?;
         let rows = present(
@@ -813,8 +1016,13 @@ impl TenantsPage {
             flash,
             actions,
             table: self.table(&rows, &display, may)?,
-            create: self.form(&identities),
+            create: self.form(scope, &identities)?,
             moving: self.moving.as_ref().map(MoveDraft::render).transpose()?,
+            owning: self
+                .owning
+                .as_ref()
+                .map(|draft| draft.render(scope))
+                .transpose()?,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -953,6 +1161,113 @@ impl TenantsPage {
                 self.create = None;
                 Ok(false)
             }
+            "request_owner" => {
+                let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
+                if self.create_proof(scope).await?.is_none() {
+                    self.flash(StatusKind::Error, OWNER_DENIED);
+                    return Ok(false);
+                }
+                // The name and the open choice come from the directory, never
+                // from the event.
+                let tenant = match self
+                    .pages
+                    .contracts
+                    .read(scope, crate::GET, &serde_json::json!({"tenant_id":id}))
+                    .await
+                {
+                    Ok(value) => value["result"].clone(),
+                    Err(ContractError::NotFound) => {
+                        self.flash(StatusKind::Error, "That tenant no longer exists.");
+                        return Ok(true);
+                    }
+                    Err(error) => return Err(contract_error(error)),
+                };
+                if tenant["needs_owner"] != true || tenant["status"] != "active" {
+                    self.flash(
+                        StatusKind::Error,
+                        "This tenant already has accounts. Its people are invited from inside it.",
+                    );
+                    return Ok(true);
+                }
+                self.owning = Some(OwnerDialogDraft {
+                    id,
+                    name: tenant["name"].as_str().ok_or(Error::Internal)?.into(),
+                    owner: OwnerDraft::new(OWNER_SELF),
+                });
+                Ok(false)
+            }
+            "owner_changed" => {
+                if let Some(draft) = &mut self.owning {
+                    draft.owner.take(get("owner"), get("owner_email"));
+                }
+                Ok(false)
+            }
+            "cancel_owner" => {
+                self.owning = None;
+                Ok(false)
+            }
+            "confirm_owner" => {
+                let Some(draft) = &mut self.owning else {
+                    return Ok(false);
+                };
+                let Some(Some(email)) = draft.owner.input(scope) else {
+                    return Ok(false);
+                };
+                let call = Call {
+                    scope,
+                    credential,
+                    service: PAGES,
+                    event: "confirm_owner",
+                    contract: ADD_OWNER,
+                };
+                let input = serde_json::json!({"tenant_id":draft.id,"owner_email":email});
+                match self.pages.contracts.submit(&call, input).await {
+                    Ok(_) => {
+                        let done = draft.owner.done(scope, &draft.name);
+                        self.reload = draft.owner.choice == OWNER_SELF;
+                        self.owning = None;
+                        self.flash(StatusKind::Success, done);
+                        Ok(true)
+                    }
+                    Err(ContractError::InvalidInput(mut fields)) => {
+                        if let Some(errors) = fields.remove("owner_email") {
+                            draft.owner.errors = errors
+                                .iter()
+                                .map(|error| {
+                                    bilibi_ui::error_sentence(fields::OWNER_EMAIL.label, error)
+                                })
+                                .collect();
+                            if draft.owner.choice == OWNER_SELF {
+                                let message = draft.owner.errors.join(" ");
+                                self.owning = None;
+                                self.flash(StatusKind::Error, message);
+                                return Ok(true);
+                            }
+                            return Ok(false);
+                        }
+                        let message = fields
+                            .into_values()
+                            .flatten()
+                            .next()
+                            .map(|error| bilibi_ui::error_sentence("First owner", &error))
+                            .unwrap_or_else(|| "The owner was not chosen.".into());
+                        self.owning = None;
+                        self.flash(StatusKind::Error, message);
+                        Ok(true)
+                    }
+                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                        self.owning = None;
+                        self.flash(StatusKind::Error, OWNER_DENIED);
+                        Ok(false)
+                    }
+                    Err(ContractError::NotFound) => {
+                        self.owning = None;
+                        self.flash(StatusKind::Error, "That tenant no longer exists.");
+                        Ok(true)
+                    }
+                    Err(error) => Err(contract_error(error)),
+                }
+            }
             "request_suspend" | "request_reactivate" => {
                 let change = if get("type") == Some("request_suspend") {
                     Move::Suspend
@@ -1080,6 +1395,14 @@ impl TenantsPage {
                 let field = |key: &str| posted.get(key).cloned().unwrap_or_default();
                 // The source's changeset trims the name before validation, so
                 // the draft echoed back with an error is the trimmed one.
+                // A radio the submit did not carry keeps the choice the dialog
+                // last reported, never silently "No one".
+                let mut owner = self
+                    .create
+                    .as_ref()
+                    .and_then(|draft| draft.owner.clone())
+                    .unwrap_or_else(|| OwnerDraft::new(OWNER_NONE));
+                owner.take(Some(&field("owner")), Some(&field("owner_email")));
                 let mut draft = Draft {
                     name: field("name").trim().to_owned(),
                     parent_id: field("parent_id"),
@@ -1087,6 +1410,12 @@ impl TenantsPage {
                     primary_company: field("primary_company"),
                     additional_companies: field("additional_companies"),
                     company_errors: BTreeMap::new(),
+                    owner: Some(owner),
+                };
+                let Some(owner_email) = draft.owner.as_mut().and_then(|owner| owner.input(scope))
+                else {
+                    self.create = Some(draft);
+                    return Ok(false);
                 };
                 let parent_id = params::blank_to_none(Some(&draft.parent_id));
                 let parent = parent_id.map(|text| params::positive_id(Some(&text)));
@@ -1105,6 +1434,9 @@ impl TenantsPage {
                 if let Some(parent) = parent.flatten() {
                     input["parent_id"] = serde_json::json!(parent);
                 }
+                if let Some(email) = owner_email {
+                    input["owner_email"] = serde_json::json!(email);
+                }
                 let call = Call {
                     scope,
                     credential,
@@ -1114,13 +1446,34 @@ impl TenantsPage {
                 };
                 match self.pages.contracts.submit(&call, input).await {
                     Ok(_) => {
+                        let message = match draft.owner.as_ref() {
+                            Some(owner) if owner.choice != OWNER_NONE => format!(
+                                "Tenant and companies created. {}",
+                                owner.done(scope, &draft.name)
+                            ),
+                            _ => "Tenant and companies created. Nobody can sign in to it until you choose its first owner.".into(),
+                        };
+                        self.reload = draft
+                            .owner
+                            .as_ref()
+                            .is_some_and(|owner| owner.choice == OWNER_SELF);
                         self.create = None;
-                        self.flash(StatusKind::Success, "Tenant and companies created.");
+                        self.flash(StatusKind::Success, message);
                         Ok(true)
                     }
                     Err(ContractError::InvalidInput(mut fields)) => {
                         draft.errors.name = fields.remove("name").unwrap_or_default();
                         draft.errors.parent_id = fields.remove("parent_id").unwrap_or_default();
+                        if let (Some(errors), Some(owner)) =
+                            (fields.remove("owner_email"), draft.owner.as_mut())
+                        {
+                            owner.errors = errors
+                                .iter()
+                                .map(|error| {
+                                    bilibi_ui::error_sentence(fields::OWNER_EMAIL.label, error)
+                                })
+                                .collect();
+                        }
                         draft.company_errors = fields;
                         self.create = Some(draft);
                         Ok(false)
@@ -1190,6 +1543,13 @@ impl LiveState<Scope, Error> for TenantsPage {
                 }
             };
             let html = self.body(request.scope, rows_changed).await?;
+            if std::mem::take(&mut self.reload) {
+                return Ok(LiveBody {
+                    redirect: Some("/tenancy/tenants".into()),
+                    flash: self.flash.take(),
+                    ..LiveBody::default()
+                });
+            }
             Ok(LiveBody {
                 html,
                 query: self.query(),

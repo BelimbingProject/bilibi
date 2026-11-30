@@ -13,6 +13,7 @@ mod device_page;
 mod oauth_client;
 mod plugin;
 mod provider;
+mod working;
 use provider::prove_provider;
 mod registration;
 mod retention;
@@ -125,6 +126,10 @@ pub enum OAuthError {
     PersonRequired,
     #[error("not_found")]
     NotFound,
+    /// The other tenant the connection worked in is no longer available to
+    /// its person; the connection is back in its own tenant.
+    #[error("tenant_unavailable")]
+    TenantUnavailable,
     #[error(transparent)]
     Other(#[from] Error),
 }
@@ -205,6 +210,9 @@ pub struct ConnectionSummary {
     pub revoked_at: Option<SystemTime>,
     pub end_reason: Option<String>,
     pub created_at: SystemTime,
+    /// The other tenant this connection works in (`core.agent.tenant.switch`),
+    /// by name; `None` while it works in the person's own tenant.
+    pub working_in: Option<String>,
 }
 /// Form fields of a PKCE code redemption, as the host decodes them.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -279,6 +287,10 @@ struct Connection {
     clients: Value,
     live: bool,
     enabled_session: Option<String>,
+    /// The other membership this connection works in, if any.
+    acting: Option<(i64, i64)>,
+    /// The company this connection works in, if it chose one.
+    acting_company: Option<i64>,
 }
 struct PendingAuthorization {
     tenant: i64,
@@ -326,7 +338,14 @@ impl PendingAuthorization {
         }
     }
 }
-const CONNECTION_COLUMNS: &str = "id,tenant_id,user_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,seen_agent_ids,self_reported_agents,observed_clients,revoked_at IS NULL AS live,enabled_session_id";
+/// Where a connection works for the transaction reading it: a switch written
+/// in this same transaction (`switched_at` at or after its start) is not yet
+/// in force, so its previous working place answers (migration 013).
+const ACTING_TENANT: &str =
+    "(CASE WHEN switched_at >= now() THEN previous_tenant_id ELSE acting_tenant_id END)";
+const ACTING_USER: &str =
+    "(CASE WHEN switched_at >= now() THEN previous_user_id ELSE acting_user_id END)";
+const CONNECTION_COLUMNS: &str = "id,tenant_id,user_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,seen_agent_ids,self_reported_agents,observed_clients,revoked_at IS NULL AS live,enabled_session_id,(CASE WHEN switched_at >= now() THEN previous_tenant_id ELSE acting_tenant_id END) AS acting_tenant_id,(CASE WHEN switched_at >= now() THEN previous_user_id ELSE acting_user_id END) AS acting_user_id,(CASE WHEN switched_at >= now() THEN previous_company_id ELSE acting_company_id END) AS acting_company_id";
 impl Connection {
     fn from_row(row: &Row) -> Self {
         Self {
@@ -344,6 +363,10 @@ impl Connection {
             clients: row.get("observed_clients"),
             live: row.get("live"),
             enabled_session: row.get("enabled_session_id"),
+            acting: row
+                .get::<_, Option<i64>>("acting_tenant_id")
+                .zip(row.get::<_, Option<i64>>("acting_user_id")),
+            acting_company: row.get("acting_company_id"),
         }
     }
     /// Token requests have no session: the account acts through its grant.
@@ -1132,6 +1155,7 @@ impl AgentAccess {
             return Err(OAuthError::InvalidToken);
         }
         let scope = self.live(tx, &connection).await.map_err(unproven)?;
+        let scope = self.working(tx, &connection, scope).await?;
         Ok(scope.for_agent(
             connection.id,
             claims.enabled_session.as_deref(),
@@ -1150,7 +1174,15 @@ impl AgentAccess {
         let mut client = self.db.get().await?;
         let tx = client.transaction().await?;
         tx.batch_execute("SET LOCAL lock_timeout = '150ms'").await?;
-        let scope = self.prove(&tx, claims, false, trace, self_report).await?;
+        let scope = match self.prove(&tx, claims, false, trace, self_report).await {
+            Err(OAuthError::TenantUnavailable) => {
+                tx.rollback().await?;
+                drop(client);
+                self.return_home(claims).await?;
+                return Err(OAuthError::TenantUnavailable);
+            }
+            other => other?,
+        };
         tx.batch_execute("SET LOCAL lock_timeout = DEFAULT").await?;
         tx.commit().await?;
         Ok(scope)
@@ -1240,7 +1272,7 @@ impl AgentAccess {
         let client = self.db.get().await?;
         let rows = client
             .query(
-                "SELECT id,agent_id,seen_agent_ids,revoked_at,end_reason,self_reported_agents,observed_clients,created_at,approved_client,enabled_session_id FROM core_agent_connections WHERE tenant_id=$1 AND user_id=$2 ORDER BY (revoked_at IS NULL) DESC,id DESC",
+                "SELECT c.id,c.agent_id,c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,t.name FROM core_agent_connections c LEFT JOIN tenants t ON t.id=c.acting_tenant_id WHERE c.tenant_id=$1 AND c.user_id=$2 ORDER BY (c.revoked_at IS NULL) DESC,c.id DESC",
                 &[&scope.tenant(), &scope.user()],
             )
             .await?;
@@ -1266,6 +1298,7 @@ impl AgentAccess {
                 created_at: row.get(7),
                 approved_client: bilibi_session::client_name(Some(&row.get::<_, String>(8))),
                 enabled,
+                working_in: row.get(10),
             });
         }
         Ok(summaries)
@@ -1707,8 +1740,17 @@ impl bilibi_tenancy::AgentVerifier for GrantVerifier {
                 return Err(Error::Unauthorized);
             }
             let agent = scope.agent().ok_or(Error::Unauthorized)?;
+            // A connection working in another membership is proved there by
+            // `AgentAccess::prove` on every request (Core User re-proves the
+            // shared identity); its own membership's facets do not apply.
+            if client.query_opt(
+                &format!("SELECT 1 FROM core_agent_connections WHERE id=$1 AND {ACTING_TENANT}=$2 AND {ACTING_USER}=$3 AND revoked_at IS NULL"),
+                &[&agent.connection(), &scope.tenant(), &scope.user()],
+            ).await?.is_some() {
+                return Ok(());
+            }
             let row = client.query_opt(
-                "SELECT organisation_id,person_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL",
+                &format!("SELECT organisation_id,person_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL AND {ACTING_TENANT} IS NULL"),
                 &[&agent.connection(), &scope.tenant(), &scope.user()],
             ).await?.ok_or(Error::Unauthorized)?;
             if row.get::<_, Option<i64>>(0) != scope.actor().organisation().map(OrganisationId::get)
@@ -1731,7 +1773,7 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/agent", layer: bilibi_module_registry::Layer::Core,
         dependencies: &["base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/datetime", "base/locale", "base/system", "base/step_up", "base/queue", "base/schedule", "core/user", "core/company"],
-        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql"))],
+        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql"))],
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
@@ -1753,6 +1795,7 @@ inventory::submit! {
             session_bridge: std::sync::Once::new(),
             });
             services.get::<bilibi_session::Sessions>("base/session.sessions")?.register_credential_revoker("core.agent", access.clone())?;
+            working::bind(access.clone())?;
             Ok(access) } }, bilibi_module_registry::Service { id: "core/agent.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(web::Pages {
             access: services.get("core/agent.grants")?,
             db: services.get::<Db>("base/database.pool")?.as_ref().clone(),

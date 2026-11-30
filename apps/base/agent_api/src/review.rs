@@ -271,11 +271,14 @@ impl Reviews {
     /// lives. A termination event reaches `cancel_session` only while this
     /// program listens, so one lost to a restart would leave its review `open`
     /// for ever, in the bell's To do list and as the card an agent waits on.
-    /// Level-triggered, run wherever pending reviews are read.
+    /// Level-triggered, run wherever pending reviews are read. The holder
+    /// session is matched by its digest alone: a connection working in
+    /// another membership of the same person (`core.agent.tenant.switch`)
+    /// keeps its holder session in its own tenant.
     async fn end_orphaned(&self, tenant: i64, user: i64) -> Result<()> {
         let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client.query(
-            "UPDATE base_agent_api_reviews r SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.status IN ('open','refused') AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.tenant_id=r.tenant_id AND s.user_id=r.user_id AND s.expires_at>now() AND sha256(convert_to(s.id,'UTF8'))=r.browser_session_hash) RETURNING r.id",
+            "UPDATE base_agent_api_reviews r SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.status IN ('open','refused') AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.expires_at>now() AND sha256(convert_to(s.id,'UTF8'))=r.browser_session_hash) RETURNING r.id",
             &[&tenant, &user],
         ).await.map_err(bilibi_database::Error::from)?;
         for row in rows {

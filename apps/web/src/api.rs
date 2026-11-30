@@ -820,6 +820,13 @@ pub(crate) async fn authenticate(
             json!({"error":"rejected","reason":"record_changed"}),
         ),
         OAuthError::Other(error) => unavailable(&error),
+        OAuthError::TenantUnavailable => refusal(
+            StatusCode::CONFLICT,
+            json!({
+                "error": "tenant_unavailable",
+                "error_description": "The tenant this AI connection was working in is no longer available to your person, so the connection is back in its own tenant. Nothing was done; check where you are with core.agent.tenant.list and repeat the request if it is meant for that tenant.",
+            }),
+        ),
         _ => refused(),
     };
     let token = bearer(headers).ok_or_else(refused)?;

@@ -382,6 +382,8 @@ Put `--json` before any command (`create`, `release`, `installer`, `mail`, `crea
 
 ### The first owner of a customer tenant
 
+An operator who creates the tenant on the Tenants page or through an agent can choose its first owner there instead: their own sign-in, or an invitation by email ([Core Tenant: First owner](../apps/core/tenant/README.md#first-owner)). The command below does the same from the server.
+
 After putting a release in service, run this command once for each customer tenant. It creates the tenant and its primary company and invites its first Tenant Owner. Set up [mail delivery](../apps/base/mail/README.md#choosing-the-transport) first. The invitation uses the installation's HTTPS `APP_ORIGIN`. Dev instances also accept loopback HTTP.
 
 ```sh
