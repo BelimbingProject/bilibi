@@ -1,10 +1,9 @@
 //! Manual owner walkthrough on a migrated disposable database; no test harness.
-use bilibi_database::{pool, Change, Error, MutationBoundary, Result};
+use bilibi_database::{Change, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution, Provenance, Services};
 use bilibi_queue::{Queue, Worker, WORKERS};
 use bilibi_tenancy::Authentication;
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 fn allowlist(args: Value) -> Result<Value> {
     let object = args.as_object().ok_or(Error::Invalid)?;
@@ -27,12 +26,22 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -41,9 +50,7 @@ async fn main() -> Result<()> {
     let queue = services.get::<Queue>("base/queue.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let observer = db.get().await?;
     let actor = authentication
         .authenticate(&**client, 1, 1, String::new())

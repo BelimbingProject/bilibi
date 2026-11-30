@@ -98,7 +98,6 @@ pub struct Assignable {
 }
 
 pub struct WorkCalendars {
-    db: Db,
     authentication: Arc<Authentication>,
     settings: Arc<Settings>,
     geonames: Arc<Geonames>,
@@ -109,8 +108,8 @@ pub struct WorkCalendars {
 impl WorkCalendars {
     /// Active calendars for a picker whose code or name contains `search`
     /// (empty: any), by name, at most [`MAX_CHOICES`].
-    pub async fn choices(&self, scope: &Scope, search: &str) -> Result<Vec<Choice>> {
-        let client = self.db.get().await?;
+    pub async fn choices(&self, db: &Db, scope: &Scope, search: &str) -> Result<Vec<Choice>> {
+        let client = db.get().await?;
         store::choices(&**client, scope.tenant(), search).await
     }
     /// Prove `code` may be assigned to a record in the caller's transaction:
@@ -140,17 +139,18 @@ impl WorkCalendars {
     /// substitutes clock time; a caller that wants it uses `Timetable::clock`.
     pub async fn default_for(
         &self,
+        db: &Db,
         scope: &Scope,
         company: OrganisationId,
     ) -> Result<Option<String>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         self.default_for_on(&**client, scope, company).await
     }
     /// [`WorkCalendars::default_for`] on the caller's connection or
     /// transaction, for a caller that already holds one.
     pub async fn default_for_on(
         &self,
-        client: &(impl GenericClient + Sync),
+        client: &dyn bilibi_tenancy::ReadClient,
         scope: &Scope,
         company: OrganisationId,
     ) -> Result<Option<String>> {
@@ -171,32 +171,63 @@ impl WorkCalendars {
             .map(|row| row.get(0)))
     }
     /// One resolved date.
-    pub async fn day(&self, scope: &Scope, code: &str, date: Date) -> Result<Day> {
-        self.days(scope, code, date, date)
+    pub async fn day(&self, db: &Db, scope: &Scope, code: &str, date: Date) -> Result<Day> {
+        self.days(db, scope, code, date, date)
             .await?
             .pop()
             .ok_or(Error::Internal)
     }
     /// Each date from `from` to `to` (at most 731 days), resolved.
-    pub async fn days(&self, scope: &Scope, code: &str, from: Date, to: Date) -> Result<Vec<Day>> {
-        Ok(self.timetable(scope, code, from, to).await?.days().to_vec())
+    pub async fn days(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        code: &str,
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<Day>> {
+        Ok(self
+            .timetable(db, scope, code, from, to)
+            .await?
+            .days()
+            .to_vec())
     }
-    /// `Timetable::load` on a pooled connection.
+    /// [`WorkCalendars::days`] on the caller's connection or transaction.
+    pub async fn days_on(
+        &self,
+        client: &dyn bilibi_tenancy::ReadClient,
+        scope: &Scope,
+        code: &str,
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<Day>> {
+        Ok(Timetable::load(client, scope, code, from, to)
+            .await?
+            .days()
+            .to_vec())
+    }
+    /// `Timetable::load` on the unit's connection.
     pub async fn timetable(
         &self,
+        db: &Db,
         scope: &Scope,
         code: &str,
         from: Date,
         to: Date,
     ) -> Result<Timetable> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Timetable::load(&**client, scope, code, from, to).await
     }
 
     /// One page of the tenant's calendars by code, with the total. Needs
     /// `admin.work-calendar.list`; a page out of range is `Invalid`.
-    pub async fn calendars(&self, scope: &Scope, listing: &Listing) -> Result<Rows<CalendarEntry>> {
-        let client = self.db.get().await?;
+    pub async fn calendars(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        listing: &Listing,
+    ) -> Result<Rows<CalendarEntry>> {
+        let client = db.get().await?;
         let scope = self.authentication.reprove(&**client, scope).await?;
         authorize_key(&**client, &scope, LIST).await?;
         store::calendars(&**client, scope.tenant(), listing).await
@@ -205,10 +236,11 @@ impl WorkCalendars {
     /// `admin.work-calendar.list`.
     pub async fn holiday_sets(
         &self,
+        db: &Db,
         scope: &Scope,
         listing: &Listing,
     ) -> Result<Rows<HolidaySetEntry>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.authentication.reprove(&**client, scope).await?;
         authorize_key(&**client, &scope, LIST).await?;
         store::holiday_sets(&**client, scope.tenant(), listing).await
@@ -217,10 +249,11 @@ impl WorkCalendars {
     /// by code, for the record page. Needs `admin.work-calendar.list`.
     pub(crate) async fn holiday_set_names(
         &self,
+        db: &Db,
         scope: &Scope,
         codes: &[String],
     ) -> Result<Vec<(String, String)>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.authentication.reprove(&**client, scope).await?;
         authorize_key(&**client, &scope, LIST).await?;
         store::holiday_set_names(&**client, scope.tenant(), codes).await
@@ -228,19 +261,26 @@ impl WorkCalendars {
     /// One calendar with its rule versions and holiday sets (the first
     /// [`MAX_ROWS`] of each) and page `page` of its exceptions, each with its
     /// total. Needs `admin.work-calendar.view`.
-    pub async fn calendar(&self, scope: &Scope, code: &str, page: i64) -> Result<Calendar> {
-        self.calendar_page(scope, code, page, MAX_ROWS).await
+    pub async fn calendar(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        code: &str,
+        page: i64,
+    ) -> Result<Calendar> {
+        self.calendar_page(db, scope, code, page, MAX_ROWS).await
     }
     /// [`Self::calendar`] with `page_size` (1 to [`MAX_ROWS`]) exceptions a
     /// page, for the record page.
     pub(crate) async fn calendar_page(
         &self,
+        db: &Db,
         scope: &Scope,
         code: &str,
         page: i64,
         page_size: i64,
     ) -> Result<Calendar> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.authentication.reprove(&**client, scope).await?;
         authorize_key(&**client, &scope, VIEW).await?;
         store::calendar(&**client, scope.tenant(), code, page, page_size).await
@@ -250,13 +290,14 @@ impl WorkCalendars {
     /// including it, each with its total. Needs `admin.work-calendar.view`.
     pub async fn holiday_set(
         &self,
+        db: &Db,
         scope: &Scope,
         code: &str,
         from: Option<Date>,
         to: Option<Date>,
         page: i64,
     ) -> Result<HolidaySet> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.authentication.reprove(&**client, scope).await?;
         authorize_key(&**client, &scope, VIEW).await?;
         store::holiday_set(&**client, scope.tenant(), code, from, to, page).await
@@ -306,7 +347,6 @@ inventory::submit! {
         services: &[
             Service { id: SERVICE, factory: |services| {
                 let calendars = Arc::new(WorkCalendars {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     authentication: services.get("base/tenancy.authentication")?,
                     settings: services.get("base/settings.store")?,
                     geonames: services.get(bilibi_geonames::SERVICE)?,
@@ -321,7 +361,6 @@ inventory::submit! {
                 Ok(Arc::new(HandlerService(Arc::new(publish::PublishJob { calendars: services.get(SERVICE)? }))))
             }},
             Service { id: web::SERVICE, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 calendars: services.get(SERVICE)?,
                 settings: services.get("base/settings.store")?,
                 geonames: services.get(bilibi_geonames::SERVICE)?,

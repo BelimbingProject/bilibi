@@ -35,7 +35,6 @@ pub struct RecordPanel {
 }
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub persons: Arc<PersonService>,
     pub contracts: Arc<PageContracts>,
     pub views: Arc<PageViews>,
@@ -66,8 +65,8 @@ impl Pages {
             contract,
         }
     }
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         Ok(effective_capabilities(&**client, scope)
             .await?
             .contains(capability))
@@ -76,6 +75,7 @@ impl Pages {
     /// display check (`Access::admits`); only the proofs its access names run.
     async fn embed_allowed(
         &self,
+        db: &Db,
         scope: &Scope,
         access: bilibi_module_registry::contributions::Access,
     ) -> Result<bool> {
@@ -87,7 +87,7 @@ impl Pages {
                 Err(error) => Err(error),
             }
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let operator = matches!(
             access.base(),
             Access::Operator | Access::OperatorCapability(_)
@@ -100,19 +100,20 @@ impl Pages {
             owner,
         }))
     }
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display.display(&**client, scope, None, locale).await
     }
     async fn state(
         &self,
+        db: &Db,
         request: &PageRequest<'_, Scope>,
     ) -> Result<Box<dyn LiveState<Scope, Error>>> {
         let scope = request.scope.ok_or(Error::Unauthorized)?;
         let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
             "list" => Box::new(
-                index::Index::new(self.clone(), scope, request.query, request.framed).await?,
+                index::Index::new(db, self.clone(), scope, request.query, request.framed).await?,
             ),
             "create" => return Ok(Box::new(create::Create)),
             "detail" => Box::new(detail::Detail::new(
@@ -154,9 +155,10 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let mut state = self.state(&request).await?;
+            let mut state = self.state(request.db, &request).await?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -164,7 +166,12 @@ impl Page<Scope, Error> for Pages {
                 .await?;
             // The detail page is titled by the person it shows.
             let title = if request.operation == "detail" {
-                Some(self.persons.read(scope, id(request.path)?).await?.name)
+                Some(
+                    self.persons
+                        .read(request.db, scope, id(request.path)?)
+                        .await?
+                        .name,
+                )
             } else {
                 None
             };
@@ -176,7 +183,7 @@ impl Page<Scope, Error> for Pages {
         })
     }
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
-        Box::pin(async move { Ok(Some(self.state(&request).await?)) })
+        Box::pin(async move { Ok(Some(self.state(request.db, &request).await?)) })
     }
 }
 fn id(values: &HashMap<String, String>) -> Result<PersonId> {

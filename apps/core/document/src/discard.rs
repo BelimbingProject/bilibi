@@ -8,6 +8,7 @@ use crate::contributions::DISCARD_SETTLE;
 use crate::files::{audit_values, from_row, COLUMNS, FILES};
 use crate::FILE_RECORD;
 use bilibi_authz::SystemScope;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
@@ -68,17 +69,17 @@ pub(crate) async fn schedule(
 }
 
 pub(crate) struct DiscardJob {
-    pub db: bilibi_database::Db,
     pub artifacts: std::sync::Arc<bilibi_artifacts::Artifacts>,
 }
 impl bilibi_queue::Handler for DiscardJob {
     fn perform<'a>(
         &'a self,
+        db: &'a mut Db,
         execution: &'a Execution,
         args: Value,
     ) -> bilibi_queue::HandlerFuture<'a> {
         Box::pin(async move {
-            match self.run(execution, &args).await {
+            match self.run(db, execution, &args).await {
                 Ok(()) => Outcome::Completed,
                 Err(error @ (Error::Forbidden | Error::Unauthorized)) => {
                     bilibi_module_registry::server_log!(
@@ -99,16 +100,16 @@ impl bilibi_queue::Handler for DiscardJob {
     }
 }
 impl DiscardJob {
-    async fn run(&self, execution: &Execution, args: &Value) -> Result<()> {
+    async fn run(&self, db: &mut Db, execution: &Execution, args: &Value) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Unauthorized)?;
         if scope.principal() != Some(PRINCIPAL) {
             return Err(Error::Forbidden);
         }
         let file = args["file"].as_i64().ok_or(Error::Invalid)?;
         let tenant = scope.tenant();
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = execution
-            .begin(&mut client, "core.document.discard_file")
+            .begin(&mut *client, "core.document.discard_file")
             .await?;
         // Decide with `sql()` first: a write must report a change.
         let before = tx
@@ -143,7 +144,7 @@ impl DiscardJob {
             match self
                 .artifacts
                 .for_owner(scope, company, &FILES)
-                .delete(&mut client, artifact)
+                .delete(&mut *client, artifact)
                 .await
             {
                 Ok(()) | Err(bilibi_artifacts::Error::NotFound) => {}
@@ -152,7 +153,7 @@ impl DiscardJob {
             }
         }
         let mut tx = execution
-            .begin(&mut client, "core.document.discard_file")
+            .begin(&mut *client, "core.document.discard_file")
             .await?;
         let id = row.id;
         let old = audit_values(&row);

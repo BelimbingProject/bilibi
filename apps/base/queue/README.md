@@ -94,11 +94,7 @@ transactions short and do external IO outside them. Cancellation waits for any
 already locked business transaction; it cannot undo a committed effect.
 At-least-once delivery requires an owner idempotency key, including for external
 IO and when a business commit succeeds before queue completion is recorded.
-When an owner's normal facade opens its own short transaction, keep an
-`Execution::begin` transaction open around that call as the fence. Company's
-locking `require_writable` guard is compatible with the captured desk proof;
-the facade needs no queue-specific write path. A job cannot archive the company
-its own fence covers: archiving waits for fenced jobs by design.
+When an owner opens its own transaction, call `Execution::fence` inside that transaction before its effect. A job cannot archive the company its own fence covers: archiving waits for fenced jobs by design.
 
 `Queue::enqueue_system_within` is the same system job enqueued from inside
 another actor's transaction, for a Platform delivery edge whose work is not
@@ -252,7 +248,7 @@ delayed write, change the specimen's `principal_capabilities` row for
 owner effect. All such manual database changes belong exclusively in the
 disposable specimen DB.
 
-`company-write` holds the queue fence on one connection while the normal owner transaction locks the captured company and records one company-scoped effect, then, still under the fence, assigns the primary company, saves a field and an unchanged code through the Company facade, and shows a changed code refused at once. It proves the workplace recheck and write guard do not block each other.
+`company-write` runs the owner's company checks and its company-scoped effect inside the job's fenced transaction (`Execution::begin`), then assigns the primary company, saves a field and an unchanged code through the Company facade, and shows a changed code refused at once. It proves the workplace recheck and write guard do not block each other on the job's one unit of work (ADR 38).
 
 User job scopes carry `Channel::Job` through `Execution::scope`, `Execution::identity` and live reproof. Passing a job scope directly to an owner facade keeps background restrictions, including Workflow's refusal to approve.
 

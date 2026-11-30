@@ -163,6 +163,17 @@ impl MutationBoundary {
             bilibi_module_registry::RegistryError::Service("missing mutation capture".into())
         })
     }
+    /// Run owner code in a savepoint of the caller's plain transaction. The
+    /// savepoint is always rolled back, including on cancellation or panic.
+    pub async fn simulate<T>(
+        &self,
+        tx: &mut Transaction<'_>,
+        context: Context,
+        work: impl AsyncFnOnce(&mut MutationTransaction<'_>) -> T,
+    ) -> Result<T> {
+        let capture = self.capture.get().cloned().ok_or(Error::Internal)?;
+        simulate(tx, context, capture, work).await
+    }
     pub async fn begin<'a>(
         &self,
         client: &'a mut Client,
@@ -207,6 +218,26 @@ pub struct MutationTransaction<'a> {
     poisoned: bool,
     continuation_failed: Arc<std::sync::atomic::AtomicBool>,
 }
+
+async fn simulate<T>(
+    tx: &mut Transaction<'_>,
+    context: Context,
+    capture: Arc<dyn Capture>,
+    work: impl AsyncFnOnce(&mut MutationTransaction<'_>) -> T,
+) -> Result<T> {
+    context.validate()?;
+    let mut child = MutationTransaction::from_transaction(
+        tx.savepoint("bilibi_owner_preview").await?,
+        context,
+        capture,
+    );
+    let result = work(&mut child).await;
+    child.rollback().await?;
+    tx.batch_execute("RELEASE SAVEPOINT bilibi_owner_preview")
+        .await?;
+    Ok(result)
+}
+
 impl<'a> MutationTransaction<'a> {
     pub async fn begin_with(
         client: &'a mut Client,
@@ -235,6 +266,24 @@ impl<'a> MutationTransaction<'a> {
     /// write must be paired with `record`; lifecycle SQL uses a separate seam.
     pub fn sql(&self) -> &Transaction<'a> {
         &self.tx
+    }
+    /// Run a preview on this write's connection, then roll back all its
+    /// changes. The caller's transaction and its callbacks stay intact.
+    pub async fn simulate<T>(
+        &mut self,
+        work: impl AsyncFnOnce(&mut MutationTransaction<'_>) -> T,
+    ) -> Result<T> {
+        let result = simulate(
+            &mut self.tx,
+            self.context.clone(),
+            self.capture.clone(),
+            work,
+        )
+        .await;
+        if result.is_err() {
+            self.poison();
+        }
+        result
     }
     /// Compose several audited owner methods on this boundary. An error or
     /// cancelled continuation permanently prevents commit, including when its

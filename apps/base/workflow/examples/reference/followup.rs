@@ -28,20 +28,24 @@ const AT: Provenance = Provenance {
 inventory::submit! {Contribution::new(bilibi_queue::WORKERS,WORKER,AT,&bilibi_queue::Worker{max_attempts:3,validate})}
 inventory::submit! {Contribution::new(HANDLERS,WORKER,AT,&HandlerBinding{service:"extensions/workflow_reference.followup",capability:"companies.update"})}
 pub(super) struct Followup {
-    pub db: Db,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub engine: Arc<bilibi_workflow::Engine>,
 }
 impl Handler for Followup {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let result:Result<()>=async {
                 let input:Input=serde_json::from_value(args).map_err(|_|Error::Invalid)?;
                 let scope=execution.scope().ok_or(Error::Forbidden)?;
-                if scope.channel()!=bilibi_tenancy::Channel::Job || !matches!(self.engine.my_approvals(scope,&bilibi_workflow::ApprovalQuery{limit:1,..Default::default()}).await,Err(Error::Forbidden)) {return Err(Error::Internal);}
+                if scope.channel()!=bilibi_tenancy::Channel::Job || !matches!(self.engine.my_approvals(db, scope,&bilibi_workflow::ApprovalQuery{limit:1,..Default::default()}).await,Err(Error::Forbidden)) {return Err(Error::Internal);}
                 println!("reference followup: job channel preserved; approval access refused");
-                let mut client=self.db.get().await?;
-                let mut tx=execution.begin(&mut client,"reference.approval.followup").await?;
+                let client=db.get_mut().await?;
+                let mut tx=execution.begin(client,"reference.approval.followup").await?;
                 let row=tx.sql().query_opt("SELECT f.company_id FROM workflow_reference_records r JOIN workflow_reference_approval_facts f ON f.tenant_id=r.tenant_id AND f.record_id=r.id WHERE r.tenant_id=$1 AND r.id=$2 AND r.status='approved' AND f.revision=$3 FOR UPDATE OF r",&[&scope.tenant(),&input.record,&input.revision]).await?.ok_or(Error::Conflict)?;
                 self.parties.organisation_target(tx.sql(),scope,row.get::<_,i64>(0).try_into().map_err(|_|Error::Invalid)?,"companies.update").await?;
                 let tenant=scope.tenant();

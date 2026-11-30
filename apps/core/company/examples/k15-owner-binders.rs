@@ -18,7 +18,8 @@ use bilibi_authz::{
 use bilibi_company::{
     CompanyService, ATTACHMENT_SUBJECT as COMPANY_SUBJECT, FILES as COMPANY_FILES, SERVICE,
 };
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_locale::Locales;
 use bilibi_media::{AttachmentSubject, Media, Rules, Upload};
 use bilibi_party_ids::OrganisationId;
@@ -62,9 +63,11 @@ async fn main() -> Result<(), Error> {
     let root = std::env::var("BILIBI_K15_DEMO_ROOT")?;
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35573")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35573")?;
     let companies = app.services.get::<CompanyService>(SERVICE)?;
     let parties = app.services.get::<PartyProofs>("base/tenancy.parties")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
@@ -75,29 +78,27 @@ async fn main() -> Result<(), Error> {
         .get::<MutationBoundary>("base/database.mutations")?;
     let media = app.services.get::<Media>("base/media.store")?;
     let artifacts = app.services.get::<Artifacts>("base/artifacts.store")?;
-    async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(&login.token).await?)
+        Ok(app.security.guard(db, &login.token).await?)
     }
-    let admin = login(&app, "admin@example.test").await?;
-    let manager = login(&app, "manager@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
-    let other = login(&app, "manager@other.example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let manager = login(db, &app, "manager@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
+    let other = login(db, &app, "manager@other.example.test").await?;
     // Reconciliation gives the fixture roles their declared module grants.
-    grants.reconcile().await?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    grants.reconcile(db).await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     // Re-runs start from the seeded state.
     client.batch_execute("UPDATE companies SET status='active' WHERE tenant_id=1 AND id=4; DELETE FROM roles WHERE code LIKE 'k15_%'; DELETE FROM address_attachments WHERE tenant_id=1 AND address_id IN (SELECT id FROM addresses WHERE label='K15 walkthrough'); DELETE FROM addresses WHERE label='K15 walkthrough'; DELETE FROM base_settings WHERE key LIKE 'ui.locale%' AND scope_type='global'; DELETE FROM base_settings WHERE key='localization.timezone' AND scope_type='company'").await?;
     let four = OrganisationId::new(4)?;
     show(
         "archive company 4 (admin)",
         companies
-            .archive_company(&admin, 4, Some("K15 walkthrough"))
+            .archive_company(db, &admin, 4, Some("K15 walkthrough"))
             .await
             .map(|c| c.status),
     );
@@ -240,7 +241,7 @@ async fn main() -> Result<(), Error> {
         let bootstrap = app
             .services
             .get::<bilibi_address::AddressService>(bilibi_address::SERVICE)?
-            .platform_operator_bootstrap()
+            .platform_operator_bootstrap(db)
             .await?;
         match bootstrap {
             Some(bootstrap) => {
@@ -280,28 +281,28 @@ async fn main() -> Result<(), Error> {
     show(
         "create (admin, company 2)",
         grants
-            .create_role(&admin, &role(Some(2), "owned"))
+            .create_role(db, &admin, &role(Some(2), "owned"))
             .await
             .map(describe),
     );
     show(
         "create (admin, no company)",
         grants
-            .create_role(&admin, &role(None, "unowned"))
+            .create_role(db, &admin, &role(None, "unowned"))
             .await
             .map(describe),
     );
     show(
         "create (admin, company 4 archived)",
         grants
-            .create_role(&admin, &role(Some(4), "archived"))
+            .create_role(db, &admin, &role(Some(4), "archived"))
             .await
             .map(describe),
     );
     show(
         "create (admin, company 100 of tenant 2)",
         grants
-            .create_role(&admin, &role(Some(100), "cross"))
+            .create_role(db, &admin, &role(Some(100), "cross"))
             .await
             .map(describe),
     );

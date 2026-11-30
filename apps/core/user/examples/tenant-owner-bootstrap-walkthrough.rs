@@ -1,6 +1,7 @@
 //! Disposable proof of the server-side customer-tenant first-owner path.
 //! Exercises the operator command and ordinary invitation acceptance against a fresh database.
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::Db;
+use bilibi_database::{Error, Result};
 use bilibi_mail::Mailbox;
 use bilibi_tenancy::Scope;
 use bilibi_user::{InvitationError, InvitationInput};
@@ -234,23 +235,24 @@ async fn verify_owner(
 }
 
 async fn verify_retirement_refusal(
+    db: &mut Db,
     app: &bilibi_web::App,
-    retirement_db: &bilibi_database::Db,
     source: &Scope,
     token: &str,
 ) -> Result<()> {
-    let client = app.db.get().await?;
+    let client = db.get().await?;
     let mut expected: serde_json::Value =
-        serde_json::from_str(&snapshot(&client).await?).map_err(|_| Error::Internal)?;
+        serde_json::from_str(&snapshot(client).await?).map_err(|_| Error::Internal)?;
     let actions = expected["actions"].as_i64().ok_or(Error::Internal)?;
     expected["actions"] = serde_json::json!(actions + 1);
     let accepting_pid: i32 = client
         .query_one("SELECT pg_backend_pid()", &[])
         .await?
         .get(0);
-    drop(client);
+    db.release();
 
-    let mut retirement = retirement_db.get().await?;
+    // The retirement is another person's request, on a connection of its own.
+    let mut retirement = bilibi_walkthrough_fixture::checking().await?;
     let tx = retirement.transaction().await?;
     let person = source.actor().person().ok_or(Error::Internal)?;
     let updated = tx
@@ -260,38 +262,41 @@ async fn verify_retirement_refusal(
         )
         .await?;
     assert_eq!(updated, 1);
-    let acceptance = app.user.accept_member_invitation(source, token);
-    tokio::pin!(acceptance);
-    let waits_for_retirement = async {
-        loop {
-            let blocked: bool = tx
-                .query_one(
-                    "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))",
-                    &[&accepting_pid],
-                )
-                .await?
-                .get(0);
-            if blocked {
-                return Ok::<(), Error>(());
+    // The acceptance borrows the walkthrough's unit until it ends.
+    {
+        let acceptance = app.user.accept_member_invitation(db, source, token);
+        tokio::pin!(acceptance);
+        let waits_for_retirement = async {
+            loop {
+                let blocked: bool = tx
+                    .query_one(
+                        "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))",
+                        &[&accepting_pid],
+                    )
+                    .await?
+                    .get(0);
+                if blocked {
+                    return Ok::<(), Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        tokio::select! {
+            _ = &mut acceptance => return Err(Error::Refused("Acceptance finished before the Person retirement committed".into())),
+            blocked = tokio::time::timeout(Duration::from_secs(5), waits_for_retirement) => {
+                blocked.map_err(|_| Error::Refused("Acceptance did not wait for the Person retirement".into()))??;
+            }
         }
-    };
-    tokio::select! {
-        _ = &mut acceptance => return Err(Error::Refused("Acceptance finished before the Person retirement committed".into())),
-        blocked = tokio::time::timeout(Duration::from_secs(5), waits_for_retirement) => {
-            blocked.map_err(|_| Error::Refused("Acceptance did not wait for the Person retirement".into()))??;
-        }
+        tx.commit().await?;
+        assert!(matches!(
+            acceptance.await,
+            Err(InvitationError::Access(Error::Unauthorized))
+        ));
     }
-    tx.commit().await?;
-    assert!(matches!(
-        acceptance.await,
-        Err(InvitationError::Access(Error::Unauthorized))
-    ));
 
-    let client = app.db.get().await?;
+    let client = db.get().await?;
     let after: serde_json::Value =
-        serde_json::from_str(&snapshot(&client).await?).map_err(|_| Error::Internal)?;
+        serde_json::from_str(&snapshot(client).await?).map_err(|_| Error::Internal)?;
     let audited: bool = client
         .query_one(
             "SELECT tenant_id=$1 AND actor_id=$2 AND event='user.invitation.accept.refused'
@@ -316,15 +321,17 @@ async fn main() -> Result<()> {
         return Err(Error::Invalid);
     }
     let database_url = std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?;
-    let db = pool(&database_url)?;
-    assert_eq!(db.status().max_size, 1, "run with DATABASE_POOL_SIZE=1");
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    let pool = bilibi_database_pool::pool(&database_url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    assert_eq!(pool.status().max_size, 1, "run with DATABASE_POOL_SIZE=1");
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let directory = mailbox_dir();
     let mailbox = Mailbox::new(directory.clone(), 100);
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
     let before_mail = count(&mailbox)?;
     let client = db.get().await?;
-    let before_preflight = snapshot(&client).await?;
+    let before_preflight = snapshot(client).await?;
     let invalid_address = format!("{}@customer.example.test", "a".repeat(65));
     expect_output(
         provision("Invalid address workspace", Some(&invalid_address), None)?,
@@ -342,10 +349,10 @@ async fn main() -> Result<()> {
             .map_err(|_| Error::Internal)?;
         expect_output(output, Some(&format!("Repeated option: {flag}")))?;
     }
-    if snapshot(&client).await? != before_preflight || count(&mailbox)? != before_mail {
+    if snapshot(client).await? != before_preflight || count(&mailbox)? != before_mail {
         return Err(Error::Internal);
     }
-    drop(client);
+    db.release();
     let workspace = "--Customer workspace ".repeat(10) + "headquarters";
     expect_output(provision(&workspace, Some(OWNER), None)?, None)?;
     let token = invitation_token(
@@ -355,26 +362,26 @@ async fn main() -> Result<()> {
         OWNER,
         &format!("You are invited to become the owner of {workspace}."),
     )?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let invitation = app
         .user
-        .member_invitation(&token)
+        .member_invitation(db, &token)
         .await
         .map_err(|_| Error::Internal)?;
     let user = app
         .user
-        .accept_new_member_invitation(&token, PASSWORD)
+        .accept_new_member_invitation(db, &token, PASSWORD)
         .await
         .map_err(|_| Error::Internal)?;
     let login = app
         .user
-        .login(OWNER, PASSWORD)
+        .login(db, OWNER, PASSWORD)
         .await
         .map_err(|_| Error::Unauthorized)?;
-    let owner = app.security.guard(&login.token).await?;
+    let owner = app.security.guard(db, &login.token).await?;
     let retry_email = "retry@customer.example.test";
     let client = db.get().await?;
-    let (tenant, company) = verify_owner(&client, user, &workspace, OWNER).await?;
+    let (tenant, company) = verify_owner(client, user, &workspace, OWNER).await?;
     let action_row = client
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM base_audit_actions WHERE tenant_id=$1 AND system_principal='provision' AND event='company.tenant.provisioned'),
@@ -406,13 +413,13 @@ async fn main() -> Result<()> {
         return Err(Error::Internal);
     }
 
-    let before_retry = snapshot(&client).await?;
+    let before_retry = snapshot(client).await?;
     let mail_before_retry = count(&mailbox)?;
     expect_output(
         reissue(tenant, OWNER)?,
         Some("the bootstrap owner has no pending invitation"),
     )?;
-    let after_retry = snapshot(&client).await?;
+    let after_retry = snapshot(client).await?;
     let mail_after_retry = count(&mailbox)?;
     println!(
         "Accepted owner retry kept state: database={} mailbox={}",
@@ -424,12 +431,12 @@ async fn main() -> Result<()> {
     }
 
     expect_output(provision("Independent workspace", None, None)?, None)?;
-    let independent = snapshot(&client).await?;
+    let independent = snapshot(client).await?;
     expect_output(
         provision("Independent workspace", Some(OWNER), None)?,
         Some("a tenant with that name already exists"),
     )?;
-    let after_independent = snapshot(&client).await?;
+    let after_independent = snapshot(client).await?;
     let mail_after_independent = count(&mailbox)?;
     println!(
         "Independent owner refusal kept state: database={} mailbox={}",
@@ -444,7 +451,7 @@ async fn main() -> Result<()> {
     std::fs::write(&blocked, b"file in place of mailbox").map_err(|_| Error::Internal)?;
     let retry_workspace = "Delivery retry workspace";
     let failed_delivery = provision(retry_workspace, Some(retry_email), Some(&blocked))?;
-    let original = retry_state(&client, retry_workspace).await?;
+    let original = retry_state(client, retry_workspace).await?;
     expect_output(failed_delivery, Some(&format!(
         "Owner invitation delivery failed after commit for tenant {}. Reissue with --tenant-id {} and --owner-email.", original.tenant, original.tenant
     )))?;
@@ -452,9 +459,9 @@ async fn main() -> Result<()> {
         return Err(Error::Internal);
     }
     println!("Delivery failure kept one pending invitation");
-    let before_wrong_address = snapshot(&client).await?;
+    let before_wrong_address = snapshot(client).await?;
     expect_output(reissue(original.tenant, OWNER)?, Some(DEDICATED))?;
-    if snapshot(&client).await? != before_wrong_address || count(&mailbox)? != mail_before_retry {
+    if snapshot(client).await? != before_wrong_address || count(&mailbox)? != mail_before_retry {
         return Err(Error::Internal);
     }
     println!("Dedicated-address refusal kept the pending invitation");
@@ -466,7 +473,7 @@ async fn main() -> Result<()> {
         retry_email,
         &format!("You are invited to become the owner of {retry_workspace}."),
     )?;
-    let delivered = retry_state(&client, retry_workspace).await?;
+    let delivered = retry_state(client, retry_workspace).await?;
     if !delivered.same_invitation(&original)
         || delivered.digest == original.digest
         || !delivered.unexpired
@@ -487,14 +494,14 @@ async fn main() -> Result<()> {
         retry_email,
         &format!("You are invited to become the owner of {retry_workspace}."),
     )?;
-    let reissued = retry_state(&client, retry_workspace).await?;
+    let reissued = retry_state(client, retry_workspace).await?;
     expect_output(provision(retry_workspace, None, None)?, None)?;
-    let ambiguous = snapshot(&client).await?;
+    let ambiguous = snapshot(client).await?;
     expect_output(
         provision(retry_workspace, Some(retry_email), None)?,
         Some("a tenant with that name already exists"),
     )?;
-    if snapshot(&client).await? != ambiguous || count(&mailbox)? != mail_before_retry + 2 {
+    if snapshot(client).await? != ambiguous || count(&mailbox)? != mail_before_retry + 2 {
         return Err(Error::Internal);
     }
     println!("Duplicate-name creation was refused without changing either tenant");
@@ -524,18 +531,20 @@ async fn main() -> Result<()> {
         expect_output(output, None)?;
     }
     println!("Repeated provisioning options used their last value");
-    drop(client);
+    db.release();
     assert!(matches!(
-        app.user.accept_member_invitation(&owner, &new_token).await,
+        app.user
+            .accept_member_invitation(db, &owner, &new_token)
+            .await,
         Err(InvitationError::DedicatedSignIn)
     ));
     let first_invalid = matches!(
-        app.user.member_invitation(&first_token).await,
+        app.user.member_invitation(db, &first_token).await,
         Err(InvitationError::Link)
     );
     let accepted = app
         .user
-        .accept_new_member_invitation(&new_token, PASSWORD)
+        .accept_new_member_invitation(db, &new_token, PASSWORD)
         .await
         .map_err(|error| Error::Refused(format!("Owner reissue acceptance failed: {error}")))?;
     println!(
@@ -558,7 +567,7 @@ async fn main() -> Result<()> {
     }
     let client = db.get().await?;
     let (retry_tenant, _) =
-        verify_owner(&client, original.user, retry_workspace, retry_email).await?;
+        verify_owner(client, original.user, retry_workspace, retry_email).await?;
     println!("Reissued owner account verified");
     if retry_tenant != original.tenant {
         return Err(Error::Refused(
@@ -566,18 +575,18 @@ async fn main() -> Result<()> {
         ));
     }
     let before = count(&mailbox)?;
-    let state = snapshot(&client).await?;
+    let state = snapshot(client).await?;
     expect_output(
         provision("Address already used", Some(OWNER), None)?,
         Some(DEDICATED),
     )?;
     println!("Portable owner address remained reserved");
-    if snapshot(&client).await? != state || count(&mailbox)? != before {
+    if snapshot(client).await? != state || count(&mailbox)? != before {
         return Err(Error::Refused(
             "Reserved owner address refusal changed state".into(),
         ));
     }
-    drop(client);
+    db.release();
 
     let member_email = "member@customer.example.test";
     let reserved_workspace = "Reserved address workspace";
@@ -621,38 +630,38 @@ async fn main() -> Result<()> {
         .map_err(|error| Error::Refused(format!("Portable membership fixture failed: {error}")))?
         .get(0);
     println!("Portable identity fixture created");
-    drop(client);
+    db.release();
     let member_login = app
         .user
-        .login(member_email, PASSWORD)
+        .login(db, member_email, PASSWORD)
         .await
         .map_err(|_| Error::Unauthorized)?;
-    let revoked = app.security.guard(&member_login.token).await?;
+    let revoked = app.security.guard(db, &member_login.token).await?;
     println!("Portable identity signed in to its existing membership");
     let client = db.get().await?;
-    let before_refusal = snapshot(&client).await?;
-    let pending = retry_state(&client, reserved_workspace).await?;
-    drop(client);
+    let before_refusal = snapshot(client).await?;
+    let pending = retry_state(client, reserved_workspace).await?;
+    db.release();
     expect_output(reissue(pending.tenant, member_email)?, Some(DEDICATED))?;
     assert!(matches!(
-        app.user.member_invitation(&owner_token).await,
+        app.user.member_invitation(db, &owner_token).await,
         Err(InvitationError::DedicatedSignIn)
     ));
     assert!(matches!(
         app.user
-            .accept_member_invitation(&revoked, &owner_token)
+            .accept_member_invitation(db, &revoked, &owner_token)
             .await,
         Err(InvitationError::DedicatedSignIn)
     ));
     assert!(matches!(
         app.user
-            .accept_new_member_invitation(&owner_token, PASSWORD)
+            .accept_new_member_invitation(db, &owner_token, PASSWORD)
             .await,
         Err(InvitationError::DedicatedSignIn)
     ));
     println!("Reserved owner invitation refused every acceptance path");
     let client = db.get().await?;
-    let after_refusal = snapshot(&client).await?;
+    let after_refusal = snapshot(client).await?;
     let mailbox_after_refusal = count(&mailbox)?;
     if after_refusal != before_refusal || mailbox_after_refusal != before + 1 {
         return Err(Error::Refused(format!(
@@ -662,7 +671,7 @@ async fn main() -> Result<()> {
             before + 1
         )));
     }
-    drop(client);
+    db.release();
     let replacement_email = "replacement@customer.example.test";
     expect_output(reissue(pending.tenant, replacement_email)?, None)?;
     let replacement_token = invitation_token(
@@ -673,23 +682,23 @@ async fn main() -> Result<()> {
         &format!("You are invited to become the owner of {reserved_workspace}."),
     )?;
     assert!(matches!(
-        app.user.member_invitation(&owner_token).await,
+        app.user.member_invitation(db, &owner_token).await,
         Err(InvitationError::Link)
     ));
     assert!(matches!(
         app.user
-            .accept_member_invitation(&revoked, &owner_token)
+            .accept_member_invitation(db, &revoked, &owner_token)
             .await,
         Err(InvitationError::Link)
     ));
     assert!(matches!(
         app.user
-            .accept_new_member_invitation(&owner_token, PASSWORD)
+            .accept_new_member_invitation(db, &owner_token, PASSWORD)
             .await,
         Err(InvitationError::Link)
     ));
     let client = db.get().await?;
-    let replacement = retry_state(&client, reserved_workspace).await?;
+    let replacement = retry_state(client, reserved_workspace).await?;
     let audited: bool = client
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM base_audit_mutations WHERE tenant_id=$1
@@ -725,24 +734,24 @@ async fn main() -> Result<()> {
         )));
     }
     println!("Reserved owner address was replaced with an audited reissue");
-    drop(client);
+    db.release();
     let accepted = app
         .user
-        .accept_new_member_invitation(&replacement_token, PASSWORD)
+        .accept_new_member_invitation(db, &replacement_token, PASSWORD)
         .await
         .map_err(|error| Error::Refused(format!("Replacement owner acceptance failed: {error}")))?;
     assert_eq!(accepted, pending.user);
     let client = db.get().await?;
     let (replacement_tenant, _) =
-        verify_owner(&client, accepted, reserved_workspace, replacement_email).await?;
+        verify_owner(client, accepted, reserved_workspace, replacement_email).await?;
     assert_eq!(replacement_tenant, pending.tenant);
     println!("Replacement owner accepted and verified");
-    let accepted_state = snapshot(&client).await?;
+    let accepted_state = snapshot(client).await?;
     expect_output(
         reissue(pending.tenant, "unused@customer.example.test")?,
         Some("the bootstrap owner has no pending invitation"),
     )?;
-    if snapshot(&client).await? != accepted_state || count(&mailbox)? != before + 2 {
+    if snapshot(client).await? != accepted_state || count(&mailbox)? != before + 2 {
         return Err(Error::Refused(
             "Accepted replacement owner retry changed state".into(),
         ));
@@ -763,17 +772,18 @@ async fn main() -> Result<()> {
         .await
         .map_err(|error| Error::Refused(format!("Impersonated fixture session failed: {error}")))?;
     println!("Impersonated fixture session created");
-    drop(client);
+    db.release();
     let second_login = app
         .user
-        .login(retry_email, PASSWORD)
+        .login(db, retry_email, PASSWORD)
         .await
         .map_err(|_| Error::Unauthorized)?;
-    let second_owner = app.security.guard(&second_login.token).await?;
+    let second_owner = app.security.guard(db, &second_login.token).await?;
     println!("Reissued owner signed in");
     let before = count(&mailbox)?;
     app.user
         .invite_member(
+            db,
             &second_owner,
             &InvitationInput {
                 name: "Member".into(),
@@ -783,6 +793,9 @@ async fn main() -> Result<()> {
         )
         .await
         .map_err(|error| Error::Refused(format!("Ordinary invitation failed: {error}")))?;
+    // The email goes out on a background unit after the commit: on this pool
+    // of one, the walkthrough's own connection goes back while it waits.
+    db.release();
     tokio::time::timeout(Duration::from_secs(5), async {
         while count(&mailbox)? == before {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -800,29 +813,29 @@ async fn main() -> Result<()> {
     )?;
     println!("Ordinary invitation delivered");
     app.user
-        .logout(&member_login.token, &member_login.csrf)
+        .logout(db, &member_login.token, &member_login.csrf)
         .await?;
     let client = db.get().await?;
     let mut expected: serde_json::Value =
-        serde_json::from_str(&snapshot(&client).await?).map_err(|_| Error::Internal)?;
+        serde_json::from_str(&snapshot(client).await?).map_err(|_| Error::Internal)?;
     let actions = expected["actions"].as_i64().ok_or(Error::Internal)?;
     expected["actions"] = serde_json::json!(actions + 2);
-    drop(client);
+    db.release();
     assert!(matches!(
         app.user
-            .accept_member_invitation(&viewing, &ordinary_token)
+            .accept_member_invitation(db, &viewing, &ordinary_token)
             .await,
         Err(InvitationError::Access(Error::Forbidden))
     ));
     assert!(matches!(
         app.user
-            .accept_member_invitation(&revoked, &ordinary_token)
+            .accept_member_invitation(db, &revoked, &ordinary_token)
             .await,
         Err(InvitationError::Access(Error::Unauthorized))
     ));
     let client = db.get().await?;
     let after: serde_json::Value =
-        serde_json::from_str(&snapshot(&client).await?).map_err(|_| Error::Internal)?;
+        serde_json::from_str(&snapshot(client).await?).map_err(|_| Error::Internal)?;
     let audited: bool = client
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM base_audit_actions WHERE tenant_id=$1 AND actor_id=$2
@@ -842,19 +855,19 @@ async fn main() -> Result<()> {
         )));
     }
     println!("Ordinary invitation refused impersonated and revoked sessions");
-    drop(client);
+    db.release();
     let member_login = app
         .user
-        .login(member_email, PASSWORD)
+        .login(db, member_email, PASSWORD)
         .await
         .map_err(|_| Error::Unauthorized)?;
-    let signed_in = app.security.guard(&member_login.token).await?;
+    let signed_in = app.security.guard(db, &member_login.token).await?;
     println!("Portable member signed in for retirement-race proof");
-    verify_retirement_refusal(&app, &pool(&database_url)?, &signed_in, &ordinary_token).await?;
+    verify_retirement_refusal(db, &app, &signed_in, &ordinary_token).await?;
     println!("Ordinary invitation refused a concurrently retired Person");
     let invitation = app
         .user
-        .member_invitation(&ordinary_token)
+        .member_invitation(db, &ordinary_token)
         .await
         .map_err(|_| Error::Internal)?;
     assert!(invitation.existing_sign_in);

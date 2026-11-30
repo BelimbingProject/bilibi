@@ -11,6 +11,7 @@ use bilibi_agent_api::{
     page::{Call, PageContracts},
     Error as ContractError,
 };
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -162,7 +163,13 @@ impl Index {
         }
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         self.notice.clear();
         // `kind:subject` is the row's one identity in every event.
@@ -210,6 +217,7 @@ impl Index {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &Self::call(scope, credential, "save_field", contract),
                         input,
                     )
@@ -235,6 +243,7 @@ impl Index {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &Self::call(scope, credential, "restore", "base.labels.clear"),
                         json!({"kind": kind.key(), "subject": subject, "version": version}),
                     )
@@ -279,10 +288,10 @@ impl Index {
         inline
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let labels = self.pages.labels.clone();
         let (edits, stored) = {
-            let client = labels.db.get().await?;
+            let client = db.get().await?;
             let edits = bilibi_authz::effective_capabilities(&**client, scope)
                 .await?
                 .contains(MANAGE);
@@ -442,10 +451,11 @@ impl LiveState<Scope, Error> for Index {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -473,7 +483,7 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             let html = Index::new(self.clone(), request.query, request.framed)?
-                .render(scope)
+                .render(request.db, scope)
                 .await?;
             Ok(PageBody {
                 html,

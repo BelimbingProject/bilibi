@@ -2,6 +2,7 @@
 //! membership writes may only start or cancel the orphan clock; recovery and
 //! final disposal are server commands with fixed system principals.
 use crate::{reset::normalize_email, sign_in_identity, UserService};
+use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, Result};
 use bilibi_mail::{Address, Message};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -98,12 +99,13 @@ struct Target {
 impl UserService {
     pub async fn recover_identity_email(
         &self,
+        db: &mut Db,
         old_email: &str,
         new_email: &str,
     ) -> std::result::Result<IdentityRecovery, IdentityLifecycleError> {
         let old_email = normalize_email(old_email).map_err(|_| IdentityLifecycleError::Invalid)?;
         let new_email = normalize_email(new_email).map_err(|_| IdentityLifecycleError::Invalid)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let row = client
             .query_opt(
                 "SELECT i.id,u.tenant_id,u.id,u.name,i.email FROM user_identities i
@@ -134,7 +136,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(
                     target.tenant,
                     RECOVER_PRINCIPAL,
@@ -161,6 +163,7 @@ impl UserService {
         .await?;
         let sessions = self.sessions.clone();
         let mailer = self.mailer.clone();
+        let background = self.background.clone();
         let message = Message::text(
             Address::new(Some(&target.name), &new_email).map_err(|_| IdentityLifecycleError::Invalid)?,
             "Your Bilibi sign-in email was recovered",
@@ -168,8 +171,8 @@ impl UserService {
         );
         tx.after_commit(move || {
             sessions.announce(ended);
-            tokio::spawn(async move {
-                if let Err(error) = mailer.deliver(&message).await {
+            background.spawn("the identity recovery notice", move |mut db| async move {
+                if let Err(error) = mailer.deliver(&mut db, &message).await {
                     bilibi_module_registry::server_log!(
                         Warning,
                         "mail: identity recovery notice was not delivered: {error}"
@@ -183,22 +186,24 @@ impl UserService {
 
     pub async fn delete_orphan_identity(
         &self,
+        db: &mut Db,
         email: &str,
     ) -> std::result::Result<(), IdentityLifecycleError> {
         let email = normalize_email(email).map_err(|_| IdentityLifecycleError::Invalid)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let row = client.query_opt("SELECT i.id,coalesce(i.last_tenant_id,(SELECT min(u.tenant_id) FROM users u WHERE u.identity_id=i.id)) FROM user_identities i WHERE i.kind='staff' AND i.status='active' AND i.deleted_at IS NULL AND lower(i.email)=$1", &[&email]).await.map_err(Error::from)?.ok_or(IdentityLifecycleError::NotFound)?;
         let identity: i64 = row.get(0);
         let tenant: Option<i64> = row.get(1);
         let tenant = tenant.ok_or(IdentityLifecycleError::NotFound)?;
-        self.dispose_identity(&mut client, tenant, identity, DELETE_PRINCIPAL, false)
+        self.dispose_identity(client, tenant, identity, DELETE_PRINCIPAL, false)
             .await
     }
 
     pub async fn sweep_orphan_identities(
         &self,
+        db: &mut Db,
     ) -> std::result::Result<u64, IdentityLifecycleError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let days = self
             .settings
             .get_global(&**client, RETENTION_DAYS_KEY)
@@ -216,7 +221,7 @@ impl UserService {
             .collect();
         let mut disposed = 0;
         for (identity, tenant) in targets {
-            self.dispose_identity(&mut client, tenant, identity, RETENTION_PRINCIPAL, true)
+            self.dispose_identity(&mut *client, tenant, identity, RETENTION_PRINCIPAL, true)
                 .await?;
             disposed += 1;
         }

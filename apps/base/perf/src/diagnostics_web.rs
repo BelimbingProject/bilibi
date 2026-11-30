@@ -16,6 +16,7 @@ use bilibi_ui::{
     },
     BuiltinColumn, FlexRow, FlexTable, Header, Html, ListColumns, StatusbarTag, TableEmpty,
 };
+use futures_util::FutureExt;
 use std::{collections::HashMap, sync::Arc};
 const PATH: &str = "/system/diagnostics";
 const ROW_LIMIT: usize = 100;
@@ -24,32 +25,45 @@ const SERVICE: &str = "base/perf.diagnostics-pages";
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub settings: Arc<bilibi_settings::Settings>,
     pub providers: Arc<Vec<&'static Provider>>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
 }
 impl Pages {
-    async fn authorize(&self, scope: &Scope) -> Result<()> {
-        let c = self.db.get().await?;
+    async fn authorize(&self, db: &Db, scope: &Scope) -> Result<()> {
+        let c = db.get().await?;
         bilibi_authz::authorize_operator(&**c, scope, VIEW).await?;
         Ok(())
     }
-    async fn rows(&self) -> (Vec<Row>, bool) {
+    async fn rows(&self, db: &mut Db) -> (Vec<Row>, bool) {
         let mut rows = Vec::new();
         let mut unavailable = false;
-        let mut reads = tokio::task::JoinSet::new();
-        for &provider in self.providers.iter() {
-            let db = self.db.clone();
-            let settings = self.settings.clone();
-            reads.spawn(async move {
-                tokio::time::timeout(PROVIDER_TIMEOUT, (provider.read)(&db, &settings)).await
-            });
-        }
-        while let Some(result) = reads.join_next().await {
+        let settings = self.settings.clone();
+        let reads = db
+            .parallel(
+                self.providers.as_ref().clone(),
+                4,
+                tokio::time::Instant::now() + PROVIDER_TIMEOUT,
+                move |db, provider| {
+                    let settings = settings.clone();
+                    Box::pin(async move {
+                        let result = std::panic::AssertUnwindSafe((provider.read)(db, &settings))
+                            .catch_unwind()
+                            .await;
+                        if result.is_err() {
+                            db.discard();
+                        }
+                        result
+                    })
+                },
+            )
+            .await;
+        let reads = reads.unwrap_or_default();
+        unavailable |= reads.len() != self.providers.len();
+        for result in reads {
             match result {
-                Ok(Ok(Ok(found))) => rows.extend(found),
+                Ok(Ok(found)) => rows.extend(found),
                 _ => unavailable = true,
             }
         }
@@ -189,9 +203,9 @@ impl State {
             columns,
         })
     }
-    async fn body(&self, scope: &Scope) -> Result<String> {
-        self.pages.authorize(scope).await?;
-        let client = self.pages.db.get().await?;
+    async fn body(&self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.pages.authorize(db, scope).await?;
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -203,8 +217,7 @@ impl State {
             .display
             .display(&**client, scope, None, locale)
             .await?;
-        drop(client);
-        let (rows, unavailable) = self.pages.rows().await;
+        let (rows, unavailable) = self.pages.rows(db).await;
         if self.panel {
             return panel(rows, unavailable, &display);
         }
@@ -266,6 +279,7 @@ impl Page<Scope, Error> for Pages {
         (operation == "index").then_some("Diagnostics")
     }
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+        let db = req.db;
         Box::pin(async move {
             let panel = match req.operation {
                 "index" => false,
@@ -274,15 +288,18 @@ impl Page<Scope, Error> for Pages {
             };
             let state = State::new(self.clone(), panel)?;
             Ok(PageBody {
-                html: state.body(req.scope.ok_or(Error::Unauthorized)?).await?,
+                html: state
+                    .body(db, req.scope.ok_or(Error::Unauthorized)?)
+                    .await?,
                 live: true,
                 title: None,
             })
         })
     }
     fn mount<'a>(&'a self, req: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
+        let db = req.db;
         Box::pin(async move {
-            self.authorize(req.scope.ok_or(Error::Unauthorized)?)
+            self.authorize(db, req.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             let panel = match req.operation {
                 "index" => false,
@@ -297,6 +314,7 @@ impl Page<Scope, Error> for Pages {
 }
 impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = req.db;
         Box::pin(async move {
             match req.input {
                 LiveInput::Refresh => (),
@@ -322,7 +340,7 @@ impl LiveState<Scope, Error> for State {
                 _ => return Err(Error::Invalid),
             }
             Ok(LiveBody {
-                html: self.body(req.scope).await?,
+                html: self.body(db, req.scope).await?,
                 ..LiveBody::default()
             })
         })

@@ -29,7 +29,6 @@ bilibi-locale = { path = "../../base/locale" }
 askama.workspace = true
 jiff = { version = "0.2.38", features = ["tzdb-bundle-always"] }
 tokio-postgres.workspace = true
-deadpool-postgres.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -43,6 +42,7 @@ sha2 = "0.11.1"
 zip.workspace = true
 
 [dev-dependencies]
+bilibi-database-pool.workspace = true
 bilibi-web.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-base = { path = "../../base" }

@@ -16,7 +16,6 @@
 use crate::webhooks::{
     Delivery, Refused, Verified, Webhook, WebhookHandler, WebhookService, WEBHOOKS,
 };
-use bilibi_database::Db;
 use bilibi_module_registry::{Contribution, Provenance};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
@@ -35,11 +34,10 @@ pub const TOLERANCE_SECONDS: i64 = 300;
 const NONCE_RETENTION: &str = "1 day";
 
 pub struct Reference {
-    db: Db,
     secret: Option<Vec<u8>>,
 }
 impl Reference {
-    pub fn from_env(db: Db) -> Self {
+    pub fn from_env() -> Self {
         let secret = std::env::var(SECRET_ENV)
             .ok()
             .filter(|s| !s.is_empty())
@@ -50,7 +48,7 @@ impl Reference {
                 "warning: {SECRET_ENV} is unset; /webhooks/{IDENTIFIER} refuses every delivery"
             );
         }
-        Self { db, secret }
+        Self { secret }
     }
 }
 /// What `verify` proved; `handle` claims the nonce.
@@ -74,6 +72,7 @@ pub fn sign(secret: &[u8], timestamp: i64, nonce: &str, body: &[u8]) -> String {
 impl WebhookHandler for Reference {
     fn verify<'a>(
         &'a self,
+        _db: &'a bilibi_database::Db,
         delivery: &'a Delivery<'a>,
     ) -> crate::webhooks::WebhookFuture<'a, Verified> {
         Box::pin(async move {
@@ -109,6 +108,7 @@ impl WebhookHandler for Reference {
     }
     fn handle<'a>(
         &'a self,
+        db: &'a mut bilibi_database::Db,
         delivery: &'a Delivery<'a>,
         verified: Verified,
     ) -> crate::webhooks::WebhookFuture<'a, ()> {
@@ -116,7 +116,7 @@ impl WebhookHandler for Reference {
             let claim = verified.downcast::<Claim>().map_err(|_| Refused)?;
             let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(delivery.body));
             let bytes = i32::try_from(delivery.body.len()).map_err(|_| Refused)?;
-            let client = self.db.get().await.map_err(|_| Refused)?;
+            let client = db.get().await.map_err(|_| Refused)?;
             client
                 .execute(
                     &format!("DELETE FROM base_integration_reference_webhook WHERE received_at < now() - interval '{NONCE_RETENTION}'"),
@@ -143,6 +143,6 @@ impl WebhookHandler for Reference {
 inventory::submit! { Contribution::new(WEBHOOKS, "base/integration.reference", Provenance { module: "base/integration", source: file!(), line: line!() }, &Webhook {
     identifier: IDENTIFIER, service: SERVICE,
 }) }
-pub(crate) fn service(db: Db) -> Arc<WebhookService> {
-    Arc::new(WebhookService(Arc::new(Reference::from_env(db))))
+pub(crate) fn service() -> Arc<WebhookService> {
+    Arc::new(WebhookService(Arc::new(Reference::from_env())))
 }

@@ -59,7 +59,7 @@ inventory::submit! {
             ("base-step-up-002-agent-fresh-check", include_str!("../migrations/002-agent-fresh-check.sql")),
         ],
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| Ok(std::sync::Arc::new(StepUp::new(
-            services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
+            services.get(bilibi_database::INDEPENDENT)?,
             services.get("base/settings.store")?,
             // The linked modules' declarations; an unmounted module declares none.
             &bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?,

@@ -36,7 +36,7 @@
 //! `FAIL` makes the run exit non-zero.
 //!
 //! Environment: BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes and DATABASE_URL.
-use bilibi_database::{pool, Db, Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{
     contributions::{Access, CompanyScope, Contribution, Method, Route, ROUTES},
     Layer, Module, Provenance, Service,
@@ -247,7 +247,7 @@ impl Tab {
 /// A browser session for the account, as sign-in stores it, and a framed
 /// socket (no shell panels) with the fixture page mounted.
 async fn open(
-    db: &Db,
+    db: &mut Db,
     addr: &str,
     host: &str,
     name: &'static str,
@@ -261,6 +261,7 @@ async fn open(
         "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,$2,$3,$4,now()+interval '24 hours','portable')",
         &[&bilibi_base::session::session_id(&token), &tenant, &user, &csrf],
     ).await?;
+    db.release();
     let mut request = format!("ws://{addr}/live?framed=true")
         .into_client_request()
         .map_err(internal)?;
@@ -349,16 +350,19 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_web::modules()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(internal)?;
     let addr = listener.local_addr().map_err(internal)?.to_string();
     let host = format!("http://{addr}");
-    let app = bilibi_web::App::new(db.clone(), &host)?;
+    let app = bilibi_web::App::new(&pool, &host)?;
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -373,9 +377,9 @@ async fn main() -> Result<()> {
     // A socket refreshes its page by itself every 15 seconds; the counts
     // below are read before the first of those.
     let opened = Instant::now();
-    let mut ada = open(&db, &addr, &host, "Ada (tenant 1)", 1, 1, PATH).await?;
-    let mut lee = open(&db, &addr, &host, "Lee (tenant 1)", 1, 2, PATH).await?;
-    let mut other = open(&db, &addr, &host, "Other (tenant 2)", 2, 5, PATH).await?;
+    let mut ada = open(db, &addr, &host, "Ada (tenant 1)", 1, 1, PATH).await?;
+    let mut lee = open(db, &addr, &host, "Lee (tenant 1)", 1, 2, PATH).await?;
+    let mut other = open(db, &addr, &host, "Other (tenant 2)", 2, 5, PATH).await?;
     println!(
         "== three pages are open: {}, {}, {}",
         ada.name, lee.name, other.name
@@ -467,6 +471,7 @@ async fn main() -> Result<()> {
             &[&bilibi_base::session::session_id(&ada.token)],
         )
         .await?;
+    db.release();
     channel.announce(1, Some(1));
     let asked = Instant::now();
     let mut sent_back = None;
@@ -499,16 +504,7 @@ async fn main() -> Result<()> {
     );
 
     println!("== what a refresh nobody asked for sends");
-    let mut quiet = open(
-        &db,
-        &addr,
-        &host,
-        "Other, unchanging page",
-        2,
-        5,
-        STILL_PATH,
-    )
-    .await?;
+    let mut quiet = open(db, &addr, &host, "Other, unchanging page", 2, 5, STILL_PATH).await?;
     let before = channel.still(2, 5);
     channel.announce(2, Some(5));
     let asked = Instant::now();
@@ -582,7 +578,7 @@ async fn main() -> Result<()> {
     println!("== keep-alive");
     // Opened first and never read: it cannot answer a ping.
     let mut deaf = open(
-        &db,
+        db,
         &addr,
         &host,
         "Other, a page that never answers",

@@ -10,7 +10,7 @@ use bilibi_agent_api::{
     invalid, json::Output, Channels, Definitions, Error as AgentError, Handler, Operation,
     OperationClient, OperationFuture, ReadHandler, WriteHandler, DEFINITIONS, SIGNED_IN,
 };
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_system::Instance;
 use bilibi_tenancy::{Channel, Scope};
@@ -368,9 +368,13 @@ impl ReadHandler for ConfirmStatus {
     fn owner(&self) -> &'static str {
         "core/agent"
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+
+    fn call_unit<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        db: &'a mut Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
@@ -387,7 +391,7 @@ impl ReadHandler for ConfirmStatus {
                 .unwrap_or(0)
                 .min(25);
             let answer = access
-                .confirmation_status(scope, confirm_id, wait_seconds)
+                .confirmation_status(db, scope, confirm_id, wait_seconds)
                 .await
                 .map_err(|error| match error {
                     OAuthError::NotFound => AgentError::NotFound,

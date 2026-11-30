@@ -1,20 +1,21 @@
 //! Structural hygiene uses system identity and an opt-in owner locking seam.
 //! It runs no owner business hooks and preserves owner -> run -> work lock order.
 use super::*;
+use bilibi_database::Db;
 impl Engine {
     /// One bounded pass: at most `limit` running runs, continuing after the
     /// last run of the previous pass, so the cost of a pass does not grow
     /// with the number of open runs and an unavailable run cannot starve the
     /// ones after it. Every running run is visited once per lap.
-    pub(crate) async fn sweep_processes(&self, limit: i64) -> Result<(usize, usize)> {
+    pub(crate) async fn sweep_processes(&self, db: &mut Db, limit: i64) -> Result<(usize, usize)> {
         let (mut reconciled, mut skipped) = (0, 0);
-        for (id, tenant) in self.process_maintenance_page(limit).await? {
-            let engine = self.clone();
-            let mut tasks = tokio::task::JoinSet::new();
-            tasks.spawn(async move { engine.maintain_process(id, tenant).await });
-            let result = match tasks.join_next().await {
-                Some(Ok(result)) => result,
-                _ => {
+        for (id, tenant) in self.process_maintenance_page(db, limit).await? {
+            let result = match db
+                .isolated(async |db| self.maintain_process(db, id, tenant).await)
+                .await
+            {
+                Some(result) => result,
+                None => {
                     bilibi_module_registry::server_log!(
                         Error,
                         "workflow maintenance skipped run {id}: owner panicked"
@@ -49,9 +50,9 @@ impl Engine {
     /// without an Audit row. A pass that finds another one choosing its page
     /// visits nothing. After the last running run the next page starts again
     /// from the first.
-    async fn process_maintenance_page(&self, limit: i64) -> Result<Vec<(i64, i64)>> {
+    async fn process_maintenance_page(&self, db: &mut Db, limit: i64) -> Result<Vec<(i64, i64)>> {
         const PAGE: &str = "SELECT id,tenant_id FROM base_workflow_process_runs WHERE status='running' AND id>$1 ORDER BY id LIMIT $2";
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         let Some(row) = tx
             .query_opt(
@@ -79,13 +80,13 @@ impl Engine {
     }
     /// Repairs one run and records it only when something changed: a run with
     /// nothing to repair is rolled back, so it leaves no Audit row.
-    async fn maintain_process(&self, id: i64, tenant: i64) -> Result<()> {
-        let mut client = self.db.get().await?;
+    async fn maintain_process(&self, db: &mut Db, id: i64, tenant: i64) -> Result<()> {
+        let client = db.get_mut().await?;
         let scope = bilibi_authz::SystemScope::rehydrate(&**client, tenant, None).await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("workflow.process.maintained"),
             )
             .await?;

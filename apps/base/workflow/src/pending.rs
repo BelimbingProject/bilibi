@@ -4,6 +4,7 @@
 //! execution repeats every check.
 use super::*;
 use crate::runs::WorkItem;
+use bilibi_database::Db;
 use bilibi_database::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -56,16 +57,32 @@ pub struct PendingPage {
     pub next_cursor: Option<PendingCursor>,
 }
 impl Engine {
-    pub async fn pending_work(&self, scope: &Scope, query: &PendingQuery) -> Result<PendingPage> {
+    pub async fn pending_work(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        query: &PendingQuery,
+    ) -> Result<PendingPage> {
+        let client = db.get_mut().await?;
+        let sql = client.transaction().await?;
+        let value = self.pending_work_on(&sql, scope, query).await?;
+        sql.commit().await?;
+        Ok(value)
+    }
+    /// [`Self::pending_work`] in the caller's transaction (ADR 38).
+    pub(crate) async fn pending_work_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        query: &PendingQuery,
+    ) -> Result<PendingPage> {
         if !(1..=500).contains(&query.limit)
             || query.run_id.is_some_and(|id| id <= 0)
             || query.subject.as_ref().is_some_and(|(_, id)| *id <= 0)
         {
             return Err(Error::Invalid);
         }
-        let mut client = self.db.get().await?;
-        let sql = client.transaction().await?;
-        let scope = self.live(&sql, scope).await?;
+        let scope = self.live(sql, scope).await?;
         // Alias and owner are proved here so a renamed or foreign subject kind
         // never widens the tenant query.
         let subject = match &query.subject {
@@ -77,7 +94,6 @@ impl Engine {
         }
         let executors = query.executor_keys.clone();
         if executors.as_ref().is_some_and(Vec::is_empty) {
-            sql.commit().await?;
             return Ok(PendingPage {
                 entries: vec![],
                 next_cursor: None,
@@ -107,7 +123,7 @@ impl Engine {
         let mut entries = Vec::new();
         for &(item_id, run_id, _, _) in page {
             if let std::collections::btree_map::Entry::Vacant(entry) = runs.entry(run_id) {
-                let facts = match self.proven_run(&sql, &scope, run_id).await {
+                let facts = match self.proven_run(sql, &scope, run_id).await {
                     Ok((run, _, _, items))
                         if run.status == "running" && run.last_error.is_none() =>
                     {
@@ -137,7 +153,6 @@ impl Engine {
                 });
             }
         }
-        sql.commit().await?;
         Ok(PendingPage {
             entries,
             next_cursor,

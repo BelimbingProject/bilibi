@@ -1,7 +1,6 @@
 //! Proves the installation-owner lifecycle of a portable identity: mailbox
 //! recovery, last-membership retention, immediate disposal and due sweeping.
 //! Never point this at a shared database.
-use bilibi_database::pool;
 use bilibi_user::{IdentityLifecycleError, IdentityRecovery, UserService};
 use sha2::{Digest, Sha256};
 
@@ -10,12 +9,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_IDENTITY_LIFECYCLE_DEMO").as_deref() != Ok("disposable") {
         return Err("use a disposable migrated database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &std::env::var("APP_ORIGIN")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &std::env::var("APP_ORIGIN")?)?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let users = app.services.get::<UserService>("core/user.accounts")?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
@@ -23,24 +24,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let old = "viewer@example.test";
     let recovered = "viewer.recovered@example.test";
     let retained = "viewer.retained@example.test";
-    let viewer_login = users.login(old, password).await?;
+    let viewer_login = users.login(db, old, password).await?;
     assert_eq!(
-        users.recover_identity_email(old, recovered).await?,
+        users.recover_identity_email(db, old, recovered).await?,
         IdentityRecovery::Recovered
     );
-    assert!(app.security.guard(&viewer_login.token).await.is_err());
-    assert!(users.login(old, password).await.is_err());
-    let recovered_login = users.login(recovered, password).await?;
-    app.security.guard(&recovered_login.token).await?;
+    assert!(app.security.guard(db, &viewer_login.token).await.is_err());
+    assert!(users.login(db, old, password).await.is_err());
+    let recovered_login = users.login(db, recovered, password).await?;
+    app.security.guard(db, &recovered_login.token).await?;
     println!("PASS: server-owner mailbox recovery moved the address and ended the old session");
 
     assert!(matches!(
-        users.delete_orphan_identity("admin@example.test").await,
+        users.delete_orphan_identity(db, "admin@example.test").await,
         Err(IdentityLifecycleError::HasMembership)
     ));
-    let administrator_login = users.login("admin@example.test", password).await?;
-    let administrator = app.security.guard(&administrator_login.token).await?;
-    users.remove_membership(&administrator, 2).await?;
+    let administrator_login = users.login(db, "admin@example.test", password).await?;
+    let administrator = app.security.guard(db, &administrator_login.token).await?;
+    users.remove_membership(db, &administrator, 2).await?;
     let client = db.get().await?;
     let orphaned: bool = client
         .query_one(
@@ -50,12 +51,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     assert!(orphaned);
-    drop(client);
+    db.release();
     assert_eq!(
-        users.recover_identity_email(recovered, retained).await?,
+        users
+            .recover_identity_email(db, recovered, retained)
+            .await?,
         IdentityRecovery::Recovered
     );
-    assert!(users.login(recovered, password).await.is_err());
+    assert!(users.login(db, recovered, password).await.is_err());
     let token = "a".repeat(64);
     let token_hash = Sha256::digest(token.as_bytes()).to_vec();
     let client = db.get().await?;
@@ -72,15 +75,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &[&invited, &retained, &token_hash],
         )
         .await?;
-    drop(client);
-    assert!(!users.member_invitation(&token).await?.existing_sign_in);
+    db.release();
+    assert!(!users.member_invitation(db, &token).await?.existing_sign_in);
     assert_eq!(
         users
-            .accept_new_member_invitation(&token, "replacement-password")
+            .accept_new_member_invitation(db, &token, "replacement-password")
             .await?,
         invited
     );
-    users.login(retained, "replacement-password").await?;
+    users.login(db, retained, "replacement-password").await?;
     let client = db.get().await?;
     let retention_cancelled: bool = client
         .query_one(
@@ -90,9 +93,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     assert!(retention_cancelled);
-    drop(client);
-    users.remove_membership(&administrator, invited).await?;
-    users.delete_orphan_identity(retained).await?;
+    db.release();
+    users.remove_membership(db, &administrator, invited).await?;
+    users.delete_orphan_identity(db, retained).await?;
     let client = db.get().await?;
     let disposed: bool = client
         .query_one(
@@ -107,8 +110,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(disposed);
     println!("PASS: a retained identity remained recoverable, a later invitation cancelled retention, and only the server owner disposed of the unused identity");
 
-    drop(client);
-    users.remove_membership(&administrator, 7).await?;
+    db.release();
+    users.remove_membership(db, &administrator, 7).await?;
     let client = db.get().await?;
     client
         .execute(
@@ -116,8 +119,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &[],
         )
         .await?;
-    drop(client);
-    assert_eq!(users.sweep_orphan_identities().await?, 1);
+    db.release();
+    assert_eq!(users.sweep_orphan_identities(db).await?, 1);
     let client = db.get().await?;
     let retained: String = client
         .query_one(

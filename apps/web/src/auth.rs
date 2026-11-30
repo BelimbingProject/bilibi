@@ -15,6 +15,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_ui::{
     AuthLayout, FlashMap, ForgotForm, ForgotPasswordPage, Html, InvitationForm, InvitationPage,
@@ -244,9 +245,9 @@ pub(crate) fn secure(app: &App) -> &'static str {
 }
 
 /// A signed-in visitor is forwarded from every anonymous page.
-async fn signed_in(app: &App, headers: &HeaderMap) -> bool {
+async fn signed_in(db: &Db, app: &App, headers: &HeaderMap) -> bool {
     match token(headers) {
-        Ok(token) => app.security.guard(&token).await.is_ok(),
+        Ok(token) => app.security.guard(db, &token).await.is_ok(),
         Err(_) => false,
     }
 }
@@ -309,8 +310,8 @@ fn clear_return(response: &mut Response) {
 
 /// The instance badge under the brand. A failed settings read degrades to no
 /// badge and is logged; it never fails a sign-in card.
-async fn instance_badge(app: &App) -> std::result::Result<Html, HttpError> {
-    match app.instance().await {
+async fn instance_badge(db: &Db, app: &App) -> std::result::Result<Html, HttpError> {
+    match app.instance(db).await {
         Ok(instance) => Ok(instance.badge().map_err(|_| Error::Internal)?),
         Err(error) => {
             bilibi_module_registry::server_log!(
@@ -323,6 +324,7 @@ async fn instance_badge(app: &App) -> std::result::Result<Html, HttpError> {
 }
 
 async fn card<T: Template>(
+    db: &Db,
     app: &App,
     title: &str,
     card: T,
@@ -330,12 +332,12 @@ async fn card<T: Template>(
     flash: FlashMap<'_>,
     status: StatusCode,
 ) -> std::result::Result<Response, HttpError> {
-    let brand = app.branding.current().await;
+    let brand = app.branding.current(db).await;
     let body = AuthLayout {
         body: Html::render(&card).map_err(|_| Error::Internal)?,
         brand: &brand,
         workspace,
-        instance: instance_badge(app).await?,
+        instance: instance_badge(db, app).await?,
         flash,
     }
     .render()
@@ -349,6 +351,7 @@ async fn card<T: Template>(
 /// treating the provider destination as a cross-origin form submission under
 /// form-action 'self'; the ordinary link remains usable without automatic navigation.
 pub(crate) async fn provider_signed_out(
+    db: &Db,
     app: &App,
     destination: &str,
 ) -> std::result::Result<Response, HttpError> {
@@ -360,6 +363,7 @@ pub(crate) async fn provider_signed_out(
     let mut body = Html::text("You are signed out. Continuing to your company's sign-out page.");
     body.push(&Html::render(&link).map_err(|_| Error::Internal)?);
     let mut response = card(
+        db,
         app,
         "Signed out",
         bilibi_ui::Card {
@@ -437,12 +441,13 @@ pub(crate) const RECOVERY_THROTTLED: &str = "Too many requests. Wait a minute an
 /// together), checked before the request reaches any password work: each
 /// costs a hash even for an unknown address.
 pub(crate) async fn recovery_allowed(
+    db: &Db,
     app: &App,
     headers: &HeaderMap,
     peer: Option<&Extension<ConnectInfo<SocketAddr>>>,
 ) -> std::result::Result<bool, HttpError> {
     let address = api::client_address(peer.map(|Extension(ConnectInfo(peer))| *peer), headers);
-    let per_minute = app.user.recovery_per_sender().await?;
+    let per_minute = app.user.recovery_per_sender(db).await?;
     Ok(app.api.admit_person("recovery", address, per_minute))
 }
 
@@ -454,8 +459,11 @@ pub async fn home(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let target = tenant_entry(&headers);
-    let signed_in = signed_in(&app, &headers).await;
+    let signed_in = signed_in(db, &app, &headers).await;
     if target.is_some() && query.contains_key("cancel-tenant-entry") && signed_in {
         let mut response = Redirect::to(WORKSPACE).into_response();
         clear_tenant_entry(&mut response);
@@ -471,7 +479,7 @@ pub async fn home(
         ..LoginForm::default()
     };
     if let Some(public) = query.get("sso") {
-        form.sso_label = app.user.identity_label(public).await?;
+        form.sso_label = app.user.identity_label(db, public).await?;
         form.sso_public = public.clone();
     }
     let flash = FlashMap {
@@ -482,23 +490,25 @@ pub async fn home(
         },
         ..FlashMap::default()
     };
-    let mut response = login_card(&app, form, flash, StatusCode::OK).await?;
+    let mut response = login_card(db, &app, form, flash, StatusCode::OK).await?;
     if key.is_some() {
         clear_flash(&mut response);
     }
     Ok(response)
 }
 async fn login_card(
+    db: &Db,
     app: &App,
     form: LoginForm,
     flash: FlashMap<'_>,
     status: StatusCode,
 ) -> std::result::Result<Response, HttpError> {
     card(
+        db,
         app,
         "Sign in",
         LoginPage::new(&form).map_err(|_| Error::Internal)?,
-        Some(login_workspace(app).await),
+        Some(login_workspace(db).await),
         flash,
         status,
     )
@@ -506,9 +516,9 @@ async fn login_card(
 }
 /// The installation company on the sign-in card. A failed lookup degrades
 /// the line and is logged without failing the card.
-async fn login_workspace(app: &App) -> LoginWorkspace {
+async fn login_workspace(db: &Db) -> LoginWorkspace {
     let lookup = async {
-        let client = app.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         bilibi_company::platform_operator_company(&**client).await
     };
     match lookup.await {
@@ -540,6 +550,9 @@ pub async fn login(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<LoginSubmission>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let mut form = LoginForm {
         email: bounded(&submission.email),
@@ -547,13 +560,14 @@ pub async fn login(
         ..LoginForm::default()
     };
     if let Some(public) = query.get("sso") {
-        form.sso_label = app.user.identity_label(public).await?;
+        form.sso_label = app.user.identity_label(db, public).await?;
         form.sso_public = public.clone();
     }
     form.email_errors = validate_email(&form.email);
     form.password_errors = validate_required(&submission.password);
     if !(form.email_errors.is_empty() && form.password_errors.is_empty()) {
         return login_card(
+            db,
             &app,
             form,
             FlashMap::default(),
@@ -568,10 +582,11 @@ pub async fn login(
         peer.as_ref().map(|Extension(ConnectInfo(peer))| *peer),
         &headers,
     );
-    let per_minute = app.user.sign_in_per_sender().await?;
+    let per_minute = app.user.sign_in_per_sender(db).await?;
     if !app.api.admit_person("sign-in", address, per_minute) {
         form.form_error = SIGN_IN_THROTTLED.into();
         return login_card(
+            db,
             &app,
             form,
             FlashMap::default(),
@@ -582,10 +597,10 @@ pub async fn login(
     let admission = match tenant_entry(&headers) {
         Some(target) => {
             app.user
-                .login_to_tenant(target, &form.email, &submission.password)
+                .login_to_tenant(db, target, &form.email, &submission.password)
                 .await
         }
-        None => app.user.login(&form.email, &submission.password).await,
+        None => app.user.login(db, &form.email, &submission.password).await,
     };
     match admission {
         Ok(session) if session.pending => {
@@ -604,28 +619,35 @@ pub async fn login(
             }
             Ok(response)
         }
-        Ok(session) => admitted(&app, &headers, peer, session).await,
+        Ok(session) => admitted(db, &app, &headers, peer, session).await,
 
         Err(CredentialError::Rejected) => {
             // Reported twice over: the announced alert for
             // assistive technology and the email field's own error line.
             form.form_error = CREDENTIALS_REJECTED.into();
             form.email_errors = vec![CREDENTIALS_REJECTED.into()];
-            login_card(&app, form, FlashMap::default(), StatusCode::UNAUTHORIZED).await
+            login_card(
+                db,
+                &app,
+                form,
+                FlashMap::default(),
+                StatusCode::UNAUTHORIZED,
+            )
+            .await
         }
         // A right credential on a frozen account: announced alone, so the
         // holder learns why.
         Err(CredentialError::CompanyArchived) => {
             form.form_error = COMPANY_ARCHIVED.into();
-            login_card(&app, form, FlashMap::default(), StatusCode::FORBIDDEN).await
+            login_card(db, &app, form, FlashMap::default(), StatusCode::FORBIDDEN).await
         }
         Err(CredentialError::WorkspaceUnavailable) => {
             form.form_error = WORKSPACE_UNAVAILABLE.into();
-            login_card(&app, form, FlashMap::default(), StatusCode::FORBIDDEN).await
+            login_card(db, &app, form, FlashMap::default(), StatusCode::FORBIDDEN).await
         }
         Err(error @ CredentialError::CompanySignInRequired) => {
             form.form_error = error.to_string();
-            login_card(&app, form, FlashMap::default(), StatusCode::FORBIDDEN).await
+            login_card(db, &app, form, FlashMap::default(), StatusCode::FORBIDDEN).await
         }
         Err(CredentialError::Other(error)) => Err(error.into()),
         Err(_) => Err(Error::Internal.into()),
@@ -661,20 +683,21 @@ fn clear_pending(app: &App, response: &mut Response) {
     }
 }
 async fn admitted(
+    db: &mut Db,
     app: &App,
     headers: &HeaderMap,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     session: bilibi_user::Login,
 ) -> std::result::Result<Response, HttpError> {
     if let Some(target) = tenant_entry(headers) {
-        if app.security.guard(&session.token).await?.tenant() != target {
+        if app.security.guard(db, &session.token).await?.tenant() != target {
             return Err(Error::Forbidden.into());
         }
     }
     {
         // Release the connection before `landing_route` takes its own, or
         // concurrent logins can hold the whole pool while waiting for a second.
-        let client = app.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let new_device = app
             .security
             .sessions
@@ -697,7 +720,7 @@ async fn admitted(
     }
     if let Ok(old) = token(headers) {
         app.user
-            .retire_replaced_session(&old, &session.token)
+            .retire_replaced_session(db, &old, &session.token)
             .await?;
     }
     let cookie = format!(
@@ -710,7 +733,7 @@ async fn admitted(
         Some(destination) => destination,
         None => app
             .user
-            .landing_route(&session.token)
+            .landing_route(db, &session.token)
             .await?
             .unwrap_or_else(|| WORKSPACE.to_owned()),
     };
@@ -730,13 +753,14 @@ fn pending_ended(app: &App) -> Response {
     response
 }
 async fn challenge_card(
+    db: &mut Db,
     app: &App,
     token: &str,
     method: &str,
     message: &str,
     error: &str,
 ) -> std::result::Result<Response, HttpError> {
-    let pending = match app.user.pending_sign_in(token).await {
+    let pending = match app.user.pending_sign_in(db, token).await {
         Ok(pending) => pending,
         Err(Error::Unauthorized) => return Ok(pending_ended(app)),
         Err(error) => return Err(error.into()),
@@ -747,6 +771,7 @@ async fn challenge_card(
         .map(|m| bilibi_ui::ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
         .collect::<Vec<_>>();
     card(
+        db,
         app,
         "Confirm sign-in",
         bilibi_ui::SignInChallengePage::new(
@@ -769,10 +794,14 @@ pub async fn challenge_page(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let Some(token) = cookie(&headers, PENDING_COOKIE) else {
         return Ok(pending_ended(&app));
     };
     challenge_card(
+        db,
         &app,
         token,
         query.get("method").map_or("", String::as_str),
@@ -797,6 +826,9 @@ pub async fn challenge(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ChallengeSubmission>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let Some(token) = cookie(&headers, PENDING_COOKIE) else {
         return Ok(pending_ended(&app));
@@ -804,13 +836,13 @@ pub async fn challenge(
     let result: std::result::Result<Response,HttpError> = async {
         match submission.action.as_str() {
             "cancel" => {
-                app.user.cancel_sign_in(token,&submission.csrf).await?;
+                app.user.cancel_sign_in(db, token,&submission.csrf).await?;
                 let mut response = Redirect::to("/").into_response();
                 clear_pending(&app,&mut response);
                 Ok(response)
             }
             "start" => {
-                let challenge = app.user.start_sign_in_challenge(token,&submission.csrf,&submission.method).await?;
+                let challenge = app.user.start_sign_in_challenge(db, token,&submission.csrf,&submission.method).await?;
                 let mut message = match challenge.availability {
                     bilibi_base::step_up::Availability::Ready => "Enter the current code from your second factor.".to_owned(),
                     bilibi_base::step_up::Availability::RetryLater => "Wait before requesting another code.".to_owned(),
@@ -818,21 +850,21 @@ pub async fn challenge(
                 };
                 if let Some(destination) = challenge.masked_destination { message.push_str(&format!(" Destination: {destination}.")); }
                 if let Some(seconds) = challenge.retry_after_seconds { message.push_str(&format!(" Try again in {seconds} seconds.")); }
-                challenge_card(&app,token,&submission.method,&message,"").await
+                challenge_card(db, &app,token,&submission.method,&message,"").await
             }
             "request_reset" => {
-                let outcome=app.user.request_sign_in_two_factor_reset(token,&submission.csrf).await?;
+                let outcome=app.user.request_sign_in_two_factor_reset(db, token,&submission.csrf).await?;
                 let message=if outcome.created {
                     format!("Request sent to {}. You'll get an email when 2FA is reset.",outcome.recipient)
                 } else {
                     let at=jiff::Timestamp::try_from(outcome.requested_at).map_err(|_|Error::Internal)?;
                     format!("A request was already sent at {}. You'll get an email when 2FA is reset.",at.strftime("%Y-%m-%d %H:%M UTC"))
                 };
-                challenge_card(&app,token,&submission.method,&message,"").await
+                challenge_card(db, &app,token,&submission.method,&message,"").await
             }
-            "verify" => match app.user.complete_sign_in(token,&submission.csrf,&submission.method,&submission.code).await? {
-                Some(session) => admitted(&app,&headers,peer,session).await,
-                None => challenge_card(&app,token,&submission.method,"","The code was not accepted. Check it or wait if too many attempts were made.").await,
+            "verify" => match app.user.complete_sign_in(db, token,&submission.csrf,&submission.method,&submission.code).await? {
+                Some(session) => admitted(db, &app,&headers,peer,session).await,
+                None => challenge_card(db, &app,token,&submission.method,"","The code was not accepted. Check it or wait if too many attempts were made.").await,
             },
             _ => Err(Error::Invalid.into()),
         }
@@ -849,17 +881,22 @@ pub async fn forgot_page(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> std::result::Result<Response, HttpError> {
-    if tenant_entry(&headers).is_none() && signed_in(&app, &headers).await {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    if tenant_entry(&headers).is_none() && signed_in(db, &app, &headers).await {
         return Ok(Redirect::to(WORKSPACE).into_response());
     }
-    forgot_card(&app, &ForgotForm::default(), StatusCode::OK).await
+    forgot_card(db, &app, &ForgotForm::default(), StatusCode::OK).await
 }
 async fn forgot_card(
+    db: &Db,
     app: &App,
     form: &ForgotForm,
     status: StatusCode,
 ) -> std::result::Result<Response, HttpError> {
     card(
+        db,
         app,
         "Forgot password",
         ForgotPasswordPage::new(form).map_err(|_| Error::Internal)?,
@@ -880,6 +917,9 @@ pub async fn forgot(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ForgotSubmission>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let mut form = ForgotForm {
         email: bounded(&submission.email),
@@ -887,17 +927,17 @@ pub async fn forgot(
     };
     form.email_errors = validate_email(&form.email);
     if !form.email_errors.is_empty() {
-        return forgot_card(&app, &form, StatusCode::UNPROCESSABLE_ENTITY).await;
+        return forgot_card(db, &app, &form, StatusCode::UNPROCESSABLE_ENTITY).await;
     }
-    if !recovery_allowed(&app, &headers, peer.as_ref()).await? {
+    if !recovery_allowed(db, &app, &headers, peer.as_ref()).await? {
         form.email_errors = vec![RECOVERY_THROTTLED.into()];
-        return forgot_card(&app, &form, StatusCode::TOO_MANY_REQUESTS).await;
+        return forgot_card(db, &app, &form, StatusCode::TOO_MANY_REQUESTS).await;
     }
-    match app.user.request_password_reset(&form.email).await {
+    match app.user.request_password_reset(db, &form.email).await {
         // The confirmation is the same whether or not the account exists.
         Ok(()) | Err(CredentialError::Other(Error::Invalid)) => {
             form.confirmation = RESET_REQUESTED.into();
-            forgot_card(&app, &form, StatusCode::OK).await
+            forgot_card(db, &app, &form, StatusCode::OK).await
         }
         Err(CredentialError::Other(error)) => Err(error.into()),
         Err(_) => Err(Error::Internal.into()),
@@ -912,24 +952,29 @@ pub async fn reset_page(
     Path(token): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> std::result::Result<Response, HttpError> {
-    if tenant_entry(&headers).is_none() && signed_in(&app, &headers).await {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    if tenant_entry(&headers).is_none() && signed_in(db, &app, &headers).await {
         return Ok(Redirect::to(WORKSPACE).into_response());
     }
     let form = ResetForm {
         email: bounded(query.get("email").map(String::as_str).unwrap_or("")),
         ..ResetForm::default()
     };
-    if !app.user.reset_link_valid(&form.email, &token).await? {
-        return reset_unavailable(&app, form.email, StatusCode::OK).await;
+    if !app.user.reset_link_valid(db, &form.email, &token).await? {
+        return reset_unavailable(db, &app, form.email, StatusCode::OK).await;
     }
-    reset_card(&app, &form, StatusCode::OK).await
+    reset_card(db, &app, &form, StatusCode::OK).await
 }
 async fn reset_unavailable(
+    db: &Db,
     app: &App,
     email: String,
     status: StatusCode,
 ) -> Result<Response, HttpError> {
     forgot_card(
+        db,
         app,
         &ForgotForm {
             email,
@@ -943,11 +988,13 @@ async fn reset_unavailable(
 }
 
 async fn reset_card(
+    db: &Db,
     app: &App,
     form: &ResetForm,
     status: StatusCode,
 ) -> std::result::Result<Response, HttpError> {
     card(
+        db,
         app,
         "Reset password",
         ResetPasswordPage::new(form).map_err(|_| Error::Internal)?,
@@ -973,6 +1020,9 @@ pub async fn reset(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ResetSubmission>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let mut form = ResetForm {
         email: bounded(&submission.email),
@@ -987,21 +1037,21 @@ pub async fn reset(
         && form.confirmation_errors.is_empty())
     {
         Some(StatusCode::UNPROCESSABLE_ENTITY)
-    } else if !recovery_allowed(&app, &headers, peer.as_ref()).await? {
+    } else if !recovery_allowed(db, &app, &headers, peer.as_ref()).await? {
         form.email_errors = vec![RECOVERY_THROTTLED.into()];
         Some(StatusCode::TOO_MANY_REQUESTS)
     } else {
         None
     };
     if let Some(status) = redisplay {
-        if !app.user.reset_link_valid(&form.email, &token).await? {
-            return reset_unavailable(&app, form.email, status).await;
+        if !app.user.reset_link_valid(db, &form.email, &token).await? {
+            return reset_unavailable(db, &app, form.email, status).await;
         }
-        return reset_card(&app, &form, status).await;
+        return reset_card(db, &app, &form, status).await;
     }
     let outcome = app
         .user
-        .reset_password(&form.email, &token, &submission.password)
+        .reset_password(db, &form.email, &token, &submission.password)
         .await;
     match outcome {
         Ok(()) => {
@@ -1010,11 +1060,11 @@ pub async fn reset(
             Ok(response)
         }
         Err(CredentialError::InvalidOrExpiredToken) => {
-            reset_unavailable(&app, form.email, StatusCode::UNPROCESSABLE_ENTITY).await
+            reset_unavailable(db, &app, form.email, StatusCode::UNPROCESSABLE_ENTITY).await
         }
         Err(CredentialError::Policy(violation)) => {
             form.password_errors = vec![violation.to_string()];
-            reset_card(&app, &form, StatusCode::UNPROCESSABLE_ENTITY).await
+            reset_card(db, &app, &form, StatusCode::UNPROCESSABLE_ENTITY).await
         }
         Err(CredentialError::Other(error)) => Err(error.into()),
         Err(_) => Err(Error::Internal.into()),
@@ -1024,11 +1074,13 @@ pub async fn reset(
 // ---- tenant invitation -------------------------------------------------------------
 
 async fn invitation_card(
+    db: &Db,
     app: &App,
     form: &InvitationForm,
     status: StatusCode,
 ) -> std::result::Result<Response, HttpError> {
     card(
+        db,
         app,
         "Join workspace",
         InvitationPage::new(form).map_err(|_| Error::Internal)?,
@@ -1040,6 +1092,7 @@ async fn invitation_card(
 }
 
 async fn invitation_result(
+    db: &Db,
     app: &App,
     heading: &str,
     message: &str,
@@ -1048,6 +1101,7 @@ async fn invitation_result(
     status: StatusCode,
 ) -> std::result::Result<Response, HttpError> {
     card(
+        db,
         app,
         heading,
         InvitationResultPage {
@@ -1065,11 +1119,17 @@ async fn invitation_result(
 }
 
 async fn invitation_unavailable(
+    db: &Db,
     app: &App,
     raw_token: &str,
 ) -> std::result::Result<Response, HttpError> {
-    if !app.user.member_invitation_can_be_renewed(raw_token).await? {
+    if !app
+        .user
+        .member_invitation_can_be_renewed(db, raw_token)
+        .await?
+    {
         return invitation_result(
+            db,
             app,
             "Invitation unavailable",
             "This invitation link is no longer available. Contact the person who invited you.",
@@ -1081,6 +1141,7 @@ async fn invitation_unavailable(
     }
     let href = format!("/accept/{raw_token}/resend");
     card(
+        db,
         app,
         "Invitation unavailable",
         InvitationResultPage {
@@ -1103,9 +1164,13 @@ pub async fn resend_invitation(
     Path(raw_token): Path<String>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
-    if !recovery_allowed(&app, &headers, peer.as_ref()).await? {
+    if !recovery_allowed(db, &app, &headers, peer.as_ref()).await? {
         return invitation_result(
+            db,
             &app,
             "Try again later",
             RECOVERY_THROTTLED,
@@ -1115,17 +1180,22 @@ pub async fn resend_invitation(
         )
         .await;
     }
-    app.user.resend_member_invitation(&raw_token).await?;
-    invitation_result(&app, "Check your email", "If this invitation can be renewed, a new link has been sent. Otherwise, contact the person who invited you.", "/", "Go to sign in", StatusCode::OK).await
+    app.user.resend_member_invitation(db, &raw_token).await?;
+    invitation_result(db, &app, "Check your email", "If this invitation can be renewed, a new link has been sent. Otherwise, contact the person who invited you.", "/", "Go to sign in", StatusCode::OK).await
 }
 
-async fn invitation_scope(app: &App, headers: &HeaderMap) -> Option<bilibi_security::Scope> {
+async fn invitation_scope(
+    db: &Db,
+    app: &App,
+    headers: &HeaderMap,
+) -> Option<bilibi_security::Scope> {
     let credential = token(headers).ok()?;
-    app.security.guard(&credential).await.ok()
+    app.security.guard(db, &credential).await.ok()
 }
 
-async fn dedicated_owner_sign_in(app: &App) -> std::result::Result<Response, HttpError> {
+async fn dedicated_owner_sign_in(db: &Db, app: &App) -> std::result::Result<Response, HttpError> {
     invitation_result(
+        db,
         app,
         "Use a separate email address",
         &InvitationError::DedicatedSignIn.to_string(),
@@ -1144,16 +1214,19 @@ pub async fn invitation_page(
     headers: HeaderMap,
     Path(raw_token): Path<String>,
 ) -> std::result::Result<Response, HttpError> {
-    let invitation = match app.user.member_invitation(&raw_token).await {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let invitation = match app.user.member_invitation(db, &raw_token).await {
         Ok(invitation) => invitation,
         Err(InvitationError::Link) => {
-            return invitation_unavailable(&app, &raw_token).await;
+            return invitation_unavailable(db, &app, &raw_token).await;
         }
-        Err(InvitationError::DedicatedSignIn) => return dedicated_owner_sign_in(&app).await,
+        Err(InvitationError::DedicatedSignIn) => return dedicated_owner_sign_in(db, &app).await,
         Err(InvitationError::Access(error)) => return Err(error.into()),
         Err(InvitationError::Validation(_)) => return Err(Error::Internal.into()),
     };
-    let scope = invitation_scope(&app, &headers).await;
+    let scope = invitation_scope(db, &app, &headers).await;
     if invitation.existing_sign_in && scope.is_none() {
         let back = format!("/accept/{raw_token}");
         return Ok(sign_in_redirect_to(
@@ -1163,6 +1236,7 @@ pub async fn invitation_page(
         ));
     }
     invitation_card(
+        db,
         &app,
         &InvitationForm {
             tenant_name: invitation.tenant_name,
@@ -1191,17 +1265,20 @@ pub async fn accept_invitation(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<InvitationSubmission>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
-    let invitation = match app.user.member_invitation(&raw_token).await {
+    let invitation = match app.user.member_invitation(db, &raw_token).await {
         Ok(invitation) => invitation,
         Err(InvitationError::Link) => {
-            return invitation_unavailable(&app, &raw_token).await;
+            return invitation_unavailable(db, &app, &raw_token).await;
         }
-        Err(InvitationError::DedicatedSignIn) => return dedicated_owner_sign_in(&app).await,
+        Err(InvitationError::DedicatedSignIn) => return dedicated_owner_sign_in(db, &app).await,
         Err(InvitationError::Access(error)) => return Err(error.into()),
         Err(InvitationError::Validation(_)) => return Err(Error::Internal.into()),
     };
-    let scope = invitation_scope(&app, &headers).await;
+    let scope = invitation_scope(db, &app, &headers).await;
     if invitation.existing_sign_in && scope.is_none() {
         let back = format!("/accept/{raw_token}");
         return Ok(sign_in_redirect_to(
@@ -1220,20 +1297,20 @@ pub async fn accept_invitation(
         form.confirmation_errors =
             validate_confirmation(&submission.password_confirmation, &submission.password);
         if !(form.password_errors.is_empty() && form.confirmation_errors.is_empty()) {
-            return invitation_card(&app, &form, StatusCode::UNPROCESSABLE_ENTITY).await;
+            return invitation_card(db, &app, &form, StatusCode::UNPROCESSABLE_ENTITY).await;
         }
-        if !recovery_allowed(&app, &headers, peer.as_ref()).await? {
+        if !recovery_allowed(db, &app, &headers, peer.as_ref()).await? {
             form.password_errors = vec![RECOVERY_THROTTLED.into()];
-            return invitation_card(&app, &form, StatusCode::TOO_MANY_REQUESTS).await;
+            return invitation_card(db, &app, &form, StatusCode::TOO_MANY_REQUESTS).await;
         }
     }
     let accepted = if form.new_sign_in {
         app.user
-            .accept_new_member_invitation(&raw_token, &submission.password)
+            .accept_new_member_invitation(db, &raw_token, &submission.password)
             .await
     } else {
         app.user
-            .accept_member_invitation(scope.as_ref().expect("checked above"), &raw_token)
+            .accept_member_invitation(db, scope.as_ref().expect("checked above"), &raw_token)
             .await
     };
     match accepted {
@@ -1252,6 +1329,7 @@ pub async fn accept_invitation(
                 )
             };
             invitation_result(
+                db,
                 &app,
                 &format!("Joined {}", invitation.tenant_name),
                 message,
@@ -1267,10 +1345,10 @@ pub async fn accept_invitation(
                 .filter(|error| error.field == "password")
                 .map(|error| error.message)
                 .collect();
-            invitation_card(&app, &form, StatusCode::UNPROCESSABLE_ENTITY).await
+            invitation_card(db, &app, &form, StatusCode::UNPROCESSABLE_ENTITY).await
         }
-        Err(InvitationError::Link) => invitation_unavailable(&app, &raw_token).await,
-        Err(InvitationError::DedicatedSignIn) => dedicated_owner_sign_in(&app).await,
+        Err(InvitationError::Link) => invitation_unavailable(db, &app, &raw_token).await,
+        Err(InvitationError::DedicatedSignIn) => dedicated_owner_sign_in(db, &app).await,
         Err(InvitationError::Access(error)) => Err(error.into()),
     }
 }
@@ -1295,13 +1373,14 @@ fn sso_browser(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 async fn sso_scope(
+    db: &Db,
     app: &App,
     headers: &HeaderMap,
 ) -> Result<Option<bilibi_security::Scope>, HttpError> {
     let Ok(bearer) = token(headers) else {
         return Ok(None);
     };
-    let client = app.db.get().await.map_err(Error::from)?;
+    let client = db.get().await.map_err(Error::from)?;
     Ok(app.user.sessions.check(&**client, &bearer).await.ok())
 }
 pub async fn sso_start(
@@ -1311,10 +1390,13 @@ pub async fn sso_start(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(form): Query<SsoStart>,
 ) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let address = api::client_address(peer.map(|Extension(ConnectInfo(peer))| peer), &headers);
     if !app
         .api
-        .admit_person("sso_start", address, api::oauth_limit(&app).await?)
+        .admit_person("sso_start", address, api::oauth_limit(db, &app).await?)
     {
         return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
     }
@@ -1324,13 +1406,13 @@ pub async fn sso_start(
         "step_up" => bilibi_user::IdentityPurpose::StepUp,
         _ => return Err(Error::Invalid.into()),
     };
-    let scope = sso_scope(&app, &headers).await?;
+    let scope = sso_scope(db, &app, &headers).await?;
     if purpose != bilibi_user::IdentityPurpose::SignIn && scope.is_none() {
         return Err(Error::Unauthorized.into());
     }
     let start = app
         .user
-        .begin_external_sign_in(&provider, purpose, scope.as_ref(), &form.back)
+        .begin_external_sign_in(db, &provider, purpose, scope.as_ref(), &form.back)
         .await?;
     let mut response = Redirect::to(&start.url).into_response();
     response.headers_mut().append(
@@ -1353,20 +1435,24 @@ pub async fn sso_callback(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let address = api::client_address(
         peer.as_ref().map(|Extension(ConnectInfo(peer))| *peer),
         &headers,
     );
     if !app
         .api
-        .admit_person("sso_callback", address, api::oauth_limit(&app).await?)
+        .admit_person("sso_callback", address, api::oauth_limit(db, &app).await?)
     {
         return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
     }
-    let scope = sso_scope(&app, &headers).await?;
+    let scope = sso_scope(db, &app, &headers).await?;
     let outcome = app
         .user
         .finish_external_sign_in(
+            db,
             query.get("state").map(String::as_str).unwrap_or(""),
             sso_browser(&headers),
             query.get("code").map(String::as_str).unwrap_or(""),
@@ -1375,15 +1461,15 @@ pub async fn sso_callback(
         .await;
     let mut response=match outcome{
         Ok(bilibi_user::IdentityOutcome::SignIn(login)) if login.pending=>{let mut response=Redirect::to("/login/challenge").into_response();set_pending(&app,&mut response,&login.token)?;response},
-        Ok(bilibi_user::IdentityOutcome::SignIn(login))=>admitted(&app,&headers,peer,login).await?,
+        Ok(bilibi_user::IdentityOutcome::SignIn(login))=>admitted(db, &app,&headers,peer,login).await?,
         Ok(bilibi_user::IdentityOutcome::Proof{code,back})=>{
             let secret=bilibi_ui::SecretInput::new("provider-proof","provider-proof","Confirmation code").label("Confirmation code").value(code).hint("Use this once for the access you requested. It expires in two minutes.");
             let link=bilibi_ui::Button{href:&back,body:Html::text("Continue"),..Default::default()};
             let mut body=Html::render(&secret).map_err(|_|Error::Internal)?;body.push(&Html::render(&link).map_err(|_|Error::Internal)?);
-            card(&app,"Security check",bilibi_ui::Card{body,..Default::default()},None,FlashMap::default(),StatusCode::OK).await?
+            card(db, &app,"Security check",bilibi_ui::Card{body,..Default::default()},None,FlashMap::default(),StatusCode::OK).await?
         },
         Ok(bilibi_user::IdentityOutcome::Linked(back)|bilibi_user::IdentityOutcome::StepUp(back))=>Redirect::to(&back).into_response(),
-        Err(_)=>login_card(&app,LoginForm{form_error:"Company sign-in was refused or expired. Start again, or ask your company administrator for help.".into(),..LoginForm::default()},FlashMap::default(),StatusCode::UNAUTHORIZED).await?,
+        Err(_)=>login_card(db, &app,LoginForm{form_error:"Company sign-in was refused or expired. Start again, or ask your company administrator for help.".into(),..LoginForm::default()},FlashMap::default(),StatusCode::UNAUTHORIZED).await?,
     };
     response.headers_mut().append(
         header::SET_COOKIE,
@@ -1413,15 +1499,18 @@ pub async fn sso_backchannel(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(delivery): Form<LogoutDelivery>,
 ) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let address = api::client_address(peer.map(|Extension(ConnectInfo(peer))| peer), &headers);
-    match api::allowed(&app, "sso_backchannel", address).await {
+    match api::allowed(db, &app, "sso_backchannel", address).await {
         Ok(true) => {}
         Ok(false) => return StatusCode::TOO_MANY_REQUESTS.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
     match app
         .user
-        .external_backchannel_logout(&provider, &delivery.logout_token)
+        .external_backchannel_logout(db, &provider, &delivery.logout_token)
         .await
     {
         Ok(()) => StatusCode::OK.into_response(),

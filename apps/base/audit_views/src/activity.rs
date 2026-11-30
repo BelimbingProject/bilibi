@@ -26,13 +26,11 @@ use std::sync::Arc;
 const FEED: i64 = 5;
 
 pub(crate) struct Panels {
-    pub db: Db,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
 
 struct Panel {
-    db: Db,
     display: Arc<DisplayPolicy>,
     locales: Arc<Locales>,
     args: PanelArgs,
@@ -69,7 +67,6 @@ impl Page<Scope, Error> for Panels {
                 return Err(Error::NotFound);
             }
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(Panel {
-                db: self.db.clone(),
                 display: self.display.clone(),
                 locales: self.locales.clone(),
                 args: PanelArgs::from_request(&request)?,
@@ -81,8 +78,8 @@ impl Page<Scope, Error> for Panels {
 }
 
 impl Panel {
-    async fn read(&self, scope: &Scope) -> Result<String> {
-        let client = self.db.get().await?;
+    async fn read(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let allowed = effective_capabilities(&**client, scope)
             .await?
             .contains(LIST);
@@ -146,7 +143,7 @@ impl LiveState<Scope, Error> for Panel {
                     ..LiveBody::default()
                 });
             }
-            let html = self.read(request.scope).await?;
+            let html = self.read(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.cache.store(html),
                 ..LiveBody::default()

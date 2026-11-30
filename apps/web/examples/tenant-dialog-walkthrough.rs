@@ -19,7 +19,7 @@
 //! non-zero.
 //!
 //! Environment: BILIBI_DISPOSABLE_TENANT_DIALOG_DEMO=yes and DATABASE_URL.
-use bilibi_database::{pool, Db, Error, Result};
+use bilibi_database::{Error, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -115,18 +115,21 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db: Db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_web::modules()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     // Development leaves step-up off, so Create commits without a code.
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(internal)?;
     let addr = listener.local_addr().map_err(internal)?.to_string();
     let host = format!("http://{addr}");
-    let app = bilibi_web::App::new(db.clone(), &host)?;
+    let app = bilibi_web::App::new(&pool, &host)?;
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -142,6 +145,7 @@ async fn main() -> Result<()> {
         "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,1,$2,$3,now()+interval '24 hours','portable')",
         &[&bilibi_base::session::session_id(&token), &OPERATOR, &csrf],
     ).await?;
+    db.release();
     let mut run = Run { failures: 0 };
 
     println!("== the operator opens Add Tenant");

@@ -1,5 +1,6 @@
 //! Company SCIM service provider.
 //! The host adapter delegates all ownership here.
+use bilibi_database::Db;
 mod protocol;
 use crate::{sso::config::Connection, UserService};
 use bilibi_database::{Context, Error, MutationTransaction, Result};
@@ -141,11 +142,12 @@ fn table(group: bool) -> &'static str {
 impl UserService {
     pub(crate) async fn scim_token_present(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         id: i64,
     ) -> Result<bool> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.authentication.reprove(&**client, scope).await?;
         self.sso_company(&**client, &scope, company).await?;
         Ok(client.query_opt("SELECT sealed_scim_token IS NOT NULL FROM user_identity_providers WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&scope.tenant(),&company,&id]).await?.ok_or(Error::NotFound)?.get(0))
@@ -154,6 +156,7 @@ impl UserService {
     /// creating administrator. No read method returns the stored credential.
     pub(crate) async fn rotate_scim_token(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
@@ -162,11 +165,11 @@ impl UserService {
         self.step_up
             .require(scope, crate::sso::config::CONFIGURE, &company.to_string())
             .await?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context(if revoke {
                     "user.scim.token_revoked"
                 } else {
@@ -230,19 +233,23 @@ impl UserService {
     }
     /// Authentication bootstrap, like SSO and sessions: the public connection
     /// locates a sealed company credential. All later reads bind that tenant.
-    pub async fn scim_request(&self, request: ScimRequest<'_>) -> ScimResult<ScimResponse> {
+    pub async fn scim_request(
+        &self,
+        db: &mut Db,
+        request: ScimRequest<'_>,
+    ) -> ScimResult<ScimResponse> {
         let (public, bearer) = (request.connection, request.bearer);
         if public.len() != 32 || bearer.len() != 64 {
             return Err(ScimError::unauthorized());
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let located=client.query_opt("SELECT p.tenant_id,p.id,p.sealed_scim_token FROM user_identity_providers p JOIN tenants t ON t.id=p.tenant_id AND t.status='active' AND t.deleted_at IS NULL WHERE p.public_id=$1 AND p.sealed_scim_token IS NOT NULL", &[&public]).await?.ok_or_else(ScimError::unauthorized)?;
         let (tenant, provider): (i64, i64) = (located.get(0), located.get(1));
         self.scim_verify_bearer(tenant, provider, located.get(2), bearer)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, &source(provider), "user.scim.request"),
             )
             .await?;

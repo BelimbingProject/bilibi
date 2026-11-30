@@ -14,6 +14,7 @@ use crate::{
     web::{html, instant, refusal, Instant, Pages},
 };
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_integration::{Summary, Target};
 use bilibi_records::Reference;
@@ -111,9 +112,9 @@ impl AiStatus {
             pending_auto_save: None,
         }
     }
-    pub(crate) async fn view(&self, scope: &Scope) -> Result<String> {
+    pub(crate) async fn view(&self, db: &mut Db, scope: &Scope) -> Result<String> {
         // The person's own grants; a borrowed or agent session is refused.
-        let (connections, own_account) = match self.pages.access.list_connections(scope).await {
+        let (connections, own_account) = match self.pages.access.list_connections(db, scope).await {
             Ok(rows) => (rows, true),
             Err(error) => {
                 refusal(error)?;
@@ -136,7 +137,7 @@ impl AiStatus {
         // One connection at a time: naming records (below) takes connections
         // of its own, so none is held across it.
         let (instance, display, last_use, rows, all_activity) = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             let client = &**client;
             let instance = Instance::resolve(&self.pages.settings, client).await?;
             let display = self.pages.display(client, scope).await?;
@@ -228,7 +229,7 @@ impl AiStatus {
             })
             .collect::<Result<Vec<_>>>()?;
         let rows: Vec<Summary> = rows.into_iter().filter(listed).take(RECENT).collect();
-        let names = self.names(scope, &rows).await?;
+        let names = self.names(db, scope, &rows).await?;
         let activity = rows
             .iter()
             .map(|row| {
@@ -268,6 +269,7 @@ impl AiStatus {
             Some(pending) => {
                 crate::save_without_asking_ui::render_modal(
                     &self.pages,
+                    db,
                     scope,
                     "app-ai-auto-save",
                     pending,
@@ -349,6 +351,7 @@ impl AiStatus {
     /// record has no name here and its line says only the kind and count.
     async fn names(
         &self,
+        db: &mut Db,
         scope: &Scope,
         rows: &[Summary],
     ) -> Result<HashMap<(String, String), String>> {
@@ -369,7 +372,7 @@ impl AiStatus {
         Ok(self
             .pages
             .records
-            .resolve(scope, &wanted)
+            .resolve(db, scope, &wanted)
             .await?
             .into_iter()
             .filter_map(|resolved| {
@@ -488,7 +491,12 @@ impl LiveState<Scope, Error> for AiStatus {
                             let id = parse_id()?;
                             self.pages
                                 .access
-                                .set_enabled(request.scope, id, event_type == "switch_on")
+                                .set_enabled(
+                                    request.db,
+                                    request.scope,
+                                    id,
+                                    event_type == "switch_on",
+                                )
                                 .await
                                 .map_err(|error| match error {
                                     crate::OAuthError::Other(error) => error,
@@ -500,7 +508,7 @@ impl LiveState<Scope, Error> for AiStatus {
                             let app = self
                                 .pages
                                 .access
-                                .list_connections(request.scope)
+                                .list_connections(request.db, request.scope)
                                 .await
                                 .map_err(|error| match error {
                                     crate::OAuthError::Other(error) => error,
@@ -516,8 +524,13 @@ impl LiveState<Scope, Error> for AiStatus {
                         }
                         "auto_save_off" => {
                             let id = parse_id()?;
-                            crate::save_without_asking_ui::turn_off(&self.pages, request.scope, id)
-                                .await?;
+                            crate::save_without_asking_ui::turn_off(
+                                &self.pages,
+                                request.db,
+                                request.scope,
+                                id,
+                            )
+                            .await?;
                         }
                         "cancel_auto_save" => self.pending_auto_save = None,
                         "confirm_auto_save" => {
@@ -532,6 +545,7 @@ impl LiveState<Scope, Error> for AiStatus {
                             if let Some(mut pending) = self.pending_auto_save.take() {
                                 match crate::save_without_asking_ui::confirm(
                                     &self.pages,
+                                    request.db,
                                     request.scope,
                                     &mut pending,
                                     duration,
@@ -552,7 +566,7 @@ impl LiveState<Scope, Error> for AiStatus {
                 }
             }
             Ok(LiveBody {
-                html: self.view(request.scope).await?,
+                html: self.view(request.db, request.scope).await?,
                 ..LiveBody::default()
             })
         })

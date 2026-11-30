@@ -51,8 +51,11 @@ enum Bootstrap {
 /// and fails on a refusal. `--at-startup`, as `./bilibi start` runs it
 /// on every launch, prints only what changed and reports a refusal without
 /// failing, so the server still starts.
-pub async fn seed(db: &Db, at_startup: bool) -> Result<()> {
-    let app = crate::App::new(db.clone(), "http://localhost")?;
+pub async fn seed(pool: &bilibi_database_pool::Pool, at_startup: bool) -> Result<()> {
+    // This command's unit of work (ADR 38).
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let app = crate::App::new(pool, "http://localhost")?;
     for run in production_runs(db, &app).await? {
         if run.applied || !at_startup {
             println!(
@@ -90,7 +93,7 @@ pub async fn seed(db: &Db, at_startup: bool) -> Result<()> {
     let users = app
         .services
         .get::<bilibi_user::UserService>("core/user.accounts")?;
-    match users.settle_bootstrap_affiliation().await? {
+    match users.settle_bootstrap_affiliation(db).await? {
         BootstrapAffiliation::Linked { person, affiliation } => println!(
             "Administrator {ADMIN_EMAIL} now has agent Person {person}, affiliation {affiliation} and an explicit desk in the platform operator's company."
         ),
@@ -106,7 +109,7 @@ pub async fn seed(db: &Db, at_startup: bool) -> Result<()> {
 }
 
 async fn production_runs(
-    db: &Db,
+    db: &mut Db,
     app: &crate::App,
 ) -> Result<Vec<bilibi_database::seeds::SeedRun>> {
     let modules = crate::modules()?;
@@ -114,8 +117,8 @@ async fn production_runs(
 }
 
 /// What the old demo seed left in this database, removed; one line each.
-async fn retire_demo(db: &Db) -> Result<Vec<String>> {
-    let mut client = db.get().await?;
+async fn retire_demo(db: &mut Db) -> Result<Vec<String>> {
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     tx.batch_execute(include_str!("retire-demo.sql")).await?;
     let lines = tx
@@ -128,9 +131,9 @@ async fn retire_demo(db: &Db) -> Result<Vec<String>> {
     Ok(lines)
 }
 
-async fn bootstrap(db: &Db, app: &crate::App) -> Result<Bootstrap> {
+async fn bootstrap(db: &mut Db, app: &crate::App) -> Result<Bootstrap> {
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     // Serializes concurrent seeds; the provisioning locks the operator marker.
     tx.batch_execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
@@ -266,8 +269,11 @@ async fn provision(tx: &Transaction<'_>) -> Result<i64> {
 
 /// `bilibi-web seed-production`: only the module-contributed production
 /// seeds, in dependency order.
-pub async fn production(db: &Db) -> Result<()> {
-    let app = crate::App::new(db.clone(), "http://localhost")?;
+pub async fn production(pool: &bilibi_database_pool::Pool) -> Result<()> {
+    // This command's unit of work (ADR 38).
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let app = crate::App::new(pool, "http://localhost")?;
     for run in production_runs(db, &app).await? {
         println!(
             "{} {}",

@@ -59,18 +59,21 @@ impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         "base/events"
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let events = events()?;
-            let mut client = events.db.get().await.map_err(Error::from)?;
+            let client = db.get_mut().await.map_err(Error::from)?;
             let data = match self {
                 Self::Subscribers => {
-                    let states = events.subscriber_states(&mut client, scope).await?;
+                    let states = events.subscriber_states(client, scope).await?;
                     json!({"subscribers": states.iter().map(subscriber_json).collect::<Vec<_>>()})
                 }
                 Self::Deliveries => {
@@ -172,13 +175,13 @@ impl WriteHandler for Replay {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 38).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = events()?.db.get().await.map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let pooled = client.sql_client().await?;
+                    self.preview_on(pooled, scope, input).await
                 }
             }
         })

@@ -74,7 +74,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub affiliations: Arc<AffiliationService>,
     pub contracts: Arc<PageContracts>,
     pub proofs: Arc<PartyProofs>,
@@ -83,14 +82,14 @@ pub struct Pages {
     pub locales: Arc<Locales>,
 }
 impl Pages {
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         Ok(effective_capabilities(&**client, scope)
             .await?
             .contains(capability))
     }
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display.display(&**client, scope, None, locale).await
     }
@@ -105,6 +104,7 @@ impl Page<Scope, Error> for Pages {
             let mut state = Panel::new(self.clone(), &request)?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -312,10 +312,10 @@ impl Panel {
     fn dom(&self, part: &str) -> String {
         format!("{}-{part}", self.anchor)
     }
-    async fn today(&self, scope: &Scope) -> Result<String> {
+    async fn today(&self, db: &Db, scope: &Scope) -> Result<String> {
         Ok(self
             .pages
-            .display(scope)
+            .display(db, scope)
             .await?
             .clock(None, jiff::Timestamp::now())
             .today
@@ -323,8 +323,8 @@ impl Panel {
     }
     /// Whether the host record accepts new affiliations: a live company that
     /// is not archived, or a current non-system person, judged by the owners.
-    async fn host_writable(&self, scope: &Scope) -> Result<bool> {
-        let client = self.pages.db.get().await?;
+    async fn host_writable(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         Ok(match self.host {
             Host::Person(id) => match self.pages.proofs.person(&**client, scope, id).await {
                 Ok(_) => true,
@@ -341,7 +341,7 @@ impl Panel {
     /// The host's affiliations through the owner's bounded search: current
     /// ones on the display calendar's day, or the dated history including
     /// unlinked records.
-    async fn load(&self, scope: &Scope, today: &str) -> Result<Vec<Entry>> {
+    async fn load(&self, db: &Db, scope: &Scope, today: &str) -> Result<Vec<Entry>> {
         let history = self.list.filters.get("history").map(String::as_str) == Some("all");
         let on = if history {
             None
@@ -365,7 +365,7 @@ impl Panel {
                 page,
                 page_size: 100,
             };
-            let result = self.pages.affiliations.search(scope, &query).await?;
+            let result = self.pages.affiliations.search(db, scope, &query).await?;
             let more = result.total > page * 100;
             found.extend(result.entries);
             if !more || found.len() >= CEILING {
@@ -374,7 +374,7 @@ impl Panel {
             page += 1;
         }
         found.truncate(CEILING);
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let mut labels: HashMap<i64, String> = HashMap::new();
         match self.host {
             Host::Person(_) => {
@@ -498,11 +498,12 @@ impl Panel {
     }
     async fn add_form(
         &self,
+        db: &Db,
         scope: &Scope,
         today: &str,
         words: &bilibi_grid::RecordWords,
     ) -> Result<Html> {
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let restricted =
             bilibi_authz::restrictions_for(&**client, scope, "person_affiliations").await?;
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
@@ -632,19 +633,17 @@ impl Panel {
             })?,
         })
     }
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.pages.db.get().await?;
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "person_affiliations").await?;
-        drop(client);
 
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         bilibi_authz::authorize_key(&**client, scope, VIEW).await?;
-        drop(client);
-        let today = self.today(scope).await?;
-        let editable = self.pages.allowed(scope, UPDATE).await?;
-        let can_unlink = self.pages.allowed(scope, UNLINK).await?;
+        let today = self.today(db, scope).await?;
+        let editable = self.pages.allowed(db, scope, UPDATE).await?;
+        let can_unlink = self.pages.allowed(db, scope, UNLINK).await?;
         let can_create =
-            self.pages.allowed(scope, CREATE).await? && self.host_writable(scope).await?;
+            self.pages.allowed(db, scope, CREATE).await? && self.host_writable(db, scope).await?;
         if !can_create {
             self.adding = false;
         }
@@ -652,7 +651,7 @@ impl Panel {
             self.statuses.clear_saved();
         }
         self.list.search = self.list.search.trim().chars().take(200).collect();
-        let entries = self.arrange(self.load(scope, &today).await?);
+        let entries = self.arrange(self.load(db, scope, &today).await?);
         let total = entries.len() as u64;
         let total_pages = total.div_ceil(self.list.page_size);
         self.list.clamp_to_last_page(total_pages, true);
@@ -775,7 +774,7 @@ impl Panel {
             ..SectionHeading::default()
         })?;
         if self.adding {
-            head.push(&self.add_form(scope, &today, &words).await?);
+            head.push(&self.add_form(db, scope, &today, &words).await?);
         }
         let form = self.list.filters_form();
         let filters_id = self.dom("filters");
@@ -885,13 +884,13 @@ impl Panel {
         })
     }
     /// A row event names an affiliation; it must belong to this host.
-    async fn owned(&self, scope: &Scope, key: &str) -> Result<Affiliation> {
+    async fn owned(&self, db: &Db, scope: &Scope, key: &str) -> Result<Affiliation> {
         let id = key
             .parse::<i64>()
             .ok()
             .and_then(|id| AffiliationId::new(id).ok())
             .ok_or(Error::Invalid)?;
-        let affiliation = self.pages.affiliations.read(scope, id).await?;
+        let affiliation = self.pages.affiliations.read(db, scope, id).await?;
         if !self.host.owns(&affiliation) {
             return Err(Error::Invalid);
         }
@@ -953,7 +952,13 @@ impl Panel {
             dates: dates?,
         })
     }
-    async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or("");
         let call = |event: &'static str, contract: &'static str| Call {
             scope,
@@ -1008,6 +1013,7 @@ impl Panel {
                         .pages
                         .contracts
                         .submit(
+                            db,
                             &call("add_affiliation", "core.affiliation.create"),
                             Value::Object(facts),
                         )
@@ -1045,7 +1051,7 @@ impl Panel {
                 }
                 let submitted = get("value");
                 let version: i64 = get("version").parse().map_err(|_| Error::Invalid)?;
-                let current = self.owned(scope, get("id")).await?;
+                let current = self.owned(db, scope, get("id")).await?;
                 let status_key = format!("{}-{field}", current.id.get());
                 // Never carry a hidden work contact into a replacement input:
                 // a masked one holds only its partial value. Left out, the
@@ -1101,6 +1107,7 @@ impl Panel {
                             .pages
                             .contracts
                             .submit(
+                                db,
                                 &call("save_field", "core.affiliation.update"),
                                 Value::Object(facts),
                             )
@@ -1108,7 +1115,7 @@ impl Panel {
                         let masked = self
                             .pages
                             .affiliations
-                            .read(scope, current.id)
+                            .read(db, scope, current.id)
                             .await?
                             .restricted
                             .iter()
@@ -1148,10 +1155,10 @@ impl Panel {
                 self.statuses.put(status_key, status);
             }
             "request_end" => {
-                if self.pages.allowed(scope, UPDATE).await? {
-                    let current = self.owned(scope, get("key")).await?;
+                if self.pages.allowed(db, scope, UPDATE).await? {
+                    let current = self.owned(db, scope, get("key")).await?;
                     if current.unlinked_at.is_none() {
-                        let entries = self.load(scope, &self.today(scope).await?).await?;
+                        let entries = self.load(db, scope, &self.today(db, scope).await?).await?;
                         let label = entries
                             .iter()
                             .find(|e| e.affiliation.id == current.id)
@@ -1161,7 +1168,7 @@ impl Panel {
                             id: current.id,
                             version: current.version,
                             label,
-                            date: self.today(scope).await?,
+                            date: self.today(db, scope).await?,
                             error: String::new(),
                         });
                     }
@@ -1185,7 +1192,7 @@ impl Panel {
                 match self
                     .pages
                     .contracts
-                    .submit(&call("end_affiliation", "core.affiliation.end"), input)
+                    .submit(db, &call("end_affiliation", "core.affiliation.end"), input)
                     .await
                 {
                     Ok(_) => {
@@ -1207,10 +1214,10 @@ impl Panel {
                 }
             }
             "request_unlink" => {
-                if self.pages.allowed(scope, UNLINK).await? {
-                    let current = self.owned(scope, get("key")).await?;
+                if self.pages.allowed(db, scope, UNLINK).await? {
+                    let current = self.owned(db, scope, get("key")).await?;
                     if current.unlinked_at.is_none() {
-                        let entries = self.load(scope, &self.today(scope).await?).await?;
+                        let entries = self.load(db, scope, &self.today(db, scope).await?).await?;
                         let label = entries
                             .iter()
                             .find(|e| e.affiliation.id == current.id)
@@ -1234,7 +1241,7 @@ impl Panel {
                     self.notice = match self
                         .pages
                         .contracts
-                        .submit(&call("unlink", "core.affiliation.unlink"), input)
+                        .submit(db, &call("unlink", "core.affiliation.unlink"), input)
                         .await
                     {
                         Ok(_) => "Affiliation unlinked. The dated record is kept.".into(),
@@ -1262,11 +1269,11 @@ impl LiveState<Scope, Error> for Panel {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(value) => {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
     fn subscriptions(&mut self) -> Vec<Subscription> {

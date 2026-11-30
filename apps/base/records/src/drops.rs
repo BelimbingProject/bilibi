@@ -12,6 +12,7 @@ use crate::{
     records::{Records, Reference, Resolved},
     RecordKind,
 };
+use bilibi_database::Db;
 use bilibi_module_registry::{
     contributions::{Method, PageWrites, Route, PAGE_WRITES, ROUTES},
     Catalog, Consumer, Entry, RegistryError, Result as RegistryResult,
@@ -171,7 +172,12 @@ impl Records {
     /// unlogged read); the target page and its contract decide again. Empty
     /// when nothing accepts the kind, so a list then offers neither a drag
     /// handle nor a menu.
-    pub async fn add_to(&self, scope: &Scope, kind: &str) -> bilibi_database::Result<Vec<AddTo>> {
+    pub async fn add_to(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        kind: &str,
+    ) -> bilibi_database::Result<Vec<AddTo>> {
         let candidates: Vec<&'static DropTarget> = self
             .drop_targets
             .iter()
@@ -182,7 +188,7 @@ impl Records {
             return Ok(Vec::new());
         }
         let held = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             bilibi_authz::effective_capabilities(&**client, scope).await?
         };
         let mut offered: Vec<AddTo> = candidates
@@ -208,6 +214,7 @@ impl Records {
     /// still decides on its own.
     pub async fn receive(
         &self,
+        db: &mut Db,
         scope: &Scope,
         target: &str,
         text: &str,
@@ -228,7 +235,7 @@ impl Records {
         {
             return Ok(Err(DropRefusal::WrongKind));
         }
-        let resolved = self.resolve(scope, &references).await?;
+        let resolved = self.resolve(db, scope, &references).await?;
         if resolved.len() != references.len()
             || resolved.iter().any(|record| record.label.is_none())
         {

@@ -15,6 +15,7 @@ use crate::{
     Registered, Schedule, EXECUTE, RESERVED_ARGUMENT, TENANT_WORK,
 };
 use bilibi_authz::{decide_system, SystemScope};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
@@ -47,8 +48,13 @@ pub(crate) struct FanOut {
     pub schedule: Arc<Schedule>,
 }
 impl Handler for FanOut {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.fan_out(execution, args))
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.fan_out(db, execution, args))
     }
 }
 
@@ -62,13 +68,16 @@ enum Skipped {
 impl Schedule {
     /// The whole fan-out for one claimed occurrence. Every step is idempotent,
     /// so a retry (or a second attempt after a crash) only adds what is missing.
-    pub(crate) async fn fan_out(&self, execution: &Execution, args: Value) -> Outcome {
+    pub(crate) async fn fan_out(&self, db: &mut Db, execution: &Execution, args: Value) -> Outcome {
         let metadata = match worker::split(args) {
             Ok((_, Some(metadata))) => metadata,
             Ok((_, None)) => return Outcome::Cancel("missing_schedule_metadata"),
             Err(_) => return Outcome::Cancel("invalid_schedule_metadata"),
         };
-        let occurrence = match self.authorize_execution(&metadata, execution.job_id).await {
+        let occurrence = match self
+            .authorize_execution(db, &metadata, execution.job_id)
+            .await
+        {
             Ok(Ok(id)) => id,
             Ok(Err(code)) => return Outcome::Cancel(code),
             Err(_) => return Outcome::Retry("schedule_state_unavailable"),
@@ -80,7 +89,7 @@ impl Schedule {
             return Outcome::Cancel("invalid_schedule_occurrence");
         }
         match self
-            .fan_out_cohort(execution, item, &metadata, occurrence)
+            .fan_out_cohort(db, execution, item, &metadata, occurrence)
             .await
         {
             Ok(()) => Outcome::Completed,
@@ -91,14 +100,14 @@ impl Schedule {
 
     async fn fan_out_cohort(
         &self,
+        db: &mut Db,
         execution: &Execution,
         item: &Registered,
         metadata: &Metadata,
         occurrence: i64,
     ) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?;
-        let mut through: Option<i64> = self
-            .db
+        let mut through: Option<i64> = db
             .get()
             .await?
             .query_one(
@@ -111,13 +120,12 @@ impl Schedule {
         loop {
             let page = self
                 .tenants
-                .principal_page(scope, after, through, PRINCIPAL_PAGE_MAX)
+                .principal_page(db, scope, after, through, PRINCIPAL_PAGE_MAX)
                 .await?;
             if through.is_none() {
                 // The first attempt fixes the cohort; a concurrent or later
                 // attempt reads the stored mark, so late tenants never join.
-                let stored: i64 = self
-                    .db
+                let stored: i64 = db
                     .get()
                     .await?
                     .query_one(
@@ -132,7 +140,7 @@ impl Schedule {
                 }
             }
             for target in &page.tenants {
-                self.fan_out_tenant(execution, item, metadata, occurrence, target)
+                self.fan_out_tenant(db, execution, item, metadata, occurrence, target)
                     .await?;
             }
             match page.tenants.last() {
@@ -144,18 +152,20 @@ impl Schedule {
 
     async fn fan_out_tenant(
         &self,
+        db: &mut Db,
         execution: &Execution,
         item: &Registered,
         metadata: &Metadata,
         occurrence: i64,
         target: &TenantIdentity,
     ) -> Result<()> {
-        if self.tenant_run_exists(occurrence, target.id).await? {
+        if self.tenant_run_exists(db, occurrence, target.id).await? {
             return Ok(());
         }
         if target.status != bilibi_tenancy::TenantStatus::Active {
             return self
                 .record_skipped_tenant(
+                    db,
                     execution,
                     item,
                     metadata,
@@ -168,7 +178,7 @@ impl Schedule {
         // The live tenant, declared principal and durable grant are decided on
         // this tenant's own scope; Authz logs it and a deny beats any allow.
         let scope = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             match SystemScope::rehydrate(&**client, target.id, Some(item.execution_principal()))
                 .await
             {
@@ -177,6 +187,7 @@ impl Schedule {
                 Err(Error::Unauthorized) => {
                     return self
                         .record_skipped_tenant(
+                            db,
                             execution,
                             item,
                             metadata,
@@ -195,12 +206,13 @@ impl Schedule {
             TENANT_WORK
         };
         let allowed = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             decide_system(&**client, &scope, key).await?.allowed
         };
         if !allowed {
             return self
                 .record_skipped_tenant(
+                    db,
                     execution,
                     item,
                     metadata,
@@ -210,13 +222,12 @@ impl Schedule {
                 )
                 .await;
         }
-        self.queue_tenant_run(item, metadata, occurrence, &scope)
+        self.queue_tenant_run(db, item, metadata, occurrence, &scope)
             .await
     }
 
-    async fn tenant_run_exists(&self, occurrence: i64, tenant: i64) -> Result<bool> {
-        Ok(self
-            .db
+    async fn tenant_run_exists(&self, db: &Db, occurrence: i64, tenant: i64) -> Result<bool> {
+        Ok(db
             .get()
             .await?
             .query_opt(
@@ -232,6 +243,7 @@ impl Schedule {
     /// that has not consented or cannot act.
     async fn record_skipped_tenant(
         &self,
+        db: &mut Db,
         execution: &Execution,
         item: &Registered,
         metadata: &Metadata,
@@ -243,9 +255,9 @@ impl Schedule {
             Skipped::Suspended => ("skipped", "tenant_suspended"),
             Skipped::NotGranted => ("not_granted", "not_granted"),
         };
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = execution
-            .begin(&mut client, "schedule.tenant_run.recorded")
+            .begin(&mut *client, "schedule.tenant_run.recorded")
             .await?;
         let key = item.key().to_owned();
         let trigger = metadata.trigger.as_str();
@@ -280,6 +292,7 @@ impl Schedule {
     /// unfinished gets a `skipped` row instead of a job.
     async fn queue_tenant_run(
         &self,
+        db: &mut Db,
         item: &Registered,
         metadata: &Metadata,
         occurrence: i64,
@@ -287,11 +300,11 @@ impl Schedule {
     ) -> Result<()> {
         let key = item.key();
         let tenant = scope.tenant();
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("schedule.tenant_run.queued"),
             )
             .await?;

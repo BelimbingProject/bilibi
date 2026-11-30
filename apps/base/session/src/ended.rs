@@ -667,8 +667,8 @@ impl Sessions {
     /// marked reason); no audit row per session. Each removed session is
     /// announced so what it held can be shown as ended. A tenant that fails
     /// keeps its rows for the next run; the others still commit.
-    pub async fn prune_expired(&self, db: &Db, boundary: &MutationBoundary) -> Result<u64> {
-        let mut client = db.get().await?;
+    pub async fn prune_expired(&self, db: &mut Db, boundary: &MutationBoundary) -> Result<u64> {
+        let client = db.get_mut().await?;
         let idle = self.policy(&**client).await?.idle_seconds as f64;
         // The store is not tenant-owned and this is installation housekeeping
         // (`Reach::Installation`), not tenant work a tenant consents to; each
@@ -686,7 +686,10 @@ impl Sessions {
         let mut pruned = 0;
         let mut failed = None;
         for tenant in tenants {
-            match self.prune_tenant(&mut client, boundary, tenant, idle).await {
+            match self
+                .prune_tenant(&mut *client, boundary, tenant, idle)
+                .await
+            {
                 Ok(count) => pruned += count,
                 Err(error) => {
                     bilibi_module_registry::server_log!(

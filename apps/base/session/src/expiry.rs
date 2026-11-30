@@ -41,13 +41,17 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/session-expiry", prove
 pub(crate) struct Expiry {
     pub schedule: Arc<Schedule>,
     pub sessions: Arc<Sessions>,
-    pub db: Db,
     pub boundary: Arc<MutationBoundary>,
 }
 impl Handler for Expiry {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
-            let pruned = self.sessions.prune_expired(&self.db, &self.boundary).await;
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
+            let pruned = self.sessions.prune_expired(db, &self.boundary).await;
             match pruned {
                 Ok(_) => Outcome::Completed,
                 Err(_) => Outcome::Retry("session_store_unavailable"),

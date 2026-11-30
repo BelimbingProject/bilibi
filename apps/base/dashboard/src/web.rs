@@ -25,7 +25,6 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 struct Core {
-    db: Db,
     arrangements: Arc<Arrangements>,
     writer: Arc<dyn ArrangementWriter>,
 }
@@ -35,7 +34,7 @@ pub type ArrangementWrite<'a> =
 pub trait ArrangementWriter: Send + Sync {
     fn set<'a>(
         &'a self,
-        request: &'a LiveRequest<'_, Scope>,
+        request: &'a mut LiveRequest<'_, Scope>,
         event: &'a str,
         input: Value,
     ) -> ArrangementWrite<'a>;
@@ -43,13 +42,8 @@ pub trait ArrangementWriter: Send + Sync {
 
 pub struct DashboardPage(Arc<Core>);
 impl DashboardPage {
-    pub fn new(
-        db: Db,
-        arrangements: Arc<Arrangements>,
-        writer: Arc<dyn ArrangementWriter>,
-    ) -> Self {
+    pub fn new(arrangements: Arc<Arrangements>, writer: Arc<dyn ArrangementWriter>) -> Self {
         Self(Arc::new(Core {
-            db,
             arrangements,
             writer,
         }))
@@ -57,16 +51,16 @@ impl DashboardPage {
 }
 
 impl Core {
-    async fn arrangement(&self, scope: &Scope, offers: bool) -> Result<Arrangement> {
-        let client = self.db.get().await?;
+    async fn arrangement(&self, db: &Db, scope: &Scope, offers: bool) -> Result<Arrangement> {
+        let client = db.get().await?;
         self.arrangements
-            .arrangement(&client, scope, offers, &[])
+            .arrangement(client, scope, offers, &[])
             .await
     }
 
     async fn persist(
         &self,
-        request: &LiveRequest<'_, Scope>,
+        request: &mut LiveRequest<'_, Scope>,
         region: (&str, &str),
         entries: &[Item],
     ) -> Result<()> {
@@ -143,7 +137,7 @@ impl Dash {
     }
     async fn event(
         &mut self,
-        request: &LiveRequest<'_, Scope>,
+        request: &mut LiveRequest<'_, Scope>,
         arrangement: &mut Arrangement,
         event: Event,
     ) -> Result<()> {
@@ -246,7 +240,7 @@ impl Dash {
     }
     async fn add(
         &mut self,
-        request: &LiveRequest<'_, Scope>,
+        request: &mut LiveRequest<'_, Scope>,
         region: (&str, &str),
         placed: &mut Vec<Item>,
         spare: &[Item],
@@ -268,7 +262,7 @@ impl Dash {
     }
     async fn remove(
         &mut self,
-        request: &LiveRequest<'_, Scope>,
+        request: &mut LiveRequest<'_, Scope>,
         region: (&str, &str),
         placed: &mut Vec<Item>,
         id: &str,
@@ -292,7 +286,7 @@ impl Dash {
     }
     async fn step(
         &mut self,
-        request: &LiveRequest<'_, Scope>,
+        request: &mut LiveRequest<'_, Scope>,
         region: (&str, &str),
         placed: &mut Vec<Item>,
         id: &str,
@@ -438,12 +432,13 @@ impl Page<Scope, Error> for DashboardPage {
         (operation == "index").then_some("Dashboard")
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             if request.operation != "index" || !request.query.is_empty() {
                 return Err(Error::NotFound);
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let arrangement = self.0.arrangement(scope, false).await?;
+            let arrangement = self.0.arrangement(db, scope, false).await?;
             Ok(PageBody {
                 html: render(scope, false, None, &arrangement)?,
                 live: true,
@@ -463,10 +458,13 @@ impl Page<Scope, Error> for DashboardPage {
 }
 
 impl LiveState<Scope, Error> for Dash {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope;
-            let mut arrangement = self.core.arrangement(scope, self.editing).await?;
+            let mut arrangement = self
+                .core
+                .arrangement(request.db, scope, self.editing)
+                .await?;
             let before = self.flash.clone();
             match request.input {
                 LiveInput::Refresh => {}
@@ -475,7 +473,7 @@ impl LiveState<Scope, Error> for Dash {
                 LiveInput::Event(value) => {
                     let event: Event =
                         serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
-                    match self.event(&request, &mut arrangement, event).await {
+                    match self.event(&mut request, &mut arrangement, event).await {
                         Ok(()) => {}
                         Err(Error::Conflict) => {
                             self.flash = Some((StatusKind::Error, "The dashboard changed. Review the current arrangement and try again.".into()));
@@ -490,7 +488,10 @@ impl LiveState<Scope, Error> for Dash {
                     }
                     // Re-read so what was removed is offered again at once,
                     // not after the next refresh.
-                    arrangement = self.core.arrangement(scope, self.editing).await?;
+                    arrangement = self
+                        .core
+                        .arrangement(request.db, scope, self.editing)
+                        .await?;
                 }
             }
             self.specs = arrangement

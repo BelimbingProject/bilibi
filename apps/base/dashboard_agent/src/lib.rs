@@ -43,7 +43,6 @@ inventory::submit! { Module {
     dependencies: &["base/agent_api","base/dashboard","base/database","base/labels","base/module_registry","base/tenancy","base/ui"],
     migrations: &[], services: &[bilibi_module_registry::Service { id: PAGE, factory: |services| {
         Ok(Arc::new(PageService::<Scope, Error>(Arc::new(DashboardPage::new(
-            services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
             services.get(ARRANGEMENTS)?,
             Arc::new(PageWriter(services.get(bilibi_agent_api::page::SERVICE)?)),
         )))))
@@ -75,7 +74,7 @@ struct PageWriter(Arc<bilibi_agent_api::page::PageContracts>);
 impl ArrangementWriter for PageWriter {
     fn set<'a>(
         &'a self,
-        request: &'a LiveRequest<'_, Scope>,
+        request: &'a mut LiveRequest<'_, Scope>,
         event: &'a str,
         input: Value,
     ) -> ArrangementWrite<'a> {
@@ -88,7 +87,7 @@ impl ArrangementWriter for PageWriter {
                 contract: SET,
             };
             self.0
-                .submit(&call, input)
+                .submit(request.db, &call, input)
                 .await
                 .map(|_| ())
                 .map_err(|error| match error {

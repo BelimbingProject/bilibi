@@ -14,7 +14,7 @@ use bilibi_authz::{
     roles::NewRole,
     Reach,
 };
-use bilibi_database::{pool, Db, Error, MutationBoundary};
+use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_grid::{Agg, Bounds, Measure, PageSpec, SummarySpec};
 use bilibi_team::{MemberChange, TeamInput, Teams};
 use bilibi_tenancy::Scope;
@@ -39,26 +39,26 @@ fn prove(label: &str, passed: bool) -> Result<(), Failure> {
     println!("PASS: {label}");
     Ok(())
 }
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 
 struct Proof {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     grants: Arc<Grants>,
     teams: Arc<Teams>,
     activities: Arc<Activities>,
 }
 impl Proof {
-    async fn role(&self, admin: &Scope, name: &str) -> Result<i64, Failure> {
+    async fn role(&self, db: &mut Db, admin: &Scope, name: &str) -> Result<i64, Failure> {
         match self
             .grants
             .create_role(
+                db,
                 admin,
                 &NewRole {
                     company_id: Some(1),
@@ -75,9 +75,9 @@ impl Proof {
     }
     /// The reference task names `scope` reads through every Grid door, each
     /// door's answer checked against the others.
-    async fn tasks(&self, scope: &Scope) -> Result<BTreeSet<String>, Failure> {
+    async fn tasks(&self, db: &mut Db, scope: &Scope) -> Result<BTreeSet<String>, Failure> {
         let page = bilibi_grid::page_keys(
-            &self.db,
+            db,
             scope,
             "reference_tasks",
             &PageSpec {
@@ -91,8 +91,7 @@ impl Proof {
         )
         .await?;
         // Every id of the tenant, so the projection itself must drop the rest.
-        let every: Vec<Value> = self
-            .db
+        let every: Vec<Value> = db
             .get()
             .await?
             .query("SELECT id FROM base_grid_ref_tasks ORDER BY id", &[])
@@ -101,14 +100,14 @@ impl Proof {
             .map(|row| json!(row.get::<_, i64>(0)))
             .collect();
         let projected =
-            bilibi_grid::project(&self.db, scope, "reference_tasks", &every, &["name"]).await?;
+            bilibi_grid::project(db, scope, "reference_tasks", &every, &["name"]).await?;
         let names: BTreeSet<String> = projected
             .rows
             .iter()
             .filter_map(|row| row.cells.values().next()?.as_str().map(str::to_owned))
             .collect();
         let summary = bilibi_grid::summarize(
-            &self.db,
+            db,
             scope,
             "reference_tasks",
             &SummarySpec {
@@ -124,7 +123,7 @@ impl Proof {
             },
         )
         .await?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let search =
             bilibi_grid::query::text_search_sql(&**client, scope, "reference_tasks", &["name"])
                 .await?;
@@ -170,6 +169,7 @@ impl Proof {
     }
     async fn set_reach(
         &self,
+        db: &mut Db,
         actor: &Scope,
         role: i64,
         key: &str,
@@ -177,7 +177,7 @@ impl Proof {
     ) -> Result<Result<(), String>, Failure> {
         match self
             .grants
-            .set_role_capability(actor, role, key, reach)
+            .set_role_capability(db, actor, role, key, reach)
             .await
         {
             Ok(()) => Ok(Ok(())),
@@ -186,14 +186,17 @@ impl Proof {
             Err(error) => Err(error.into()),
         }
     }
-    async fn members(&self, admin: &Scope, team: i64, change: MemberChange) -> Result<(), Failure> {
-        let mut client = self.db.get().await?;
+    async fn members(
+        &self,
+        db: &mut Db,
+        admin: &Scope,
+        team: i64,
+        change: MemberChange,
+    ) -> Result<(), Failure> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(
-                &mut client,
-                admin.mutation_context("walkthrough.record-reach"),
-            )
+            .begin(client, admin.mutation_context("walkthrough.record-reach"))
             .await?;
         self.teams
             .change_members(&mut tx, admin, team, &change)
@@ -209,10 +212,7 @@ impl Proof {
         role: i64,
         attach: bool,
     ) -> Result<(), Failure> {
-        let mut client = self
-            .db
-            .get_detached("the walkthrough's own checking connection")
-            .await?;
+        let mut client = bilibi_walkthrough_fixture::checking().await?;
         let mut tx = self
             .boundary
             .begin(
@@ -227,19 +227,26 @@ impl Proof {
         tx.commit().await?;
         Ok(())
     }
-    async fn direct(&self, scope: &Scope, rule: Option<Direct>) -> Result<(), Failure> {
-        self.grants.set_direct(scope, 2, TASKS, rule).await?;
+    async fn direct(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        rule: Option<Direct>,
+    ) -> Result<(), Failure> {
+        self.grants.set_direct(db, scope, 2, TASKS, rule).await?;
         Ok(())
     }
-    async fn close(&self, scope: &Scope, id: i64) -> Result<Result<(), String>, Failure> {
-        let version = self.activities.get(scope, id).await?.version;
-        let mut client = self.db.get().await?;
+    async fn close(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Result<(), String>, Failure> {
+        let version = self.activities.get(db, scope, id).await?.version;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(
-                &mut client,
-                scope.mutation_context("walkthrough.record-reach"),
-            )
+            .begin(client, scope.mutation_context("walkthrough.record-reach"))
             .await?;
         match self.activities.close(&mut tx, scope, id, version).await {
             Ok(_) => {
@@ -250,10 +257,11 @@ impl Proof {
             Err(error) => Ok(Err(format!("{error:?}"))),
         }
     }
-    async fn activity_titles(&self, scope: &Scope) -> Result<BTreeSet<String>, Failure> {
+    async fn activity_titles(&self, db: &Db, scope: &Scope) -> Result<BTreeSet<String>, Failure> {
         let page = self
             .activities
             .list(
+                db,
                 scope,
                 &Filter {
                     state: State::All,
@@ -279,9 +287,11 @@ async fn main() -> Result<(), Failure> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     // Lee Viewer (2) is the reader, Sam Staff (3) shares a team with them,
     // Ada Manager (1) does not. Each has a desk in company 1.
     db.get().await?.batch_execute(
@@ -290,14 +300,13 @@ async fn main() -> Result<(), Failure> {
          INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,10,1),(1,11,1) ON CONFLICT DO NOTHING; \
          SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));",
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:43237")?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43237")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let admin = login(&app, "admin@example.test").await?;
-    let manager = login(&app, "manager@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
+    grants.reconcile(db).await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let manager = login(db, &app, "manager@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
     let proof = Proof {
-        db: db.clone(),
         boundary: app
             .services
             .get::<MutationBoundary>("base/database.mutations")?,
@@ -308,13 +317,10 @@ async fn main() -> Result<(), Failure> {
 
     // A team of Lee and Sam, created through Core Team (its members reach
     // Authz through `members::apply`).
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = proof
         .boundary
-        .begin(
-            &mut client,
-            admin.mutation_context("walkthrough.record-reach"),
-        )
+        .begin(client, admin.mutation_context("walkthrough.record-reach"))
         .await?;
     let team = proof
         .teams
@@ -331,9 +337,9 @@ async fn main() -> Result<(), Failure> {
         .map_err(|e| format!("team: {e:?}"))?
         .id;
     tx.commit().await?;
-    drop(client);
+    db.release();
     proof
-        .members(&admin, team, MemberChange::Add(vec![3]))
+        .members(db, &admin, team, MemberChange::Add(vec![3]))
         .await?;
 
     db.get().await?.execute(
@@ -343,17 +349,17 @@ async fn main() -> Result<(), Failure> {
     ).await?;
 
     // The reader's role: reference tasks with reach "mine".
-    let readers = proof.role(&admin, "Task readers").await?;
+    let readers = proof.role(db, &admin, "Task readers").await?;
     proof
-        .set_reach(&admin, readers, TASKS, Some(Reach::Own))
+        .set_reach(db, &admin, readers, TASKS, Some(Reach::Own))
         .await?
         .map_err(|e| format!("grant own: {e}"))?;
-    grants.assign_role(&admin, 2, readers, true).await?;
+    grants.assign_role(db, &admin, 2, readers, true).await?;
 
     let lee = set(&["Lee task"]);
     prove(
         "mine: every Grid door (row page, projection, summary, search) shows only the reader's own task",
-        proof.tasks(&viewer).await? == lee,
+        proof.tasks(db, &viewer).await? == lee,
     )?;
     let catalog = bilibi_grid::Catalog::for_scope(&**db.get().await?, &viewer).await?;
     prove(
@@ -362,32 +368,32 @@ async fn main() -> Result<(), Failure> {
     )?;
 
     proof
-        .set_reach(&admin, readers, TASKS, Some(Reach::Team))
+        .set_reach(db, &admin, readers, TASKS, Some(Reach::Team))
         .await?
         .map_err(|e| format!("grant team: {e}"))?;
     prove(
         "my team's: the reader also sees a teammate's task and a task filed under their team, never another owner's",
-        proof.tasks(&viewer).await? == set(&["Lee task", "Sam task", "Ada team task"]),
+        proof.tasks(db, &viewer).await? == set(&["Lee task", "Sam task", "Ada team task"]),
     )?;
 
     proof
-        .members(&admin, team, MemberChange::Remove(vec![3]))
+        .members(db, &admin, team, MemberChange::Remove(vec![3]))
         .await?;
     prove(
         "leaving the team applies at the next read: Sam's task is gone",
-        proof.tasks(&viewer).await? == set(&["Lee task", "Ada team task"]),
+        proof.tasks(db, &viewer).await? == set(&["Lee task", "Ada team task"]),
     )?;
     proof
-        .members(&admin, team, MemberChange::Add(vec![3]))
+        .members(db, &admin, team, MemberChange::Add(vec![3]))
         .await?;
 
     proof
-        .set_reach(&admin, readers, TASKS, Some(Reach::All))
+        .set_reach(db, &admin, readers, TASKS, Some(Reach::All))
         .await?
         .map_err(|e| format!("grant all: {e}"))?;
     prove(
         "all: every task of the reader's tenant, never another tenant's",
-        proof.tasks(&viewer).await?
+        proof.tasks(db, &viewer).await?
             == set(&[
                 "Lee task",
                 "Sam task",
@@ -399,38 +405,38 @@ async fn main() -> Result<(), Failure> {
 
     // The team's role: Lee reaches what the team can see, unless restricted
     // on the user.
-    grants.assign_role(&admin, 2, readers, false).await?;
-    let team_readers = proof.role(&admin, "Team task readers").await?;
+    grants.assign_role(db, &admin, 2, readers, false).await?;
+    let team_readers = proof.role(db, &admin, "Team task readers").await?;
     proof
-        .set_reach(&admin, team_readers, TASKS, Some(Reach::Team))
+        .set_reach(db, &admin, team_readers, TASKS, Some(Reach::Team))
         .await?
         .map_err(|e| format!("grant team role: {e}"))?;
     proof.team_role(&admin, team, team_readers, true).await?;
     let team_tasks = set(&["Lee task", "Sam task", "Ada team task"]);
     prove(
         "a team role gives its member my team's through every Grid door",
-        proof.tasks(&viewer).await? == team_tasks,
+        proof.tasks(db, &viewer).await? == team_tasks,
     )?;
     proof
-        .direct(&admin, Some(Direct::Allow(Reach::Own)))
+        .direct(db, &admin, Some(Direct::Allow(Reach::Own)))
         .await?;
     prove(
         "a direct allow reaching mine on the user caps the team role's my team's through every Grid door",
-        proof.tasks(&viewer).await? == lee,
+        proof.tasks(db, &viewer).await? == lee,
     )?;
     let catalog = bilibi_grid::Catalog::for_scope(&**db.get().await?, &viewer).await?;
     prove(
         "the capped reader's catalog says the table reaches mine",
         catalog.table("reference_tasks").and_then(|t| t.reach()) == Some(Reach::Own),
     )?;
-    proof.direct(&admin, None).await?;
+    proof.direct(db, &admin, None).await?;
     prove(
         "clearing the user's direct allow restores the team's reach",
-        proof.tasks(&viewer).await? == team_tasks,
+        proof.tasks(db, &viewer).await? == team_tasks,
     )?;
-    proof.direct(&admin, Some(Direct::Deny)).await?;
+    proof.direct(db, &admin, Some(Direct::Deny)).await?;
     let denied = bilibi_grid::page_keys(
-        &db,
+        db,
         &viewer,
         "reference_tasks",
         &PageSpec {
@@ -447,11 +453,11 @@ async fn main() -> Result<(), Failure> {
         "a direct deny on the user removes the table though the team role gives my team's",
         denied.is_err(),
     )?;
-    proof.direct(&admin, None).await?;
+    proof.direct(db, &admin, None).await?;
     prove(
         "a capability whose owner did not opt in cannot be allowed directly with less than all",
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 2,
                 "grid.reference.view",
@@ -461,13 +467,13 @@ async fn main() -> Result<(), Failure> {
             .is_err_and(|why| matches!(why, Error::Refused(ref text) if text.contains("always reaches all"))),
     )?;
     proof.team_role(&admin, team, team_readers, false).await?;
-    grants.assign_role(&admin, 2, readers, true).await?;
+    grants.assign_role(db, &admin, 2, readers, true).await?;
 
     grants
-        .set_direct(&admin, 2, TASKS, Some(Direct::Deny))
+        .set_direct(db, &admin, 2, TASKS, Some(Direct::Deny))
         .await?;
     let denied = bilibi_grid::page_keys(
-        &db,
+        db,
         &viewer,
         "reference_tasks",
         &PageSpec {
@@ -484,40 +490,40 @@ async fn main() -> Result<(), Failure> {
         "a direct deny still wins over a role's reach: the table is gone",
         denied.is_err(),
     )?;
-    grants.set_direct(&admin, 2, TASKS, None).await?;
+    grants.set_direct(db, &admin, 2, TASKS, None).await?;
 
     // Escalation: Ada may administer roles but holds tasks only as "mine".
-    let ada_role = proof.role(&admin, "Role clerks").await?;
+    let ada_role = proof.role(db, &admin, "Role clerks").await?;
     for key in ["admin.authz.role.update", "admin.authz.role.list"] {
         proof
-            .set_reach(&admin, ada_role, key, Some(Reach::All))
+            .set_reach(db, &admin, ada_role, key, Some(Reach::All))
             .await?
             .map_err(|e| format!("grant {key}: {e}"))?;
     }
     proof
-        .set_reach(&admin, ada_role, TASKS, Some(Reach::Own))
+        .set_reach(db, &admin, ada_role, TASKS, Some(Reach::Own))
         .await?
         .map_err(|e| format!("grant ada own: {e}"))?;
-    grants.assign_role(&admin, 1, ada_role, true).await?;
-    let scratch = proof.role(&admin, "Scratch").await?;
+    grants.assign_role(db, &admin, 1, ada_role, true).await?;
+    let scratch = proof.role(db, &admin, "Scratch").await?;
     prove(
         "an actor holding mine cannot give a role all",
         proof
-            .set_reach(&manager, scratch, TASKS, Some(Reach::All))
+            .set_reach(db, &manager, scratch, TASKS, Some(Reach::All))
             .await?
             == Err("forbidden".into()),
     )?;
     prove(
         "an actor holding mine cannot give a role my team's",
         proof
-            .set_reach(&manager, scratch, TASKS, Some(Reach::Team))
+            .set_reach(db, &manager, scratch, TASKS, Some(Reach::Team))
             .await?
             == Err("forbidden".into()),
     )?;
     prove(
         "an actor holding mine can give mine",
         proof
-            .set_reach(&manager, scratch, TASKS, Some(Reach::Own))
+            .set_reach(db, &manager, scratch, TASKS, Some(Reach::Own))
             .await?
             .is_ok(),
     )?;
@@ -529,7 +535,7 @@ async fn main() -> Result<(), Failure> {
             ),
             matches!(
                 grants
-                    .set_direct(&manager, 3, TASKS, Some(Direct::Allow(reach)))
+                    .set_direct(db, &manager, 3, TASKS, Some(Direct::Allow(reach)))
                     .await,
                 Err(Error::Forbidden)
             ),
@@ -538,99 +544,99 @@ async fn main() -> Result<(), Failure> {
     prove(
         "an actor holding mine can give a direct allow reaching mine",
         grants
-            .set_direct(&manager, 3, TASKS, Some(Direct::Allow(Reach::Own)))
+            .set_direct(db, &manager, 3, TASKS, Some(Direct::Allow(Reach::Own)))
             .await
             .is_ok(),
     )?;
-    grants.set_direct(&admin, 3, TASKS, None).await?;
+    grants.set_direct(db, &admin, 3, TASKS, None).await?;
     proof
-        .set_reach(&admin, scratch, TASKS, Some(Reach::Team))
+        .set_reach(db, &admin, scratch, TASKS, Some(Reach::Team))
         .await?
         .map_err(|e| format!("scratch team: {e}"))?;
     prove(
         "an actor holding mine cannot assign a role that gives my team's",
         matches!(
-            grants.assign_role(&manager, 3, scratch, true).await,
+            grants.assign_role(db, &manager, 3, scratch, true).await,
             Err(Error::Forbidden)
         ),
     )?;
     prove(
         "a capability whose owner did not opt in cannot be limited",
         proof
-            .set_reach(&admin, scratch, "grid.reference.view", Some(Reach::Own))
+            .set_reach(db, &admin, scratch, "grid.reference.view", Some(Reach::Own))
             .await?
             .is_err_and(|why| why.contains("always reaches all")),
     )?;
 
     // Clearing a direct rule is a widening: the actor must hold the key as
     // far as the account reaches once it is gone, whatever the rule was.
-    grants.assign_role(&admin, 2, readers, false).await?;
+    grants.assign_role(db, &admin, 2, readers, false).await?;
     proof.team_role(&admin, team, team_readers, true).await?;
     proof
-        .direct(&admin, Some(Direct::Allow(Reach::Own)))
+        .direct(db, &admin, Some(Direct::Allow(Reach::Own)))
         .await?;
     prove(
         "an actor holding mine cannot clear the user's cap of mine when the team role gives my team's",
         matches!(
-            grants.set_direct(&manager, 2, TASKS, None).await,
+            grants.set_direct(db, &manager, 2, TASKS, None).await,
             Err(Error::Forbidden)
         ),
     )?;
     prove(
         "the refused clear leaves the user at mine",
-        proof.tasks(&viewer).await? == lee,
+        proof.tasks(db, &viewer).await? == lee,
     )?;
     prove(
         "an actor holding mine may deny the capped user",
         grants
-            .set_direct(&manager, 2, TASKS, Some(Direct::Deny))
+            .set_direct(db, &manager, 2, TASKS, Some(Direct::Deny))
             .await
             .is_ok(),
     )?;
     prove(
         "but clearing that deny is refused: the user would reach my team's",
         matches!(
-            grants.set_direct(&manager, 2, TASKS, None).await,
+            grants.set_direct(db, &manager, 2, TASKS, None).await,
             Err(Error::Forbidden)
         ),
     )?;
     proof
-        .direct(&admin, Some(Direct::Allow(Reach::Own)))
+        .direct(db, &admin, Some(Direct::Allow(Reach::Own)))
         .await?;
-    grants.assign_role(&admin, 1, scratch, true).await?;
+    grants.assign_role(db, &admin, 1, scratch, true).await?;
     grants
-        .set_direct(&admin, 1, TASKS, Some(Direct::Allow(Reach::Own)))
+        .set_direct(db, &admin, 1, TASKS, Some(Direct::Allow(Reach::Own)))
         .await?;
     prove(
         "an actor capped at mine cannot clear their own cap",
         matches!(
-            grants.set_direct(&manager, 1, TASKS, None).await,
+            grants.set_direct(db, &manager, 1, TASKS, None).await,
             Err(Error::Forbidden)
         ),
     )?;
     prove(
         "an actor capped at mine may deny themselves",
         grants
-            .set_direct(&manager, 1, TASKS, Some(Direct::Deny))
+            .set_direct(db, &manager, 1, TASKS, Some(Direct::Deny))
             .await
             .is_ok(),
     )?;
     prove(
         "but cannot lift their own cap by clearing that deny",
         matches!(
-            grants.set_direct(&manager, 1, TASKS, None).await,
+            grants.set_direct(db, &manager, 1, TASKS, None).await,
             Err(Error::Forbidden)
         ),
     )?;
-    grants.set_direct(&admin, 1, TASKS, None).await?;
-    grants.assign_role(&admin, 1, scratch, false).await?;
-    proof.direct(&admin, None).await?;
+    grants.set_direct(db, &admin, 1, TASKS, None).await?;
+    grants.assign_role(db, &admin, 1, scratch, false).await?;
+    proof.direct(db, &admin, None).await?;
     prove(
         "an actor holding all clears the user's cap, and the user is back at my team's",
-        proof.tasks(&viewer).await? == team_tasks,
+        proof.tasks(db, &viewer).await? == team_tasks,
     )?;
     proof.team_role(&admin, team, team_readers, false).await?;
-    grants.assign_role(&admin, 2, readers, true).await?;
+    grants.assign_role(db, &admin, 2, readers, true).await?;
 
     // Core Activity: the oversight read and edit follow reach on the assignee.
     db.get().await?.batch_execute(
@@ -649,7 +655,7 @@ async fn main() -> Result<(), Failure> {
         .map(|row| row.get(0))
         .collect();
     let (sam_activity, ada_activity) = (ids[0], ids[1]);
-    let overseers = proof.role(&admin, "Activity overseers").await?;
+    let overseers = proof.role(db, &admin, "Activity overseers").await?;
     for (key, reach) in [
         (ACTIVITY_VIEW, Reach::All),
         (ACTIVITY_MANAGE, Reach::All),
@@ -657,12 +663,12 @@ async fn main() -> Result<(), Failure> {
         (ACTIVITY_ALL_MANAGE, Reach::Team),
     ] {
         proof
-            .set_reach(&admin, overseers, key, Some(reach))
+            .set_reach(db, &admin, overseers, key, Some(reach))
             .await?
             .map_err(|e| format!("grant {key}: {e}"))?;
     }
-    grants.assign_role(&admin, 2, overseers, true).await?;
-    let titles = proof.activity_titles(&viewer).await?;
+    grants.assign_role(db, &admin, 2, overseers, true).await?;
+    let titles = proof.activity_titles(db, &viewer).await?;
     prove(
         "oversight with my team's: the list shows a teammate's private activity and not another person's",
         titles.contains("Sam call list") && !titles.contains("Ada call list"),
@@ -670,25 +676,29 @@ async fn main() -> Result<(), Failure> {
     prove(
         "oversight with my team's: opening another person's activity is refused",
         matches!(
-            proof.activities.get(&viewer, ada_activity).await,
+            proof.activities.get(db, &viewer, ada_activity).await,
             Err(Error::Forbidden)
         ),
     )?;
     prove(
         "my team's edit: the reader may close a teammate's activity",
-        proof.close(&viewer, sam_activity).await?.is_ok(),
+        proof.close(db, &viewer, sam_activity).await?.is_ok(),
     )?;
     proof
-        .set_reach(&admin, overseers, ACTIVITY_ALL_VIEW, Some(Reach::All))
+        .set_reach(db, &admin, overseers, ACTIVITY_ALL_VIEW, Some(Reach::All))
         .await?
         .map_err(|e| format!("view all: {e}"))?;
     prove(
         "oversight with all: the reader now sees everyone's activity",
-        proof.activities.get(&viewer, ada_activity).await.is_ok(),
+        proof
+            .activities
+            .get(db, &viewer, ada_activity)
+            .await
+            .is_ok(),
     )?;
     prove(
         "but edit reaching my team's still refuses another person's activity in the write",
-        proof.close(&viewer, ada_activity).await? == Err("forbidden".into()),
+        proof.close(db, &viewer, ada_activity).await? == Err("forbidden".into()),
     )?;
     println!("record reach: every check held");
     Ok(())

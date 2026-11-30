@@ -10,7 +10,7 @@ use bilibi_base::{
     bulk_data::{BulkData, ExportState, Run, SERVICE},
     party_ids::OrganisationId,
 };
-use bilibi_database::{pool, Db};
+use bilibi_database::Db;
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::{json, Value};
@@ -47,64 +47,75 @@ struct Person<'a> {
     bulk: &'a BulkData,
     browser: Browser<'a>,
     scope: Scope,
-    db: &'a Db,
 }
 impl Person<'_> {
     /// Preview, then commit, one reviewed write.
-    async fn write(&self, key: &str, input: Value) -> Result<Value, String> {
+    async fn write(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, String> {
         let ops = [PlannedOperation {
             key: key.into(),
             input,
         }];
         let plan = self
             .plans
-            .preview(&self.browser, &ops)
+            .preview(db, &self.browser, &ops)
             .await
             .map_err(|error| error.to_string())?;
         if plan["valid"] != json!(true) {
             return Err(plan["results"][0]["error"].to_string());
         }
         self.plans
-            .commit(&self.scope, &self.browser, &ops)
+            .commit(db, &self.scope, &self.browser, &ops)
             .await
             .map(|result| result["results"][0]["result"]["result"].clone())
             .map_err(|error| error.to_string())
     }
-    async fn read(&self, key: &str, input: Value) -> Result<Value, String> {
-        let mut client = self.db.get().await.map_err(|error| error.to_string())?;
+    async fn read(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, String> {
         self.registry
-            .call(&mut **client, &self.scope, key, &input)
+            .read(db, &self.scope, key, &input)
             .await
             .map(|out| out["result"].clone())
             .map_err(|error| error.to_string())
     }
-    async fn upload(&self, kind: &str, name: &str, bytes: &[u8]) -> Result<i64, String> {
-        match self.bulk.upload(&self.scope, kind, name, bytes).await {
+    async fn upload(
+        &self,
+        db: &mut Db,
+        kind: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<i64, String> {
+        match self.bulk.upload(db, &self.scope, kind, name, bytes).await {
             Ok(Ok(id)) => Ok(id),
             Ok(Err(why)) => Err(why),
             Err(error) => Err(error.to_string()),
         }
     }
-    async fn upload_case(&self, cases: &Value, name: &str, kind: &str) -> Result<i64, String> {
+    async fn upload_case(
+        &self,
+        db: &mut Db,
+        cases: &Value,
+        name: &str,
+        kind: &str,
+    ) -> Result<i64, String> {
         let case = &cases["files"][name];
         self.upload(
+            db,
             kind,
             case["file_name"].as_str().ok_or("missing case filename")?,
             case["csv"].as_str().ok_or("missing case CSV")?.as_bytes(),
         )
         .await
     }
-    async fn run(&self, id: i64) -> Run {
-        let client = self.db.get().await.expect("database");
+    async fn run(&self, db: &Db, id: i64) -> Run {
+        let client = db.get().await.expect("database");
         self.bulk
             .run(&**client, &self.scope, id)
             .await
             .expect("run")
     }
     /// Waits until no job works on the run.
-    async fn settle(&self, id: i64) -> Run {
+    async fn settle(&self, db: &Db, id: i64) -> Run {
         for _ in 0..1200 {
-            let run = self.run(id).await;
+            let run = self.run(db, id).await;
             if !run.state.working() || run.stopped {
                 return run;
             }
@@ -112,22 +123,25 @@ impl Person<'_> {
         }
         panic!("run {id} did not settle");
     }
-    async fn pass(&self, key: &str, id: i64, mapping: &Value) -> Result<Run, String> {
-        let version = self.run(id).await.version;
+    async fn pass(&self, db: &mut Db, key: &str, id: i64, mapping: &Value) -> Result<Run, String> {
+        let version = self.run(db, id).await.version;
         self.write(
+            db,
             key,
             json!({"run_id": id, "version": version, "mapping": mapping}),
         )
         .await?;
-        Ok(self.settle(id).await)
+        Ok(self.settle(db, id).await)
     }
 }
 fn start(
+    pool: &bilibi_database_pool::Pool,
     app: &bilibi_web::App,
     lease: i32,
 ) -> Result<(watch::Sender<bool>, JoinHandle<()>), Failure> {
     let executor = Executor::from_services(
         &app.services,
+        pool,
         Config {
             concurrency: 4,
             poll_interval: Duration::from_millis(100),
@@ -150,10 +164,15 @@ fn require(ok: bool, label: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn settle_export(db: &Db, bulk: &BulkData, scope: &Scope, id: i64) -> Result<(), Failure> {
+async fn settle_export(
+    db: &mut Db,
+    bulk: &BulkData,
+    scope: &Scope,
+    id: i64,
+) -> Result<(), Failure> {
     for _ in 0..600 {
-        let mut client = db.get().await?;
-        let export = bulk.export(&mut client, scope, id).await?;
+        let client = db.get_mut().await?;
+        let export = bulk.export(client, scope, id).await?;
         if export.state != ExportState::Running {
             return require(
                 export.state == ExportState::Completed,
@@ -167,7 +186,7 @@ async fn settle_export(db: &Db, bulk: &BulkData, scope: &Scope, id: i64) -> Resu
 
 async fn company_scope_proof(
     app: &bilibi_web::App,
-    db: &Db,
+    db: &mut Db,
     bulk: &BulkData,
     plans: &Plans,
     registry: &Registry,
@@ -218,9 +237,13 @@ async fn company_scope_proof(
 
     let login = app
         .user
-        .login("staff@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let company_a = app.security.guard(&login.token).await?;
+    let company_a = app.security.guard(db, &login.token).await?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
@@ -239,13 +262,13 @@ async fn company_scope_proof(
             scope: Some(scope.clone()),
         },
         scope,
-        db,
     };
     let a = person(company_a);
     let b = person(company_b);
 
     let a_rows = a
         .read(
+            db,
             "reference.import_results.list",
             json!({"page":1,"page_size":100}),
         )
@@ -257,6 +280,7 @@ async fn company_scope_proof(
     )?;
     require(
         b.read(
+            db,
             "reference.import_results.list",
             json!({"page":1,"page_size":100}),
         )
@@ -275,6 +299,7 @@ async fn company_scope_proof(
 
     let run = a
         .upload(
+            db,
             owner::TYPE,
             "company-a.csv",
             b"Code,company_id\r\nImported through A,2\r\n",
@@ -282,6 +307,7 @@ async fn company_scope_proof(
         .await?;
     let imported = a
         .pass(
+            db,
             "base.bulk_data.import.start",
             run,
             &json!({"fields":[{"field":"code","column":"Code"}]}),
@@ -301,7 +327,7 @@ async fn company_scope_proof(
         "an import payload cannot replace the selected company",
     )?;
     require(
-        b.upload(owner::TYPE, "company-b.csv", b"Code\r\nForbidden B\r\n")
+        b.upload(db, owner::TYPE, "company-b.csv", b"Code\r\nForbidden B\r\n")
             .await
             .is_err(),
         "Bulk Data import is refused in company B without its company grant",
@@ -309,6 +335,7 @@ async fn company_scope_proof(
 
     require(
         a.write(
+            db,
             "base.bulk_data.export.start",
             json!({"record_type":owner::TYPE,"filter":"{}","columns":["code"],"company_id":2}),
         )
@@ -318,13 +345,14 @@ async fn company_scope_proof(
     )?;
     let export = a
         .write(
+            db,
             "base.bulk_data.export.start",
             json!({"record_type":owner::TYPE,"filter":"{}","columns":["code"]}),
         )
         .await?;
     let export_id = export["id"].as_i64().ok_or("missing export id")?;
     settle_export(db, bulk, &a.scope, export_id).await?;
-    let (_, file) = bulk.export_file(&a.scope, export_id).await?;
+    let (_, file) = bulk.export_file(db, &a.scope, export_id).await?;
     let file = String::from_utf8(file)?;
     require(
         file.contains("Company A seed")
@@ -359,6 +387,7 @@ async fn company_scope_proof(
     }
     let b_rows = b
         .read(
+            db,
             "reference.import_results.list",
             json!({"page":1,"page_size":100}),
         )
@@ -369,6 +398,7 @@ async fn company_scope_proof(
     )?;
     let denied = plans
         .preview(
+            db,
             &b.browser,
             &[PlannedOperation {
                 key: "base.bulk_data.export.start".into(),
@@ -384,6 +414,7 @@ async fn company_scope_proof(
 
     let selected = a
         .write(
+            db,
             "base.bulk_data.export.start",
             json!({"record_type":owner::TYPE,"ids":seed_ids,"columns":["code"]}),
         )
@@ -392,7 +423,7 @@ async fn company_scope_proof(
         .as_i64()
         .ok_or("missing selected export id")?;
     settle_export(db, bulk, &a.scope, selected_id).await?;
-    let (_, file) = bulk.export_file(&a.scope, selected_id).await?;
+    let (_, file) = bulk.export_file(db, &a.scope, selected_id).await?;
     let file = String::from_utf8(file)?;
     require(
         file.contains("Company A seed") && !file.contains("Company B seed"),
@@ -402,13 +433,14 @@ async fn company_scope_proof(
     for (person, name) in [(&a, "Tenant wide from A"), (&b, "Tenant wide from B")] {
         let tenant_run = person
             .upload(
+                db,
                 "core/person.contacts",
                 "tenant-wide.csv",
                 format!("Name,Kind,company_id\r\n{name},human,1\r\n").as_bytes(),
             )
             .await?;
         let tenant_import = person
-            .pass(
+            .pass(db,
                 "base.bulk_data.import.start",
                 tenant_run,
                 &json!({"fields":[{"field":"name","column":"Name"},{"field":"kind","column":"Kind"}]}),
@@ -419,7 +451,7 @@ async fn company_scope_proof(
             "a tenant-wide Bulk Data import still works unchanged",
         )?;
         let tenant_export = person
-            .write(
+            .write(db,
                 "base.bulk_data.export.start",
                 json!({"record_type":"core/person.contacts","filter":json!({"search":name}).to_string(),"columns":["name"]}),
             )
@@ -428,7 +460,9 @@ async fn company_scope_proof(
             .as_i64()
             .ok_or("missing tenant export id")?;
         settle_export(db, bulk, &person.scope, tenant_export_id).await?;
-        let (_, file) = bulk.export_file(&person.scope, tenant_export_id).await?;
+        let (_, file) = bulk
+            .export_file(db, &person.scope, tenant_export_id)
+            .await?;
         require(
             String::from_utf8(file)?.contains(name),
             "a tenant-wide Grid source and export still work unchanged",
@@ -446,14 +480,16 @@ async fn main() -> Result<(), Failure> {
     bilibi_core::link();
     println!("{}", bilibi_web::status());
     println!("REFERENCE_OWNER=reference/import_results (fixture-only, same source commit)");
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_web::migrate(&db).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_web::migrate(db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN")?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let bulk = app.services.get::<BulkData>(SERVICE)?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
@@ -465,8 +501,9 @@ async fn main() -> Result<(), Failure> {
         .mode(0o700)
         .create(&root)?;
     sql.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('artifacts.storage_root',0,'global',0,$1,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO NOTHING", &[&json!(root)]).await?;
-    let (stop, worker) = start(&app, 3)?;
+    let (stop, worker) = start(&pool, &app, 3)?;
     if std::env::args().any(|arg| arg == "--serve") {
+        db.release();
         let listener = tokio::net::TcpListener::bind(std::env::var("BIND_ADDR")?).await?;
         println!("reference application ready");
         axum::serve(listener, bilibi_web::staff_router(app))
@@ -479,8 +516,8 @@ async fn main() -> Result<(), Failure> {
         return Ok(());
     }
     if std::env::args().any(|arg| arg == "--company-scope") {
-        drop(sql);
-        company_scope_proof(&app, &db, &bulk, &plans, &registry).await?;
+        db.release();
+        company_scope_proof(&app, db, &bulk, &plans, &registry).await?;
         stop.send(true)?;
         worker.await?;
         return Ok(());
@@ -505,9 +542,13 @@ async fn main() -> Result<(), Failure> {
         .ok_or("missing cancelled code")?;
     let login = app
         .user
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let scope = app.security.guard(&login.token).await?;
+    let scope = app.security.guard(db, &login.token).await?;
     let admin = Person {
         plans: &plans,
         registry: &registry,
@@ -518,39 +559,51 @@ async fn main() -> Result<(), Failure> {
             scope: None,
         },
         scope,
-        db: &db,
     };
     let mapping = json!({"fields":[{"field":"code","column":"Code"},{"field":"mode","column":"Mode"}],"source_key":"Code"});
-    let run = admin.upload_case(&cases, "outcomes", owner::TYPE).await?;
+    let run = admin
+        .upload_case(db, &cases, "outcomes", owner::TYPE)
+        .await?;
     let checked = admin
-        .pass("base.bulk_data.import.preview", run, &mapping)
+        .pass(db, "base.bulk_data.import.preview", run, &mapping)
         .await?;
     require(
         checked.preview.create == 4 && checked.preview.error == 1,
         "preview interprets owner results and actionable refusal",
     )?;
     require(
-        sql.query_one("SELECT count(*) FROM reference_import_records", &[])
+        db.get()
+            .await?
+            .query_one("SELECT count(*) FROM reference_import_records", &[])
             .await?
             .get::<_, i64>(0)
             == 0,
         "preview writes no owner records",
     )?;
     admin
-        .write("reference.import_results.create", json!({"code":race_code}))
+        .write(
+            db,
+            "reference.import_results.create",
+            json!({"code":race_code}),
+        )
         .await?;
     let duplicate_check = admin
-        .upload_case(&cases, "duplicate_preview", owner::TYPE)
+        .upload_case(db, &cases, "duplicate_preview", owner::TYPE)
         .await?;
     let duplicate_check = admin
-        .pass("base.bulk_data.import.preview", duplicate_check, &mapping)
+        .pass(
+            db,
+            "base.bulk_data.import.preview",
+            duplicate_check,
+            &mapping,
+        )
         .await?;
     require(
         duplicate_check.preview.action == 1 && duplicate_check.preview.create == 0,
         "preview preserves the owner's non-create business outcome",
     )?;
     let imported = admin
-        .pass("base.bulk_data.import.start", run, &mapping)
+        .pass(db, "base.bulk_data.import.start", run, &mapping)
         .await?;
     require(
         imported.run.create == 2
@@ -561,6 +614,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let rows = admin
         .read(
+            db,
             "base.bulk_data.import.rows",
             json!({"run_id":run,"pass":"run"}),
         )
@@ -578,30 +632,34 @@ async fn main() -> Result<(), Failure> {
         "owner refusal messages survive",
     )?;
     require(
-        sql.query_one(
-            "SELECT count(*) FROM reference_import_records WHERE code=$1",
-            &[&poison_code],
-        )
-        .await?
-        .get::<_, i64>(0)
+        db.get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM reference_import_records WHERE code=$1",
+                &[&poison_code],
+            )
+            .await?
+            .get::<_, i64>(0)
             == 0,
         "poisoned owner mutation rolled back before row failure was recorded",
     )?;
-    require(sql.query_one("SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='reference/import_results.record' AND trace_id=$1 AND new_values->>'record' NOT IN (SELECT id::text FROM reference_import_records)",&[&imported.trace_id]).await?.get::<_,i64>(0)==0,"refusal leaves no orphan owner audit evidence")?;
-    require(sql.query_one("SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type IN ('reference/import_results.record','reference/import_results.task') AND trace_id=$1",&[&imported.trace_id]).await?.get::<_,i64>(0)==3,"only three successful owner mutations share the row-report trace")?;
+    require(db.get().await?.query_one("SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='reference/import_results.record' AND trace_id=$1 AND new_values->>'record' NOT IN (SELECT id::text FROM reference_import_records)",&[&imported.trace_id]).await?.get::<_,i64>(0)==0,"refusal leaves no orphan owner audit evidence")?;
+    require(db.get().await?.query_one("SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type IN ('reference/import_results.record','reference/import_results.task') AND trace_id=$1",&[&imported.trace_id]).await?.get::<_,i64>(0)==3,"only three successful owner mutations share the row-report trace")?;
     println!("RESULT_RUN={run}");
     println!("RESULT_ROWS={rows}");
 
     owner::RETRY.store(true, std::sync::atomic::Ordering::SeqCst);
-    let retried = admin.upload_case(&cases, "retry", owner::TYPE).await?;
+    let retried = admin.upload_case(db, &cases, "retry", owner::TYPE).await?;
     let result = admin
-        .pass("base.bulk_data.import.start", retried, &mapping)
+        .pass(db, "base.bulk_data.import.start", retried, &mapping)
         .await?;
     require(
         result.run.action == 1 && result.run.create == 2 && result.run.error == 0,
         "genuine backend failure retries rather than becoming a failed row",
     )?;
-    let attempts: i32 = sql
+    let attempts: i32 = db
+        .get()
+        .await?
         .query_one(
             "SELECT attempt FROM base_queue_jobs WHERE tenant_id=1 AND id=$1",
             &[&result.job_id],
@@ -609,7 +667,9 @@ async fn main() -> Result<(), Failure> {
         .await?
         .get(0);
     require(attempts >= 2, "backend failure retained Queue retry")?;
-    let tasks: i64 = sql
+    let tasks: i64 = db
+        .get()
+        .await?
         .query_one("SELECT count(*) FROM reference_import_tasks", &[])
         .await?
         .get(0);
@@ -622,35 +682,38 @@ async fn main() -> Result<(), Failure> {
     // heartbeat cannot renew the locked job, so the attempt is dropped.
     stop.send(true)?;
     worker.await?;
-    let leased = admin.upload_case(&cases, "lease", owner::TYPE).await?;
+    let leased = admin.upload_case(db, &cases, "lease", owner::TYPE).await?;
     admin
-        .write(
+        .write(db,
             "base.bulk_data.import.start",
-            json!({"run_id":leased,"version":admin.run(leased).await.version,"mapping":mapping}),
+            json!({"run_id":leased,"version":admin.run(db, leased).await.version,"mapping":mapping}),
         )
         .await?;
-    let mut lock = db.get().await?;
-    let held = lock.transaction().await?;
-    held.query_one(
-        "SELECT id FROM base_bulk_data_runs WHERE tenant_id=1 AND id=$1 FOR UPDATE",
-        &[&leased],
+    // Another session holds the run's row while the worker runs.
+    let held = bilibi_walkthrough_fixture::Held::open(
+        &pool,
+        &format!("SELECT id FROM base_bulk_data_runs WHERE tenant_id=1 AND id={leased} FOR UPDATE"),
     )
     .await?;
-    let (stop, worker) = start(&app, 3)?;
+    let (stop, worker) = start(&pool, &app, 3)?;
     tokio::time::sleep(Duration::from_secs(4)).await;
     require(
-        sql.query_one(
-            "SELECT count(*) FROM reference_import_records WHERE code=$1",
-            &[&lease_code],
-        )
-        .await?
-        .get::<_, i64>(0)
+        db.get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM reference_import_records WHERE code=$1",
+                &[&lease_code],
+            )
+            .await?
+            .get::<_, i64>(0)
             == 0,
         "lease contention commits no owner mutation",
     )?;
-    held.rollback().await?;
-    let result = admin.settle(leased).await;
-    let attempts: i32 = sql
+    held.release().await?;
+    let result = admin.settle(db, leased).await;
+    let attempts: i32 = db
+        .get()
+        .await?
         .query_one(
             "SELECT attempt FROM base_queue_jobs WHERE tenant_id=1 AND id=$1",
             &[&result.job_id],
@@ -666,75 +729,84 @@ async fn main() -> Result<(), Failure> {
         let name = cases["files"][case]["code"]
             .as_str()
             .ok_or("missing rejected case code")?;
-        let id = admin.upload_case(&cases, case, owner::TYPE).await?;
+        let id = admin.upload_case(db, &cases, case, owner::TYPE).await?;
         admin
             .write(
+                db,
                 "base.bulk_data.import.start",
-                json!({"run_id":id,"version":admin.run(id).await.version,"mapping":mapping}),
+                json!({"run_id":id,"version":admin.run(db, id).await.version,"mapping":mapping}),
             )
             .await?;
         // Observe a retry, then cancel through Base's normal operation.
         for _ in 0..600 {
-            let r = admin.run(id).await;
-            let failed:bool=sql.query_one("SELECT EXISTS(SELECT 1 FROM base_queue_jobs WHERE tenant_id=1 AND id=$1 AND state='retryable')",&[&r.job_id]).await?.get(0);
+            let r = admin.run(db, id).await;
+            let failed:bool=db.get().await?.query_one("SELECT EXISTS(SELECT 1 FROM base_queue_jobs WHERE tenant_id=1 AND id=$1 AND state='retryable')",&[&r.job_id]).await?.get(0);
             if failed {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let r = admin.run(id).await;
+        let r = admin.run(db, id).await;
         require(
             r.progress() == 0 && r.run.done() == 0,
             "invalid projection cannot commit owner mutation or report success",
         )?;
         require(
-            sql.query_one(
-                "SELECT count(*) FROM reference_import_records WHERE code=$1",
-                &[&name],
-            )
-            .await?
-            .get::<_, i64>(0)
+            db.get()
+                .await?
+                .query_one(
+                    "SELECT count(*) FROM reference_import_records WHERE code=$1",
+                    &[&name],
+                )
+                .await?
+                .get::<_, i64>(0)
                 == 0,
             "projection rejection rolls back owner row",
         )?;
         admin
             .write(
+                db,
                 "base.bulk_data.import.cancel",
                 json!({"run_id":id,"version":r.version}),
             )
             .await?;
     }
     owner::RETRY.store(true, std::sync::atomic::Ordering::SeqCst);
-    let cancelled = admin.upload_case(&cases, "cancel", owner::TYPE).await?;
-    admin.write("base.bulk_data.import.start",json!({"run_id":cancelled,"version":admin.run(cancelled).await.version,"mapping":mapping})).await?;
+    let cancelled = admin.upload_case(db, &cases, "cancel", owner::TYPE).await?;
+    admin.write(db, "base.bulk_data.import.start",json!({"run_id":cancelled,"version":admin.run(db, cancelled).await.version,"mapping":mapping})).await?;
     for _ in 0..600 {
-        let r = admin.run(cancelled).await;
-        let failed:bool=sql.query_one("SELECT EXISTS(SELECT 1 FROM base_queue_jobs WHERE tenant_id=1 AND id=$1 AND state='retryable')",&[&r.job_id]).await?.get(0);
+        let r = admin.run(db, cancelled).await;
+        let failed:bool=db.get().await?.query_one("SELECT EXISTS(SELECT 1 FROM base_queue_jobs WHERE tenant_id=1 AND id=$1 AND state='retryable')",&[&r.job_id]).await?.get(0);
         if failed {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let r = admin.run(cancelled).await;
+    let r = admin.run(db, cancelled).await;
     require(
         r.progress() == 1 && r.run.create == 1,
         "backend retry leaves earlier committed row and next_row intact",
     )?;
     admin
         .write(
+            db,
             "base.bulk_data.import.cancel",
             json!({"run_id":cancelled,"version":r.version}),
         )
         .await?;
     require(
-        sql.query_one(
-            "SELECT count(*) FROM reference_import_records WHERE code=$1",
-            &[&retained_code],
-        )
-        .await?
-        .get::<_, i64>(0)
+        db.get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM reference_import_records WHERE code=$1",
+                &[&retained_code],
+            )
+            .await?
+            .get::<_, i64>(0)
             == 1
-            && sql
+            && db
+                .get()
+                .await?
                 .query_one(
                     "SELECT count(*) FROM reference_import_records WHERE code=$1",
                     &[&cancelled_code],
@@ -747,11 +819,11 @@ async fn main() -> Result<(), Failure> {
 
     // An ordinary contributor still uses its original top-level id/outcome.
     let ordinary = admin
-        .upload_case(&cases, "ordinary", "core/person.contacts")
+        .upload_case(db, &cases, "ordinary", "core/person.contacts")
         .await?;
-    let result=admin.pass("base.bulk_data.import.start",ordinary,&json!({"fields":[{"field":"name","column":"Name"},{"field":"kind","column":"Kind"},{"field":"email","column":"Email"}]})).await?;
+    let result=admin.pass(db, "base.bulk_data.import.start",ordinary,&json!({"fields":[{"field":"name","column":"Name"},{"field":"kind","column":"Kind"},{"field":"email","column":"Email"}]})).await?;
     let rows = admin
-        .read("base.bulk_data.import.rows", json!({"run_id":ordinary}))
+        .read(db, "base.bulk_data.import.rows", json!({"run_id":ordinary}))
         .await?;
     require(
         result.run.create == 1

@@ -3,6 +3,7 @@
 //! leases and timers on the saved graph, and leases the item only if it is
 //! still available. Every later worker call carries the claim's token.
 use super::*;
+use bilibi_database::Db;
 use coordination::{finish_item, reason_text, Finish};
 
 const CLAIM_CANDIDATES: usize = 8;
@@ -165,6 +166,7 @@ impl Engine {
     /// installed definition fingerprint are considered.
     pub async fn claim_work(
         &self,
+        db: &mut Db,
         scope: &Scope,
         worker: &str,
         options: ClaimOptions,
@@ -196,7 +198,7 @@ impl Engine {
             fingerprints.push(definition.fingerprint.as_str());
         }
         let (mut skipped_items, mut skipped_runs): (Vec<i64>, Vec<i64>) = (Vec::new(), Vec::new());
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         for _ in 0..CLAIM_CANDIDATES {
             // Unlocked selection: the database never chooses a lock order.
             let candidate = client.query_opt("SELECT w.id,r.id FROM base_workflow_process_work_items w JOIN base_workflow_process_runs r ON r.id=w.run_id WHERE r.tenant_id=$1 AND w.tenant_id=$1 AND w.executor_key<>'approval.wait' AND r.status='running' AND r.last_error IS NULL AND r.available_at<=now() AND NOT w.id=ANY($2) AND NOT r.id=ANY($3) AND ((w.status IN ('available','pending') AND w.available_at<=now()) OR (w.status='leased' AND w.lease_expires_at<=now())) AND (r.definition_key,r.definition_version,r.definition_fingerprint) IN (SELECT * FROM unnest($4::text[],$5::integer[],$6::text[])) AND ($7::text IS NULL OR r.definition_key=$7) AND ($8::text[] IS NULL OR w.executor_key=ANY($8)) AND ($9::bigint[] IS NULL OR r.id=ANY($9)) ORDER BY r.priority DESC,w.priority DESC,w.available_at,w.id LIMIT 1", &[&scope.tenant(),&skipped_items,&skipped_runs,&keys,&versions,&fingerprints,&options.definition_key,&options.executor_keys,&options.run_ids]).await?;
@@ -206,7 +208,10 @@ impl Engine {
             let (item_id, run_id): (i64, i64) = (candidate.get(0), candidate.get(1));
             let mut tx = self
                 .boundary
-                .begin(&mut client, scope.mutation_context("workflow.work.claimed"))
+                .begin(
+                    &mut *client,
+                    scope.mutation_context("workflow.work.claimed"),
+                )
                 .await?;
             let context = tx.context().clone();
             let (engine, scope, worker) = (self.clone(), scope.clone(), worker.to_owned());
@@ -284,14 +289,15 @@ impl Engine {
     }
     pub async fn update_work(
         &self,
+        db: &mut Db,
         scope: &Scope,
         claim: &Claim,
         command: WorkCommand,
     ) -> Result<WorkView> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(&mut client, scope.mutation_context(command.action()))
+            .begin(&mut *client, scope.mutation_context(command.action()))
             .await?;
         let result = self.update_work_in(&mut tx, scope, claim, command).await?;
         tx.commit().await?;

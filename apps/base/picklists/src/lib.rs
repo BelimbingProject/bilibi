@@ -143,11 +143,10 @@ inventory::submit! {
         services: &[
             Service { id: SERVICE, factory: |services| {
                 let lists = Arc::new(build(services)?);
-                operations::bind(services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(), lists.clone())?;
+                operations::bind( lists.clone())?;
                 Ok(lists)
             } },
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
-                db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                 lists: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             })))) },

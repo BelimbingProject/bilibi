@@ -41,9 +41,10 @@ pub use scan::{ScanFacts, ScanFuture, ScanState, Scanner, Verdict, PRINCIPAL, SC
 pub use signing::Signer;
 pub use staging::{StagedUpload, Staging, StagingRequest};
 pub use storage::EXTERNAL;
+pub use streams::PublicAssetSource;
 pub use upload::{Rules, Upload};
 
-use bilibi_database::{Change, Context, Db, MutationBoundary, MutationTransaction};
+use bilibi_database::{Change, Context, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Catalog, Service};
 use bilibi_notifications::NotificationBoundary;
 use bilibi_personal_data::RecordHolds;
@@ -235,7 +236,6 @@ fn audit(row: &Stored) -> Value {
 }
 
 pub struct Media {
-    db: Db,
     settings: Arc<Settings>,
     boundary: Arc<MutationBoundary>,
     signer: Signer,
@@ -889,7 +889,6 @@ inventory::submit! {
                 let modules = bilibi_module_registry::discover()?;
                 let catalog = Catalog::discover(&modules)?;
                 Ok(Arc::new(Media {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     settings: services.get("base/settings.store")?,
                     boundary: services.get("base/database.mutations")?,
                     signer: Signer::from_hex(std::env::var("BILIBI_MEDIA_SIGNING_KEY").ok().as_deref()),
@@ -912,15 +911,13 @@ inventory::submit! {
                 Ok(Arc::new(HandlerService(Arc::new(staging::Sweep {
                     schedule: services.get("base/schedule.store")?,
                     media: services.get(SERVICE)?,
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
-                }))))
+                    }))))
             }},
             Service { id: attachments::DRAFT_HANDLER, factory: |services| {
                 Ok(Arc::new(HandlerService(Arc::new(attachments::CleanupJob {
                     schedule: services.get("base/schedule.store")?,
                     media: services.get(SERVICE)?,
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
-                }))))
+                    }))))
             }},
             Service { id: "base/media.agent", factory: |services| {
                 if !agent::bind(services.get(SERVICE)?) {
@@ -930,7 +927,6 @@ inventory::submit! {
             }},
             Service { id: web::PAGES, factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     media: services.get(SERVICE)?,
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     display: services.get("base/datetime.display")?,

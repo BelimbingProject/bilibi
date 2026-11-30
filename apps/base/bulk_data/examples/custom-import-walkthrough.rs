@@ -5,7 +5,7 @@ use bilibi_agent_api::{
     Registry,
 };
 use bilibi_bulk_data::{BulkData, Run};
-use bilibi_database::{pool, Db};
+use bilibi_database::Db;
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
@@ -34,11 +34,11 @@ struct Person<'a> {
     app: &'a bilibi_web::App,
     token: &'a str,
     scope: Scope,
-    db: &'a Db,
 }
 impl Person<'_> {
     async fn page(
         &self,
+        db: &mut Db,
         id: i64,
     ) -> Result<Box<dyn LiveState<Scope, bilibi_database::Error>>, Failure> {
         let service = self
@@ -48,6 +48,7 @@ impl Person<'_> {
         let mut page = service
             .0
             .mount(PageRequest {
+                db,
                 operation: "detail",
                 scope: Some(&self.scope),
                 path: &std::collections::HashMap::from([("id".into(), id.to_string())]),
@@ -58,6 +59,7 @@ impl Person<'_> {
             .await?
             .ok_or("import page did not mount")?;
         page.update(LiveRequest {
+            db,
             scope: &self.scope,
             credential: self.token,
             input: LiveInput::Refresh,
@@ -67,18 +69,20 @@ impl Person<'_> {
     }
     async fn event(
         &self,
+        db: &mut Db,
         page: &mut dyn LiveState<Scope, bilibi_database::Error>,
         event: Value,
     ) -> Result<LiveBody, Failure> {
         Ok(page
             .update(LiveRequest {
+                db,
                 scope: &self.scope,
                 credential: self.token,
                 input: LiveInput::Event(&event),
             })
             .await?)
     }
-    async fn write(&self, key: &str, input: Value) -> Result<Value, Failure> {
+    async fn write(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, Failure> {
         let plans = self.app.services.get::<Plans>("base/agent_api.plans")?;
         let browser = Browser {
             app: self.app,
@@ -88,61 +92,67 @@ impl Person<'_> {
             key: key.into(),
             input,
         }];
-        let preview = plans.preview(&browser, &ops).await?;
+        let preview = plans.preview(db, &browser, &ops).await?;
         if preview["valid"] != true {
             return Err(format!("{key}: {preview}").into());
         }
         Ok(
-            plans.commit(&self.scope, &browser, &ops).await?["results"][0]["result"]["result"]
+            plans.commit(db, &self.scope, &browser, &ops).await?["results"][0]["result"]["result"]
                 .clone(),
         )
     }
-    async fn read(&self, key: &str, input: Value) -> Result<Value, Failure> {
+    async fn read(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, Failure> {
         let registry = self
             .app
             .services
             .get::<Registry>("base/agent_api.registry")?;
-        let mut client = self
-            .db
-            .get_detached("the walkthrough's own checking connection")
-            .await?;
-        Ok(registry
-            .call(&mut **client, &self.scope, key, &input)
-            .await?["result"]
-            .clone())
+        Ok(registry.read(db, &self.scope, key, &input).await?["result"].clone())
     }
-    async fn run(&self, id: i64) -> Result<Run, Failure> {
+    async fn run(&self, db: &Db, id: i64) -> Result<Run, Failure> {
         let bulk = self
             .app
             .services
             .get::<BulkData>(bilibi_bulk_data::SERVICE)?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(bulk.run(&**client, &self.scope, id).await?)
     }
-    async fn upload(&self, name: &str, csv: &str) -> Result<i64, Failure> {
+    async fn upload(&self, db: &mut Db, name: &str, csv: &str) -> Result<i64, Failure> {
         let bulk = self
             .app
             .services
             .get::<BulkData>(bilibi_bulk_data::SERVICE)?;
-        bulk.upload(&self.scope, "core/person.contacts", name, csv.as_bytes())
-            .await?
-            .map_err(Into::into)
+        bulk.upload(
+            db,
+            &self.scope,
+            "core/person.contacts",
+            name,
+            csv.as_bytes(),
+        )
+        .await?
+        .map_err(Into::into)
     }
-    async fn pass(&self, id: i64, mapping: &Value, preview: bool) -> Result<Run, Failure> {
+    async fn pass(
+        &self,
+        db: &mut Db,
+        id: i64,
+        mapping: &Value,
+        preview: bool,
+    ) -> Result<Run, Failure> {
         self.write(
+            db,
             if preview {
                 "base.bulk_data.import.preview"
             } else {
                 "base.bulk_data.import.start"
             },
-            json!({"run_id":id,"version":self.run(id).await?.version,"mapping":mapping}),
+            json!({"run_id":id,"version":self.run(db, id).await?.version,"mapping":mapping}),
         )
         .await?;
-        self.settle(id).await
+        self.settle(db, id).await
     }
-    async fn settle(&self, id: i64) -> Result<Run, Failure> {
+    async fn settle(&self, db: &Db, id: i64) -> Result<Run, Failure> {
         for _ in 0..600 {
-            let run = self.run(id).await?;
+            let run = self.run(db, id).await?;
             if !run.state.working() || run.stopped {
                 return Ok(run);
             }
@@ -190,13 +200,15 @@ async fn main() -> Result<(), Failure> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_web::migrate(&db).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "https://plat-685-rest.localhost")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_web::migrate(db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "https://plat-685-rest.localhost")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let mut logins = Vec::new();
     for email in [
@@ -206,7 +218,7 @@ async fn main() -> Result<(), Failure> {
     ] {
         logins.push(
             app.user
-                .login(email, bilibi_walkthrough_fixture::PASSWORD)
+                .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
                 .await?,
         );
     }
@@ -214,11 +226,10 @@ async fn main() -> Result<(), Failure> {
         app: &app,
         token: &logins[index].token,
         scope,
-        db: &db,
     };
-    let admin = person(0, app.security.guard(&logins[0].token).await?);
-    let manager = person(1, app.security.guard(&logins[1].token).await?);
-    let other = person(2, app.security.guard(&logins[2].token).await?);
+    let admin = person(0, app.security.guard(db, &logins[0].token).await?);
+    let manager = person(1, app.security.guard(db, &logins[1].token).await?);
+    let other = person(2, app.security.guard(db, &logins[2].token).await?);
     // Fixture-only storage location; no business rows are written by SQL.
     let root = std::env::current_dir()?.join("data/artifacts");
     std::fs::DirBuilder::new()
@@ -244,11 +255,12 @@ async fn main() -> Result<(), Failure> {
     };
     let choice = admin
         .write(
+            db,
             "base.picklists.value.create",
             json!({"list":list,"code":"custom_import_choice","label":"Import choice"}),
         )
         .await?;
-    admin.write("base.custom_fields.define",json!({"record_type":"person","key":"category","label":"Category","kind":"choice","picklist":list})).await?;
+    admin.write(db, "base.custom_fields.define",json!({"record_type":"person","key":"category","label":"Category","kind":"choice","picklist":list})).await?;
     let mut definitions = Vec::new();
     for (key, kind) in [
         ("note", "text"),
@@ -263,6 +275,7 @@ async fn main() -> Result<(), Failure> {
         definitions.push(
             admin
                 .write(
+                    db,
                     "base.custom_fields.define",
                     json!({"record_type":"person","key":key,"label":key,"kind":kind}),
                 )
@@ -272,14 +285,14 @@ async fn main() -> Result<(), Failure> {
     check(
         "active fields discovered without restarting",
         offered(
-            &manager.read("base.bulk_data.types", json!({})).await?,
+            &manager.read(db, "base.bulk_data.types", json!({})).await?,
             "cf_amount",
         ),
     )?;
     check(
         "other tenant does not discover these fields",
         !offered(
-            &other.read("base.bulk_data.types", json!({})).await?,
+            &other.read(db, "base.bulk_data.types", json!({})).await?,
             "cf_amount",
         ),
     )?;
@@ -294,9 +307,28 @@ async fn main() -> Result<(), Failure> {
         .as_array_mut()
         .ok_or("mapping fields")?
         .push(json!({"field":"cf_category","value":choice["code"]}));
-    let id = manager.upload("custom.csv", "Name,Email,Note,Amount,VIP\nCustom Import,custom-import@example.test,Original,999999999999999999.123456,Yes\nBad Import,bad-import@example.test,Bad,1e99,maybe\n").await?;
+    let id = manager.upload(db, "custom.csv", "Name,Email,Note,Amount,VIP\nCustom Import,custom-import@example.test,Original,999999999999999999.123456,Yes\nBad Import,bad-import@example.test,Bad,1e99,maybe\n").await?;
+    let registry = app.services.get::<Registry>("base/agent_api.registry")?;
+    let client = db.get_mut().await?;
+    let tx = client.transaction().await?;
+    let listed = registry
+        .call_in(
+            &tx,
+            &manager.scope,
+            "base.bulk_data.import.list",
+            &json!({}),
+        )
+        .await?;
+    check(
+        "the import list runs on the caller's open transaction",
+        listed["result"]
+            .as_array()
+            .is_some_and(|runs| runs.iter().any(|run| run["id"].as_i64() == Some(id))),
+    )?;
+    tx.rollback().await?;
     let executor = Executor::from_services(
         &app.services,
+        &pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(50),
@@ -306,7 +338,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let (stop, receive) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(async move { executor.run(receive).await });
-    let preview = manager.pass(id, &mapping, true).await?;
+    let preview = manager.pass(db, id, &mapping, true).await?;
     check(
         "dry run validates exact custom values and rejects bad input",
         preview.preview.create == 1 && preview.preview.error == 1,
@@ -315,26 +347,28 @@ async fn main() -> Result<(), Failure> {
         "dry run writes no contacts",
         manager
             .read(
+                db,
                 "core.person.duplicates",
                 json!({"email":"custom-import@example.test"}),
             )
             .await?
             == json!([]),
     )?;
-    let real = manager.pass(id, &mapping, false).await?;
+    let real = manager.pass(db, id, &mapping, false).await?;
     check(
         "one valid row committed and one refused",
         real.run.create == 1 && real.run.error == 1,
     )?;
     let rows = manager
         .read(
+            db,
             "core.person.duplicates",
             json!({"email":"custom-import@example.test"}),
         )
         .await?;
     let record_id = rows[0]["id"].clone();
     let record = manager
-        .read("core.person.get", json!({"person_id":record_id}))
+        .read(db, "core.person.get", json!({"person_id":record_id}))
         .await?;
     check(
         "decimal digits and entered scale survive CSV unchanged",
@@ -355,14 +389,17 @@ async fn main() -> Result<(), Failure> {
     )?;
     let fixed = manager
         .upload(
+            db,
             "fixed.csv",
             "Name,Email\nFixed Boolean,fixed-boolean@example.test\n",
         )
         .await?;
-    let mut page = manager.page(fixed).await?;
-    manager.event(&mut *page, json!({"type":"map", "map[f_name]":"c0", "map[f_email]":"c1", "map[f_kind]":"fixed", "map[v_kind]":"human", "map[f_cf_vip]":"fixed"})).await?;
-    manager.event(&mut *page, json!({"type":"start"})).await?;
-    let fixed_run = manager.settle(fixed).await?;
+    let mut page = manager.page(db, fixed).await?;
+    manager.event(db, &mut *page, json!({"type":"map", "map[f_name]":"c0", "map[f_email]":"c1", "map[f_kind]":"fixed", "map[v_kind]":"human", "map[f_cf_vip]":"fixed"})).await?;
+    manager
+        .event(db, &mut *page, json!({"type":"start"}))
+        .await?;
+    let fixed_run = manager.settle(db, fixed).await?;
     check(
         "untouched fixed Off switch imports false",
         fixed_run.run.create == 1
@@ -375,12 +412,14 @@ async fn main() -> Result<(), Failure> {
     )?;
     let fixed_records = manager
         .read(
+            db,
             "core.person.duplicates",
             json!({"email":"fixed-boolean@example.test"}),
         )
         .await?;
     let fixed_record = manager
         .read(
+            db,
             "core.person.get",
             json!({"person_id":fixed_records[0]["id"]}),
         )
@@ -391,6 +430,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     manager
         .write(
+            db,
             "base.bulk_data.mapping.save",
             json!({"record_type":"core/person.contacts","name":"Custom values","mapping":mapping}),
         )
@@ -399,6 +439,7 @@ async fn main() -> Result<(), Failure> {
         "saved mappings retain custom field names",
         manager
             .read(
+                db,
                 "base.bulk_data.mapping.list",
                 json!({"record_type":"core/person.contacts"}),
             )
@@ -408,6 +449,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let update = manager
         .upload(
+            db,
             "update.csv",
             "Name,Email,Note\nCustom Import Updated,custom-import@example.test,Changed\n",
         )
@@ -418,14 +460,14 @@ async fn main() -> Result<(), Failure> {
     check(
         "duplicate update uses the owner update contract",
         manager
-            .pass(update, &update_mapping, false)
+            .pass(db, update, &update_mapping, false)
             .await?
             .run
             .update
             == 1,
     )?;
     let updated = manager
-        .read("core.person.get", json!({"person_id":record_id}))
+        .read(db, "core.person.get", json!({"person_id":record_id}))
         .await?;
     check(
         "mapped key changes and unmapped custom keys remain",
@@ -434,6 +476,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let invalid = manager
         .upload(
+            db,
             "invalid.csv",
             "Name,Email,Site\nInvalid Link,invalid-link@example.test,javascript:alert(1)\n",
         )
@@ -444,7 +487,7 @@ async fn main() -> Result<(), Failure> {
     check(
         "owner semantic validation refuses an invalid link",
         manager
-            .pass(invalid, &invalid_mapping, false)
+            .pass(db, invalid, &invalid_mapping, false)
             .await?
             .run
             .error
@@ -452,12 +495,13 @@ async fn main() -> Result<(), Failure> {
     )?;
     admin
         .write(
+            db,
             "base.picklists.value.retire",
             json!({"list":list,"code":choice["code"],"version":choice["version"]}),
         )
         .await?;
     let retired = manager
-        .upload("retired.csv", "Name\nRetired Choice\n")
+        .upload(db, "retired.csv", "Name\nRetired Choice\n")
         .await?;
     let retired_mapping = import_mapping(
         json!({"fields":[{"field":"name","column":"Name"},{"field":"cf_category","value":choice["code"]}]}),
@@ -465,7 +509,7 @@ async fn main() -> Result<(), Failure> {
     check(
         "new record cannot choose a retired governed value",
         manager
-            .pass(retired, &retired_mapping, false)
+            .pass(db, retired, &retired_mapping, false)
             .await?
             .run
             .error
@@ -475,14 +519,16 @@ async fn main() -> Result<(), Failure> {
     worker.await??;
     let queued = manager
         .upload(
+            db,
             "queued.csv",
             "Name,Email,Note\nQueued Import,queued-import@example.test,Must refuse\n",
         )
         .await?;
-    manager.write("base.bulk_data.import.start",json!({"run_id":queued,"version":manager.run(queued).await?.version,"mapping":update_mapping})).await?;
+    manager.write(db, "base.bulk_data.import.start",json!({"run_id":queued,"version":manager.run(db, queued).await?.version,"mapping":update_mapping})).await?;
     let note = &definitions[0];
     admin
         .write(
+            db,
             "base.custom_fields.archive",
             json!({"record_type":"person","key":"note","version":note["version"]}),
         )
@@ -490,48 +536,55 @@ async fn main() -> Result<(), Failure> {
     check(
         "archived field leaves the import catalog",
         !offered(
-            &manager.read("base.bulk_data.types", json!({})).await?,
+            &manager.read(db, "base.bulk_data.types", json!({})).await?,
             "cf_note",
         ),
     )?;
     let stale = manager
         .upload(
+            db,
             "stale.csv",
             "Name,Email,Note,Amount,VIP\nStale Import,stale-import@example.test,Must refuse,1,No\n",
         )
         .await?;
-    check("saved mapping with archived key is refused before writing", manager.write("base.bulk_data.import.start",json!({"run_id":stale,"version":manager.run(stale).await?.version,"mapping":update_mapping})).await.is_err())?;
+    check("saved mapping with archived key is refused before writing", manager.write(db, "base.bulk_data.import.start",json!({"run_id":stale,"version":manager.run(db, stale).await?.version,"mapping":update_mapping})).await.is_err())?;
     let saved = manager
         .read(
+            db,
             "base.bulk_data.mapping.list",
             json!({"record_type":"core/person.contacts"}),
         )
         .await?;
-    let mut page = manager.page(stale).await?;
-    let applied = manager.event(&mut *page, json!({"type":"apply_mapping", "saved[id]":saved[0]["id"].as_i64().ok_or("saved mapping id")?.to_string()})).await?;
+    let mut page = manager.page(db, stale).await?;
+    let applied = manager.event(db, &mut *page, json!({"type":"apply_mapping", "saved[id]":saved[0]["id"].as_i64().ok_or("saved mapping id")?.to_string()})).await?;
     check(
         "applying an archived mapping shows its unavailable field and refusal",
         applied.html.contains("cf_note (unavailable)")
             && applied.html.contains("needs fixing first"),
     )?;
-    manager.event(&mut *page, json!({"type":"map", "map[f_name]":"c0", "map[f_email]":"c1", "map[f_kind]":"fixed", "map[v_kind]":"human", "map[duplicates]":"update"})).await?;
+    manager.event(db, &mut *page, json!({"type":"map", "map[f_name]":"c0", "map[f_email]":"c1", "map[f_kind]":"fixed", "map[v_kind]":"human", "map[duplicates]":"update"})).await?;
     for action in ["preview", "start"] {
-        manager.event(&mut *page, json!({"type":action})).await?;
+        manager
+            .event(db, &mut *page, json!({"type":action}))
+            .await?;
         check(
             "editing another control retains the archived mapping and refuses use",
-            manager.run(stale).await?.pass.is_none(),
+            manager.run(db, stale).await?.pass.is_none(),
         )?;
     }
-    manager.event(&mut *page, json!({"type":"map", "map[f_name]":"c0", "map[f_email]":"c1", "map[f_kind]":"fixed", "map[v_kind]":"human", "map[f_cf_note]":""})).await?;
-    manager.event(&mut *page, json!({"type":"preview"})).await?;
+    manager.event(db, &mut *page, json!({"type":"map", "map[f_name]":"c0", "map[f_email]":"c1", "map[f_kind]":"fixed", "map[v_kind]":"human", "map[f_cf_note]":""})).await?;
+    manager
+        .event(db, &mut *page, json!({"type":"preview"}))
+        .await?;
     check(
         "explicitly removing the unavailable mapping allows checking",
-        manager.run(stale).await?.pass == Some(bilibi_bulk_data::Pass::Preview),
+        manager.run(db, stale).await?.pass == Some(bilibi_bulk_data::Pass::Preview),
     )?;
     check(
         "other tenant cannot reuse this custom mapping",
         other
             .write(
+                db,
                 "base.bulk_data.mapping.save",
                 json!({"record_type":"core/person.contacts","name":"Foreign","mapping":mapping}),
             )
@@ -540,6 +593,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let executor = Executor::from_services(
         &app.services,
+        &pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(50),
@@ -551,11 +605,11 @@ async fn main() -> Result<(), Failure> {
     let worker = tokio::spawn(async move { executor.run(receive).await });
     check(
         "checking after explicit removal succeeds",
-        manager.settle(stale).await?.preview.create == 1,
+        manager.settle(db, stale).await?.preview.create == 1,
     )?;
     check(
         "field archived after queueing refuses the row instead of dropping its value",
-        manager.settle(queued).await?.run.error == 1,
+        manager.settle(db, queued).await?.run.error == 1,
     )?;
     stop.send(true)?;
     worker.await??;

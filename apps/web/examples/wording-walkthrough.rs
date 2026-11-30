@@ -7,7 +7,7 @@ use bilibi_base::{
     settings::{Settings, Target},
     templates::{Templates, Value, LANGUAGE},
 };
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_mail::{Address, Attachment, InlineImage, Mailer, Message, MAX_MESSAGE_BYTES};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_web::App;
@@ -49,25 +49,27 @@ impl PlanAuthority for Walkthrough {
     }
 }
 impl Walkthrough {
-    async fn write(&self, key: &str, input: serde_json::Value) -> Result<serde_json::Value> {
+    async fn write(
+        &self,
+        db: &mut Db,
+        key: &str,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value> {
         let ops = [PlannedOperation {
             key: key.into(),
             input,
         }];
-        assert_eq!(self.plans.preview(self, &ops).await?["valid"], true);
-        Ok(self.plans.commit(&self.scope, self, &ops).await?)
+        assert_eq!(self.plans.preview(db, self, &ops).await?["valid"], true);
+        Ok(self.plans.commit(db, &self.scope, self, &ops).await?)
     }
 
-    async fn language(&self, company: OrganisationId, language: &str) -> Result<()> {
-        let mut client = self.app.db.get().await?;
+    async fn language(&self, db: &mut Db, company: OrganisationId, language: &str) -> Result<()> {
+        let client = db.get_mut().await?;
         let settings: Arc<Settings> = self.app.services.get("base/settings.store")?;
         let mut tx = self
             .app
             .mutations
-            .begin(
-                &mut client,
-                self.scope.mutation_context("wording.walkthrough"),
-            )
+            .begin(client, self.scope.mutation_context("wording.walkthrough"))
             .await?;
         settings
             .put(
@@ -82,9 +84,9 @@ impl Walkthrough {
         Ok(())
     }
 
-    async fn notice(&self, company: Option<OrganisationId>) -> Result<String> {
+    async fn notice(&self, db: &Db, company: Option<OrganisationId>) -> Result<String> {
         let templates: Arc<Templates> = self.app.services.get(bilibi_base::templates::SERVICE)?;
-        let client = self.app.db.get().await?;
+        let client = db.get().await?;
         let values = [
             ("site_title", Value::Text("Example Portal")),
             ("email", Value::Text("customer@example.test")),
@@ -102,16 +104,13 @@ impl Walkthrough {
         Ok(wording["body"].clone())
     }
 
-    async fn set_brand(&self, output: &Path) -> Result<()> {
-        let mut client = self.app.db.get().await?;
+    async fn set_brand(&self, db: &mut Db, output: &Path) -> Result<()> {
+        let client = db.get_mut().await?;
         let settings: Arc<Settings> = self.app.services.get("base/settings.store")?;
         let mut tx = self
             .app
             .mutations
-            .begin(
-                &mut client,
-                self.scope.mutation_context("wording.walkthrough"),
-            )
+            .begin(client, self.scope.mutation_context("wording.walkthrough"))
             .await?;
         settings
             .put(
@@ -135,7 +134,7 @@ impl Walkthrough {
         let media: Arc<Media> = self.app.services.get(bilibi_base::media::SERVICE)?;
         let logo = media
             .put_public_raster_image(
-                &mut client,
+                client,
                 &self.scope,
                 "branding",
                 Upload {
@@ -145,8 +144,9 @@ impl Walkthrough {
                 LOGO_MAX_BYTES,
             )
             .await?;
-        drop(client);
+        db.release();
         self.write(
+            db,
             "base.branding.set",
             json!({
                 "name":"Example & Trading", "accent":"violet", "logo_asset_id":logo.id
@@ -163,15 +163,17 @@ async fn main() -> Result<()> {
         return Err("Use BILIBI_WORDING_DEMO=disposable with a fresh migrated database".into());
     }
     let output = std::path::PathBuf::from(env::var("BILIBI_WORDING_PREVIEW")?);
-    let db = pool(&env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
-    let app = App::new(db, &env::var("APP_ORIGIN")?)?;
+    let pool = bilibi_database_pool::pool(&env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let app = App::new(&pool, &env::var("APP_ORIGIN")?)?;
     let login = app
         .user
-        .login("ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    let scope = app.security.guard(&login.token).await?;
+    let scope = app.security.guard(db, &login.token).await?;
     let walk = Walkthrough {
         plans: app.services.get("base/agent_api.plans")?,
         app,
@@ -181,14 +183,15 @@ async fn main() -> Result<()> {
     let company = OrganisationId::new(1)?;
     let other = OrganisationId::new(2)?;
     let english = "You are signed in to Example Portal as customer@example.test. Use the menu above to open what Example Portal shares with you.";
-    assert_eq!(walk.notice(Some(company)).await?, english);
+    assert_eq!(walk.notice(db, Some(company)).await?, english);
     walk.write(
+        db,
         "base.settings_editor.tenant.set",
         json!({"key":LANGUAGE, "value":"ms-MY"}),
     )
     .await?;
     assert!(walk
-        .notice(None)
+        .notice(db, None)
         .await?
         .starts_with("Anda telah log masuk ke Example Portal sebagai customer@example.test."));
 
@@ -199,43 +202,45 @@ async fn main() -> Result<()> {
         })
     };
     walk.write(
+        db,
         "base.templates.template.publish",
         publish(None, "Selamat datang ke {{site_title}}."),
     )
     .await?;
     walk.write(
+        db,
         "base.templates.template.publish",
         publish(Some(company.get()), "Portal syarikat {{site_title}}."),
     )
     .await?;
     assert_eq!(
-        walk.notice(Some(company)).await?,
+        walk.notice(db, Some(company)).await?,
         "Portal syarikat Example Portal."
     );
     assert_eq!(
-        walk.notice(Some(other)).await?,
+        walk.notice(db, Some(other)).await?,
         "Selamat datang ke Example Portal."
     );
-    walk.language(company, "en-GB").await?;
-    assert_eq!(walk.notice(Some(company)).await?, english);
-    walk.language(company, "fr-CA").await?;
+    walk.language(db, company, "en-GB").await?;
+    assert_eq!(walk.notice(db, Some(company)).await?, english);
+    walk.language(db, company, "fr-CA").await?;
     assert_eq!(
-        walk.notice(Some(company)).await?,
+        walk.notice(db, Some(company)).await?,
         "Portal syarikat Example Portal."
     );
     let templates: Arc<Templates> = walk.app.services.get(bilibi_base::templates::SERVICE)?;
-    let client = walk.app.db.get().await?;
+    let client = db.get().await?;
     let explicit = templates
         .resolve(&**client, &walk.scope, NOTICE, None, "en", None)
         .await?;
     assert_eq!(explicit.language, "en");
-    drop(client);
+    db.release();
     println!(
         "PASS exact and base tags, company and tenant revisions, packaged and tenant fallback"
     );
 
-    walk.set_brand(&output).await?;
-    let client = walk.app.db.get().await?;
+    walk.set_brand(db, &output).await?;
+    let client = db.get().await?;
     let fact = "<b>Sales & stock</b>";
     let wording = templates
         .wording(
@@ -247,7 +252,7 @@ async fn main() -> Result<()> {
             (&[("report_name", Value::Text(fact))], &[]),
         )
         .await?;
-    drop(client);
+    db.release();
     assert!(wording["subject"].starts_with("Laporan berjadual:"));
     let link = "https://example.test/reports/weekly?format=csv&download=1";
     let message = Message::text(
@@ -258,9 +263,9 @@ async fn main() -> Result<()> {
     let mailer: Arc<Mailer> = walk.app.services.get(bilibi_mail::SERVICE)?;
     assert!(mailer.dev_mailbox().is_some());
     let sent = mailer
-        .deliver_linked_for(walk.scope.tenant(), &message, Some(link))
+        .deliver_linked_for(db, walk.scope.tenant(), &message, Some(link))
         .await?;
-    let parsed = bilibi_mail::parse(&sent.bytes, &mailer.parse_limits().await?)?;
+    let parsed = bilibi_mail::parse(&sent.bytes, &mailer.parse_limits(db).await?)?;
     assert_eq!(
         parsed.text.as_deref().map(str::trim_end),
         Some(message.text.trim_end())
@@ -282,7 +287,7 @@ async fn main() -> Result<()> {
             content_type: &logo.declared_type,
             bytes: &logo.bytes,
         }],
-        mailer.limits().await?.max_message_bytes,
+        mailer.limits(db).await?.max_message_bytes,
     )?;
     assert!(preview.contains("src=\"data:image/png;"));
     fs::write(output.join("mail-preview.html"), preview)?;
@@ -298,8 +303,8 @@ async fn main() -> Result<()> {
         content_type: "text/calendar".into(),
         bytes: calendar.to_vec(),
     });
-    let sent = mailer.deliver_for(walk.scope.tenant(), &large).await?;
-    let parsed = bilibi_mail::parse(&sent.bytes, &mailer.parse_limits().await?)?;
+    let sent = mailer.deliver_for(db, walk.scope.tenant(), &large).await?;
+    let parsed = bilibi_mail::parse(&sent.bytes, &mailer.parse_limits(db).await?)?;
     assert!(parsed.html.is_none());
     assert_eq!(
         parsed.text.as_deref().map(str::trim_end),

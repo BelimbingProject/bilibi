@@ -183,6 +183,7 @@ impl AgentAccess {
     /// Bilibi instead of chat.
     pub async fn create_step_up_confirmation(
         &self,
+        db: &Db,
         scope: &Scope,
         operation: &str,
         reason: &str,
@@ -200,7 +201,7 @@ impl AgentAccess {
         {
             return Err(OAuthError::InvalidRequest);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let connection = self
             .connection(&**client, agent.connection(), false)
             .await?;
@@ -270,6 +271,7 @@ impl AgentAccess {
     /// confirm or cancel in the browser.
     pub async fn confirmation_status(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: &str,
         wait_seconds: u64,
@@ -281,8 +283,8 @@ impl AgentAccess {
         let session = agent
             .browser_session_fingerprint()
             .ok_or(OAuthError::AccessDenied)?;
-        let read = || async {
-            let client = self.db.get().await?;
+        let read = async |db: &Db| {
+            let client = db.get().await?;
             let row = client
                 .query_opt(
                     "SELECT c.kind,c.operation,c.status,(c.expires_at<=now() OR (c.save_without_asking_until IS NOT NULL AND c.save_without_asking_until<=now())) AS expired,c.browser_session_hash=$5 AS same_session,c.save_without_asking_until,c.expires_at,(conn.save_without_asking AND (conn.save_without_asking_until IS NULL OR conn.save_without_asking_until>now())) AS active_auto_save,conn.save_without_asking_until AS live_until,conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.connection_tenant_id,c.connection_user_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND c.tenant_id=$2 AND c.user_id=$3 AND c.connection_id=$4",
@@ -356,10 +358,11 @@ impl AgentAccess {
         };
         self.ensure_session_bridge();
         let mut receiver = self.confirmations.subscribe();
-        let first = read().await?;
+        let first = read(db).await?;
         if first["status"].as_str() != Some("pending") || wait_seconds == 0 {
             return Ok(first);
         }
+        db.release();
         let wait = Duration::from_secs(wait_seconds.min(25));
         let _ = tokio::time::timeout(wait, async {
             loop {
@@ -371,7 +374,7 @@ impl AgentAccess {
             }
         })
         .await;
-        read().await
+        read(db).await
     }
 
     /// Loads one confirmation for `/ai/confirm/{id}` in the browser. Refuses
@@ -379,6 +382,7 @@ impl AgentAccess {
     /// switched-off confirmations closed.
     pub async fn load_confirmation(
         &self,
+        db: &Db,
         scope: &Scope,
         id: &str,
     ) -> std::result::Result<Confirmation, OAuthError> {
@@ -386,7 +390,7 @@ impl AgentAccess {
         if !valid_confirm_id(id) {
             return Err(OAuthError::NotFound);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let row = client
             .query_opt(
                 "SELECT c.connection_id,c.connection_tenant_id,c.connection_user_id,c.browser_session_hash,c.kind,c.operation,c.reason,c.save_without_asking_until,c.status,c.expires_at,(c.expires_at<=now() OR (c.save_without_asking_until IS NOT NULL AND c.save_without_asking_until<=now())) AS expired,conn.agent_id,conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.step_up_tenant_id,c.step_up_user_id,t.name FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id LEFT JOIN tenants t ON t.id=c.step_up_tenant_id AND c.step_up_tenant_id<>c.tenant_id WHERE c.id=$1 AND c.tenant_id=$2 AND c.user_id=$3",
@@ -466,6 +470,7 @@ impl AgentAccess {
     /// Enrolled 2FA methods for the scope a confirmation will verify against.
     pub(crate) async fn confirmation_enrolled_methods(
         &self,
+        db: &Db,
         scope: &Scope,
         conf: &Confirmation,
     ) -> bilibi_database::Result<Vec<bilibi_step_up::Method>> {
@@ -473,7 +478,7 @@ impl AgentAccess {
             return self.step_up.enrolled_methods(scope).await;
         }
         let target_scope = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             match self
                 .users
                 .acting_scope(&**client, scope, conf.step_up_tenant, conf.step_up_user)
@@ -495,6 +500,7 @@ impl AgentAccess {
     /// 2FA window, and wakes `core.agent.confirm.status`.
     pub async fn submit_confirmation(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: &str,
         code: &str,
@@ -505,11 +511,11 @@ impl AgentAccess {
         }
         let tenant = scope.tenant();
         let user = scope.user();
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("agent_access.confirmation.confirm"),
             )
             .await?;
@@ -538,8 +544,8 @@ impl AgentAccess {
             .await?;
         let Some(conn) = conn else {
             tx.rollback().await?;
-            drop(client);
-            return self.load_confirmation(scope, id).await;
+
+            return self.load_confirmation(db, scope, id).await;
         };
 
         let row = tx
@@ -563,8 +569,8 @@ impl AgentAccess {
         let expired: bool = row.get(7);
         if status != "pending" || expired {
             tx.rollback().await?;
-            drop(client);
-            return self.load_confirmation(scope, id).await;
+
+            return self.load_confirmation(db, scope, id).await;
         }
 
         let enabled_session: Option<String> = conn.get(0);
@@ -582,8 +588,8 @@ impl AgentAccess {
         };
         let Some(live_session) = live_session else {
             tx.rollback().await?;
-            drop(client);
-            return self.load_confirmation(scope, id).await;
+
+            return self.load_confirmation(db, scope, id).await;
         };
 
         let working_tenant: i64 = conn.get::<_, Option<i64>>(3).unwrap_or(conn_tenant);
@@ -603,9 +609,9 @@ impl AgentAccess {
                     &[&id, &tenant, &user],
                 )
                 .await;
-            drop(client);
+
             let _ = self.confirmations.send(id.to_owned());
-            return self.load_confirmation(scope, id).await;
+            return self.load_confirmation(db, scope, id).await;
         }
 
         let presenting = if kind == "step_up" && (step_up_tenant, step_up_user) != (tenant, user) {
@@ -643,9 +649,9 @@ impl AgentAccess {
                         &[&id, &tenant, &user],
                     )
                     .await;
-                drop(client);
+
                 let _ = self.confirmations.send(id.to_owned());
-                return self.load_confirmation(scope, id).await;
+                return self.load_confirmation(db, scope, id).await;
             };
             target_scope.presenting_step_up(code)
         } else {
@@ -729,13 +735,14 @@ impl AgentAccess {
             self.connections_changed_for(conn_tenant, conn_user);
         }
         // Release this connection before the reload takes its own.
-        drop(client);
-        self.load_confirmation(scope, id).await
+
+        self.load_confirmation(db, scope, id).await
     }
 
     /// Cancels a pending confirmation from `/ai/confirm/{id}` and wakes waiting AI polls.
     pub async fn cancel_confirmation(
         &self,
+        db: &Db,
         scope: &Scope,
         id: &str,
     ) -> std::result::Result<Confirmation, OAuthError> {
@@ -743,15 +750,15 @@ impl AgentAccess {
         if !valid_confirm_id(id) {
             return Err(OAuthError::NotFound);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let _ = client
             .execute(
                 "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND status='pending'",
                 &[&id, &scope.tenant(), &scope.user()],
             )
             .await?;
-        drop(client);
+
         let _ = self.confirmations.send(id.to_owned());
-        self.load_confirmation(scope, id).await
+        self.load_confirmation(db, scope, id).await
     }
 }

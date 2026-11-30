@@ -24,6 +24,7 @@ use bilibi_base::visitor::{
     Channel, ChannelService, Frame, Hello, Policy, Revoked, Upload, VisitorScope, Visitors,
     CHANNELS,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_module_registry::Services;
 use serde::Deserialize;
@@ -384,8 +385,8 @@ fn sender(peer: &Option<Extension<ConnectInfo<SocketAddr>>>, headers: &HeaderMap
         headers,
     ))
 }
-async fn policy(app: &App) -> Result<Policy, Refusal> {
-    let client = app.db.get().await.map_err(Error::from)?;
+async fn policy(db: &Db, app: &App) -> Result<Policy, Refusal> {
+    let client = db.get().await.map_err(Error::from)?;
     Ok(app.visitor.visitors.policy(&**client).await?)
 }
 
@@ -409,12 +410,16 @@ async fn open(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     body: Bytes,
 ) -> Response {
-    match open_session(&app, &headers, &peer, &body).await {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    match open_session(db, &app, &headers, &peer, &body).await {
         Ok((body, origin)) => reply(StatusCode::OK, Some(&origin), body),
         Err(refusal) => refused(refusal),
     }
 }
 async fn open_session(
+    db: &mut Db,
     app: &App,
     headers: &HeaderMap,
     peer: &Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -422,7 +427,7 @@ async fn open_session(
 ) -> Result<(Value, String), Refusal> {
     let boundary = &app.visitor;
     let sender = sender(peer, headers);
-    let policy = policy(app).await?;
+    let policy = policy(db, app).await?;
     if !boundary.senders.allow_among(
         &format!("open:{sender}"),
         policy.sessions_per_sender,
@@ -437,7 +442,7 @@ async fn open_session(
     let channel = boundary.channel(&request.channel)?;
     let site = channel
         .0
-        .site(&request.site)
+        .site(db, &request.site)
         .await?
         .filter(|site| {
             app.public_scope()
@@ -457,8 +462,8 @@ async fn open_session(
         remote: api::client_address(peer.as_ref().map(|Extension(ConnectInfo(p))| *p), headers),
         details: request.details,
     };
-    let subject = channel.0.admit(&site, &hello).await?;
-    let client = app.db.get().await.map_err(Error::from)?;
+    let subject = channel.0.admit(db, &site, &hello).await?;
+    let client = db.get().await.map_err(Error::from)?;
     let opened = boundary
         .visitors
         .open(&**client, &admission, &request.channel, &subject)
@@ -473,18 +478,19 @@ async fn open_session(
 /// proved again: the Domain still has it, for the same tenant, and the origin
 /// is still on its allow-list.
 async fn authenticate(
+    db: &mut Db,
     app: &App,
     token: &str,
     origin: Option<&str>,
 ) -> Result<(VisitorScope, Arc<ChannelService>), Error> {
     let scope = {
-        let client = app.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         app.visitor.visitors.check(&**client, token, origin).await?
     };
     let channel = app.visitor.channel(scope.channel())?;
     let site = channel
         .0
-        .site(scope.site())
+        .site(db, scope.site())
         .await?
         .ok_or(Error::Unauthorized)?;
     if app
@@ -504,7 +510,10 @@ async fn renew(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     body: Bytes,
 ) -> Response {
-    match with_session(&app, &headers, &peer, &body, false).await {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    match with_session(db, &app, &headers, &peer, &body, false).await {
         Ok((body, origin)) => reply(StatusCode::OK, Some(&origin), body),
         Err(refusal) => refused(refusal),
     }
@@ -515,12 +524,16 @@ async fn end(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     body: Bytes,
 ) -> Response {
-    match with_session(&app, &headers, &peer, &body, true).await {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    match with_session(db, &app, &headers, &peer, &body, true).await {
         Ok((body, origin)) => reply(StatusCode::OK, Some(&origin), body),
         Err(refusal) => refused(refusal),
     }
 }
 async fn with_session(
+    db: &mut Db,
     app: &App,
     headers: &HeaderMap,
     peer: &Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -528,7 +541,7 @@ async fn with_session(
     ending: bool,
 ) -> Result<(Value, String), Refusal> {
     let boundary = &app.visitor;
-    let policy = policy(app).await?;
+    let policy = policy(db, app).await?;
     if !boundary.senders.allow_among(
         &format!("session:{}", sender(peer, headers)),
         policy.sessions_per_sender.saturating_mul(RECONNECTS),
@@ -538,8 +551,8 @@ async fn with_session(
     }
     let request: TokenRequest = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
     let origin = origin_of(headers);
-    let (scope, _) = authenticate(app, &request.token, origin).await?;
-    let client = app.db.get().await.map_err(Error::from)?;
+    let (scope, _) = authenticate(db, app, &request.token, origin).await?;
+    let client = db.get().await.map_err(Error::from)?;
     let body = if ending {
         boundary.visitors.end(&**client, &scope).await?;
         json!({"ended": true})
@@ -556,12 +569,15 @@ async fn upgrade(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     // A browser always names the page's origin on a socket; a missing or
     // opaque one is not a browser a site's allow-list could have admitted.
     let Some(origin) = origin_of(&headers).and_then(bilibi_base::visitor::parse_origin) else {
         return refused(Refusal::from(Error::Forbidden));
     };
-    let policy = match policy(&app).await {
+    let policy = match policy(db, &app).await {
         Ok(policy) => policy,
         Err(refusal) => return refused(refusal),
     };
@@ -697,10 +713,15 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
     if cursor.as_ref().is_some_and(|c| c.len() > 128) {
         return close(&mut socket, "refused").await;
     }
-    let Ok((mut scope, channel)) = authenticate(&app, &token, Some(&origin)).await else {
+    let mut hello = app.pool.open();
+    let first = authenticate(&mut hello, &app, &token, Some(&origin)).await;
+    let Ok((mut scope, channel)) = first else {
+        drop(hello);
         return close(&mut socket, "refused").await;
     };
-    let Ok(policy) = policy(&app).await else {
+    let policy = policy(&hello, &app).await;
+    drop(hello);
+    let Ok(policy) = policy else {
         return close(&mut socket, "unavailable").await;
     };
     if !slot.bind(&scope, &policy) {
@@ -720,7 +741,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
         json!({"type": "ready", "session": scope.session(), "upload_max_bytes": policy.upload_max_bytes}),
     )
     .await
-        || !deliver(&channel, &scope, &mut cursor, &mut socket).await
+        || !deliver(&app, &channel, &scope, &mut cursor, &mut socket).await
     {
         return;
     }
@@ -728,7 +749,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
         let message = tokio::select! {
             message = socket.recv() => message,
             _ = heard(&mut watch) => {
-                if !deliver(&channel, &scope, &mut cursor, &mut socket).await { return; }
+                if !deliver(&app, &channel, &scope, &mut cursor, &mut socket).await { return; }
                 continue;
             }
             event = heard(&mut revoked) => {
@@ -737,7 +758,8 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                 if event.is_some_and(|event| !names(&event, &scope)) {
                     continue;
                 }
-                match authenticate(&app, &token, Some(&origin)).await {
+                let checked = authenticate(&mut app.pool.open(), &app, &token, Some(&origin)).await;
+                match checked {
                     Ok(_) => continue,
                     Err(_) => return close(&mut socket, "ended").await,
                 }
@@ -750,15 +772,19 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                 continue;
             }
             _ = recheck.tick() => {
-                match authenticate(&app, &token, Some(&origin)).await {
+                let checked = authenticate(&mut app.pool.open(), &app, &token, Some(&origin)).await;
+                match checked {
                     Ok(_) => continue,
                     Err(_) => return close(&mut socket, "ended").await,
                 }
             }
         };
+        let mut unit = app.pool.open();
         let reply = match message {
             Some(Ok(Message::Text(text))) => {
-                let Ok(policy) = self::policy(&app).await else {
+                let policy = self::policy(&unit, &app).await;
+                let Ok(policy) = policy else {
+                    unit.release();
                     return close(&mut socket, "unavailable").await;
                 };
                 // The budget first, as for a chunk below: a frame over it is
@@ -769,6 +795,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                     policy.messages_per_minute,
                     frame_keys(&policy),
                 ) {
+                    unit.release();
                     refusals += 1;
                     if refusals >= REFUSALS_BEFORE_CLOSE {
                         return close(&mut socket, "rate_limited").await;
@@ -786,14 +813,24 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                 refusals = 0;
                 // The session must still hold, and the site still admit it,
                 // before any frame acts.
-                match authenticate(&app, &token, Some(&origin)).await {
+                let checked = authenticate(&mut unit, &app, &token, Some(&origin)).await;
+                match checked {
                     Ok((fresh, _)) => scope = fresh,
-                    Err(_) => return close(&mut socket, "ended").await,
+                    Err(_) => {
+                        unit.release();
+                        return close(&mut socket, "ended").await;
+                    }
                 }
                 if renewed_at.elapsed() >= Duration::from_secs(policy.session_seconds / 2) {
-                    if let Ok(client) = app.db.get().await {
-                        if let Ok(done) = boundary.visitors.renew(&**client, &scope).await {
+                    let renewed = async {
+                        let client = unit.get().await?;
+                        boundary.visitors.renew(&**client, &scope).await
+                    }
+                    .await;
+                    {
+                        if let Ok(done) = renewed {
                             renewed_at = Instant::now();
+                            unit.release();
                             if !send(
                                 &mut socket,
                                 json!({"type": "renewed", "expires_in": done.expires_in}),
@@ -805,20 +842,21 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                         }
                     }
                 }
-                let sender = &slot.sender;
                 frame(
-                    &app,
+                    &mut unit,
+                    &slot,
                     &channel,
                     &scope,
                     &policy,
                     &text,
                     &mut receiving,
-                    sender,
                 )
                 .await
             }
             Some(Ok(Message::Binary(chunk))) => {
-                let Ok(policy) = self::policy(&app).await else {
+                let policy = self::policy(&unit, &app).await;
+                let Ok(policy) = policy else {
+                    unit.release();
                     return close(&mut socket, "unavailable").await;
                 };
                 let chunks =
@@ -828,13 +866,18 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                     u32::try_from(chunks).unwrap_or(u32::MAX),
                     frame_keys(&policy),
                 ) {
+                    unit.release();
                     return close(&mut socket, "rate_limited").await;
                 }
-                match authenticate(&app, &token, Some(&origin)).await {
+                let checked = authenticate(&mut unit, &app, &token, Some(&origin)).await;
+                match checked {
                     Ok((fresh, _)) => scope = fresh,
-                    Err(_) => return close(&mut socket, "ended").await,
+                    Err(_) => {
+                        unit.release();
+                        return close(&mut socket, "ended").await;
+                    }
                 }
-                chunked(&channel, &scope, &policy, &chunk, &mut receiving).await
+                chunked(&mut unit, &channel, &scope, &policy, &chunk, &mut receiving).await
             }
             Some(Ok(Message::Ping(data))) => {
                 if !put(&mut socket, Message::Pong(data)).await {
@@ -845,12 +888,13 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
             Some(Ok(Message::Pong(_))) => continue,
             _ => return,
         };
+        drop(unit);
         if let Some(reply) = reply {
             if !send(&mut socket, reply).await {
                 return;
             }
         }
-        if !deliver(&channel, &scope, &mut cursor, &mut socket).await {
+        if !deliver(&app, &channel, &scope, &mut cursor, &mut socket).await {
             return;
         }
     }
@@ -859,12 +903,18 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
 /// Sends what the channel has for the visitor since `cursor`, if anything.
 /// `false` when the socket is gone.
 async fn deliver(
+    app: &App,
     channel: &ChannelService,
     scope: &VisitorScope,
     cursor: &mut Option<String>,
     socket: &mut WebSocket,
 ) -> bool {
-    let outbox = match channel.0.since(scope, cursor.as_deref()).await {
+    // Read on a unit of its own, ended before the socket is written.
+    let since = channel
+        .0
+        .since(&mut app.pool.open(), scope, cursor.as_deref())
+        .await;
+    let outbox = match since {
         Ok(outbox) => outbox,
         Err(error) => {
             let refusal = Refusal::from(error);
@@ -915,13 +965,13 @@ fn ack(id: Option<u64>, reply: Option<Value>) -> Value {
 /// One text frame of an open session. A refusal never closes the socket; the
 /// session check before it does that.
 async fn frame(
-    app: &App,
+    db: &mut Db,
+    slot: &Slot,
     channel: &ChannelService,
     scope: &VisitorScope,
     policy: &Policy,
     text: &str,
     receiving: &mut Option<Receiving>,
-    sender: &str,
 ) -> Option<Value> {
     if text.len() > FRAME_LIMIT {
         return Some(failure(None, Error::Invalid));
@@ -936,16 +986,18 @@ async fn frame(
             if serde_json::to_vec(&body).map_or(true, |b| b.len() > MESSAGE_LIMIT) {
                 return Some(failure(id, Error::Invalid));
             }
-            Some(match channel.0.receive(scope, Frame::Message(body)).await {
-                Ok(reply) => ack(id, reply),
-                Err(error) => failure(id, error),
-            })
+            Some(
+                match channel.0.receive(db, scope, Frame::Message(body)).await {
+                    Ok(reply) => ack(id, reply),
+                    Err(error) => failure(id, error),
+                },
+            )
         }
         Inbound::Typing { body } => {
             if serde_json::to_vec(&body).map_or(true, |b| b.len() > TYPING_LIMIT) {
                 return Some(failure(None, Error::Invalid));
             }
-            match channel.0.receive(scope, Frame::Typing(body)).await {
+            match channel.0.receive(db, scope, Frame::Typing(body)).await {
                 Ok(_) => None,
                 Err(error) => Some(failure(None, error)),
             }
@@ -958,7 +1010,7 @@ async fn frame(
                 || !name_ok
                 || size == 0
                 || size as u64 > policy.upload_max_bytes
-                || !app.visitor.frames.allow_among(
+                || !slot.app.visitor.frames.allow_among(
                     &format!("upload:{}", scope.session()),
                     policy.uploads_per_minute,
                     frame_keys(policy),
@@ -974,7 +1026,7 @@ async fn frame(
                 bytes: Vec::with_capacity(size.min(CHUNK)),
                 started: now,
                 touched: now,
-                reserved: Reserved::empty(app, sender),
+                reserved: Reserved::empty(&slot.app, &slot.sender),
             });
             Some(json!({"type": "upload_ready", "id": id}))
         }
@@ -988,6 +1040,7 @@ async fn frame(
 /// reaches the channel only when every byte is here; its bytes are counted
 /// against the memory budget as they arrive ([`Reserved`]).
 async fn chunked(
+    db: &mut Db,
     channel: &ChannelService,
     scope: &VisitorScope,
     policy: &Policy,
@@ -1034,7 +1087,7 @@ async fn chunked(
     // The reservation is held until the channel has taken the file.
     let _reserved = done.reserved;
     Some(
-        match channel.0.receive(scope, Frame::Upload(upload)).await {
+        match channel.0.receive(db, scope, Frame::Upload(upload)).await {
             Ok(reply) => ack(Some(id.into()), reply),
             Err(error) => failure(Some(id.into()), error),
         },

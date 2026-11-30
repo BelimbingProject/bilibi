@@ -11,27 +11,17 @@ use serde_json::Value;
 pub(super) const VIEWED: &str = "system.database_tables.viewed";
 
 #[derive(Clone)]
-pub(super) struct Gate {
-    db: Db,
-}
+pub(super) struct Gate;
 impl Gate {
-    pub fn new(db: Db) -> Self {
-        Self { db }
-    }
-    pub fn db(&self) -> &Db {
-        &self.db
-    }
-
     /// The installation owner, proved afresh; anyone else is `Forbidden`.
-    pub async fn owner(&self, scope: &Scope) -> Result<()> {
-        let client = self.db.get().await?;
+    pub async fn owner(&self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         bilibi_tenancy::prove_owner(&**client, scope).await?;
         Ok(())
     }
 
-    /// Records one view: what was opened and how, never a row value. It
-    /// takes the connection the view already holds: asking the pool for a
-    /// second one is refused (`bilibi_database::Db::get`).
+    /// Records one view, on the connection the page reads through: what was
+    /// opened and how, never a row value.
     pub async fn viewed(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),

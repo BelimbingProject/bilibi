@@ -1,5 +1,6 @@
 //! A row report's resolved filters, sorts, columns, bounds and time zone.
 use crate::{grid, Outcome};
+use bilibi_database::Db;
 use bilibi_grid::{Bounds, Column, Filter, PageSpec, Sort};
 use bilibi_tenancy::Scope;
 use serde_json::Value;
@@ -29,6 +30,7 @@ impl Listing {
     /// cells under the same bounds the keys were read under.
     pub(crate) async fn page(
         &self,
+        db: &mut Db,
         reports: &crate::Reports,
         scope: &Scope,
         offset: usize,
@@ -37,7 +39,7 @@ impl Listing {
         file_cap: Option<usize>,
     ) -> Outcome<ListPage> {
         let (keys, projection, totals) = bilibi_grid::report_page(
-            &reports.db,
+            db,
             scope,
             &self.record_type,
             &PageSpec {
@@ -68,6 +70,7 @@ impl Listing {
             .collect();
         let reference_names = reports
             .name_references(
+                db,
                 scope,
                 &projection.columns,
                 rows.iter_mut().map(|(_, cells)| cells),

@@ -16,6 +16,7 @@ use bilibi_authz::{
     roles::{RoleSummary, UPDATE as UPDATE_ROLE},
     Effective, Reach,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_party_ids::PersonId;
 use bilibi_tenancy::OrganisationDirectory;
@@ -270,22 +271,24 @@ impl Detail {
         })
     }
 
-    async fn load(&self, scope: &Scope) -> Result<Loaded> {
-        let account = self.pages.users.account(scope, self.id).await?;
-        let can_manage = self.pages.allowed(scope, UPDATE).await?;
-        let can_manage_roles = self.pages.allowed(scope, UPDATE_ROLE).await?;
-        let can_delete = self.pages.allowed(scope, DELETE).await?;
+    async fn load(&self, db: &Db, scope: &Scope) -> Result<Loaded> {
+        let account = self.pages.users.account(db, scope, self.id).await?;
+        let can_manage = self.pages.allowed(db, scope, UPDATE).await?;
+        let can_manage_roles = self.pages.allowed(db, scope, UPDATE_ROLE).await?;
+        let can_delete = self.pages.allowed(db, scope, DELETE).await?;
         let person = match account.links.person {
             None => None,
-            Some(person) => Some(match self.pages.users.persons.read(scope, person).await {
-                Ok(person) => (person.name, person.retired_at.is_some()),
-                Err(Error::Forbidden) | Err(Error::NotFound) => {
-                    (format!("Person {}", person.get()), false)
-                }
-                Err(error) => return Err(error),
-            }),
+            Some(person) => Some(
+                match self.pages.users.persons.read(db, scope, person).await {
+                    Ok(person) => (person.name, person.retired_at.is_some()),
+                    Err(Error::Forbidden) | Err(Error::NotFound) => {
+                        (format!("Person {}", person.get()), false)
+                    }
+                    Err(error) => return Err(error),
+                },
+            ),
         };
-        let persons = self.pages.person_choices(scope).await?;
+        let persons = self.pages.person_choices(db, scope).await?;
         Ok(Loaded {
             account,
             can_manage,
@@ -307,11 +310,10 @@ impl Detail {
         field
     }
 
-    async fn details(&self, scope: &Scope, loaded: &Loaded) -> Result<Html> {
-        let client = self.pages.db.get().await?;
+    async fn details(&self, db: &Db, scope: &Scope, loaded: &Loaded) -> Result<Html> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
-        drop(client);
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let account = &loaded.account;
         let editable = loaded.can_edit();
         // The Person choice: the owner's list decides what is offered.
@@ -692,8 +694,8 @@ impl Detail {
         render(&table)
     }
 
-    async fn access(&self, scope: &Scope, loaded: &Loaded) -> Result<Html> {
-        let client = self.pages.db.get().await?;
+    async fn access(&self, db: &Db, scope: &Scope, loaded: &Loaded) -> Result<Html> {
+        let client = db.get().await?;
         let user = self.id;
         let target: Effective =
             bilibi_authz::effective_capabilities_of(&**client, scope, user).await?;
@@ -971,12 +973,12 @@ impl Detail {
     /// The guard of the users list: the capability, never the signed-in
     /// account and never while already impersonating. Hidden, not disabled,
     /// when any of those fails, as on the source page.
-    async fn impersonate(&self, scope: &Scope) -> Result<Html> {
+    async fn impersonate(&self, db: &Db, scope: &Scope) -> Result<Html> {
         if self.id == scope.user()
             || scope.impersonator().is_some()
             || !self
                 .pages
-                .allowed(scope, crate::impersonation::IMPERSONATE)
+                .allowed(db, scope, crate::impersonation::IMPERSONATE)
                 .await?
         {
             return Ok(Html::EMPTY);
@@ -991,9 +993,12 @@ impl Detail {
         })
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let loaded = self.load(scope).await?;
-        self.history = self.pages.allowed(scope, "admin.audit.log.list").await?;
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let loaded = self.load(db, scope).await?;
+        self.history = self
+            .pages
+            .allowed(db, scope, "admin.audit.log.list")
+            .await?;
         let account = &loaded.account;
         let subtitle = scope.tenant_name.clone();
         let header = render(&Header {
@@ -1001,7 +1006,7 @@ impl Detail {
             title: Html::text(&account.name),
             subtitle: &subtitle,
             actions: render(&Actions {
-                impersonate: self.impersonate(scope).await?,
+                impersonate: self.impersonate(db, scope).await?,
                 recovery: if loaded.can_edit()
                     && account.status == "active"
                     && account.email_verified
@@ -1025,9 +1030,9 @@ impl Detail {
                 })?,
             })?,
         })?;
-        let details = self.details(scope, &loaded).await?;
-        let access = self.access(scope, &loaded).await?;
-        self.desk_person = if self.pages.allowed(scope, bilibi_company::VIEW).await? {
+        let details = self.details(db, scope, &loaded).await?;
+        let access = self.access(db, scope, &loaded).await?;
+        self.desk_person = if self.pages.allowed(db, scope, bilibi_company::VIEW).await? {
             account.links.person
         } else {
             None
@@ -1132,7 +1137,7 @@ impl Detail {
         Ok(())
     }
 
-    async fn save_field(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn save_field(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let field = value["field"].as_str().ok_or(Error::Invalid)?.to_owned();
         if value["id"].as_str() != Some(&self.id.to_string()) {
             return Err(Error::Invalid);
@@ -1147,7 +1152,7 @@ impl Detail {
             "name" => {
                 let kind = AccountField::Name;
                 let result = users
-                    .update_account(scope, self.id, version, kind, &submitted)
+                    .update_account(db, scope, self.id, version, kind, &submitted)
                     .await
                     .map(|_| ());
                 self.fact_outcome(&field, "Name", &submitted, result)
@@ -1169,7 +1174,7 @@ impl Detail {
                 let expected = person_id(original).map_err(|_| Error::Invalid)?;
                 let result = match person_id(submitted.trim()) {
                     Ok(person) => match users
-                        .set_person_link(scope, self.id, person, Some(expected))
+                        .set_person_link(db, scope, self.id, person, Some(expected))
                         .await
                     {
                         Err(LinkError::Access(Error::Conflict)) => return Err(Error::Conflict),
@@ -1177,7 +1182,7 @@ impl Detail {
                     },
                     Err(error) => Err(error),
                 };
-                let label = self.choice_label(scope, "person", &submitted).await;
+                let label = self.choice_label(db, scope, "person", &submitted).await;
                 self.fact_outcome("person", "Person", &label, result)
             }
             _ => Err(Error::Invalid),
@@ -1186,9 +1191,9 @@ impl Detail {
 
     /// What the operator chose, as a refusal names it: the option's label when
     /// the owner lists it, and the raw value for anything else.
-    async fn choice_label(&self, scope: &Scope, field: &str, submitted: &str) -> String {
+    async fn choice_label(&self, db: &Db, scope: &Scope, field: &str, submitted: &str) -> String {
         if field == "person" {
-            if let Ok(Some(persons)) = self.pages.person_choices(scope).await {
+            if let Ok(Some(persons)) = self.pages.person_choices(db, scope).await {
                 if let Some(choice) = persons.iter().find(|p| p.id.get().to_string() == submitted) {
                     return choice.label.clone();
                 }
@@ -1199,6 +1204,7 @@ impl Detail {
 
     async fn set_role(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -1217,7 +1223,7 @@ impl Detail {
             event,
             contract: bilibi_authz_agent::PRINCIPAL_ROLE_SET,
         };
-        match self.pages.contracts.submit(&call, input).await {
+        match self.pages.contracts.submit(db, &call, input).await {
             Ok(_) => Ok(()),
             Err(ContractError::Backend(error)) => Err(error),
             Err(ContractError::Forbidden) => Err(Error::Forbidden),
@@ -1235,6 +1241,7 @@ impl Detail {
 
     async fn authz(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -1249,7 +1256,7 @@ impl Detail {
             AuthzRule::SetRoles { ids, bounds } => {
                 async {
                     for id in ids {
-                        self.set_role(scope, credential, event, *id, true, bounds)
+                        self.set_role(db, scope, credential, event, *id, true, bounds)
                             .await?;
                     }
                     Ok(())
@@ -1258,6 +1265,7 @@ impl Detail {
             }
             AuthzRule::RemoveRole { id, company, .. } => {
                 self.set_role(
+                    db,
                     scope,
                     credential,
                     event,
@@ -1272,11 +1280,11 @@ impl Detail {
             }
             AuthzRule::Deny(key) => {
                 grants
-                    .set_direct(scope, self.id, key, Some(Direct::Deny))
+                    .set_direct(db, scope, self.id, key, Some(Direct::Deny))
                     .await
             }
             AuthzRule::RemoveGrant(key) | AuthzRule::RemoveDenial(key) => {
-                grants.set_direct(scope, self.id, key, None).await
+                grants.set_direct(db, scope, self.id, key, None).await
             }
         };
         match outcome {
@@ -1304,6 +1312,7 @@ impl Detail {
     /// only what the acting account holds and so may not offer it back.
     async fn apply_or_hold(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -1314,32 +1323,39 @@ impl Detail {
             self.pending = Some(Pending::Authz(rule));
             Ok(())
         } else {
-            self.authz(scope, credential, event, rule).await
+            self.authz(db, scope, credential, event, rule).await
         }
     }
 
     async fn guard_write(
         &mut self,
+        db: &Db,
         scope: &Scope,
         capability: &str,
         forbidden: &str,
     ) -> Result<bool> {
-        if !self.pages.allowed(scope, capability).await? {
+        if !self.pages.allowed(db, scope, capability).await? {
             self.flash.error(forbidden);
             return Ok(false);
         }
         Ok(true)
     }
 
-    async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
-            "save_field" => self.save_field(scope, value).await?,
+            "save_field" => self.save_field(db, scope, value).await?,
             "clear-flash" => self.flash.dismiss(value.get("key").and_then(Value::as_str)),
             "send_recovery" => {
                 match self
                     .pages
                     .users
-                    .send_password_recovery(scope, self.id)
+                    .send_password_recovery(db, scope, self.id)
                     .await
                 {
                     Ok(()) => self.flash.success("Recovery email requested."),
@@ -1350,7 +1366,7 @@ impl Detail {
                 }
             }
             "request_delete" => {
-                if !self.pages.allowed(scope, DELETE).await? {
+                if !self.pages.allowed(db, scope, DELETE).await? {
                     self.flash
                         .error("You do not have permission to remove users.");
                 } else if scope.user() == self.id {
@@ -1364,8 +1380,8 @@ impl Detail {
             "delete" => {
                 if matches!(self.pending, Some(Pending::Delete)) {
                     self.pending = None;
-                    let name = self.load(scope).await?.account.name;
-                    match self.pages.users.remove_membership(scope, self.id).await {
+                    let name = self.load(db, scope).await?.account.name;
+                    match self.pages.users.remove_membership(db, scope, self.id).await {
                         Ok(()) => {
                             self.flash
                                 .success(format!("{name}'s membership was removed."));
@@ -1391,8 +1407,8 @@ impl Detail {
                 }
             }
             "request_unlink" => {
-                if self.guard_write(scope, UPDATE, FORBIDDEN).await? {
-                    let loaded = self.load(scope).await?;
+                if self.guard_write(db, scope, UPDATE, FORBIDDEN).await? {
+                    let loaded = self.load(db, scope).await?;
                     if let Some((person, _)) = loaded.person {
                         self.flash.clear();
                         self.pending = Some(Pending::Unlink(person));
@@ -1401,8 +1417,8 @@ impl Detail {
             }
             "unlink" => {
                 if let Some(Pending::Unlink(person)) = self.pending.take() {
-                    let name = self.load(scope).await?.account.name;
-                    match self.pages.users.unlink(scope, self.id).await {
+                    let name = self.load(db, scope).await?.account.name;
+                    match self.pages.users.unlink(db, scope, self.id).await {
                         Ok(_) => self
                             .flash
                             .success(format!("{person} was unlinked from {name}.")),
@@ -1456,7 +1472,7 @@ impl Detail {
                     }
                 };
                 if self
-                    .guard_write(scope, UPDATE_ROLE, MANAGE_ROLES_FORBIDDEN)
+                    .guard_write(db, scope, UPDATE_ROLE, MANAGE_ROLES_FORBIDDEN)
                     .await?
                 {
                     let chosen = {
@@ -1479,6 +1495,7 @@ impl Detail {
                         for id in &ids {
                             match self
                                 .set_role(
+                                    db,
                                     scope,
                                     credential,
                                     "assign_selected_roles",
@@ -1516,17 +1533,17 @@ impl Detail {
                 if let Some(Pending::Authz(rule @ AuthzRule::SetRoles { .. })) = self.pending.take()
                 {
                     if self
-                        .guard_write(scope, UPDATE_ROLE, MANAGE_ROLES_FORBIDDEN)
+                        .guard_write(db, scope, UPDATE_ROLE, MANAGE_ROLES_FORBIDDEN)
                         .await?
                     {
-                        self.authz(scope, credential, "confirm_role_assignments", rule)
+                        self.authz(db, scope, credential, "confirm_role_assignments", rule)
                             .await?;
                     }
                 }
             }
             "request_remove_role" => {
                 if self
-                    .guard_write(scope, UPDATE_ROLE, MANAGE_ROLES_FORBIDDEN)
+                    .guard_write(db, scope, UPDATE_ROLE, MANAGE_ROLES_FORBIDDEN)
                     .await?
                 {
                     let key = text(value, "role_id");
@@ -1537,15 +1554,16 @@ impl Detail {
                     } else {
                         Some(company.parse::<i64>().map_err(|_| Error::Invalid)?)
                     };
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     let assigned =
                         bilibi_authz::roles::assignments(&**client, scope, self.id).await?;
-                    drop(client);
+                    db.release();
                     if let Some(role) = assigned
                         .into_iter()
                         .find(|r| r.role.id == id && r.bounds.company_id == company)
                     {
                         self.apply_or_hold(
+                            db,
                             scope,
                             credential,
                             "request_remove_role",
@@ -1564,10 +1582,11 @@ impl Detail {
                     self.pending.take()
                 {
                     if self
-                        .guard_write(scope, UPDATE_ROLE, MANAGE_ROLES_FORBIDDEN)
+                        .guard_write(db, scope, UPDATE_ROLE, MANAGE_ROLES_FORBIDDEN)
                         .await?
                     {
-                        self.authz(scope, credential, event(value)?, rule).await?;
+                        self.authz(db, scope, credential, event(value)?, rule)
+                            .await?;
                     }
                 }
             }
@@ -1587,7 +1606,7 @@ impl Detail {
             "select_capabilities" => self.access.selected_caps = list(value, "capability_keys[]"),
             "add_selected_capabilities" => {
                 if self
-                    .guard_write(scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
+                    .guard_write(db, scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
                     .await?
                 {
                     let chosen = {
@@ -1599,11 +1618,11 @@ impl Detail {
                         }
                     };
                     if !chosen.is_empty() {
-                        let client = self.pages.db.get().await?;
+                        let client = db.get().await?;
                         let actor =
                             bilibi_authz::effective_capabilities_of(&**client, scope, scope.user())
                                 .await?;
-                        drop(client);
+                        db.release();
                         if chosen.iter().any(|key| !actor.reaches(key, Reach::All)) {
                             self.flash
                                 .error("You cannot grant capabilities you do not hold.");
@@ -1614,6 +1633,7 @@ impl Detail {
                                     .pages
                                     .grants
                                     .set_direct(
+                                        db,
                                         scope,
                                         self.id,
                                         key,
@@ -1644,16 +1664,17 @@ impl Detail {
             }
             "request_deny_capability" => {
                 if self
-                    .guard_write(scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
+                    .guard_write(db, scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
                     .await?
                 {
                     let key = text(value, "capability_key");
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     let target =
                         bilibi_authz::effective_capabilities_of(&**client, scope, self.id).await?;
-                    drop(client);
+                    db.release();
                     if target.allowed.contains(key.as_str()) {
                         self.apply_or_hold(
+                            db,
                             scope,
                             credential,
                             "request_deny_capability",
@@ -1666,23 +1687,24 @@ impl Detail {
             "deny_capability" => {
                 if let Some(Pending::Authz(rule @ AuthzRule::Deny(_))) = self.pending.take() {
                     if self
-                        .guard_write(scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
+                        .guard_write(db, scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
                         .await?
                     {
-                        self.authz(scope, credential, event(value)?, rule).await?;
+                        self.authz(db, scope, credential, event(value)?, rule)
+                            .await?;
                     }
                 }
             }
             "request_remove_capability" => {
                 if self
-                    .guard_write(scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
+                    .guard_write(db, scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
                     .await?
                 {
                     let key = text(value, "capability_key");
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     let target =
                         bilibi_authz::effective_capabilities_of(&**client, scope, self.id).await?;
-                    drop(client);
+                    db.release();
                     let rule = if target.direct_allowed.contains(&key) {
                         Some(AuthzRule::RemoveGrant(key))
                     } else if target.direct_denied.contains(&key) {
@@ -1691,8 +1713,14 @@ impl Detail {
                         None
                     };
                     if let Some(rule) = rule {
-                        self.apply_or_hold(scope, credential, "request_remove_capability", rule)
-                            .await?;
+                        self.apply_or_hold(
+                            db,
+                            scope,
+                            credential,
+                            "request_remove_capability",
+                            rule,
+                        )
+                        .await?;
                     }
                 }
             }
@@ -1702,10 +1730,11 @@ impl Detail {
                 )) = self.pending.take()
                 {
                     if self
-                        .guard_write(scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
+                        .guard_write(db, scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
                         .await?
                     {
-                        self.authz(scope, credential, event(value)?, rule).await?;
+                        self.authz(db, scope, credential, event(value)?, rule)
+                            .await?;
                     }
                 }
             }
@@ -1720,12 +1749,12 @@ impl LiveState<Scope, Error> for Detail {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
                 if event(value)? == "delete" {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?;
                     if self
                         .pages
                         .users
-                        .account(request.scope, self.id)
+                        .account(request.db, request.scope, self.id)
                         .await
                         .is_err()
                     {
@@ -1737,11 +1766,11 @@ impl LiveState<Scope, Error> for Detail {
                         });
                     }
                 } else {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?;
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
     fn panels(&self) -> Vec<PanelSpec> {

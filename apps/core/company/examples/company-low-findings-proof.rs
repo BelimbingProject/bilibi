@@ -14,7 +14,8 @@ use bilibi_company::{
     relationship_role_by_code, CompanyService, CreateOutcome, NewCompany, NewType, TypeOutcome,
     WriteError, SERVICE,
 };
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_party::{EffectiveDates, PartyId, RelationshipInput};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{Authentication, NewTenant, Scope, Tenants};
@@ -36,12 +37,17 @@ fn ensure(ok: bool, message: &str) -> Result<()> {
     Ok(())
 }
 
-async fn company(companies: &CompanyService, scope: &Scope, name: &str) -> Result<OrganisationId> {
+async fn company(
+    db: &mut Db,
+    companies: &CompanyService,
+    scope: &Scope,
+    name: &str,
+) -> Result<OrganisationId> {
     let new = NewCompany {
         name: name.into(),
         ..NewCompany::default()
     };
-    match companies.create_company(scope, &new).await? {
+    match companies.create_company(db, scope, &new).await? {
         CreateOutcome::Created(company) => Ok(OrganisationId::new(company.id)?),
         CreateOutcome::Refused(errors) => Err(format!("{name}: {errors:?}").into()),
     }
@@ -52,17 +58,17 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_COMPANY_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_COMPANY_DEMO=disposable for this walkthrough".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35579")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35579")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let companies = app.services.get::<CompanyService>(SERVICE)?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     // Tenant 2's manager holds the create capability in its own tenant.
     client
         .batch_execute("INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(2,5,'admin.company.create') ON CONFLICT DO NOTHING")
@@ -84,7 +90,7 @@ async fn main() -> Result<()> {
         ..NewType::default()
     };
     let tenant_write = companies
-        .create_legal_entity_type(&other, &form("t2_form"))
+        .create_legal_entity_type(db, &other, &form("t2_form"))
         .await;
     println!("  tenant 2 manager: {tenant_write:?}");
     ensure(
@@ -100,7 +106,7 @@ async fn main() -> Result<()> {
     ensure(
         matches!(
             companies
-                .create_legal_entity_type(&operator, &form("op_form"))
+                .create_legal_entity_type(db, &operator, &form("op_form"))
                 .await?,
             TypeOutcome::Saved(_)
         ),
@@ -116,9 +122,9 @@ async fn main() -> Result<()> {
     ensure(stored == 1, "only the operator's type is in the catalog")?;
 
     println!("== 3. links to an archived company");
-    let buyer = company(&companies, &admin, "Low Proof Buyer").await?;
-    let supplier = company(&companies, &admin, "Low Proof Supplier").await?;
-    let closed = company(&companies, &admin, "Low Proof Closed Buyer").await?;
+    let buyer = company(db, &companies, &admin, "Low Proof Buyer").await?;
+    let supplier = company(db, &companies, &admin, "Low Proof Supplier").await?;
+    let closed = company(db, &companies, &admin, "Low Proof Closed Buyer").await?;
     let customer = relationship_role_by_code(&**client, &admin, "customer")
         .await?
         .ok_or("customer role missing")?;
@@ -130,7 +136,7 @@ async fn main() -> Result<()> {
             role_id: customer.id,
             dates: EffectiveDates::new(Some("2026-01-01".to_owned().try_into()?), None)?,
         };
-        match companies.assign_relationship(&admin, &input).await? {
+        match companies.assign_relationship(db, &admin, &input).await? {
             TypeOutcome::Saved(link) => links.push(link),
             TypeOutcome::Refused(errors) => return Err(format!("assign: {errors:?}").into()),
         }
@@ -138,13 +144,13 @@ async fn main() -> Result<()> {
     let [live_link, frozen_link] = <[_; 2]>::try_from(links).map_err(|_| "two links")?;
     for archived in [supplier, closed] {
         companies
-            .archive_company(&admin, archived.get(), Some("Closed for the proof"))
+            .archive_company(db, &admin, archived.get(), Some("Closed for the proof"))
             .await
             .map_err(|e| format!("archive: {e:?}"))?;
     }
     let today: bilibi_party::CalendarDate = "2026-11-13".to_owned().try_into()?;
     let ended = companies
-        .end_relationship(&admin, live_link.id, live_link.version, &today)
+        .end_relationship(db, &admin, live_link.id, live_link.version, &today)
         .await;
     println!(
         "  end buyer → archived supplier: {:?}",
@@ -157,11 +163,11 @@ async fn main() -> Result<()> {
         "the live buyer ends its link to the archived supplier",
     )?;
     let (id, version) = ended.map_or((live_link.id, live_link.version), |l| (l.id, l.version));
-    let unlinked = companies.unlink_relationship(&admin, id, version).await;
+    let unlinked = companies.unlink_relationship(db, &admin, id, version).await;
     println!("  unlink: {:?}", unlinked.as_ref().map(|l| l.id));
     ensure(unlinked.is_ok(), "and unlinks it")?;
     let frozen = companies
-        .end_relationship(&admin, frozen_link.id, frozen_link.version, &today)
+        .end_relationship(db, &admin, frozen_link.id, frozen_link.version, &today)
         .await;
     println!(
         "  end archived buyer → archived supplier: {:?}",
@@ -176,7 +182,7 @@ async fn main() -> Result<()> {
     client
         .batch_execute("DELETE FROM company_relationship_roles WHERE tenant_id=2")
         .await?;
-    let read = companies.relationship_roles(&other, false).await?;
+    let read = companies.relationship_roles(db, &other, false).await?;
     let stored: i64 = client
         .query_one(
             "SELECT count(*) FROM company_relationship_roles WHERE tenant_id=2",

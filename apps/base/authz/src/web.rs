@@ -103,7 +103,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub grants: Arc<crate::grants::Grants>,
@@ -116,11 +115,12 @@ pub struct Pages {
 impl Pages {
     async fn view(
         &self,
+        db: &Db,
         scope: &Scope,
         state: &mut ListState,
         columns: &ListColumns,
     ) -> Result<String> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         let display = self.display.display(&**client, scope, None, locale).await?;
         let reach = match scope.principal() {
@@ -395,8 +395,8 @@ struct DecisionLogs {
 
 /// The role id of `/authz/roles/{id}`; anything else is the same not-found
 /// answer as a role another tenant owns.
-fn role_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
-    params::positive_id(request.path.get("id").map(String::as_str)).ok_or(Error::NotFound)
+fn role_id(path: &std::collections::HashMap<String, String>) -> Result<i64> {
+    params::positive_id(path.get("id").map(String::as_str)).ok_or(Error::NotFound)
 }
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
@@ -425,12 +425,13 @@ impl Page<Scope, Error> for Pages {
         })
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut title = None;
             let html = match request.operation {
                 "decision-logs" => {
-                    self.view(scope, &mut parse(request.query)?, &columns())
+                    self.view(db, scope, &mut parse(request.query)?, &columns())
                         .await?
                 }
                 "capabilities" => crate::capabilities_web::view(
@@ -439,18 +440,22 @@ impl Page<Scope, Error> for Pages {
                 )?,
                 "roles" => {
                     self.roles_view(
+                        db,
                         scope,
                         &mut crate::roles_web::parse(request.query)?,
                         &crate::roles_web::columns(),
                     )
                     .await?
                 }
-                "role-create" => crate::roles_web::create_view(self, scope, request.query).await?,
+                "role-create" => {
+                    crate::roles_web::create_view(db, self, scope, request.query).await?
+                }
                 "role" => {
                     let (html, name) = self
                         .role_view(
+                            db,
                             scope,
-                            role_id(&request)?,
+                            role_id(request.path)?,
                             &crate::roles_web::principal_columns(),
                         )
                         .await?;
@@ -458,12 +463,14 @@ impl Page<Scope, Error> for Pages {
                     html
                 }
                 restrictions_web::OPERATION => {
-                    restrictions_web::Screen::mount(self, scope)
+                    restrictions_web::Screen::mount(db, self, scope)
                         .await?
-                        .body(scope)
+                        .body(db, scope)
                         .await?
                 }
-                crate::step_up_web::OPERATION => self.step_up_view(scope, request.query).await?,
+                crate::step_up_web::OPERATION => {
+                    self.step_up_view(db, scope, request.query).await?
+                }
                 _ => return Err(Error::NotFound),
             };
             Ok(PageBody {
@@ -474,6 +481,7 @@ impl Page<Scope, Error> for Pages {
         })
     }
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
+        let db = request.db;
         Box::pin(async move {
             let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
                 "decision-logs" => Box::new(DecisionLogs {
@@ -493,18 +501,18 @@ impl Page<Scope, Error> for Pages {
                 "role-create" => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
                     Box::new(
-                        crate::roles_web::RoleCreate::mount(self.clone(), scope, request.query)
+                        crate::roles_web::RoleCreate::mount(db, self.clone(), scope, request.query)
                             .await?,
                     )
                 }
                 "role" => Box::new(crate::roles_web::RoleShow {
                     pages: self.clone(),
-                    id: role_id(&request)?,
+                    id: role_id(request.path)?,
                     columns: crate::roles_web::principal_columns(),
                 }),
                 restrictions_web::OPERATION => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
-                    Box::new(restrictions_web::Screen::mount(self, scope).await?)
+                    Box::new(restrictions_web::Screen::mount(db, self, scope).await?)
                 }
                 crate::step_up_web::OPERATION => Box::new(crate::step_up_web::StepUpPolicy::mount(
                     self,
@@ -519,6 +527,7 @@ impl Page<Scope, Error> for Pages {
 
 impl LiveState<Scope, Error> for DecisionLogs {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
@@ -557,7 +566,7 @@ impl LiveState<Scope, Error> for DecisionLogs {
             }
             let html = self
                 .pages
-                .view(request.scope, &mut self.state, &self.columns)
+                .view(db, request.scope, &mut self.state, &self.columns)
                 .await?;
             Ok(LiveBody {
                 html,

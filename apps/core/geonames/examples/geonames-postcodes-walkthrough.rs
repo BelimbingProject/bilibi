@@ -8,10 +8,11 @@
 //! both corrections, an upstream change that appears beside the operator's
 //! record, a no-valid-rows payload with the cache restored, a country not
 //! imported, a malformed `--postcodes`, and the audit trail of the sidecar.
+use bilibi_database::Db;
 #[path = "support/fixture.rs"]
 mod fixture;
 
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_geonames::{
     Dataset, Geonames, ImportOptions, IndexQuery, PostcodeDraft, PostcodeWriteError,
     ReferenceImport, IMPORT_SERVICE, SERVICE,
@@ -19,12 +20,17 @@ use bilibi_geonames::{
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
 use fixture::{describe_cache, sample, zip, Shared};
-use std::sync::Arc;
 
-async fn run(label: &str, importer: &ReferenceImport, options: &ImportOptions, fixture: &Shared) {
+async fn run(
+    db: &mut Db,
+    label: &str,
+    importer: &ReferenceImport,
+    options: &ImportOptions,
+    fixture: &Shared,
+) {
     let before = fixture.lock().unwrap().requests;
     println!("== {label}");
-    match importer.run(options).await {
+    match importer.run(db, options).await {
         Ok(reports) => reports.iter().for_each(|report| println!("  {report}")),
         Err(error) => println!("  refused — {error}"),
     }
@@ -34,13 +40,16 @@ async fn run(label: &str, importer: &ReferenceImport, options: &ImportOptions, f
     );
 }
 
-async fn rows(geo: &Geonames, label: &str) -> Result<()> {
+async fn rows(db: &Db, geo: &Geonames, label: &str) -> Result<()> {
     let page = geo
-        .page_postcodes(&IndexQuery {
-            page_size: Some(100),
-            sort_by: Some("postcode".into()),
-            ..IndexQuery::default()
-        })
+        .page_postcodes(
+            db,
+            &IndexQuery {
+                page_size: Some(100),
+                sort_by: Some("postcode".into()),
+                ..IndexQuery::default()
+            },
+        )
         .await?;
     println!("  {label}: {} MY rows", page.total_entries);
     for entry in &page.entries {
@@ -83,12 +92,22 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -96,9 +115,7 @@ async fn main() -> Result<()> {
     services.install(&modules)?;
     let importer = services.get::<ReferenceImport>(IMPORT_SERVICE)?;
     let geo = services.get::<Geonames>(SERVICE)?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = db.get().await?;
     client
         .batch_execute("TRUNCATE address_person_subjects, address_attachments, addresses, geonames_postcode_overrides, geonames_cities, geonames_postcodes, geonames_admin1, geonames_countries RESTART IDENTITY")
         .await?;
@@ -123,11 +140,12 @@ async fn main() -> Result<()> {
     );
     println!(
         "== before: presence {:?}, MY postcodes {:?}",
-        geo.presence().await?,
-        geo.search_postcodes("MY", "").await?
+        geo.presence(db).await?,
+        geo.search_postcodes(db, "MY", "").await?
     );
 
     run(
+        db,
         "countries, Admin1 and the opted-in MY postcodes download",
         &importer,
         &options,
@@ -136,17 +154,20 @@ async fn main() -> Result<()> {
     .await;
     println!(
         "  presence {:?}; postcodes per country {:?}",
-        geo.presence().await?,
-        geo.list_postcode_country_summaries(&IndexQuery::default())
+        geo.presence(db).await?,
+        geo.list_postcode_country_summaries(db, &IndexQuery::default())
             .await?
             .iter()
             .map(|s| (s.country_iso.clone(), s.record_count))
             .collect::<Vec<_>>()
     );
-    println!("  MY '5…': {:?}", geo.search_postcodes("MY", "5").await?);
+    println!(
+        "  MY '5…': {:?}",
+        geo.search_postcodes(db, "MY", "5").await?
+    );
     println!(
         "  50000: {:?}",
-        geo.lookup_postcode("MY", "50000")
+        geo.lookup_postcode(db, "MY", "50000")
             .await?
             .iter()
             .map(|p| (
@@ -156,7 +177,7 @@ async fn main() -> Result<()> {
             ))
             .collect::<Vec<_>>()
     );
-    rows(&geo, "after the first import").await?;
+    rows(db, &geo, "after the first import").await?;
 
     println!("== opt-in only: the default options import no postcodes at all");
     println!(
@@ -176,6 +197,7 @@ async fn main() -> Result<()> {
         zip("BR.txt", b"BR\t01000-000\tSao Paulo\n"),
     );
     run(
+        db,
         "a country that is not imported is refused before any row is written",
         &importer,
         &ImportOptions {
@@ -188,12 +210,12 @@ async fn main() -> Result<()> {
 
     println!("== operator corrections check admin.geonames.update (platform) on every call");
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    client.execute("INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING", &[]).await?;
+    db.get().await?.execute("INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING", &[]).await?;
     let admin: Scope = authentication
-        .authenticate(&**client, 1, 4, "walkthrough".into())
+        .authenticate(&**db.get().await?, 1, 4, "walkthrough".into())
         .await?;
     let viewer: Scope = authentication
-        .authenticate(&**client, 1, 2, "walkthrough".into())
+        .authenticate(&**db.get().await?, 1, 2, "walkthrough".into())
         .await?;
     let created = PostcodeDraft {
         country_iso: Some("my".into()),
@@ -206,15 +228,16 @@ async fn main() -> Result<()> {
     };
     outcome(
         "viewer creates 50490",
-        geo.create_postcode(&viewer, &created).await,
+        geo.create_postcode(db, &viewer, &created).await,
     );
     outcome(
         "operator admin creates 50490",
-        geo.create_postcode(&admin, &created).await,
+        geo.create_postcode(db, &admin, &created).await,
     );
     outcome(
         "a draft with every kind of mistake",
         geo.create_postcode(
+            db,
             &admin,
             &PostcodeDraft {
                 country_iso: Some("zz".into()),
@@ -231,6 +254,7 @@ async fn main() -> Result<()> {
     outcome(
         "a coordinate without its pair",
         geo.create_postcode(
+            db,
             &admin,
             &PostcodeDraft {
                 country_iso: Some("MY".into()),
@@ -245,6 +269,7 @@ async fn main() -> Result<()> {
     outcome(
         "an Admin1 of another country",
         geo.create_postcode(
+            db,
             &admin,
             &PostcodeDraft {
                 admin1_code: Some("SG.01".into()),
@@ -255,10 +280,13 @@ async fn main() -> Result<()> {
     );
 
     let first = geo
-        .page_postcodes(&IndexQuery {
-            search: Some("50000".into()),
-            ..IndexQuery::default()
-        })
+        .page_postcodes(
+            db,
+            &IndexQuery {
+                search: Some("50000".into()),
+                ..IndexQuery::default()
+            },
+        )
         .await?
         .entries
         .remove(0);
@@ -272,27 +300,27 @@ async fn main() -> Result<()> {
     };
     outcome(
         "viewer corrects it",
-        geo.update_postcode(&viewer, first.id, &first.revision, &correction)
+        geo.update_postcode(db, &viewer, first.id, &first.revision, &correction)
             .await,
     );
     outcome(
         "operator admin corrects it",
-        geo.update_postcode(&admin, first.id, &first.revision, &correction)
+        geo.update_postcode(db, &admin, first.id, &first.revision, &correction)
             .await,
     );
     outcome(
         "…and again with the revision the page still holds",
-        geo.update_postcode(&admin, first.id, &first.revision, &correction)
+        geo.update_postcode(db, &admin, first.id, &first.revision, &correction)
             .await,
     );
     outcome(
         "an unknown id",
-        geo.update_postcode(&admin, 999_999, "source:999999:0", &correction)
+        geo.update_postcode(db, &admin, 999_999, "source:999999:0", &correction)
             .await,
     );
     println!(
         "  50000 now: {:?}",
-        geo.lookup_postcode("MY", "50000")
+        geo.lookup_postcode(db, "MY", "50000")
             .await?
             .iter()
             .map(|p| (
@@ -302,16 +330,17 @@ async fn main() -> Result<()> {
             ))
             .collect::<Vec<_>>()
     );
-    rows(&geo, "after the corrections").await?;
+    rows(db, &geo, "after the corrections").await?;
 
     run(
+        db,
         "refresh MY (304): upstream rows replaced, both corrections materialized again",
         &importer,
         &only_my,
         &fixture,
     )
     .await;
-    rows(&geo, "after the refresh").await?;
+    rows(db, &geo, "after the refresh").await?;
 
     println!("== upstream changes the 50000 row (new coordinates)");
     let changed = String::from_utf8(sample("MY.txt")).unwrap().replace(
@@ -324,6 +353,7 @@ async fn main() -> Result<()> {
         .files
         .insert("MY.zip".into(), zip("MY.txt", changed.as_bytes()));
     run(
+        db,
         "refresh MY: the changed upstream row no longer matches the snapshot",
         &importer,
         &only_my,
@@ -332,13 +362,13 @@ async fn main() -> Result<()> {
     .await;
     println!(
         "  50000 now: {:?}",
-        geo.lookup_postcode("MY", "50000")
+        geo.lookup_postcode(db, "MY", "50000")
             .await?
             .iter()
             .map(|p| (p.place_name.clone(), p.latitude, p.longitude))
             .collect::<Vec<_>>()
     );
-    rows(&geo, "after the upstream change").await?;
+    rows(db, &geo, "after the upstream change").await?;
 
     println!("== upstream MY file holds only another country's line");
     describe_cache(&cache_dir, "MY.zip");
@@ -350,6 +380,7 @@ async fn main() -> Result<()> {
         ),
     );
     run(
+        db,
         "a payload with no valid MY rows is refused; the old rows and the cache stay",
         &importer,
         &only_my,
@@ -361,9 +392,9 @@ async fn main() -> Result<()> {
         "  extracted entry after failure exists: {}",
         cache_dir.join("MY.txt").exists()
     );
-    rows(&geo, "after the refused refresh").await?;
+    rows(db, &geo, "after the refused refresh").await?;
 
-    let mutations = client
+    let mutations = db.get().await?
         .query(
             "SELECT event, actor_id, auditable_id, old_values->>'place_name', new_values->>'place_name' \
              FROM base_audit_mutations WHERE auditable_type='geonames_postcode_override' ORDER BY id",
@@ -381,7 +412,7 @@ async fn main() -> Result<()> {
             row.get::<_, Option<String>>(4)
         );
     }
-    let reference_writes: i64 = client
+    let reference_writes: i64 = db.get().await?
         .query_one(
             "SELECT count(*) FROM base_audit_mutations WHERE auditable_type LIKE 'geonames_%' AND auditable_type <> 'geonames_postcode_override'",
             &[],

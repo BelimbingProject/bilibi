@@ -29,7 +29,7 @@ use bilibi_base::events::{
 use bilibi_base::queue::{Config, Executor};
 use bilibi_base::schedule::Schedule;
 use bilibi_base::settings::{Settings, Target};
-use bilibi_database::{pool, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution, Provenance, Services};
 use bilibi_tenancy::{Authentication, Scope};
 use serde_json::json;
@@ -72,7 +72,6 @@ inventory::submit! { Contribution::new(SUBSCRIBERS, SUBSCRIBER, Provenance { mod
 }) }
 
 struct Proof {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     events: Arc<Events>,
     settings: Arc<Settings>,
@@ -87,12 +86,12 @@ impl Proof {
         println!("{} {label}: {detail}", if ok { "ok   " } else { "FAIL " });
     }
     /// Records one event as the admin, as a publisher's own write would.
-    async fn record(&self, name: &str, number: u32, refuse: bool) -> Result<i64> {
-        let mut client = self.db.get().await?;
+    async fn record(&self, db: &mut Db, name: &str, number: u32, refuse: bool) -> Result<i64> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                client,
                 self.admin.mutation_context("events.retention.walkthrough"),
             )
             .await?;
@@ -113,8 +112,8 @@ impl Proof {
     }
     /// Writes an event with no delivery: what a subscriber that was not
     /// mounted when it was recorded finds afterwards.
-    async fn unseen(&self, number: u32) -> Result<i64> {
-        Ok(self.db.get().await?.query_one(
+    async fn unseen(&self, db: &Db, number: u32) -> Result<i64> {
+        Ok(db.get().await?.query_one(
             "INSERT INTO base_events(tenant_id,publisher,name,version,subject,event_key,payload,trace_id) \
              VALUES(1,'core/user',$1,1,$2,$3,'{\"refuse\":false}'::jsonb,'walkthrough') RETURNING id",
             &[&NOTED, &format!("note:{number}"), &format!("noted:{number}")],
@@ -122,9 +121,9 @@ impl Proof {
     }
     /// Waits until the subscriber holds `delivered` receipts and `failing`
     /// deliveries that were refused at least once.
-    async fn settled(&self, delivered: i64, failing: i64) -> Result<()> {
+    async fn settled(&self, db: &Db, delivered: i64, failing: i64) -> Result<()> {
         for _ in 0..600 {
-            let row = self.db.get().await?.query_one(
+            let row = db.get().await?.query_one(
                 "SELECT count(*) FILTER (WHERE delivered_at IS NOT NULL),count(*) FILTER (WHERE delivered_at IS NULL AND last_error IS NOT NULL) \
                  FROM base_events_deliveries WHERE subscriber=$1",
                 &[&SUBSCRIBER],
@@ -137,9 +136,8 @@ impl Proof {
         println!("timed out waiting for {delivered} delivered and {failing} failing");
         Err(Error::Internal)
     }
-    async fn age(&self, id: i64, recorded_at: SystemTime) -> Result<()> {
-        self.db
-            .get()
+    async fn age(&self, db: &Db, id: i64, recorded_at: SystemTime) -> Result<()> {
+        db.get()
             .await?
             .execute(
                 "UPDATE base_events SET recorded_at=$2 WHERE id=$1",
@@ -149,9 +147,8 @@ impl Proof {
         Ok(())
     }
     /// Which of `ids` are still recorded.
-    async fn kept(&self, ids: &[i64]) -> Result<Vec<i64>> {
-        Ok(self
-            .db
+    async fn kept(&self, db: &Db, ids: &[i64]) -> Result<Vec<i64>> {
+        Ok(db
             .get()
             .await?
             .query(
@@ -164,9 +161,8 @@ impl Proof {
             .collect())
     }
     /// How many deliveries the events of `ids` still have.
-    async fn deliveries(&self, ids: &[i64]) -> Result<i64> {
-        Ok(self
-            .db
+    async fn deliveries(&self, db: &Db, ids: &[i64]) -> Result<i64> {
+        Ok(db
             .get()
             .await?
             .query_one(
@@ -176,9 +172,8 @@ impl Proof {
             .await?
             .get(0))
     }
-    async fn watermark(&self) -> Result<i64> {
-        Ok(self
-            .db
+    async fn watermark(&self, db: &Db) -> Result<i64> {
+        Ok(db
             .get()
             .await?
             .query_opt(
@@ -190,12 +185,9 @@ impl Proof {
     }
     /// The subscriber's missed count, first missed event, whether the count
     /// stopped early, and its pending and failing deliveries.
-    async fn gap(&self) -> Result<(i64, Option<i64>, bool, i64, i64)> {
-        let mut client = self.db.get().await?;
-        let states = self
-            .events
-            .subscriber_states(&mut client, &self.admin)
-            .await?;
+    async fn gap(&self, db: &mut Db) -> Result<(i64, Option<i64>, bool, i64, i64)> {
+        let client = db.get_mut().await?;
+        let states = self.events.subscriber_states(client, &self.admin).await?;
         let state = states
             .iter()
             .find(|state| state.subscriber == SUBSCRIBER)
@@ -209,19 +201,16 @@ impl Proof {
         ))
     }
     async fn prune(&self, now: SystemTime) -> Result<u64> {
-        let mut client = self
-            .db
-            .get_detached("the walkthrough's own checking connection")
-            .await?;
+        let mut client = bilibi_walkthrough_fixture::checking().await?;
         self.events.prune(&mut client, now).await
     }
     /// Sets the tenant's own keep time, as the settings page would.
-    async fn keep(&self, days: i64) -> Result<()> {
-        let mut client = self.db.get().await?;
+    async fn keep(&self, db: &mut Db, days: i64) -> Result<()> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                client,
                 self.admin.mutation_context("events.retention.walkthrough"),
             )
             .await?;
@@ -255,37 +244,46 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_web::verify_composition(db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
     )?;
     services.install(&modules)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let events = services.get::<Events>(SERVICE)?;
     let client = db.get().await?;
     let admin = services
         .get::<Authentication>("base/tenancy.authentication")?
         .authenticate(&**client, 1, 4, "events".into())
         .await?;
-    drop(client);
+    db.release();
     // Declaration grants nothing: the tenant admin grants delivery once.
     grants
-        .set_system(&admin, PRINCIPAL, DELIVER, Some(true))
+        .set_system(db, &admin, PRINCIPAL, DELIVER, Some(true))
         .await?;
     let registered = services
         .get::<Schedule>("base/schedule.store")?
         .definition("base/events-retention")
         .map(|registered| (registered.owner(), registered.definition().expression));
     let mut proof = Proof {
-        db: db.clone(),
         boundary: services.get("base/database.mutations")?,
         events: events.clone(),
         settings: services.get("base/settings.store")?,
@@ -300,6 +298,7 @@ async fn main() -> Result<()> {
 
     let executor = Executor::from_services(
         &services,
+        &pool,
         Config {
             concurrency: 4,
             poll_interval: Duration::from_millis(100),
@@ -309,7 +308,7 @@ async fn main() -> Result<()> {
     )?;
     let (stop, shutdown) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(executor.run(shutdown));
-    let result = run(&mut proof).await;
+    let result = run(db, &mut proof).await;
     let _ = stop.send(true);
     let _ = worker.await;
     result?;
@@ -320,27 +319,27 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn run(proof: &mut Proof) -> Result<()> {
+async fn run(db: &mut Db, proof: &mut Proof) -> Result<()> {
     // Two delivered notes, one the subscriber refuses, one event nobody reads.
-    let old = proof.record(NOTED, 1, false).await?;
-    let young = proof.record(NOTED, 2, false).await?;
-    let failing = proof.record(NOTED, 3, true).await?;
-    let unread = proof.record(UNREAD, 4, false).await?;
-    proof.settled(2, 1).await?;
+    let old = proof.record(db, NOTED, 1, false).await?;
+    let young = proof.record(db, NOTED, 2, false).await?;
+    let failing = proof.record(db, NOTED, 3, true).await?;
+    let unread = proof.record(db, UNREAD, 4, false).await?;
+    proof.settled(db, 2, 1).await?;
     // Two notes recorded while the subscriber was not mounted, then one more
     // that is delivered: the newest receipt lies after the gap.
-    let missed = proof.unseen(5).await?;
-    let missed_later = proof.unseen(6).await?;
-    let newest = proof.record(NOTED, 7, false).await?;
-    proof.settled(3, 1).await?;
+    let missed = proof.unseen(db, 5).await?;
+    let missed_later = proof.unseen(db, 6).await?;
+    let newest = proof.record(db, NOTED, 7, false).await?;
+    proof.settled(db, 3, 1).await?;
 
-    let gap = proof.gap().await?;
+    let gap = proof.gap(db).await?;
     proof.check(
         "two events are missed, from the first one without a delivery, with one delivery failing",
         gap == (2, Some(missed), false, 1, 1),
         format!("{gap:?}, first missed event {missed}"),
     );
-    let mark = proof.watermark().await?;
+    let mark = proof.watermark(db).await?;
     proof.check(
         "the watermark stops before the gap although a later event is delivered",
         (failing..missed).contains(&mark),
@@ -350,23 +349,25 @@ async fn run(proof: &mut Proof) -> Result<()> {
     // The default keep time is 90 days.
     let now = SystemTime::now();
     proof
-        .age(old, now - Duration::from_secs(90 * DAY + 1))
+        .age(db, old, now - Duration::from_secs(90 * DAY + 1))
         .await?;
     proof
-        .age(young, now - Duration::from_secs(90 * DAY - 1))
+        .age(db, young, now - Duration::from_secs(90 * DAY - 1))
         .await?;
     for id in [failing, unread, missed] {
-        proof.age(id, now - Duration::from_secs(120 * DAY)).await?;
+        proof
+            .age(db, id, now - Duration::from_secs(120 * DAY))
+            .await?;
     }
     let all = [old, young, failing, unread, missed, missed_later, newest];
     let deleted = proof.prune(now).await?;
-    let kept = proof.kept(&all).await?;
+    let kept = proof.kept(db, &all).await?;
     proof.check(
         "at 90 days the delivered event a second past the keep time and the event nobody reads go; the one a second inside stays",
         deleted == 2 && kept == [young, failing, missed, missed_later, newest],
         format!("deleted {deleted}, kept {kept:?}"),
     );
-    let receipts = proof.deliveries(&[old, unread]).await?;
+    let receipts = proof.deliveries(db, &[old, unread]).await?;
     proof.check(
         "a deleted event's deliveries go with it",
         receipts == 0,
@@ -383,7 +384,7 @@ async fn run(proof: &mut Proof) -> Result<()> {
         again == 0,
         format!("deleted {again}"),
     );
-    let gap = proof.gap().await?;
+    let gap = proof.gap(db).await?;
     proof.check(
         "the missed count is the same after the deletions",
         gap == (2, Some(missed), false, 1, 1),
@@ -391,15 +392,15 @@ async fn run(proof: &mut Proof) -> Result<()> {
     );
 
     // The tenant's own setting.
-    let refused = proof.keep(6).await;
+    let refused = proof.keep(db, 6).await;
     proof.check(
         "a keep time under 7 days is refused",
         matches!(refused, Err(Error::Invalid)),
         format!("{refused:?}"),
     );
-    proof.keep(30).await?;
+    proof.keep(db, 30).await?;
     let deleted = proof.prune(now).await?;
-    let kept = proof.kept(&all).await?;
+    let kept = proof.kept(db, &all).await?;
     proof.check(
         "with the tenant's keep time at 30 days the 90-day-old delivered event goes",
         deleted == 1 && kept == [failing, missed, missed_later, newest],
@@ -409,19 +410,25 @@ async fn run(proof: &mut Proof) -> Result<()> {
     // A replay closes the gap; the watermark moves on and the event can go.
     let replay = proof
         .events
-        .replay(&proof.admin, SUBSCRIBER, ReplayFrom::Event(missed), 1000)
+        .replay(
+            db,
+            &proof.admin,
+            SUBSCRIBER,
+            ReplayFrom::Event(missed),
+            1000,
+        )
         .await?;
     // The two deleted events took their receipts: one is left, two are new.
-    proof.settled(3, 1).await?;
-    let gap = proof.gap().await?;
-    let mark = proof.watermark().await?;
+    proof.settled(db, 3, 1).await?;
+    let gap = proof.gap(db).await?;
+    let mark = proof.watermark(db).await?;
     proof.check(
         "after a replay nothing is missed and the watermark reaches the newest event",
         replay.created == 2 && gap == (0, None, false, 1, 1) && mark == newest,
         format!("replay {replay:?}, {gap:?}, watermark {mark}"),
     );
     let deleted = proof.prune(now).await?;
-    let kept = proof.kept(&all).await?;
+    let kept = proof.kept(db, &all).await?;
     proof.check(
         "the replayed old event goes; the failing one is still kept",
         deleted == 1 && kept == [failing, missed_later, newest],

@@ -26,7 +26,7 @@ pub use gateway::{
 pub use retention::WORKER as RETENTION_WORKER;
 pub use store::{Filter, Interaction, Outcome, Page, LIST_CAP, PAGE_SIZES};
 
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_integration::Integration;
 use bilibi_module_registry::{
     contributions::{
@@ -106,7 +106,6 @@ pub enum Availability {
 
 /// The service (`base/ai.gateway`).
 pub struct Ai {
-    db: Db,
     settings: Arc<Settings>,
     integration: Arc<Integration>,
 }
@@ -142,13 +141,11 @@ inventory::submit! {
         migrations: &[("base-ai-001-interactions", include_str!("../migrations/001-interactions.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             Ok(Arc::new(Ai {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 settings: services.get::<Settings>("base/settings.store")?,
                 integration: services.get::<Integration>(bilibi_integration::SERVICE)?,
             }))
         } }, Service { id: PAGES, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 ai: services.get(SERVICE)?,
                 display: services.get("base/datetime.display")?,
                 locales: services.get("base/locale.locales")?,
@@ -159,8 +156,7 @@ inventory::submit! {
             Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(retention::Retention {
                 schedule: services.get("base/schedule.store")?,
                 settings: services.get("base/settings.store")?,
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
-            }))))
+                }))))
         } }],
     }
 }

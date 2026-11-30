@@ -10,10 +10,10 @@
 //! `BILIBI_PDF_DEMO_PORT` (first of three free local ports), the disposable-DB
 //! variables from the README and a database that is migrated.
 use bilibi_artifacts::{Artifacts, HtmlFuture, HtmlOwner, Operation, Owner, Reference, Served};
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
-use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::{json, Value};
 use std::{
     os::unix::fs::PermissionsExt,
@@ -36,7 +36,6 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const RED: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MCIgaGVpZ2h0PSI2MCI+PHJlY3Qgd2lkdGg9IjYwIiBoZWlnaHQ9IjYwIiBmaWxsPSIjZmYwMDAwIi8+PC9zdmc+";
 
 struct Orders {
-    db: bilibi_database::Db,
     probe: u16,
     marker: String,
 }
@@ -46,7 +45,7 @@ impl Owner for Orders {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         _: Operation,
@@ -65,6 +64,7 @@ impl Owner for Orders {
 impl HtmlOwner for Orders {
     fn render_html<'a>(
         &'a self,
+        _: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Scope,
         _: OrganisationId,
         reference: &'a Reference,
@@ -76,8 +76,9 @@ impl HtmlOwner for Orders {
             }
             if data["revoke_after"].as_bool() == Some(true) {
                 // Permission disappears after the document was selected but
-                // before it is published: Base must refuse to store it.
-                if let Ok(client) = self.db.get().await {
+                // before it is published: Base must refuse to store it. An
+                // operator elsewhere revokes it, on a connection of their own.
+                if let Ok(client) = bilibi_walkthrough_fixture::checking().await {
                     let _ = client
                         .execute(
                             "DELETE FROM walkthrough_html_orders WHERE subject='order-1'",
@@ -154,13 +155,14 @@ async fn proxy(
     port: u16,
     app: u16,
     wire: Arc<Mutex<Wire>>,
-    db: bilibi_database::Db,
+    pool: bilibi_database_pool::Pool,
 ) -> Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {
         while let Ok((mut browser, _)) = listener.accept().await {
-            let (wire, db) = (wire.clone(), db.clone());
+            // Each proxied request is a unit of work of its own (ADR 38).
+            let (wire, db) = (wire.clone(), pool.open());
             tokio::spawn(async move {
                 let mut first = vec![0u8; 8192];
                 let Ok(read) = browser.read(&mut first).await else {
@@ -280,8 +282,8 @@ async fn main() -> Result<()> {
         &marker,
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><rect width="60" height="60" fill="#ff00ff"/></svg>"##,
     )?;
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    bilibi_walkthrough_fixture::install(&mut pool.open()).await?;
     // Three consecutive free ports; pick a base outside the ephemeral range.
     let base: u16 = std::env::var("BILIBI_PDF_DEMO_PORT")
         .ok()
@@ -290,11 +292,11 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", base)).await?;
     let app_port = listener.local_addr()?.port();
     let wire = Arc::new(Mutex::new(Wire::default()));
-    let proxy_port = proxy(base + 1, app_port, wire.clone(), db.clone()).await?;
+    let proxy_port = proxy(base + 1, app_port, wire.clone(), pool.clone()).await?;
     let (probe_port, hits) = probe(base + 2).await?;
     // The reverse proxy preserves its browser-facing authority for the exact Host guard.
     let origin = format!("http://127.0.0.1:{proxy_port}");
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let store = app.services.get::<Artifacts>("base/artifacts.store")?;
     let router = bilibi_web::staff_router(app.clone());
     tokio::spawn(async move { axum::serve(listener, router).await });
@@ -303,9 +305,7 @@ async fn main() -> Result<()> {
     let authentication = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let actor = authentication
         .authenticate(&**client, 1, 1, "walkthrough".into())
         .await?;
@@ -314,7 +314,6 @@ async fn main() -> Result<()> {
         .await?;
     let company = OrganisationId::new(1).map_err(|_| "invalid company")?;
     let owner = Orders {
-        db: db.clone(),
         probe: probe_port,
         marker: marker.display().to_string(),
     };
@@ -325,12 +324,12 @@ async fn main() -> Result<()> {
         .get::<MutationBoundary>("base/database.mutations")?;
     let configure = |key: &'static str, value: Value| {
         let (settings, boundary, actor) = (settings.clone(), boundary.clone(), actor.clone());
-        let db = db.clone();
+        let mut db = pool.open();
         async move {
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             let mut tx = boundary
                 .begin(
-                    &mut client,
+                    client,
                     actor.mutation_context("artifacts.walkthrough.configure"),
                 )
                 .await?;
@@ -375,10 +374,11 @@ async fn main() -> Result<()> {
         kind: "invoice".into(),
     };
     let documents = store.for_owner(&actor, company, &owner);
+    let mut render_db = pool.open();
 
     println!("== render_inline: offline browser, hostile resources blocked");
     let inline = documents
-        .render_inline(&mut client, reference(), &json!({}))
+        .render_inline(&mut render_db, reference(), &json!({}))
         .await;
     show(
         "render_inline",
@@ -393,7 +393,7 @@ async fn main() -> Result<()> {
 
     println!("== render_view: browser fetches the single-use signed URL");
     let view = documents
-        .render_view(&mut client, reference(), &json!({}))
+        .render_view(&mut render_db, reference(), &json!({}))
         .await;
     show(
         "render_view",
@@ -446,50 +446,52 @@ async fn main() -> Result<()> {
         "peer without permission (no browser started)",
         store
             .for_owner(&peer, company, &owner)
-            .render_inline(&mut client, reference(), &json!({}))
+            .render_inline(&mut render_db, reference(), &json!({}))
             .await
             .map(|m| m.id),
     );
     show(
         "non-object data",
         documents
-            .render_inline(&mut client, reference(), &json!("x"))
+            .render_inline(&mut render_db, reference(), &json!("x"))
             .await
             .map(|m| m.id),
     );
     show(
         "template navigates away (meta refresh)",
         documents
-            .render_inline(&mut client, reference(), &json!({"refresh":true}))
+            .render_inline(&mut render_db, reference(), &json!({"refresh":true}))
             .await
             .map(|m| m.id),
     );
     show(
         "template failure (inline)",
         documents
-            .render_inline(&mut client, reference(), &json!({"fail":true}))
+            .render_inline(&mut render_db, reference(), &json!({"fail":true}))
             .await
             .map(|m| m.id),
     );
     show(
         "template failure (view)",
         documents
-            .render_view(&mut client, reference(), &json!({"fail":true}))
+            .render_view(&mut render_db, reference(), &json!({"fail":true}))
             .await
             .map(|m| m.id),
     );
 
     println!("== token expiry: proxy stalls the browser past the 2 second lifetime");
+    render_db.release();
     configure("pdf.signed_url_ttl_seconds", json!(1)).await??;
     wire.lock().unwrap().delay = Duration::from_secs(2);
     show(
         "expired token",
         documents
-            .render_view(&mut client, reference(), &json!({}))
+            .render_view(&mut render_db, reference(), &json!({}))
             .await
             .map(|m| m.id),
     );
     wire.lock().unwrap().delay = Duration::ZERO;
+    render_db.release();
     configure("pdf.signed_url_ttl_seconds", json!(20)).await??;
 
     println!("== reauthorization on the route: permission revoked while the request is in flight");
@@ -497,7 +499,7 @@ async fn main() -> Result<()> {
     show(
         "revoked mid-flight",
         documents
-            .render_view(&mut client, reference(), &json!({}))
+            .render_view(&mut render_db, reference(), &json!({}))
             .await
             .map(|m| m.id),
     );
@@ -513,7 +515,7 @@ async fn main() -> Result<()> {
     show(
         "revoked after render_inline template",
         documents
-            .render_inline(&mut client, reference(), &json!({"revoke_after":true}))
+            .render_inline(&mut render_db, reference(), &json!({"revoke_after":true}))
             .await
             .map(|m| m.id),
     );
@@ -525,7 +527,7 @@ async fn main() -> Result<()> {
     show(
         "revoked after render_view template",
         documents
-            .render_view(&mut client, reference(), &json!({"revoke_after":true}))
+            .render_view(&mut render_db, reference(), &json!({"revoke_after":true}))
             .await
             .map(|m| m.id),
     );
@@ -540,24 +542,27 @@ async fn main() -> Result<()> {
     );
 
     println!("== engine limits");
+    render_db.release();
     configure("pdf.render_origin", json!("")).await??;
     show(
         "view without pdf.render_origin",
         documents
-            .render_view(&mut client, reference(), &json!({}))
+            .render_view(&mut render_db, reference(), &json!({}))
             .await
             .map(|m| m.id),
     );
+    render_db.release();
     configure(
         "pdf.render_origin",
         json!(format!("http://127.0.0.1:{proxy_port}")),
     )
     .await??;
+    render_db.release();
     configure("pdf.chromium.binary", json!("/nonexistent/chrome")).await??;
     show(
         "missing browser",
         documents
-            .render_inline(&mut client, reference(), &json!({}))
+            .render_inline(&mut render_db, reference(), &json!({}))
             .await
             .map(|m| m.id),
     );
@@ -569,11 +574,13 @@ async fn main() -> Result<()> {
         format!("#!/bin/sh\nsleep 7\nexec '{chromium}' \"$@\"\n"),
     )?;
     std::fs::set_permissions(&cold, std::fs::Permissions::from_mode(0o700))?;
+    render_db.release();
     configure("pdf.chromium.binary", json!(cold.display().to_string())).await??;
+    render_db.release();
     configure("pdf.render_timeout_seconds", json!(5)).await??;
     let started = std::time::Instant::now();
     let printed = documents
-        .render_inline(&mut client, reference(), &json!({}))
+        .render_inline(&mut render_db, reference(), &json!({}))
         .await
         .map(|m| m.id);
     let elapsed = started.elapsed().as_secs_f32();
@@ -588,19 +595,24 @@ async fn main() -> Result<()> {
     let slow = out.join("hang.sh");
     std::fs::write(&slow, "#!/bin/sh\nsleep 60\n")?;
     std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o700))?;
+    render_db.release();
     configure("pdf.chromium.binary", json!(slow.display().to_string())).await??;
+    render_db.release();
     configure("pdf.launch_timeout_seconds", json!(2)).await??;
     let started = std::time::Instant::now();
     show(
         "browser that never answers (2 s start limit)",
         documents
-            .render_inline(&mut client, reference(), &json!({}))
+            .render_inline(&mut render_db, reference(), &json!({}))
             .await
             .map(|m| m.id),
     );
     println!("returned after {:.1}s", started.elapsed().as_secs_f32());
+    render_db.release();
     configure("pdf.chromium.binary", json!(chromium)).await??;
+    render_db.release();
     configure("pdf.launch_timeout_seconds", json!(60)).await??;
+    render_db.release();
     configure("pdf.render_timeout_seconds", json!(30)).await??;
     println!(
         "probe hits across all refusals: {}",

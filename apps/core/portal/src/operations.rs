@@ -122,10 +122,10 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let access = access()?;
-            let client = access.db.get().await.map_err(Error::from)?;
+            let client = _client.sql_client().await?;
             match self {
                 Self::Site => {
-                    let site = access.site(&**client, scope).await.map_err(found)?;
+                    let site = access.site(client, scope).await.map_err(found)?;
                     Ok(Output::Data(Data::Json(json!({
                         "site": site.map(|site| site.to_json()),
                     }))))
@@ -134,7 +134,7 @@ impl ReadHandler for Read {
                     let page = input["page"].as_i64().unwrap_or(1).max(1);
                     let size = input["page_size"].as_i64().unwrap_or(25).clamp(1, 100);
                     let (entries, total) = access
-                        .registrations(&**client, scope, page, size)
+                        .registrations(client, scope, page, size)
                         .await
                         .map_err(found)?;
                     Ok(Output::Page(Page {
@@ -151,7 +151,7 @@ impl ReadHandler for Read {
                     let page = input["page"].as_i64().unwrap_or(1).max(1);
                     let size = input["page_size"].as_i64().unwrap_or(25).clamp(1, 100);
                     let (entries, total) = access
-                        .accounts(&**client, scope, page, size)
+                        .accounts(client, scope, page, size)
                         .await
                         .map_err(found)?;
                     Ok(Output::Page(Page {
@@ -168,7 +168,7 @@ impl ReadHandler for Read {
                     let page = input["page"].as_i64().unwrap_or(1).max(1);
                     let size = input["page_size"].as_i64().unwrap_or(25).clamp(1, 100);
                     let (entries, total) = access
-                        .invitations(&**client, scope, page, size)
+                        .invitations(client, scope, page, size)
                         .await
                         .map_err(found)?;
                     Ok(Output::Page(Page {
@@ -291,13 +291,13 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 38).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = access()?.db.get().await.map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let pooled = client.sql_client().await?;
+                    self.preview_on(pooled, scope, input).await
                 }
             }
         })

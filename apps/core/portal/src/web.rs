@@ -141,7 +141,6 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub access: Arc<PortalService>,
     pub users: Arc<bilibi_user::UserService>,
     pub persons: Arc<bilibi_person::PersonService>,
@@ -309,16 +308,16 @@ impl PortalPage {
     fn flash(&mut self, kind: StatusKind, message: impl Into<String>) {
         self.flash = Some((kind, message.into()));
     }
-    async fn can_manage(&self, scope: &Scope) -> Result<bool> {
-        let client = self.pages.db.get().await?;
+    async fn can_manage(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         match bilibi_authz::authorize_key(&**client, scope, MANAGE).await {
             Ok(()) => Ok(true),
             Err(Error::Forbidden) => Ok(false),
             Err(error) => Err(error),
         }
     }
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.pages.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -330,12 +329,12 @@ impl PortalPage {
             .display(&**client, scope, None, locale)
             .await
     }
-    async fn site(&self, scope: &Scope) -> Result<Option<Site>> {
-        let client = self.pages.db.get().await?;
+    async fn site(&self, db: &Db, scope: &Scope) -> Result<Option<Site>> {
+        let client = db.get().await?;
         self.pages.access.site(&**client, scope).await
     }
-    async fn invitations(&self, scope: &Scope) -> Result<(Vec<Invitation>, u64)> {
-        let client = self.pages.db.get().await?;
+    async fn invitations(&self, db: &Db, scope: &Scope) -> Result<(Vec<Invitation>, u64)> {
+        let client = db.get().await?;
         let (rows, total) = self
             .pages
             .access
@@ -348,8 +347,13 @@ impl PortalPage {
             .await?;
         Ok((rows, total as u64))
     }
-    async fn companies(&self, scope: &Scope, rows: &[Invitation]) -> Result<HashMap<i64, String>> {
-        let client = self.pages.db.get().await?;
+    async fn companies(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        rows: &[Invitation],
+    ) -> Result<HashMap<i64, String>> {
+        let client = db.get().await?;
         let mut names = HashMap::new();
         for id in rows.iter().filter_map(|row| row.organisation) {
             if let std::collections::hash_map::Entry::Vacant(entry) = names.entry(id) {
@@ -361,10 +365,10 @@ impl PortalPage {
         Ok(names)
     }
 
-    async fn table(&mut self, scope: &Scope, can_manage: bool) -> Result<Html> {
-        let (rows, total) = self.invitations(scope).await?;
-        let companies = self.companies(scope, &rows).await?;
-        let display = self.display(scope).await?;
+    async fn table(&mut self, db: &Db, scope: &Scope, can_manage: bool) -> Result<Html> {
+        let (rows, total) = self.invitations(db, scope).await?;
+        let companies = self.companies(db, scope, &rows).await?;
+        let display = self.display(db, scope).await?;
         self.columns.load(&rows, |row| row.id.to_string());
         let mut flex_rows = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -454,9 +458,9 @@ impl PortalPage {
     }
 
     /// The customer accounts invitations made, with revoke and restore.
-    async fn accounts_table(&mut self, scope: &Scope, can_manage: bool) -> Result<Html> {
+    async fn accounts_table(&mut self, db: &Db, scope: &Scope, can_manage: bool) -> Result<Html> {
         let (mut rows, mut total) = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             self.pages
                 .access
                 .accounts(
@@ -468,7 +472,7 @@ impl PortalPage {
                 .await?
         };
         let reset_requests = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             if let Some((tenant, id)) = self
                 .linked_recovery
                 .filter(|(tenant, _)| *tenant != scope.tenant())
@@ -502,9 +506,9 @@ impl PortalPage {
                 requests
             }
         };
-        let display = self.display(scope).await?;
+        let display = self.display(db, scope).await?;
         let companies = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             let mut names = HashMap::new();
             let cross_tenant = self
                 .linked_recovery
@@ -630,9 +634,9 @@ impl PortalPage {
     }
 
     /// The requests for an account, with approve and reject on confirmed ones.
-    async fn requests_table(&mut self, scope: &Scope, can_manage: bool) -> Result<Html> {
+    async fn requests_table(&mut self, db: &Db, scope: &Scope, can_manage: bool) -> Result<Html> {
         let (rows, total) = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             self.pages
                 .access
                 .registrations(
@@ -740,6 +744,7 @@ impl PortalPage {
     }
     async fn site_facts(
         &self,
+        db: &Db,
         scope: &Scope,
         site: Option<&Site>,
         can_manage: bool,
@@ -750,7 +755,7 @@ impl PortalPage {
             ));
         };
         let origin = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             self.pages
                 .access
                 .public_origin(&**client, scope.tenant())
@@ -808,7 +813,7 @@ impl PortalPage {
         }
         Ok(html)
     }
-    async fn invite_form(&self, scope: &Scope) -> Result<Option<InviteForm>> {
+    async fn invite_form(&self, db: &Db, scope: &Scope) -> Result<Option<InviteForm>> {
         let Some(draft) = self.invite.as_ref() else {
             return Ok(None);
         };
@@ -837,7 +842,7 @@ impl PortalPage {
         ))?;
         let affiliation = match draft.person {
             None => None,
-            Some(chosen) => Some(self.affiliation_field(scope, chosen, draft).await?),
+            Some(chosen) => Some(self.affiliation_field(db, scope, chosen, draft).await?),
         };
         Ok(Some(InviteForm {
             summary: summary(
@@ -886,6 +891,7 @@ impl PortalPage {
     }
     async fn affiliation_field(
         &self,
+        db: &Db,
         scope: &Scope,
         person: PersonId,
         draft: &InviteDraft,
@@ -907,7 +913,7 @@ impl PortalPage {
             page_size: 100,
             ..bilibi_affiliation::Search::default()
         };
-        let page = match self.pages.affiliations.search(scope, &query).await {
+        let page = match self.pages.affiliations.search(db, scope, &query).await {
             Ok(page) => page,
             Err(Error::Forbidden) => {
                 return Ok(field
@@ -916,7 +922,7 @@ impl PortalPage {
             }
             Err(error) => return Err(error),
         };
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let mut options = Vec::with_capacity(page.entries.len());
         for affiliation in page.entries {
             let organisation = affiliation.affiliation.organisation_id.get();
@@ -934,9 +940,9 @@ impl PortalPage {
             .hint("For a business customer, the company it signs in for. Leave empty for a private customer."))
     }
 
-    async fn body(&mut self, scope: &Scope) -> Result<String> {
-        let can_manage = self.can_manage(scope).await?;
-        let site = self.site(scope).await?;
+    async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        let can_manage = self.can_manage(db, scope).await?;
+        let site = self.site(db, scope).await?;
         let invitable = can_manage && site.as_ref().is_some_and(|site| site.enabled);
         // A contact dropped on the page opens the same invitation review as
         // "+ Customer", so the tile accepts one only when the button shows.
@@ -956,14 +962,14 @@ impl PortalPage {
         } else {
             Html::EMPTY
         };
-        let table = self.table(scope, can_manage).await?;
-        let accounts = self.accounts_table(scope, can_manage).await?;
-        let requests = self.requests_table(scope, can_manage).await?;
+        let table = self.table(db, scope, can_manage).await?;
+        let accounts = self.accounts_table(db, scope, can_manage).await?;
+        let requests = self.requests_table(db, scope, can_manage).await?;
         let approving = self
             .invite
             .as_ref()
             .is_some_and(|draft| draft.registration.is_some());
-        let invite = self.invite_form(scope).await?;
+        let invite = self.invite_form(db, scope).await?;
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
             match kind {
@@ -986,7 +992,9 @@ impl PortalPage {
             flash,
             actions,
             options_form: self.options_form(),
-            site_facts: self.site_facts(scope, site.as_ref(), can_manage).await?,
+            site_facts: self
+                .site_facts(db, scope, site.as_ref(), can_manage)
+                .await?,
             table,
             accounts,
             reset_dialog,
@@ -1017,6 +1025,7 @@ impl PortalPage {
     /// refusal to show on the form; a denial becomes the page's flash.
     async fn submit(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &'static str,
@@ -1030,7 +1039,7 @@ impl PortalPage {
             event,
             contract,
         };
-        match self.pages.contracts.submit(&call, input).await {
+        match self.pages.contracts.submit(db, &call, input).await {
             Ok(_) => Ok(Some(Ok(()))),
             Err(ContractError::InvalidInput(fields)) => Ok(Some(Err(fields))),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
@@ -1042,9 +1051,14 @@ impl PortalPage {
     }
 
     /// The "Non-local actions" link's records (`?drop=person:42`), opened as a drop.
-    async fn open_dropped(&mut self, scope: &Scope, query: &HashMap<String, String>) -> Result<()> {
+    async fn open_dropped(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<()> {
         match query.get(records::DROP_PARAM) {
-            Some(text) => self.receive_drop(scope, text).await,
+            Some(text) => self.receive_drop(db, scope, text).await,
             None => Ok(()),
         }
     }
@@ -1054,6 +1068,7 @@ impl PortalPage {
     /// the contract when it is sent.
     async fn choose_person(
         &self,
+        db: &mut Db,
         scope: &Scope,
         mut draft: InviteDraft,
         kind: &str,
@@ -1064,11 +1079,11 @@ impl PortalPage {
             .ok()
             .and_then(|id| PersonId::new(id).ok())
             .ok_or(Error::Invalid)?;
-        let found = self.pages.persons.read(scope, person).await?;
+        let found = self.pages.persons.read(db, scope, person).await?;
         draft.chosen = self
             .pages
             .records
-            .resolve(scope, &[bilibi_records::Reference::new(kind, id)])
+            .resolve(db, scope, &[bilibi_records::Reference::new(kind, id)])
             .await?
             .into_iter()
             .next();
@@ -1087,12 +1102,12 @@ impl PortalPage {
     /// request only: `Records::receive` re-reads it under this person's scope,
     /// and the review commits `core.portal.invitation.create`, which
     /// decides again.
-    async fn receive_drop(&mut self, scope: &Scope, text: &str) -> Result<()> {
-        if !self.can_manage(scope).await? {
+    async fn receive_drop(&mut self, db: &mut Db, scope: &Scope, text: &str) -> Result<()> {
+        if !self.can_manage(db, scope).await? {
             self.flash(StatusKind::Error, DENIED);
             return Ok(());
         }
-        if !self.site(scope).await?.is_some_and(|site| site.enabled) {
+        if !self.site(db, scope).await?.is_some_and(|site| site.enabled) {
             self.flash(
                 StatusKind::Error,
                 "The portal is off. Turn it on before inviting customers.",
@@ -1113,7 +1128,7 @@ impl PortalPage {
         match self
             .pages
             .records
-            .receive(scope, INVITE_TARGET, text)
+            .receive(db, scope, INVITE_TARGET, text)
             .await?
         {
             Ok(dropped) => {
@@ -1121,7 +1136,7 @@ impl PortalPage {
                 let person = &dropped[0];
                 let draft = self.invite.take().unwrap_or_default();
                 self.invite = Some(
-                    self.choose_person(scope, draft, &person.reference.kind, &person.id)
+                    self.choose_person(db, scope, draft, &person.reference.kind, &person.id)
                         .await?,
                 );
             }
@@ -1130,7 +1145,13 @@ impl PortalPage {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "request_reset_two_factor" => {
@@ -1140,7 +1161,7 @@ impl PortalPage {
                     .filter(|(_, linked)| *linked == id)
                     .map(|(tenant, _)| tenant)
                     .unwrap_or_else(|| scope.tenant());
-                let client = self.pages.db.get().await?;
+                let client = db.get().await?;
                 if bilibi_user::customer_reset_requests(&**client, scope, tenant, &[id])
                     .await?
                     .contains_key(&id)
@@ -1182,7 +1203,7 @@ impl PortalPage {
                 match self
                     .pages
                     .contracts
-                    .submit(&call, json!({"tenant_id":tenant,"user_id": id}))
+                    .submit(db, &call, json!({"tenant_id":tenant,"user_id": id}))
                     .await
                 {
                     Ok(_) => {
@@ -1251,11 +1272,11 @@ impl PortalPage {
                 self.columns.handle(&params);
             }
             "edit_options" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
-                let site = self.site(scope).await?;
+                let site = self.site(db, scope).await?;
                 self.options = Some(OptionsDraft {
                     registration: site.as_ref().is_some_and(|site| site.registration),
                     version: site.map(|site| site.version),
@@ -1285,7 +1306,7 @@ impl PortalPage {
                     input["version"] = json!(version);
                 }
                 match self
-                    .submit(scope, credential, "save_options", OPTIONS_SET, input)
+                    .submit(db, scope, credential, "save_options", OPTIONS_SET, input)
                     .await?
                 {
                     Some(Ok(())) => {
@@ -1300,7 +1321,7 @@ impl PortalPage {
                 }
             }
             "show_invite" => {
-                if self.can_manage(scope).await? {
+                if self.can_manage(db, scope).await? {
                     self.invite = Some(InviteDraft::default());
                 } else {
                     self.flash(StatusKind::Error, DENIED);
@@ -1329,7 +1350,7 @@ impl PortalPage {
                         draft.hits = self
                             .pages
                             .records
-                            .search(scope, &[PERSON_KIND], &query)
+                            .search(db, scope, &[PERSON_KIND], &query)
                             .await?;
                         draft.query = query;
                     }
@@ -1357,7 +1378,7 @@ impl PortalPage {
                     input["affiliation_id"] = json!(affiliation.get());
                 }
                 match self
-                    .submit(scope, credential, "invite", contract, input)
+                    .submit(db, scope, credential, "invite", contract, input)
                     .await?
                 {
                     Some(Ok(())) => {
@@ -1392,14 +1413,14 @@ impl PortalPage {
                     .and_then(|record| record.split_once(':'))
                     .filter(|(kind, _)| *kind == PERSON_KIND)
                     .ok_or(Error::Invalid)?;
-                self.invite = Some(self.choose_person(scope, draft, kind, id).await?);
+                self.invite = Some(self.choose_person(db, scope, draft, kind, id).await?);
             }
             // A contact dropped on the page (or carried here by "Non-local actions"):
             // the invitation review opens on that Person, as if "+ Customer"
             // had been pressed and the Person picked.
             records::DROP_EVENT => {
                 let text = get("records").ok_or(Error::Invalid)?;
-                self.receive_drop(scope, text).await?;
+                self.receive_drop(db, scope, text).await?;
             }
             "clear_person" => {
                 if let Some(draft) = self.invite.as_mut() {
@@ -1411,7 +1432,7 @@ impl PortalPage {
                 }
             }
             "revoke" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
@@ -1423,7 +1444,7 @@ impl PortalPage {
                     return Ok(());
                 };
                 match self
-                    .submit(scope, credential, "confirm_revoke", REVOKE, json!({"id": id}))
+                    .submit(db, scope, credential, "confirm_revoke", REVOKE, json!({"id": id}))
                     .await
                 {
                     Ok(Some(Ok(()))) => self.flash(StatusKind::Success, "Invitation revoked."),
@@ -1438,13 +1459,13 @@ impl PortalPage {
             // A new link to the invitation's person and address, through
             // the same contract as a new invitation, which replaces the old.
             "resend" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
                 let invitation = {
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     self.pages.access.invitation(&**client, scope, id).await?
                 };
                 let mut input = json!({"person_id": invitation.person.get(), "name": invitation.name, "email": invitation.email});
@@ -1452,7 +1473,7 @@ impl PortalPage {
                     input["affiliation_id"] = json!(affiliation.get());
                 }
                 match self
-                    .submit(scope, credential, "resend", INVITE, input)
+                    .submit(db, scope, credential, "resend", INVITE, input)
                     .await?
                 {
                     Some(Ok(())) => self.flash(
@@ -1476,13 +1497,13 @@ impl PortalPage {
             // Approving opens the invite dialog for the request: staff choose
             // the Person (matching or creating it first) and its company.
             "approve" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
                 let registration = {
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     self.pages.access.registration(&**client, scope, id).await?
                 };
                 self.invite = Some(InviteDraft {
@@ -1496,12 +1517,12 @@ impl PortalPage {
                     draft.hits = self
                         .pages
                         .records
-                        .search(scope, &[PERSON_KIND], &draft.query)
+                        .search(db, scope, &[PERSON_KIND], &draft.query)
                         .await?;
                 }
             }
             "reject" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
@@ -1514,6 +1535,7 @@ impl PortalPage {
                 };
                 match self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "confirm_reject",
@@ -1532,7 +1554,7 @@ impl PortalPage {
                 }
             }
             "revoke_access" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
@@ -1559,7 +1581,7 @@ impl PortalPage {
                     )
                 };
                 match self
-                    .submit(scope, credential, event, contract, json!({"id": id}))
+                    .submit(db, scope, credential, event, contract, json!({"id": id}))
                     .await
                 {
                     Ok(Some(Ok(()))) => self.flash(StatusKind::Success, done),
@@ -1591,8 +1613,8 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut page = PortalPage::new(self, request.query)?;
-            page.open_dropped(scope, request.query).await?;
-            let html = page.body(scope).await?;
+            page.open_dropped(request.db, scope, request.query).await?;
+            let html = page.body(request.db, scope).await?;
             Ok(PageBody {
                 html,
                 live: true,
@@ -1614,7 +1636,7 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut page = PortalPage::new(self, request.query)?;
-            page.open_dropped(scope, request.query).await?;
+            page.open_dropped(request.db, scope, request.query).await?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(page);
             Ok(Some(state))
         })
@@ -1643,10 +1665,11 @@ impl LiveState<Scope, Error> for PortalPage {
                         );
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.body(request.scope).await?;
+            let html = self.body(request.db, request.scope).await?;
             let mut query = self.list.to_params();
             query.extend(self.accounts.to_params());
             query.extend(self.requests.to_params());

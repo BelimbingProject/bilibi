@@ -76,7 +76,7 @@ impl Page<PublicScope, Error> for ContactPage {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::NotFound)?;
             let (heading, success, error) = match request.query.get("receipt") {
-                Some(token) => match self.0.receipt(scope, ACTION, token).await? {
+                Some(token) => match self.0.receipt(request.db, scope, ACTION, token).await? {
                     Some(Receipt::Accepted) => ("Thank you", "We will be in touch.", ""),
                     Some(Receipt::Refused(_)) => ("Contact us", "", "REFUSED"),
                     None => ("Contact us", "", "UNKNOWN RECEIPT"),
@@ -87,7 +87,7 @@ impl Page<PublicScope, Error> for ContactPage {
             };
             // The refusal's own words, when there are any.
             let words = match request.query.get("receipt") {
-                Some(token) => match self.0.receipt(scope, ACTION, token).await? {
+                Some(token) => match self.0.receipt(request.db, scope, ACTION, token).await? {
                     Some(Receipt::Refused(Some(words))) => words,
                     _ => String::new(),
                 },
@@ -98,7 +98,11 @@ impl Page<PublicScope, Error> for ContactPage {
             } else {
                 words
             };
-            let mut fields = self.0.ticket(scope, ACTION, "contact:1").await?.fields()?;
+            let mut fields = self
+                .0
+                .ticket(request.db, scope, ACTION, "contact:1")
+                .await?
+                .fields()?;
             fields.push(
                 Html::render(
                     &Field::in_form("contact", "email")
@@ -283,8 +287,11 @@ fn form(ticket: &str, email: &str, trap: &str) -> String {
 
 #[tokio::main]
 async fn main() -> Result<std::process::ExitCode> {
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // The places count by the UTC hour, and this proof takes about a minute
     // and a half: start it clear of the hour's end.
     let into_hour = std::time::SystemTime::now()
@@ -307,11 +314,11 @@ async fn main() -> Result<std::process::ExitCode> {
         .map_or("", |(_, port)| port)
         .to_owned();
     let staff = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:3999".into());
-    let app = bilibi_web::App::new(db.clone(), &staff)?;
+    let app = bilibi_web::App::new(&pool, &staff)?;
     let public = app.services.get::<Public>(bilibi_base::public::SERVICE)?;
     for (tenant, host) in [(1, ONE), (2, TWO)] {
         public
-            .bind_hostname(&app.mutations, tenant, host, true)
+            .bind_hostname(db, &app.mutations, tenant, host, true)
             .await?
             .map_err(|_| Error::Invalid)?;
     }
@@ -336,6 +343,7 @@ async fn main() -> Result<std::process::ExitCode> {
     };
     let origin = Some(one.clone());
 
+    db.release();
     let shown = page().await?;
     check(
         "the page shows a ticket",
@@ -423,6 +431,7 @@ async fn main() -> Result<std::process::ExitCode> {
             &[&ACTION],
         )
         .await?;
+    db.release();
     let ticket = ticket_of(&page().await?.body)?;
     tokio::time::sleep(Duration::from_secs(61)).await;
     let calls = CALLS.load(Ordering::SeqCst);

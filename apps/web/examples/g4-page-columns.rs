@@ -136,13 +136,11 @@ struct Item {
 }
 
 struct Pages {
-    db: Db,
     views: Arc<PageViews>,
     contracts: Arc<bilibi_base::agent_api::page::PageContracts>,
 }
 
 struct State {
-    db: Db,
     contracts: Arc<bilibi_base::agent_api::page::PageContracts>,
     list: ListState,
     columns: PageColumns,
@@ -172,7 +170,6 @@ fn badge(category: &str) -> BadgeKind {
 impl State {
     async fn new(pages: &Pages, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
-            db: pages.db.clone(),
             contracts: pages.contracts.clone(),
             list: parse(query)?,
             columns: PageColumns::mount(pages.views.clone(), ROOT, builtins())
@@ -194,8 +191,8 @@ impl State {
 
     /// The owner's own list: the tenant's items searched, filtered, sorted
     /// and paged here. Grid only projects the walked columns for this page.
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         let rows = client
             .query(
                 "SELECT id, name, category, quantity FROM base_grid_ref_items WHERE tenant_id = $1",
@@ -209,7 +206,7 @@ impl State {
             )
             .await?
             .get(0);
-        drop(client);
+        db.release();
         let needle = self.list.search.trim().to_lowercase();
         let category = self.list.filters["category"].as_str();
         let mut items: Vec<Item> = rows
@@ -240,7 +237,7 @@ impl State {
         let keys: Vec<Value> = page.entries.iter().map(|item| json!(item.id)).collect();
         let offset = self.list.offset() as usize;
         let shown = keys.len();
-        self.columns.load(scope, &keys, &self.display()).await?;
+        self.columns.load(db, scope, &keys, &self.display()).await?;
         self.items = items.drain(offset..offset + shown).collect();
         Ok(())
     }
@@ -389,8 +386,8 @@ impl State {
     /// Restricts or lifts `reference_items.unit_cost` for every role the
     /// signed-in account holds: what an operator does on the Field
     /// Restrictions screen, done here so the pruning can be watched live.
-    async fn restrict(&self, scope: &Scope, on: bool) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn restrict(&self, db: &Db, scope: &Scope, on: bool) -> Result<()> {
+        let client = db.get().await?;
         if on {
             client.execute(
                 "INSERT INTO field_restrictions(tenant_id, role_id, table_id, field_id) SELECT tenant_id, role_id, 'reference_items', 'unit_cost' FROM principal_roles WHERE tenant_id = $1 AND user_id = $2 ON CONFLICT DO NOTHING",
@@ -417,8 +414,11 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Forbidden)?;
             let mut state = State::new(self, request.query).await?;
-            state.columns.from_params(scope, request.query).await?;
-            state.load(scope).await?;
+            state
+                .columns
+                .from_params(request.db, scope, request.query)
+                .await?;
+            state.load(request.db, scope).await?;
             Ok(PageBody {
                 html: state.body()?,
                 live: true,
@@ -431,7 +431,10 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Forbidden)?;
             let mut state = State::new(self, request.query).await?;
-            state.columns.from_params(scope, request.query).await?;
+            state
+                .columns
+                .from_params(request.db, scope, request.query)
+                .await?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(state);
             Ok(Some(state))
         })
@@ -447,7 +450,7 @@ impl LiveState<Scope, Error> for State {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     self.list = parse(values)?;
-                    self.columns.from_params(scope, values).await?;
+                    self.columns.from_params(request.db, scope, values).await?;
                 }
                 LiveInput::Event(event) => {
                     let query = self.query();
@@ -456,6 +459,7 @@ impl LiveState<Scope, Error> for State {
                         Some("grid") => match self
                             .columns
                             .handle(
+                                request.db,
                                 scope,
                                 &PageColumns::event_values(event)?,
                                 grid::ViewCaller {
@@ -491,14 +495,17 @@ impl LiveState<Scope, Error> for State {
                                 self.mode = mode;
                             }
                         }
-                        Some("restrict") => self.restrict(scope, get("on") == Some("true")).await?,
+                        Some("restrict") => {
+                            self.restrict(request.db, scope, get("on") == Some("true"))
+                                .await?
+                        }
                         _ => return Err(Error::Invalid),
                     }
                 }
             }
-            self.columns.refresh_views(scope).await?;
+            self.columns.refresh_views(request.db, scope).await?;
             if reload {
-                self.load(scope).await?;
+                self.load(request.db, scope).await?;
             }
             Ok(LiveBody {
                 html: self.body()?,
@@ -515,7 +522,6 @@ inventory::submit! {
         dependencies: &["base/ui", "base/grid", "base/database", "base/agent_api"], migrations: &[], services: &[Service {
             id: "extensions/g4_page_columns.pages",
             factory: |services| Ok(Arc::new(PageService::<Scope, Error>(Arc::new(Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 views: services.get::<PageViews>(PAGE_VIEWS)?,
                 contracts: services.get(bilibi_base::agent_api::page::SERVICE)?,
             })))),
@@ -533,14 +539,16 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_GRID_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_GRID_DEMO=disposable on a disposable migrated database".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN")?;
     let bind = std::env::var("BIND_ADDR")?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     db.get()
         .await?
@@ -548,6 +556,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     println!("Page columns at {origin}/g4-page-columns");
+    db.release();
     axum::serve(listener, bilibi_web::staff_router(app))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

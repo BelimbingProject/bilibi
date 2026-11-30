@@ -258,16 +258,19 @@ impl ReadHandler for ForPerson {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let person = person_id(input)?;
             let company = current_company(scope)?;
-            let standing = owner()?.for_person(scope, company, person).await?;
+            let standing = owner()?.for_person(db, scope, company, person).await?;
             Ok(json!({
                 "person_id": person.get(),
                 "default_new_address": match standing.default {
@@ -286,9 +289,12 @@ impl ReadHandler for History {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
@@ -300,6 +306,7 @@ impl ReadHandler for History {
             reader.done(())?;
             let versions = owner()?
                 .history(
+                    db,
                     scope,
                     current_company(scope)?,
                     person,
@@ -316,15 +323,21 @@ impl ReadHandler for Preview {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let question = question(scope, input)?;
-            let answer = owner()?.preview(scope, &question).await.map_err(refused)?;
+            let answer = owner()?
+                .preview(db, scope, &question)
+                .await
+                .map_err(refused)?;
             Ok(answer_json(answer).into())
         })
     }

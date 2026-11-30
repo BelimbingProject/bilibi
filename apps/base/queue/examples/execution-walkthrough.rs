@@ -12,7 +12,7 @@ use bilibi_base::{
     settings::{Definition, Editor, ScopeKind, Setting, Settings, Target, ValueType, DEFINITIONS},
     step_up::StepUp,
 };
-use bilibi_database::{pool, Change, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Change, Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution, Provenance, Services};
 use bilibi_queue::{
     self as store, Config, Execution, Executor, Handler, HandlerBinding, HandlerFuture,
@@ -82,13 +82,16 @@ fn allowlist(args: Value) -> Result<Value> {
 // The fixture's accounts sign in through Core User's verifier, which the
 // linked Platform binds; this executable binds none of its own.
 struct Specimen {
-    db: Db,
-    boundary: Arc<MutationBoundary>,
     companies: Arc<bilibi_core::company::CompanyService>,
     settings: Arc<Settings>,
 }
 impl Handler for Specimen {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let mode = args["mode"].as_str().unwrap_or("invalid");
             println!(
@@ -109,13 +112,13 @@ impl Handler for Specimen {
                 "late-write" => tokio::time::sleep(Duration::from_secs(5)).await,
                 "fenced-write" => tokio::time::sleep(Duration::from_millis(700)).await,
                 "secret" => {
-                    if let Some(outcome) = self.read_secret(execution).await {
+                    if let Some(outcome) = self.read_secret(db, execution).await {
                         return outcome;
                     }
                 }
                 _ => {}
             }
-            let result = self.effect(execution, mode).await;
+            let result = self.effect(db, execution, mode).await;
             match result {
                 Ok(()) => Outcome::Completed,
                 Err(Error::Unauthorized | Error::Forbidden) => {
@@ -135,7 +138,7 @@ impl Specimen {
     /// hands a principal the plaintext only with the definition's principal
     /// read capability granted; the value itself is never printed. `None`
     /// lets the effect run.
-    async fn read_secret(&self, execution: &Execution) -> Option<Outcome> {
+    async fn read_secret(&self, db: &Db, execution: &Execution) -> Option<Outcome> {
         let Some(scope) = execution.scope() else {
             return Some(Outcome::Cancel("scope_missing"));
         };
@@ -146,7 +149,7 @@ impl Specimen {
             scope.user_name,
             scope.mutation_context("queue.specimen.probe").actor.kind
         );
-        let Ok(client) = self.db.get().await else {
+        let Ok(client) = db.get().await else {
             return Some(Outcome::Retry("owner_unavailable"));
         };
         let Ok(company) = OrganisationId::new(COMPANY) else {
@@ -204,14 +207,12 @@ impl Specimen {
             }
         }
     }
-    async fn effect(&self, execution: &Execution, mode: &str) -> Result<()> {
+    async fn effect(&self, db: &mut Db, execution: &Execution, mode: &str) -> Result<()> {
         if mode == "company-write" {
-            return self.company_effect(execution).await;
+            return self.company_effect(db, execution).await;
         }
-        let mut client = self.db.get().await?;
-        let mut tx = execution
-            .begin(&mut client, "queue.specimen.effect")
-            .await?;
+        let client = db.get_mut().await?;
+        let mut tx = execution.begin(client, "queue.specimen.effect").await?;
         if mode == "slow-fence" {
             // The owner's transaction holds the job row for longer than two
             // heartbeats (a lock wait, a slow database) yet inside the lease:
@@ -233,21 +234,14 @@ impl Specimen {
         tx.commit().await
     }
 
-    async fn company_effect(&self, execution: &Execution) -> Result<()> {
+    async fn company_effect(&self, db: &mut Db, execution: &Execution) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?;
-        let mut fence_client = self.db.get().await?;
-        let _fence = execution
-            .begin(&mut fence_client, "queue.specimen.company-effect-fence")
+        // The job's own transaction carries its fence (ADR 38): the owner's
+        // company checks and effect run inside it, on the job's one unit.
+        let mut tx = execution
+            .begin(db.get_mut().await?, "queue.specimen.company-effect")
             .await?;
         println!("company write fence acquired job={}", execution.job_id);
-        let mut owner_client = self.db.get().await?;
-        let mut tx = self
-            .boundary
-            .begin(
-                &mut owner_client,
-                scope.mutation_context("queue.specimen.company-effect"),
-            )
-            .await?;
         bilibi_core::company::authorize_work_target(tx.sql(), scope, COMPANY, "companies.update")
             .await?;
         bilibi_core::company::require_writable(tx.sql(), scope, COMPANY, true)
@@ -264,17 +258,17 @@ impl Specimen {
         })).await?;
         tx.commit().await?;
         self.companies
-            .assign_primary_company(scope, COMPANY, true)
+            .assign_primary_company(db, scope, COMPANY, true)
             .await
             .map_err(|error| match error {
                 bilibi_core::company::WriteError::Access(error) => error,
                 _ => Error::Forbidden,
             })?;
         println!(
-            "company primary assigned under fence job={}",
+            "company primary assigned after the fenced effect job={}",
             execution.job_id
         );
-        let read_client = self.db.get().await?;
+        let read_client = db.get().await?;
         let (name, code) = {
             let row = read_client
                 .query_one(
@@ -284,18 +278,17 @@ impl Specimen {
                 .await?;
             (row.get::<_, String>(0), row.get::<_, String>(1))
         };
-        let current = |tenant: i64| {
-            let read = &read_client;
-            async move {
-                Ok::<i64, Error>(
-                    read.query_one(
+        let current = async |db: &Db, tenant: i64| {
+            Ok::<i64, Error>(
+                db.get()
+                    .await?
+                    .query_one(
                         "SELECT version FROM companies WHERE tenant_id=$1 AND id=$2",
                         &[&tenant, &COMPANY],
                     )
                     .await?
                     .get(0),
-                )
-            }
+            )
         };
         let edit = |field: &str, value: String, version: i64| bilibi_core::company::Edit {
             id: COMPANY,
@@ -303,34 +296,30 @@ impl Specimen {
             value,
             version,
         };
+        let version = current(db, scope.tenant()).await?;
         self.companies
-            .save_as(scope, &edit("name", name, current(scope.tenant()).await?))
-            .await?;
-        println!("company field saved under fence job={}", execution.job_id);
-        self.companies
-            .save_as(
-                scope,
-                &edit("code", code.clone(), current(scope.tenant()).await?),
-            )
+            .save_as(db, scope, &edit("name", name, version))
             .await?;
         println!(
-            "company unchanged code saved under fence job={}",
+            "company field saved after the fenced effect job={}",
             execution.job_id
         );
+        let version = current(db, scope.tenant()).await?;
+        self.companies
+            .save_as(db, scope, &edit("code", code.clone(), version))
+            .await?;
+        println!(
+            "company unchanged code saved after the fenced effect job={}",
+            execution.job_id
+        );
+        let version = current(db, scope.tenant()).await?;
         match self
             .companies
-            .save_as(
-                scope,
-                &edit(
-                    "code",
-                    format!("{code}-changed"),
-                    current(scope.tenant()).await?,
-                ),
-            )
+            .save_as(db, scope, &edit("code", format!("{code}-changed"), version))
             .await
         {
             Err(Error::Refused(message)) => println!(
-                "company code change refused under fence job={} message={message}",
+                "company code change refused after the fenced effect job={} message={message}",
                 execution.job_id
             ),
             _ => return Err(Error::Internal),
@@ -346,14 +335,17 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_DISPOSABLE_QUEUE_DEMO").as_deref() != Ok("yes") {
         return Err(Error::Invalid);
     }
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let mut services = Services::default();
     let modules = bilibi_module_registry::discover()?;
     let prepare = std::env::args().nth(1).as_deref() == Some("prepare");
     if prepare {
-        bilibi_database::migrate(&db, &modules).await?;
+        bilibi_database::migrate(db, &modules).await?;
     }
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if prepare {
         // The fixture's manager (user 1) enqueues as the user; its grant-all
         // administrator (user 4, admin@example.test) grants the principal and
@@ -362,7 +354,14 @@ async fn main() -> Result<()> {
         println!("private prerequisite-only host prepared");
         return Ok(());
     }
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -377,8 +376,6 @@ async fn main() -> Result<()> {
     services.provide(
         "base/queue.specimen",
         Arc::new(HandlerService(Arc::new(Specimen {
-            db: db.clone(),
-            boundary: boundary.clone(),
             companies: services
                 .get::<bilibi_core::company::CompanyService>(bilibi_core::company::SERVICE)?,
             settings: settings.clone(),
@@ -388,10 +385,10 @@ async fn main() -> Result<()> {
     let queue = services.get::<Queue>("base/queue.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     client.batch_execute("CREATE TABLE IF NOT EXISTS queue_execution_effects(job_id bigint PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()); CREATE TABLE IF NOT EXISTS queue_company_effects(job_id bigint PRIMARY KEY, company_id bigint NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())").await?;
     if command == "worker" {
-        drop(client);
+        db.release();
         let config = Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -406,7 +403,7 @@ async fn main() -> Result<()> {
                     .unwrap_or(90),
             ),
         };
-        let executor = Executor::from_services(&services, config)?;
+        let executor = Executor::from_services(&services, &pool, config)?;
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let mut running = tokio::spawn(executor.run(stopped));
         println!("private worker pid={}", std::process::id());
@@ -459,7 +456,7 @@ async fn main() -> Result<()> {
         let system = SystemScope::rehydrate(&**client, 1, Some(PRINCIPAL)).await?;
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 system.mutation_context("queue.specimen.enqueue-system"),
             )
             .await?;
@@ -513,7 +510,7 @@ async fn main() -> Result<()> {
             let company = OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?;
             let mut tx = boundary
                 .begin(
-                    &mut client,
+                    client,
                     admin.mutation_context("queue.specimen.store-secret"),
                 )
                 .await?;
@@ -543,31 +540,31 @@ async fn main() -> Result<()> {
         }
         // Grants owns its connection, so release the authentication read
         // before asking it to open one.
-        drop(client);
+        db.release();
         match command.as_str() {
             "grant" => {
                 for key in ["companies.update", SECRET_READ] {
                     grants
-                        .set_system(&admin, PRINCIPAL, key, Some(true))
+                        .set_system(db, &admin, PRINCIPAL, key, Some(true))
                         .await?;
                 }
                 println!("granted {PRINCIPAL}: companies.update, {SECRET_READ}");
             }
             "revoke-secret" => {
                 grants
-                    .set_system(&admin, PRINCIPAL, SECRET_READ, None)
+                    .set_system(db, &admin, PRINCIPAL, SECRET_READ, None)
                     .await?;
                 println!("revoked {PRINCIPAL}: {SECRET_READ}");
             }
             "revoke" => {
                 for key in ["companies.update", SECRET_READ] {
-                    grants.set_system(&admin, PRINCIPAL, key, None).await?;
+                    grants.set_system(db, &admin, PRINCIPAL, key, None).await?;
                 }
                 println!("revoked {PRINCIPAL}: companies.update, {SECRET_READ}");
             }
             "prove-human" => {
                 grants
-                    .set_direct(&admin, 1, SECRET_READ, Some(Direct::Allow(Reach::All)))
+                    .set_direct(db, &admin, 1, SECRET_READ, Some(Direct::Allow(Reach::All)))
                     .await?;
                 let client = db.get().await?;
                 let human = authentication
@@ -608,13 +605,17 @@ async fn main() -> Result<()> {
     bilibi_authz::authorize_key(&**client, &actor, "companies.update").await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             actor.mutation_context(format!("queue.specimen.{command}")),
         )
         .await?;
     match command.as_str() {
-        "enqueue" => {
-            let mode = std::env::args().nth(2).unwrap_or_else(|| "complete".into());
+        "enqueue" | "heartbeat-proof" => {
+            let mode = if command == "heartbeat-proof" {
+                "heartbeat".into()
+            } else {
+                std::env::args().nth(2).unwrap_or_else(|| "complete".into())
+            };
             let job = queue
                 .enqueue_for(
                     &mut tx,
@@ -625,6 +626,46 @@ async fn main() -> Result<()> {
                 .await?;
             tx.commit().await?;
             println!("enqueued job={} mode={mode} user={user}", job.id());
+            if command == "heartbeat-proof" {
+                db.release();
+                pool.resize(1);
+                let executor = Executor::from_services(
+                    &services,
+                    &pool,
+                    Config {
+                        concurrency: 1,
+                        poll_interval: Duration::from_millis(100),
+                        lease_seconds: 3,
+                        max_runtime: Duration::from_secs(15),
+                    },
+                )?;
+                let (stop, stopped) = tokio::sync::watch::channel(false);
+                let running = tokio::spawn(executor.run(stopped));
+                let observer = pool.clone();
+                let id = job.id();
+                let observed = tokio::spawn(async move {
+                    tokio::time::timeout(Duration::from_secs(7), async move {
+                        loop {
+                            let unit = observer.open();
+                            let client = unit.get().await.map_err(Error::from)?;
+                            let renewed: bool = client.query_one(
+                                "SELECT state='executing' AND lease_expires_at > attempted_at + interval '4 seconds' FROM base_queue_jobs WHERE id=$1",
+                                &[&id],
+                            ).await?.get(0);
+                            drop(unit);
+                            if renewed {
+                                return Ok::<(), Error>(());
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    }).await.map_err(|_| Error::Internal)?
+                });
+                let observed = observed.await.map_err(|_| Error::Internal)?;
+                let _ = stop.send(true);
+                running.await.map_err(|_| Error::Internal)??;
+                observed?;
+                println!("one-slot heartbeat and concurrent read succeeded");
+            }
         }
         "cancel" | "retry" => {
             let id = std::env::args()

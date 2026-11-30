@@ -6,6 +6,7 @@
 //! every delivery. The remote reply can select only one contributed result,
 //! so it never supplies an operation name or operation input.
 use crate::{Call, Failure, Integration, Origin, Outgoing};
+use bilibi_database::Db;
 use bilibi_module_registry::{Catalog, Composition, Consumer, ExtensionCode, RegistryError};
 use bilibi_settings::{ScopeKind, Setting, Target, ValueType};
 use bilibi_tenancy::{ReadClient, Scope};
@@ -233,6 +234,7 @@ impl Integration {
     /// owner contract and can correlate that action with `delivery_id`.
     pub async fn score(
         &self,
+        db: &mut Db,
         origin: Origin<'_>,
         scope: &Scope,
         scorer: &str,
@@ -254,16 +256,12 @@ impl Integration {
             return Err(ScoreFailure::Invalid);
         }
         let configuration = {
-            let client = self
-                .db
-                .get()
-                .await
-                .map_err(|_| ScoreFailure::NotConfigured)?;
+            let client = db.get().await.map_err(|_| ScoreFailure::NotConfigured)?;
             self.configuration(&**client, scope, contract).await?
         };
         let delivery_id = delivery_id(&configuration.secret, scope.tenant(), scorer, event.key)?;
         if !self
-            .begin_delivery(scope.tenant(), scorer, event.key, &delivery_id)
+            .begin_delivery(db, scope.tenant(), scorer, event.key, &delivery_id)
             .await?
         {
             return Err(ScoreFailure::Duplicate);
@@ -282,6 +280,7 @@ impl Integration {
         let bytes = serde_json::to_vec(&body).map_err(|_| ScoreFailure::Invalid)?;
         if bytes.len() > 65_536 {
             self.finish_delivery(
+                db,
                 scope.tenant(),
                 &delivery_id,
                 "refused",
@@ -311,13 +310,15 @@ impl Integration {
             .max_body_bytes(16_384);
         let deadline = UNIX_EPOCH + Duration::from_secs(expires_at);
         let mut expired = false;
+        db.release();
         let reply = match self
             .send_if(origin, &call, outgoing, async {
-                let live = match self.db.get().await {
+                let live = match db.get().await {
                     Ok(client) => self.configuration(&**client, scope, contract).await.ok(),
                     Err(_) => None,
                 };
                 expired = SystemTime::now() >= deadline;
+                db.release();
                 !expired && live.as_ref() == Some(&configuration)
             })
             .await
@@ -330,6 +331,7 @@ impl Integration {
                     ("revoked", "revoked", ScoreFailure::Revoked)
                 };
                 self.finish_delivery(
+                    db,
                     scope.tenant(),
                     &delivery_id,
                     state,
@@ -351,6 +353,7 @@ impl Integration {
                     _ => (None, None),
                 };
                 self.finish_delivery(
+                    db,
                     scope.tenant(),
                     &delivery_id,
                     "failed",
@@ -365,6 +368,7 @@ impl Integration {
         };
         if !(200..300).contains(&reply.status) {
             self.finish_delivery(
+                db,
                 scope.tenant(),
                 &delivery_id,
                 "refused",
@@ -378,6 +382,7 @@ impl Integration {
         }
         if SystemTime::now() >= deadline {
             self.finish_delivery(
+                db,
                 scope.tenant(),
                 &delivery_id,
                 "refused",
@@ -401,6 +406,7 @@ impl Integration {
         .and_then(|reply| contract.results.get_key_value(reply.result.as_str()));
         let Some((result, choice)) = result else {
             self.finish_delivery(
+                db,
                 scope.tenant(),
                 &delivery_id,
                 "refused",
@@ -412,7 +418,7 @@ impl Integration {
             .await?;
             return Err(ScoreFailure::InvalidReply);
         };
-        let mut client = self.db.get().await.map_err(|_| ScoreFailure::Unrecorded)?;
+        let client = db.get_mut().await.map_err(|_| ScoreFailure::Unrecorded)?;
         let tx = (**client)
             .transaction()
             .await
@@ -513,12 +519,13 @@ impl Integration {
 
     async fn begin_delivery(
         &self,
+        db: &Db,
         tenant: i64,
         scorer: &str,
         event_key: &str,
         delivery_id: &str,
     ) -> std::result::Result<bool, ScoreFailure> {
-        let client = self.db.get().await.map_err(|_| ScoreFailure::Unrecorded)?;
+        let client = db.get().await.map_err(|_| ScoreFailure::Unrecorded)?;
         let event_digest = event_digest(scorer, event_key);
         let changed = client
             .execute(
@@ -532,6 +539,7 @@ impl Integration {
 
     async fn finish_delivery(
         &self,
+        db: &Db,
         tenant: i64,
         delivery_id: &str,
         state: &str,
@@ -540,7 +548,7 @@ impl Integration {
         result: Option<&str>,
         reason: Option<&str>,
     ) -> std::result::Result<(), ScoreFailure> {
-        let client = self.db.get().await.map_err(|_| ScoreFailure::Unrecorded)?;
+        let client = db.get().await.map_err(|_| ScoreFailure::Unrecorded)?;
         Self::write_delivery(
             &**client,
             tenant,

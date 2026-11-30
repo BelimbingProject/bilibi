@@ -2,13 +2,13 @@
 //! Run on a fresh migrated database with the Artifacts walkthrough environment.
 use bilibi_artifacts::{Artifacts, Operation, Owner, PdfOptions, PdfPaper, Reference};
 use bilibi_branding::Branding;
-use bilibi_database::{pool, Error, MutationBoundary};
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
 use bilibi_templates::{
     PrintContract, PrintDefault, PrintFacts, PrintField, PrintKind, PrintValue,
 };
-use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::json;
 use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
@@ -132,7 +132,7 @@ impl Owner for WorkSheet {
 
     fn authorize<'a>(
         &'a self,
-        _: &'a dyn ProofClient,
+        _: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         _: Operation,
@@ -162,10 +162,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
     std::fs::create_dir_all(&out)?;
 
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "https://business-print.localhost")?;
-    let mut client = db.get().await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "https://business-print.localhost")?;
+    let client = db.get_mut().await?;
     let authentication = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
@@ -179,7 +181,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get::<MutationBoundary>("base/database.mutations")?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             actor.mutation_context("artifacts.walkthrough.configure"),
         )
         .await?;
@@ -236,7 +238,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(matches!(
         store
             .for_owner(&peer, company, &owner)
-            .render_inline_document(&mut client, reference, document, &PdfOptions::default())
+            .render_inline_document(db, reference, document, &PdfOptions::default())
             .await,
         Err(bilibi_artifacts::Error::Database(Error::Forbidden)),
     ));
@@ -266,9 +268,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .template_version("1")
             .data_version("1");
         let pdf = documents
-            .render_inline_document(&mut client, reference, document, &options)
+            .render_inline_document(db, reference, document, &options)
             .await?;
-        let read = documents.read(&mut client, &pdf.document.id).await?;
+        let read = documents
+            .read(db.get_mut().await?, &pdf.document.id)
+            .await?;
         assert!(read.bytes.starts_with(b"%PDF-"));
         std::fs::write(out.join(name), read.bytes)?;
     }

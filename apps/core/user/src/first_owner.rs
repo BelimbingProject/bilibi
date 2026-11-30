@@ -18,6 +18,7 @@ use crate::{
     UserService,
 };
 use bilibi_audit::{record_action, Attribution};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -369,8 +370,8 @@ impl UserService {
             .and_then(|days| i32::try_from(days).ok())
             .filter(|days| (1..=60).contains(days))
             .ok_or(Error::Internal)?;
-        // Built here, sent after the commit: the mailer reads its settings on
-        // its own connection, which this transaction's task may not take.
+        // Built here, sent after the commit on a background unit: nobody
+        // waits for the email, and the mailer cannot use this transaction.
         let raw_token = token()?;
         let message = owner_message(&name, email, tenant_name, &self.origin, &raw_token, days)
             .map_err(|_| refused("owner_email", "is not an address mail can be sent to"))?;
@@ -401,10 +402,11 @@ impl UserService {
             true,
         )
         .await?;
-        let (mailer, id) = (self.mailer.clone(), invitation.id);
+        let (mailer, id, background) =
+            (self.mailer.clone(), invitation.id, self.background.clone());
         tx.after_commit(move || {
-            tokio::spawn(async move {
-                if let Err(error) = mailer.deliver_for(tenant, &message).await {
+            background.spawn("a tenant owner invitation email", move |mut db| async move {
+                if let Err(error) = mailer.deliver_for(&mut db, tenant, &message).await {
                     bilibi_module_registry::server_log!(
                         Warning,
                         "mail: tenant owner invitation {id} for tenant {tenant} was not delivered: {error}. Reissue it with tenant-provision --tenant-id {tenant} --owner-email."
@@ -466,14 +468,11 @@ impl UserService {
     /// the agent facet. `scope` is the acting scope Core User proved. Answers
     /// whether it wrote, so the caller proves the request again with the
     /// Person and desk. Call it with no other connection or transaction held.
-    pub async fn seat_acting_owner(&self, scope: &Scope) -> Result<bool> {
-        let mut client = self.db.get().await?;
+    pub async fn seat_acting_owner(&self, db: &mut Db, scope: &Scope) -> Result<bool> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(
-                &mut client,
-                scope.mutation_context("user.first_owner.seated"),
-            )
+            .begin(client, scope.mutation_context("user.first_owner.seated"))
             .await?;
         if self.seat_first_owner_in(&mut tx, scope).await? {
             tx.commit().await?;

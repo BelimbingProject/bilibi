@@ -131,7 +131,7 @@ impl Ownership {
         })
     }
 
-    async fn body(&self, scope: &Scope, state: &OwnershipState) -> Result<Html> {
+    async fn body(&self, db: &Db, scope: &Scope, state: &OwnershipState) -> Result<Html> {
         let mut body = Html::EMPTY;
         if let Some(offer) = &state.offer {
             if offer.to_user == scope.user() {
@@ -174,7 +174,7 @@ impl Ownership {
             let hits = if self.selected.is_none() && !self.query.trim().is_empty() {
                 self.pages
                     .users
-                    .ownership_candidates(scope, &self.query)
+                    .ownership_candidates(db, scope, &self.query)
                     .await
                     .map_err(|error| match error {
                         OwnershipError::Access(error) => error,
@@ -251,12 +251,12 @@ impl Ownership {
         Ok(())
     }
 
-    async fn view(&self, scope: &Scope) -> Result<LiveBody> {
-        let state = self.pages.users.ownership_state(scope).await?;
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let state = self.pages.users.ownership_state(db, scope).await?;
         let card = render(&Card {
             id: "ownership-card",
             title: "Installation owner",
-            body: self.body(scope, &state).await?,
+            body: self.body(db, scope, &state).await?,
             ..Default::default()
         })?;
         Ok(LiveBody {
@@ -303,7 +303,7 @@ impl LiveState<Scope, Error> for Ownership {
                         let name = self
                             .pages
                             .users
-                            .ownership_candidates(request.scope, &self.query)
+                            .ownership_candidates(request.db, request.scope, &self.query)
                             .await
                             .map_err(|_| Error::Forbidden)?
                             .into_iter()
@@ -331,7 +331,12 @@ impl LiveState<Scope, Error> for Ownership {
                             .and_then(Value::as_str)
                             .unwrap_or_default();
                         let scope = request.scope.clone().presenting_step_up(proof);
-                        match self.pages.users.offer_ownership(&scope, *target).await {
+                        match self
+                            .pages
+                            .users
+                            .offer_ownership(request.db, &scope, *target)
+                            .await
+                        {
                             Ok(_) => {
                                 self.pending = None;
                                 self.selected = None;
@@ -344,7 +349,11 @@ impl LiveState<Scope, Error> for Ownership {
                     }
                     "request_accept_ownership" => {
                         let id = review_id(value)?;
-                        let state = self.pages.users.ownership_state(request.scope).await?;
+                        let state = self
+                            .pages
+                            .users
+                            .ownership_state(request.db, request.scope)
+                            .await?;
                         if let Some(offer) = state
                             .offer
                             .filter(|offer| offer.id == id && offer.to_user == request.scope.user())
@@ -368,7 +377,12 @@ impl LiveState<Scope, Error> for Ownership {
                             .and_then(Value::as_str)
                             .unwrap_or_default();
                         let scope = request.scope.clone().presenting_step_up(proof);
-                        match self.pages.users.accept_ownership(&scope, offer.id).await {
+                        match self
+                            .pages
+                            .users
+                            .accept_ownership(request.db, &scope, offer.id)
+                            .await
+                        {
                             Ok(()) => {
                                 self.pending = None;
                                 self.flash.success("You are now the installation owner.");
@@ -403,7 +417,7 @@ impl LiveState<Scope, Error> for Ownership {
                     )
                     .await
                 }
-                None => self.view(request.scope).await,
+                None => self.view(request.db, request.scope).await,
             }
         })
     }

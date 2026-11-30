@@ -91,17 +91,18 @@ impl Detail {
     /// embedded panel shows masked contacts without the reveal control.
     pub async fn contacts(
         &self,
+        db: &Db,
         scope: &Scope,
         words: &bilibi_grid::RecordWords,
         person: &Person,
         prefix: &str,
         revealable: bool,
     ) -> Result<Html> {
-        let editable = person.retired_at.is_none() && self.pages.allowed(scope, UPDATE).await?;
+        let editable = person.retired_at.is_none() && self.pages.allowed(db, scope, UPDATE).await?;
         let can_reveal = revealable
             && self
                 .pages
-                .allowed(scope, bilibi_privacy::FIELD_REVEAL)
+                .allowed(db, scope, bilibi_privacy::FIELD_REVEAL)
                 .await?;
         let revealed = |key: &str| {
             self.revealed
@@ -161,14 +162,14 @@ impl Detail {
             ..Card::default()
         })
     }
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.pages.db.get().await?;
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "persons").await?;
-        drop(client);
-        let person = self.pages.persons.read(scope, self.id).await?;
+        db.release();
+        let person = self.pages.persons.read(db, scope, self.id).await?;
         self.active_panels.clear();
         for panel in &self.pages.person_panels {
-            if self.pages.embed_allowed(scope, panel.access).await? {
+            if self.pages.embed_allowed(db, scope, panel.access).await? {
                 let mut path = HashMap::from([
                     ("panel".into(), panel.anchor.clone()),
                     ("id".into(), self.id.get().to_string()),
@@ -188,11 +189,11 @@ impl Detail {
                 });
             }
         }
-        let editable = person.retired_at.is_none() && self.pages.allowed(scope, UPDATE).await?;
+        let editable = person.retired_at.is_none() && self.pages.allowed(db, scope, UPDATE).await?;
         let mut actions = Html::EMPTY;
         if person.retired_at.is_none()
             && person.system_key.is_none()
-            && self.pages.allowed(scope, RETIRE).await?
+            && self.pages.allowed(db, scope, RETIRE).await?
         {
             actions.push(&render(Button {
                 id: "person-retire",
@@ -291,18 +292,18 @@ impl Detail {
         // The tenant's own fields, edited in place through
         // `core.person.update` (`save_custom_field`).
         // A record field's pick saves through the same contract at once.
-        let definitions = super::custom::active(&self.pages, scope).await?;
+        let definitions = super::custom::active(db, scope).await?;
         // Resolved once for every date field, not once per field, and every
         // record field's record named in one call.
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let names = super::custom::Names::read(
+            db,
             scope,
             &definitions.iter().collect::<Vec<_>>(),
             [&person.custom],
         )
         .await?;
         let shown = super::custom::Shown {
-            pages: &self.pages,
             scope,
             display: &display,
             names: &names,
@@ -325,7 +326,7 @@ impl Detail {
             field = field.allow_empty();
             let query = self.picking.get(&name).map_or("", String::as_str);
             let hits = if editable && definition.kind == bilibi_custom_fields::Kind::Reference {
-                super::custom::hits(scope, definition, query).await?
+                super::custom::hits(db, scope, definition, query).await?
             } else {
                 Vec::new()
             };
@@ -339,7 +340,7 @@ impl Detail {
             });
             items.push(Fact {
                 title: &definition.label,
-                value: shown.fact(definition, stored, field, picking).await?,
+                value: shown.fact(db, definition, stored, field, picking).await?,
                 ..Fact::default()
             });
         }
@@ -419,7 +420,7 @@ impl Detail {
             .map(|panel| panel.id.as_str())
             .collect();
         let contacts = self
-            .contacts(scope, &words, &person, "person-contact", true)
+            .contacts(db, scope, &words, &person, "person-contact", true)
             .await?;
         let body = render(View {
             person: &person,
@@ -450,6 +451,7 @@ impl Detail {
     /// field's repeats what was typed.
     async fn save_custom(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         field: &str,
@@ -458,7 +460,7 @@ impl Detail {
         pair: Value,
         submitted: &str,
     ) -> Result<bool> {
-        let person = self.pages.persons.read(scope, self.id).await?;
+        let person = self.pages.persons.read(db, scope, self.id).await?;
         let identity = current_identity(person);
         // A refusal names the field as the page does.
         let label = definition.map_or("This field", |definition| definition.label.as_str());
@@ -467,7 +469,7 @@ impl Detail {
         let result = self
             .pages
             .contracts
-            .submit(
+            .submit(db,
                 &self.pages.call(scope, credential, "save_custom_field", "core.person.update"),
                 json!({"person_id": self.id.get(), "version": version, "identity": identity_json(&identity), "custom": [pair]}),
             )
@@ -527,7 +529,13 @@ impl Detail {
         self.statuses.put(field, status);
         Ok(saved)
     }
-    pub async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    pub async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         self.notice.clear();
         match event(value)? {
             "save_field" => {
@@ -542,7 +550,7 @@ impl Detail {
                     .as_str()
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
-                let person = self.pages.persons.read(scope, self.id).await?;
+                let person = self.pages.persons.read(db, scope, self.id).await?;
                 let mut identity = current_identity(person);
                 match field {
                     "name" => identity.name = submitted.into(),
@@ -560,7 +568,7 @@ impl Detail {
                 let result = self
                     .pages
                     .contracts
-                    .submit(
+                    .submit(db,
                         &self.pages.call(scope, credential, "save_field", "core.person.update"),
                         json!({"person_id": self.id.get(), "version": version, "identity": identity_json(&identity)}),
                     )
@@ -570,7 +578,7 @@ impl Detail {
                 let masked = self
                     .pages
                     .persons
-                    .read(scope, self.id)
+                    .read(db, scope, self.id)
                     .await?
                     .restricted
                     .iter()
@@ -583,7 +591,7 @@ impl Detail {
                     // The owner refuses a retired or protected identity as
                     // forbidden too; the record says which.
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        let person = self.pages.persons.read(scope, self.id).await?;
+                        let person = self.pages.persons.read(db, scope, self.id).await?;
                         if person.retired_at.is_some() {
                             CommitStatus::Error(
                                 "This identity is retired and cannot be edited.".into(),
@@ -638,7 +646,7 @@ impl Detail {
                     .as_str()
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
-                let definition = super::custom::active(&self.pages, scope)
+                let definition = super::custom::active(db, scope)
                     .await?
                     .into_iter()
                     .find(|definition| definition.key == key);
@@ -650,6 +658,7 @@ impl Detail {
                     _ => json!({"key": key, "value": submitted}),
                 };
                 self.save_custom(
+                    db,
                     scope,
                     credential,
                     &field,
@@ -669,7 +678,7 @@ impl Detail {
                     bilibi_ui::params::FIELD_LIMIT,
                 )
                 .map_err(Error::refused)?;
-                let definitions = super::custom::active(&self.pages, scope).await?;
+                let definitions = super::custom::active(db, scope).await?;
                 for (posted, query) in form {
                     let Some(name) = posted.strip_suffix("_search") else {
                         continue;
@@ -682,7 +691,7 @@ impl Detail {
             name @ (super::custom::PICK_EVENT | super::custom::CLEAR_EVENT) => {
                 let picked = name == super::custom::PICK_EVENT;
                 let field = value["key"].as_str().ok_or(Error::Invalid)?;
-                let definitions = super::custom::active(&self.pages, scope).await?;
+                let definitions = super::custom::active(db, scope).await?;
                 let definition = reference_field(&definitions, field)?;
                 let id = if picked {
                     let raised = value["record"].as_str().ok_or(Error::Invalid)?;
@@ -690,11 +699,12 @@ impl Detail {
                 } else {
                     None
                 };
-                let version = self.pages.persons.read(scope, self.id).await?.version;
+                let version = self.pages.persons.read(db, scope, self.id).await?.version;
                 let key = definition.key.clone();
                 let field = field.to_owned();
                 if self
                     .save_custom(
+                        db,
                         scope,
                         credential,
                         &field,
@@ -711,14 +721,15 @@ impl Detail {
             // Retiring is the contract's dry run, then its rechecked commit
             // once the person confirms.
             "request_retire" => {
-                if self.pages.allowed(scope, RETIRE).await? {
-                    let person = self.pages.persons.read(scope, self.id).await?;
+                if self.pages.allowed(db, scope, RETIRE).await? {
+                    let person = self.pages.persons.read(db, scope, self.id).await?;
                     if person.retired_at.is_none() && person.system_key.is_none() {
                         let input = json!({"person_id": self.id.get(), "version": person.version});
                         let review = self
                             .pages
                             .contracts
                             .preview(
+                                db,
                                 &self
                                     .pages
                                     .call(scope, credential, "retire", "core.person.retire"),
@@ -745,6 +756,7 @@ impl Detail {
                         .pages
                         .contracts
                         .commit(
+                            db,
                             &self
                                 .pages
                                 .call(scope, credential, "retire", "core.person.retire"),
@@ -783,13 +795,13 @@ impl Detail {
                 let Some(open) = self.reveal.take() else {
                     return Ok(());
                 };
-                let version = self.pages.persons.read(scope, self.id).await?.version;
+                let version = self.pages.persons.read(db, scope, self.id).await?.version;
                 // The privacy contract checks the capability, reason and Step-up
                 // and records the reveal before it answers.
                 match self
                     .pages
                     .contracts
-                    .submit(
+                    .submit(db,
                         &self.pages.call(scope, credential, "reveal", "base.privacy.field.reveal"),
                         json!({"table": "persons", "field": open.field, "record": self.id.get(), "reason": reason}),
                     )
@@ -828,10 +840,10 @@ impl LiveState<Scope, Error> for Detail {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
-                self.handle(request.scope, request.credential, value)
+                self.handle(request.db, request.scope, request.credential, value)
                     .await?;
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
     fn panels(&self) -> Vec<PanelSpec> {

@@ -256,11 +256,15 @@ pub(crate) async fn door(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(peer)| *peer);
-    match app
-        .public
-        .resolve_from(&host, port, &sender(peer, request.headers()))
-        .await
-    {
+    // The door's lookup is a unit of its own, ended before the request's
+    // begins (ADR 38).
+    let reached = {
+        let db = app.pool.open();
+        app.public
+            .resolve_from(&db, &host, port, &sender(peer, request.headers()))
+            .await
+    };
+    match reached {
         Ok(Reached::Site(site)) => PUBLIC_SITE.scope(site, next.run(request)).await,
         Ok(Reached::Nothing) => StatusCode::NOT_FOUND.into_response(),
         Ok(Reached::Busy) => too_many(),
@@ -296,7 +300,12 @@ pub(crate) async fn listener(State(app): State<App>, request: Request, next: Nex
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(peer)| *peer);
-    match app.public.admit(&sender(peer, request.headers())).await {
+    // A unit of its own, ended before the request's (ADR 38).
+    let admitted = app
+        .public
+        .admit(&app.pool.open(), &sender(peer, request.headers()))
+        .await;
+    match admitted {
         Ok(true) => next.run(request).await,
         Ok(false) => too_many(),
         Err(error) => HttpError::from(error).into_response(),
@@ -311,6 +320,9 @@ async fn page(
     path: HashMap<String, String>,
     query: HashMap<String, String>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
     if !bound
         .counter
@@ -323,23 +335,26 @@ async fn page(
         return Err(Error::Forbidden.into());
     }
     let scope = app.public_scope()?;
-    let page = crate::render_fields(
-        &app,
-        None,
-        bound.service.0.render(PageRequest {
-            operation: bound.page.operation,
-            scope: Some(&scope),
-            path: &path,
-            query: &query,
-            body: &[],
-            framed: false,
-        }),
-    )
+    let page = crate::render_fields(db, None, async |db| {
+        bound
+            .service
+            .0
+            .render(PageRequest {
+                db,
+                operation: bound.page.operation,
+                scope: Some(&scope),
+                path: &path,
+                query: &query,
+                body: &[],
+                framed: false,
+            })
+            .await
+    })
     .await?;
     if let Some(destination) = bound.service.0.redirect(bound.page.operation) {
         return Ok(axum::response::Redirect::to(destination).into_response());
     }
-    let brand = app.branding.current().await;
+    let brand = app.branding.current(db).await;
     let title = page
         .title
         .as_deref()
@@ -370,6 +385,9 @@ async fn link(
     path: HashMap<String, String>,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
     if !bound
         .counter
@@ -389,6 +407,7 @@ async fn link(
         .service
         .0
         .answer(LinkRequest {
+            db,
             operation: bound.link.operation,
             scope: &scope,
             path: &path,
@@ -432,6 +451,9 @@ async fn act(
     path: HashMap<String, String>,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
     if !bound
         .counter
@@ -447,15 +469,18 @@ async fn act(
     let posted: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
     let back = app
         .public
-        .submit(Submission {
-            scope: &scope,
-            id: bound.id,
-            action: bound.action,
-            owner: &bound.service,
-            page: uri.path(),
-            path: &path,
-            posted,
-        })
+        .submit(
+            db,
+            Submission {
+                scope: &scope,
+                id: bound.id,
+                action: bound.action,
+                owner: &bound.service,
+                page: uri.path(),
+                path: &path,
+                posted,
+            },
+        )
         .await?;
     Ok(axum::response::Redirect::to(back.as_str()).into_response())
 }

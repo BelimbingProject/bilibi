@@ -22,11 +22,21 @@ async fn handle(
     Query(query): Query<HashMap<String, String>>,
     request: Request,
 ) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
-    match api::allowed(&app, "scim", api::client_address(peer, request.headers())).await {
+    match api::allowed(
+        db,
+        &app,
+        "scim",
+        api::client_address(peer, request.headers()),
+    )
+    .await
+    {
         Ok(true) => {}
         Ok(false) => return failure(429, "Too many provisioning requests."),
         Err(_) => return failure(503, "Provisioning is temporarily unavailable."),
@@ -54,6 +64,7 @@ async fn handle(
     {
         return failure(415, "Use application/scim+json.");
     }
+    db.release();
     let bytes = match to_bytes(request.into_body(), 2 * 1024 * 1024).await {
         Ok(b) => b,
         Err(_) => return failure(413, "The provisioning request is too large."),
@@ -68,15 +79,18 @@ async fn handle(
     };
     match app
         .user
-        .scim_request(bilibi_user::ScimRequest {
-            connection: path.get("provider").map(String::as_str).unwrap_or(""),
-            bearer: &bearer,
-            method: &method,
-            resource: path.get("resource").map(String::as_str).unwrap_or(""),
-            id: path.get("id").map(String::as_str),
-            query: &query,
-            body,
-        })
+        .scim_request(
+            db,
+            bilibi_user::ScimRequest {
+                connection: path.get("provider").map(String::as_str).unwrap_or(""),
+                bearer: &bearer,
+                method: &method,
+                resource: path.get("resource").map(String::as_str).unwrap_or(""),
+                id: path.get("id").map(String::as_str),
+                query: &query,
+                body,
+            },
+        )
         .await
     {
         Ok(result) => {

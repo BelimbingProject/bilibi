@@ -37,7 +37,7 @@ use bilibi_base::events::{Events, DELIVER, PRINCIPAL as DELIVERY_PRINCIPAL};
 use bilibi_base::queue::{Config, Executor};
 use bilibi_base::system::{InstallationMode, Instances};
 use bilibi_base::watchers::{Watchers, SERVICE};
-use bilibi_database::{pool, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Composition, Container, ExtensionCode, Layer, PinState, Services};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::{json, Value};
@@ -80,7 +80,6 @@ impl PlanAuthority for Held<'_> {
 }
 
 struct Proof {
-    db: Db,
     services: Services,
     plans: Arc<Plans>,
     watchers: Arc<Watchers>,
@@ -93,9 +92,10 @@ struct Proof {
     )>,
 }
 impl Proof {
-    fn start(&mut self) -> Result<()> {
+    fn start(&mut self, pool: &bilibi_database_pool::Pool) -> Result<()> {
         let executor = Executor::from_services(
             &self.services,
+            pool,
             Config {
                 concurrency: 4,
                 poll_interval: Duration::from_millis(100),
@@ -121,6 +121,7 @@ impl Proof {
     /// the owner's preview, then its commit.
     async fn write(
         &self,
+        db: &mut Db,
         scope: &Scope,
         key: &str,
         input: Value,
@@ -130,7 +131,7 @@ impl Proof {
             input,
         };
         self.plans
-            .commit(scope, &Held(scope), std::slice::from_ref(&op))
+            .commit(db, scope, &Held(scope), std::slice::from_ref(&op))
             .await
             .map(|result| result["results"][0]["result"]["result"].clone())
             .map_err(|error| match error {
@@ -139,19 +140,19 @@ impl Proof {
                 other => other.to_string(),
             })
     }
-    async fn review(&self, scope: &Scope, key: &str, input: Value) -> Value {
+    async fn review(&self, db: &mut Db, scope: &Scope, key: &str, input: Value) -> Value {
         let op = PlannedOperation {
             key: key.into(),
             input,
         };
         self.plans
-            .preview(&Held(scope), std::slice::from_ref(&op))
+            .preview(db, &Held(scope), std::slice::from_ref(&op))
             .await
             .map(|review| review["results"][0].clone())
             .unwrap_or_else(|error| json!({"error": error.to_string()}))
     }
-    async fn draft(&self, scope: &Scope, watcher: Value) -> Result<(i64, i64)> {
-        match self.write(scope, "base.watchers.draft", watcher).await {
+    async fn draft(&self, db: &mut Db, scope: &Scope, watcher: Value) -> Result<(i64, i64)> {
+        match self.write(db, scope, "base.watchers.draft", watcher).await {
             Ok(result) => Ok((
                 result["watcher_id"].as_i64().unwrap_or_default(),
                 result["version"].as_i64().unwrap_or_default(),
@@ -164,11 +165,13 @@ impl Proof {
     }
     async fn approve(
         &self,
+        db: &mut Db,
         scope: &Scope,
         watcher: i64,
         version: i64,
     ) -> std::result::Result<Value, String> {
         self.write(
+            db,
             scope,
             "base.watchers.approve",
             json!({"watcher_id": watcher, "version": version}),
@@ -177,11 +180,13 @@ impl Proof {
     }
     async fn restore(
         &self,
+        db: &mut Db,
         scope: &Scope,
         watcher: i64,
         version: i64,
     ) -> std::result::Result<Value, String> {
         self.write(
+            db,
             scope,
             "base.watchers.restore",
             json!({"watcher_id": watcher, "version": version}),
@@ -190,11 +195,13 @@ impl Proof {
     }
     async fn switch(
         &self,
+        db: &mut Db,
         scope: &Scope,
         watcher: i64,
         on: bool,
     ) -> std::result::Result<Value, String> {
         self.write(
+            db,
             scope,
             "base.watchers.switch",
             json!({"watcher_id": watcher, "enabled": on}),
@@ -203,18 +210,20 @@ impl Proof {
     }
     async fn open(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         title: &str,
         priority: &str,
         amount: &str,
     ) -> Result<i64> {
-        self.open_with(scope, company, title, priority, amount, json!([]))
+        self.open_with(db, scope, company, title, priority, amount, json!([]))
             .await
     }
     /// [`open`](Self::open) with tenant custom field values.
     async fn open_with(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         title: &str,
@@ -223,7 +232,7 @@ impl Proof {
         custom: Value,
     ) -> Result<i64> {
         let result = self
-            .write(scope, "watcher_cases.cases.open", json!({"company_id": company, "title": title, "priority": priority, "amount": amount, "margin": "250.00", "custom": custom}))
+            .write(db, scope, "watcher_cases.cases.open", json!({"company_id": company, "title": title, "priority": priority, "amount": amount, "margin": "250.00", "custom": custom}))
             .await
             .map_err(|why| {
                 println!("     open refused: {why}");
@@ -231,9 +240,8 @@ impl Proof {
             })?;
         result["case_id"].as_i64().ok_or(Error::Invalid)
     }
-    async fn case(&self, id: i64) -> Result<(Option<String>, i32, i32)> {
-        let row = self
-            .db
+    async fn case(&self, db: &Db, id: i64) -> Result<(Option<String>, i32, i32)> {
+        let row = db
             .get()
             .await?
             .query_one(
@@ -244,10 +252,9 @@ impl Proof {
         Ok((row.get(0), row.get(1), row.get(2)))
     }
     /// Waits until no delivery or watcher job is ready to run.
-    async fn settled(&self) -> Result<()> {
+    async fn settled(&self, db: &Db) -> Result<()> {
         for _ in 0..600 {
-            let open: i64 = self
-                .db
+            let open: i64 = db
                 .get()
                 .await?
                 .query_one(
@@ -274,10 +281,15 @@ impl Proof {
         println!("timed out waiting for the queue");
         Err(Error::Internal)
     }
-    async fn hold_matching_case(&mut self, scope: &Scope, title: &str) -> Result<i64> {
+    async fn hold_matching_case(
+        &mut self,
+        db: &mut Db,
+        pool: &bilibi_database_pool::Pool,
+        scope: &Scope,
+        title: &str,
+    ) -> Result<i64> {
         self.stop().await;
-        self.db
-            .get()
+        db.get()
             .await?
             .execute(
                 "INSERT INTO base_watcher_buckets (tenant_id,tokens,refilled_at)
@@ -286,25 +298,30 @@ impl Proof {
                 &[&scope.tenant()],
             )
             .await?;
-        let case = self.open(scope, 1, title, "urgent", "12000.00").await?;
-        self.start()?;
-        self.settled().await?;
+        let case = self.open(db, scope, 1, title, "urgent", "12000.00").await?;
+        self.start(pool)?;
+        self.settled(db).await?;
         self.stop().await;
-        let receipts = self.receipts(case).await?;
+        let receipts = self.receipts(db, case).await?;
         check(
             receipts.iter().any(|r| r.1 == "queued")
                 && receipts.iter().all(|r| {
                     (r.1 == "queued" || (r.1 == "refused" && r.2.as_deref() == Some("watcher_off")))
                         && r.3.is_empty()
                 })
-                && self.case(case).await? == (None, 0, 0),
+                && self.case(db, case).await? == (None, 0, 0),
             "the matching case has pinned runs and no effects before resuming the job",
         );
         Ok(case)
     }
 
-    async fn resume_watcher_jobs(&self, scope: &Scope, spent_attempts: i32) -> Result<u64> {
-        let client = self.db.get().await?;
+    async fn resume_watcher_jobs(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        spent_attempts: i32,
+    ) -> Result<u64> {
+        let client = db.get().await?;
         client.execute(
             "UPDATE base_watcher_buckets SET refilled_at=clock_timestamp() - interval '1 minute'
              WHERE tenant_id=$1",
@@ -320,9 +337,10 @@ impl Proof {
     /// The receipts of runs on one case: (watcher, state, reason, effects).
     async fn receipts(
         &self,
+        db: &Db,
         case: i64,
     ) -> Result<Vec<(i64, String, Option<String>, Vec<(String, Option<String>)>)>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let rows = client
             .query(
                 "SELECT id,watcher_id,state,reason FROM base_watcher_runs WHERE subject=$1 ORDER BY id",
@@ -345,8 +363,8 @@ impl Proof {
         }
         Ok(receipts)
     }
-    async fn show(&self, case: i64) -> Result<()> {
-        for (watcher, state, reason, effects) in self.receipts(case).await? {
+    async fn show(&self, db: &Db, case: i64) -> Result<()> {
+        for (watcher, state, reason, effects) in self.receipts(db, case).await? {
             println!(
                 "     case {case}: watcher {watcher} {state}{} effects {effects:?}",
                 reason.map(|r| format!(" ({r})")).unwrap_or_default()
@@ -356,6 +374,7 @@ impl Proof {
     }
     async fn grant(
         &self,
+        db: &mut Db,
         scope: &Scope,
         principal: &str,
         key: &str,
@@ -363,16 +382,16 @@ impl Proof {
     ) -> Result<()> {
         self.services
             .get::<Grants>("base/authz.grants")?
-            .set_system(scope, principal, key, allowed)
+            .set_system(db, scope, principal, key, allowed)
             .await
     }
-    async fn setting(&self, scope: &Scope, key: &str, value: Value) -> Result<()> {
-        let mut client = self.db.get().await?;
+    async fn setting(&self, db: &mut Db, scope: &Scope, key: &str, value: Value) -> Result<()> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .services
             .get::<MutationBoundary>("base/database.mutations")?
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("watchers.walkthrough.setting"),
             )
             .await?;
@@ -410,20 +429,21 @@ fn urgent_watcher(name: &str, queue: &str, threshold: &str) -> Value {
 /// to watchers; restricting or archiving it refuses the watcher visibly, never as
 /// an empty value.
 async fn custom_field_proof(
+    db: &mut Db,
     proof: &Proof,
     restrictions: &bilibi_authz::restrictions::FieldRestrictions,
 ) -> Result<()> {
     let one = proof.one.clone();
     println!("\n== A tenant custom field as a condition");
-    let version = || async {
-        let row = proof.db.get().await?.query_one(
+    let version = async |db: &mut Db| {
+        let row = db.get().await?.query_one(
             "SELECT version FROM base_custom_fields WHERE tenant_id=$1 AND record_type='watcher_case' AND key='segment'",
             &[&one.tenant()],
         ).await?;
         Ok::<i64, Error>(row.get(0))
     };
     let defined = proof
-        .write(&one, "base.custom_fields.define", json!({"record_type": "watcher_case", "key": "segment", "label": "Segment", "kind": "text"}))
+        .write(db, &one, "base.custom_fields.define", json!({"record_type": "watcher_case", "key": "segment", "label": "Segment", "kind": "text"}))
         .await;
     check(
         defined.is_ok(),
@@ -450,15 +470,15 @@ async fn custom_field_proof(
             })
             .collect()
     };
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let offered = fields(&proof.watchers.vocabulary(&**client, &one).await?);
-    drop(client);
+    db.release();
     check(
         !offered.iter().any(|(field, _)| field == "cf_segment"),
         "a custom field not offered to watchers is not in the watchers vocabulary",
     );
     let refused = proof
-        .write(&one, "base.watchers.draft", watcher.clone())
+        .write(db, &one, "base.watchers.draft", watcher.clone())
         .await;
     println!("     draft on an unoffered field: {refused:?}");
     check(
@@ -467,31 +487,32 @@ async fn custom_field_proof(
             .is_err_and(|why| why.contains("not offered to watchers")),
         "a draft on a custom field the tenant has not offered is refused with the reason",
     );
+    let nested_4_18949 = version(db).await?;
     let offer = proof
-        .write(&one, "base.custom_fields.update", json!({"record_type": "watcher_case", "key": "segment", "label": "Segment", "watcher_condition": true, "version": version().await?}))
+        .write(db, &one, "base.custom_fields.update", json!({"record_type": "watcher_case", "key": "segment", "label": "Segment", "watcher_condition": true, "version": nested_4_18949}))
         .await;
     check(
         offer.is_ok(),
         "the administrator offers Segment to watcher conditions",
     );
     let refused_kind = proof
-        .write(&one, "base.custom_fields.define", json!({"record_type": "watcher_case", "key": "notes", "label": "Notes", "kind": "long_text", "watcher_condition": true}))
+        .write(db, &one, "base.custom_fields.define", json!({"record_type": "watcher_case", "key": "notes", "label": "Notes", "kind": "long_text", "watcher_condition": true}))
         .await;
     check(
         refused_kind.is_err_and(|why| why.contains("watcher condition")),
         "a long text field cannot be offered to watcher conditions",
     );
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let offered = fields(&proof.watchers.vocabulary(&**client, &one).await?);
-    drop(client);
+    db.release();
     check(
         offered
             .iter()
             .any(|(field, label)| field == "cf_segment" && label == "Segment"),
         "the offered field is in the vocabulary under its tenant label",
     );
-    let (watcher_id, number) = proof.draft(&one, watcher.clone()).await?;
-    let approved = proof.approve(&one, watcher_id, number).await;
+    let (watcher_id, number) = proof.draft(db, &one, watcher.clone()).await?;
+    let approved = proof.approve(db, &one, watcher_id, number).await;
     println!("     approval: {approved:?}");
     check(
         approved.is_ok(),
@@ -499,6 +520,7 @@ async fn custom_field_proof(
     );
     let enterprise = proof
         .open_with(
+            db,
             &one,
             1,
             "Enterprise renewal",
@@ -509,6 +531,7 @@ async fn custom_field_proof(
         .await?;
     let smb = proof
         .open_with(
+            db,
             &one,
             1,
             "Small shop question",
@@ -517,22 +540,22 @@ async fn custom_field_proof(
             json!([{"key": "segment", "value": "SMB"}]),
         )
         .await?;
-    proof.settled().await?;
-    proof.show(enterprise).await?;
+    proof.settled(db).await?;
+    proof.show(db, enterprise).await?;
     check(
-        proof.case(enterprise).await?.0.as_deref() == Some("key-accounts"),
+        proof.case(db, enterprise).await?.0.as_deref() == Some("key-accounts"),
         "an Enterprise case is routed to the key-account queue",
     );
     check(
-        proof.case(smb).await?.0.is_none()
+        proof.case(db, smb).await?.0.is_none()
             && proof
-                .receipts(smb)
+                .receipts(db, smb)
                 .await?
                 .iter()
                 .any(|r| r.0 == watcher_id && r.1 == "no_match"),
         "an SMB case does not match, and its receipt says so",
     );
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let facts: Option<Value> = client
         .query_one(
             "SELECT facts FROM base_watcher_runs WHERE watcher_id=$1 AND subject=$2",
@@ -544,7 +567,7 @@ async fn custom_field_proof(
         "SELECT id FROM roles WHERE tenant_id=$1 AND id NOT IN (SELECT role_id FROM principal_roles WHERE tenant_id=$1 AND user_id=$2) ORDER BY id LIMIT 1",
         &[&one.tenant(), &one.user()],
     ).await?.get(0);
-    drop(client);
+    db.release();
     check(
         facts
             .as_ref()
@@ -554,7 +577,7 @@ async fn custom_field_proof(
 
     println!("\n== A restricted custom field is never read");
     let restricted = restrictions
-        .put(&one, "watcher_cases", "cf_segment", &[role])
+        .put(db, &one, "watcher_cases", "cf_segment", &[role])
         .await;
     check(
         restricted.is_ok(),
@@ -562,6 +585,7 @@ async fn custom_field_proof(
     );
     let withheld = proof
         .open_with(
+            db,
             &one,
             1,
             "Enterprise while restricted",
@@ -570,52 +594,54 @@ async fn custom_field_proof(
             json!([{"key": "segment", "value": "Enterprise"}]),
         )
         .await?;
-    proof.settled().await?;
-    proof.show(withheld).await?;
+    proof.settled(db).await?;
+    proof.show(db, withheld).await?;
     check(
-        proof.receipts(withheld).await?.iter().any(|r| {
+        proof.receipts(db, withheld).await?.iter().any(|r| {
             r.0 == watcher_id && r.1 == "refused" && r.2.as_deref() == Some("restricted_field")
         }),
         "once it is restricted, the watcher is refused before it reads it",
     );
     check(
-        proof.case(withheld).await?.0.is_none(),
+        proof.case(db, withheld).await?.0.is_none(),
         "and the case stays where it was",
     );
     let (again, again_number) = proof
-        .draft(&one, json!({"name": "Enterprise again", "watch": OPENED, "if": watcher["if"], "do": watcher["do"], "examples": watcher["examples"]}))
+        .draft(db, &one, json!({"name": "Enterprise again", "watch": OPENED, "if": watcher["if"], "do": watcher["do"], "examples": watcher["examples"]}))
         .await?;
-    let refused = proof.approve(&one, again, again_number).await;
+    let refused = proof.approve(db, &one, again, again_number).await;
     println!("     approval while restricted: {refused:?}");
     check(
         refused.is_err_and(|why| why.contains("hidden from automation")),
         "a new watcher on the restricted custom field cannot be approved",
     );
     restrictions
-        .remove(&one, "watcher_cases", "cf_segment")
+        .remove(db, &one, "watcher_cases", "cf_segment")
         .await?;
 
     println!("\n== An archived custom field refuses its watcher");
+    let nested_5_23709 = version(db).await?;
     let archived = proof
         .write(
+            db,
             &one,
             "base.custom_fields.archive",
-            json!({"record_type": "watcher_case", "key": "segment", "version": version().await?}),
+            json!({"record_type": "watcher_case", "key": "segment", "version": nested_5_23709}),
         )
         .await;
     check(archived.is_ok(), "the administrator archives Segment");
     let after = proof
-        .open(&one, 1, "Enterprise after archiving", "low", "800.00")
+        .open(db, &one, 1, "Enterprise after archiving", "low", "800.00")
         .await?;
-    proof.settled().await?;
-    proof.show(after).await?;
+    proof.settled(db).await?;
+    proof.show(db, after).await?;
     check(
-        proof.receipts(after).await?.iter().any(|r| {
+        proof.receipts(db, after).await?.iter().any(|r| {
             r.0 == watcher_id && r.1 == "refused" && r.2.as_deref() == Some("catalog_changed")
         }),
         "the watcher is refused as changed, not read as an empty value",
     );
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let needs_review: bool = client
         .query_one(
             "SELECT needs_review FROM base_watchers WHERE id=$1",
@@ -623,15 +649,15 @@ async fn custom_field_proof(
         )
         .await?
         .get(0);
-    drop(client);
+    db.release();
     check(needs_review, "and the watcher is marked Needs review");
-    let refused = proof.write(&one, "base.watchers.draft", json!({"watcher_id": watcher_id, "name": "Enterprise cases to key accounts", "watch": OPENED, "if": watcher["if"], "do": watcher["do"], "examples": watcher["examples"]})).await;
+    let refused = proof.write(db, &one, "base.watchers.draft", json!({"watcher_id": watcher_id, "name": "Enterprise cases to key accounts", "watch": OPENED, "if": watcher["if"], "do": watcher["do"], "examples": watcher["examples"]})).await;
     check(
         refused.is_err_and(|why| why.contains("cf_segment is not a field this trigger offers")),
         "a next version on the archived field is refused at draft",
     );
     proof
-        .switch(&one, watcher_id, false)
+        .switch(db, &one, watcher_id, false)
         .await
         .map_err(|_| Error::Internal)?;
     Ok(())
@@ -640,21 +666,20 @@ async fn custom_field_proof(
 /// #862: a condition may read an offered custom field of a record the
 /// trigger's record links to (`company.cf_segment`), as the `watchers`
 /// principal with reach to that record, at evaluation.
-async fn linked_custom_field_proof(proof: &Proof) -> Result<()> {
+async fn linked_custom_field_proof(db: &mut Db, proof: &Proof) -> Result<()> {
     let one = proof.one.clone();
     println!("\n== A linked company's custom field as a condition");
-    let version = || async {
-        let row = proof.db.get().await?.query_one(
+    let version = async |db: &mut Db| {
+        let row = db.get().await?.query_one(
             "SELECT version FROM base_custom_fields WHERE tenant_id=$1 AND record_type='company' AND key='segment'",
             &[&one.tenant()],
         ).await?;
         Ok::<i64, Error>(row.get(0))
     };
-    let segment = |company: i64, value: &'static str| {
+    let segment = async |db: &mut Db, company: i64, value: &'static str| {
         let one = one.clone();
-        async move {
-            let version: i64 = proof
-                .db
+        {
+            let version: i64 = db
                 .get()
                 .await?
                 .query_one(
@@ -664,7 +689,7 @@ async fn linked_custom_field_proof(proof: &Proof) -> Result<()> {
                 .await?
                 .get(0);
             proof
-                .write(&one, "core.company.update", json!({"company_id": company, "version": version, "fields": {"custom": [{"key": "segment", "value": value}]}}))
+                .write(db, &one, "core.company.update", json!({"company_id": company, "version": version, "fields": {"custom": [{"key": "segment", "value": value}]}}))
                 .await
                 .map_err(|why| {
                     println!("     company update refused: {why}");
@@ -674,6 +699,7 @@ async fn linked_custom_field_proof(proof: &Proof) -> Result<()> {
     };
     let defined = proof
         .write(
+            db,
             &one,
             "base.custom_fields.define",
             json!({"record_type": "company", "key": "segment", "label": "Segment", "kind": "text"}),
@@ -683,8 +709,8 @@ async fn linked_custom_field_proof(proof: &Proof) -> Result<()> {
         defined.is_ok(),
         "an administrator adds a Segment text field to companies",
     );
-    segment(1, "Gold").await?;
-    segment(5, "Silver").await?;
+    segment(db, 1, "Gold").await?;
+    segment(db, 5, "Silver").await?;
     let watcher = json!({"name": "Gold companies' cases to the gold desk", "watch": OPENED, "if": {"match": "all", "conditions": [{"field": "company.cf_segment", "op": "eq", "value": "Gold"}]},
     "do": [{"operation": "watcher_cases.cases.route", "input": json!({"queue": "gold-desk"})}],
     "examples": [
@@ -701,43 +727,44 @@ async fn linked_custom_field_proof(proof: &Proof) -> Result<()> {
             .find(|f| f["field"] == "company.cf_segment")
             .map(|f| f["label"].as_str().unwrap_or_default().to_owned())
     };
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let offered = linked(&proof.watchers.vocabulary(&**client, &one).await?);
-    drop(client);
+    db.release();
     check(
         offered.is_none(),
         "a linked record's custom field not offered to watchers is not in the vocabulary",
     );
     let refused = proof
-        .write(&one, "base.watchers.draft", watcher.clone())
+        .write(db, &one, "base.watchers.draft", watcher.clone())
         .await;
     println!("     draft on an unoffered linked field: {refused:?}");
     check(
         refused.is_err_and(|why| why.contains("not offered to watchers")),
         "a draft on a linked record's unoffered custom field is refused with the reason",
     );
+    let nested_6_28740 = version(db).await?;
     let offer = proof
-        .write(&one, "base.custom_fields.update", json!({"record_type": "company", "key": "segment", "label": "Segment", "watcher_condition": true, "version": version().await?}))
+        .write(db, &one, "base.custom_fields.update", json!({"record_type": "company", "key": "segment", "label": "Segment", "watcher_condition": true, "version": nested_6_28740}))
         .await;
     check(
         offer.is_ok(),
         "the administrator offers the company's Segment to watcher conditions",
     );
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let offered = linked(&proof.watchers.vocabulary(&**client, &one).await?);
-    drop(client);
+    db.release();
     println!("     vocabulary: company.cf_segment as {offered:?}");
     check(
         offered.as_deref() == Some("Company \u{203a} Segment"),
         "the offered field is in the vocabulary by its path, under the link and the tenant label",
     );
-    let (watcher_id, number) = proof.draft(&one, watcher.clone()).await?;
-    let client = proof.db.get().await?;
+    let (watcher_id, number) = proof.draft(db, &one, watcher.clone()).await?;
+    let client = db.get().await?;
     let review = proof
         .watchers
         .review_approval(&**client, &one, watcher_id, number as i32)
         .await?;
-    drop(client);
+    db.release();
     println!("     approval review: {:?}", review.problems);
     check(
         review.problems.iter().any(|(path, reason)| {
@@ -746,23 +773,24 @@ async fn linked_custom_field_proof(proof: &Proof) -> Result<()> {
         "the approval review refuses the linked field while automation cannot read companies",
     );
     proof
-        .grant(&one, "watchers", "admin.company.list", Some(true))
+        .grant(db, &one, "watchers", "admin.company.list", Some(true))
         .await?;
 
     proof
-        .grant(&one, "watchers", "watcher-cases.case.view", None)
+        .grant(db, &one, "watchers", "watcher-cases.case.view", None)
         .await?;
     check(
-        proof.approve(&one, watcher_id, number).await.is_err(),
+        proof.approve(db, &one, watcher_id, number).await.is_err(),
         "approval is refused while automation cannot read the trigger table",
     );
     proof
-        .grant(&one, "watchers", "watcher-cases.case.view", Some(true))
+        .grant(db, &one, "watchers", "watcher-cases.case.view", Some(true))
         .await?;
 
     println!("\n== A trial reads the linked field the same way");
     let silver_subject = proof
         .open(
+            db,
             &one,
             5,
             "Silver company's earlier question",
@@ -770,13 +798,13 @@ async fn linked_custom_field_proof(proof: &Proof) -> Result<()> {
             "800.00",
         )
         .await?;
-    proof.settled().await?;
+    proof.settled(db).await?;
     let registry = proof
         .services
         .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let trial = registry
         .read(
-            &proof.db,
+            db,
             &one,
             "base.watchers.trial",
             &json!({"draft": watcher.clone(), "days": 30, "limit": 100}),
@@ -816,34 +844,34 @@ async fn linked_custom_field_proof(proof: &Proof) -> Result<()> {
     );
 
     println!("\n== The approved watcher routes by the company's value");
-    let approved = proof.approve(&one, watcher_id, number).await;
+    let approved = proof.approve(db, &one, watcher_id, number).await;
     println!("     approval: {approved:?}");
     check(
         approved.is_ok(),
         "once automation may read companies, the watcher is approved",
     );
     let gold = proof
-        .open(&one, 1, "Gold company's question", "low", "800.00")
+        .open(db, &one, 1, "Gold company's question", "low", "800.00")
         .await?;
     let silver = proof
-        .open(&one, 5, "Silver company's question", "low", "800.00")
+        .open(db, &one, 5, "Silver company's question", "low", "800.00")
         .await?;
-    proof.settled().await?;
-    proof.show(gold).await?;
+    proof.settled(db).await?;
+    proof.show(db, gold).await?;
     check(
-        proof.case(gold).await?.0.as_deref() == Some("gold-desk"),
+        proof.case(db, gold).await?.0.as_deref() == Some("gold-desk"),
         "a Gold company's case is routed to the gold desk",
     );
     check(
-        proof.case(silver).await?.0.is_none()
+        proof.case(db, silver).await?.0.is_none()
             && proof
-                .receipts(silver)
+                .receipts(db, silver)
                 .await?
                 .iter()
                 .any(|r| r.0 == watcher_id && r.1 == "no_match"),
         "a Silver company's case does not match, and its receipt says so",
     );
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     for (subject, held) in [(gold, true), (silver, false)] {
         let row = client
             .query_one(
@@ -860,71 +888,80 @@ async fn linked_custom_field_proof(proof: &Proof) -> Result<()> {
             "the receipt keeps the linked path and condition outcome without its value",
         );
     }
-    drop(client);
-    proof.setting(&one, "watchers.facts_read", json!(1)).await?;
-    let over_budget = proof
-        .open(&one, 1, "Gold over the fact budget", "low", "800.00")
+    db.release();
+    proof
+        .setting(db, &one, "watchers.facts_read", json!(1))
         .await?;
-    proof.settled().await?;
+    let over_budget = proof
+        .open(db, &one, 1, "Gold over the fact budget", "low", "800.00")
+        .await?;
+    proof.settled(db).await?;
     check(
-        proof.receipts(over_budget).await?.iter().any(|r| {
+        proof.receipts(db, over_budget).await?.iter().any(|r| {
             r.0 == watcher_id && r.1 == "refused" && r.2.as_deref() == Some("watcher_limit")
-        }) && proof.case(over_budget).await?.0.is_none(),
+        }) && proof.case(db, over_budget).await?.0.is_none(),
         "the linked condition and trigger version exceed a one-fact budget, so no action runs",
     );
     proof
-        .setting(&one, "watchers.facts_read", json!(21))
+        .setting(db, &one, "watchers.facts_read", json!(21))
         .await?;
-    segment(5, "Gold").await?;
+    segment(db, 5, "Gold").await?;
     let promoted = proof
-        .open(&one, 5, "Promoted company's question", "low", "800.00")
+        .open(db, &one, 5, "Promoted company's question", "low", "800.00")
         .await?;
-    proof.settled().await?;
+    proof.settled(db).await?;
     check(
-        proof.case(promoted).await?.0.as_deref() == Some("gold-desk"),
+        proof.case(db, promoted).await?.0.as_deref() == Some("gold-desk"),
         "the value is read at evaluation: a company made Gold routes its next case",
     );
 
     println!("\n== Without reach to the linked record the watcher is refused");
     proof
-        .grant(&one, "watchers", "admin.company.list", None)
+        .grant(db, &one, "watchers", "admin.company.list", None)
         .await?;
     let unreachable = proof
-        .open(&one, 1, "Gold while companies are closed", "low", "800.00")
+        .open(
+            db,
+            &one,
+            1,
+            "Gold while companies are closed",
+            "low",
+            "800.00",
+        )
         .await?;
-    proof.settled().await?;
-    proof.show(unreachable).await?;
+    proof.settled(db).await?;
+    proof.show(db, unreachable).await?;
     check(
-        proof.receipts(unreachable).await?.iter().any(|r| {
+        proof.receipts(db, unreachable).await?.iter().any(|r| {
             r.0 == watcher_id && r.1 == "refused" && r.2.as_deref() == Some("read_refused")
-        }) && proof.case(unreachable).await?.0.is_none(),
+        }) && proof.case(db, unreachable).await?.0.is_none(),
         "when automation may no longer read companies, the run is refused and the case stays",
     );
     proof
-        .grant(&one, "watchers", "admin.company.list", Some(true))
+        .grant(db, &one, "watchers", "admin.company.list", Some(true))
         .await?;
 
     println!("\n== Withdrawing the linked field refuses its watcher");
+    let nested_7_35973 = version(db).await?;
     let withdrawn = proof
-        .write(&one, "base.custom_fields.update", json!({"record_type": "company", "key": "segment", "label": "Segment", "watcher_condition": false, "version": version().await?}))
+        .write(db, &one, "base.custom_fields.update", json!({"record_type": "company", "key": "segment", "label": "Segment", "watcher_condition": false, "version": nested_7_35973}))
         .await;
     check(
         withdrawn.is_ok(),
         "the administrator withdraws the company's Segment from watchers",
     );
     let after = proof
-        .open(&one, 1, "Gold after withdrawing", "low", "800.00")
+        .open(db, &one, 1, "Gold after withdrawing", "low", "800.00")
         .await?;
-    proof.settled().await?;
-    proof.show(after).await?;
+    proof.settled(db).await?;
+    proof.show(db, after).await?;
     check(
-        proof.receipts(after).await?.iter().any(|r| {
+        proof.receipts(db, after).await?.iter().any(|r| {
             r.0 == watcher_id && r.1 == "refused" && r.2.as_deref() == Some("catalog_changed")
-        }) && proof.case(after).await?.0.is_none(),
+        }) && proof.case(db, after).await?.0.is_none(),
         "the watcher is refused as changed, not read as an empty value",
     );
-    let needs_review: bool = proof
-        .db
+    let needs_review: bool = db
         .get()
         .await?
         .query_one(
@@ -935,7 +972,7 @@ async fn linked_custom_field_proof(proof: &Proof) -> Result<()> {
         .get(0);
     check(needs_review, "and the watcher is marked Needs review");
     proof
-        .switch(&one, watcher_id, false)
+        .switch(db, &one, watcher_id, false)
         .await
         .map_err(|_| Error::Internal)?;
     Ok(())
@@ -952,12 +989,15 @@ async fn walkthrough() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    bilibi_web::verify_composition(db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let customer_release = Composition {
         version: "walkthrough",
         commit: None,
@@ -975,18 +1015,23 @@ async fn walkthrough() -> Result<()> {
         }],
     };
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(customer_release))?;
     services.install(&modules)?;
     services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     // Tenant 2's manager becomes its administrator (a grant-all role), as a
     // tenant's owner would be.
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     client.batch_execute(
         "INSERT INTO roles(tenant_id,name,grant_all) SELECT 2,'Walkthrough administrator',true WHERE NOT EXISTS (SELECT 1 FROM roles WHERE tenant_id=2 AND name='Walkthrough administrator');
          INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 2,5,id FROM roles WHERE tenant_id=2 AND name='Walkthrough administrator' ON CONFLICT DO NOTHING;",
@@ -1016,6 +1061,7 @@ async fn walkthrough() -> Result<()> {
     {
         grants
             .set_direct(
+                db,
                 &one,
                 1,
                 key,
@@ -1035,7 +1081,6 @@ async fn walkthrough() -> Result<()> {
     drop(client);
     let agent = manager.for_agent(connection, None, "watchers-walkthrough-agent".into(), None);
     let mut proof = Proof {
-        db: db.clone(),
         plans: services.get("base/agent_api.plans")?,
         watchers: services.get(SERVICE)?,
         services,
@@ -1059,11 +1104,11 @@ async fn walkthrough() -> Result<()> {
         &[],
     ).await?;
     bilibi_tenancy::prove_owner(&**client, &proof.one).await?;
-    drop(client);
-    installation_mode(&db, InstallationMode::Shared).await?;
+    db.release();
+    installation_mode(db, InstallationMode::Shared).await?;
     check(
         customer_instances
-            .validate_composition()
+            .validate_composition(db)
             .await
             .is_err_and(|error| {
                 matches!(&error, Error::Registry(_))
@@ -1071,15 +1116,16 @@ async fn walkthrough() -> Result<()> {
             }),
         "startup validation names and refuses the customer Extension in Shared service",
     );
-    installation_mode(&db, InstallationMode::Isolated).await?;
+    installation_mode(db, InstallationMode::Isolated).await?;
     check(
-        customer_instances.validate_composition().await.is_ok(),
+        customer_instances.validate_composition(db).await.is_ok(),
         "startup validation admits the same customer Extension in Isolated installation",
     );
     check(
         matches!(
             customer_instances
                 .change_installation_mode(
+                    db,
                     &proof.one,
                     InstallationMode::Isolated,
                     InstallationMode::Shared,
@@ -1090,13 +1136,14 @@ async fn walkthrough() -> Result<()> {
         "the protected owner mutation refuses Shared service while customer code is composed",
     );
     check(
-        customer_instances.installation_mode().await? == InstallationMode::Isolated,
+        customer_instances.installation_mode(db).await? == InstallationMode::Isolated,
         "the refused owner mutation preserves Isolated installation",
     );
     check(
         matches!(
             customer_instances
                 .change_installation_mode(
+                    db,
                     &proof.two,
                     InstallationMode::Isolated,
                     InstallationMode::Shared,
@@ -1106,7 +1153,7 @@ async fn walkthrough() -> Result<()> {
         ),
         "a tenant administrator cannot change installation policy",
     );
-    installation_mode(&db, InstallationMode::Shared).await?;
+    installation_mode(db, InstallationMode::Shared).await?;
     let vocabulary = {
         let client = db.get().await?;
         proof.watchers.vocabulary(&**client, &proof.one).await?
@@ -1123,6 +1170,7 @@ async fn walkthrough() -> Result<()> {
         );
         let refused = proof
             .write(
+                db,
                 &proof.one,
                 "base.watchers.draft",
                 urgent_watcher("Urgent", "priority", "1000"),
@@ -1136,13 +1184,13 @@ async fn walkthrough() -> Result<()> {
         );
         return finish();
     }
-    proof.start()?;
+    proof.start(&pool)?;
     let result = if std::env::args().any(|arg| arg == "--scripts") {
-        scripts::walkthrough(&proof).await
+        scripts::walkthrough(db, &proof).await
     } else if std::env::args().any(|arg| arg == "--observations") {
-        observations::walkthrough(&mut proof).await
+        observations::walkthrough(&pool, db, &mut proof).await
     } else {
-        mounted_proof(&mut proof).await
+        mounted_proof(db, &pool, &mut proof).await
     };
     proof.stop().await;
     result?;
@@ -1167,34 +1215,41 @@ fn finish() -> Result<()> {
     Ok(())
 }
 
-async fn mounted_proof(proof: &mut Proof) -> Result<()> {
+async fn mounted_proof(
+    db: &mut Db,
+    pool: &bilibi_database_pool::Pool,
+    proof: &mut Proof,
+) -> Result<()> {
     let (one, two) = (proof.one.clone(), proof.two.clone());
     // Consent: a tenant grants event delivery and the watchers principal its
     // declared bounds by name. Declaring them granted nothing.
     for scope in [&one, &two] {
         proof
-            .grant(scope, DELIVERY_PRINCIPAL, DELIVER, Some(true))
+            .grant(db, scope, DELIVERY_PRINCIPAL, DELIVER, Some(true))
             .await?;
         for key in WATCHER_CAPABILITIES {
-            proof.grant(scope, "watchers", key, Some(true)).await?;
+            proof.grant(db, scope, "watchers", key, Some(true)).await?;
         }
     }
 
     println!("\n== Same facts, two tenants, two destinations");
     let (r1, v1) = proof
         .draft(
+            db,
             &one,
             urgent_watcher("Urgent cases to the priority desk", "priority-desk", "1000"),
         )
         .await?;
     let (r2, v2) = proof
         .draft(
+            db,
             &two,
             urgent_watcher("Urgent cases to the VIP line", "vip-line", "1000"),
         )
         .await?;
     let review = proof
         .review(
+            db,
             &one,
             "base.watchers.approve",
             json!({"watcher_id": r1, "version": v1}),
@@ -1202,97 +1257,99 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         .await;
     println!("     approval review: {review}");
     check(
-        proof.approve(&one, r1, v1).await.is_ok(),
+        proof.approve(db, &one, r1, v1).await.is_ok(),
         "tenant 1 approves its version 1",
     );
     check(
-        proof.approve(&two, r2, v2).await.is_ok(),
+        proof.approve(db, &two, r2, v2).await.is_ok(),
         "tenant 2 approves its version 1",
     );
     check(
-        proof.approve(&one, r2, v2).await.is_err(),
+        proof.approve(db, &one, r2, v2).await.is_err(),
         "tenant 1 cannot approve tenant 2's watcher",
     );
     for mode in InstallationMode::ALL {
-        installation_mode(&proof.db, mode).await?;
+        installation_mode(db, mode).await?;
         let urgent = proof
-            .open(&one, 1, "Mode parity urgent", "urgent", "1500.00")
+            .open(db, &one, 1, "Mode parity urgent", "urgent", "1500.00")
             .await?;
         let normal = proof
-            .open(&one, 1, "Mode parity normal", "normal", "1500.00")
+            .open(db, &one, 1, "Mode parity normal", "normal", "1500.00")
             .await?;
-        proof.settled().await?;
+        proof.settled(db).await?;
         check(
-            proof.case(urgent).await? == (Some("priority-desk".into()), 1, 0),
+            proof.case(db, urgent).await? == (Some("priority-desk".into()), 1, 0),
             &format!(
                 "{}: the same approved watcher routes an urgent 1500.00 case exactly once",
                 mode.label()
             ),
         );
         check(
-            proof.case(normal).await? == (None, 0, 0),
+            proof.case(db, normal).await? == (None, 0, 0),
             &format!(
                 "{}: the same approved watcher leaves a normal 1500.00 case unchanged",
                 mode.label()
             ),
         );
     }
-    installation_mode(&proof.db, InstallationMode::Shared).await?;
+    installation_mode(db, InstallationMode::Shared).await?;
     let limited_draft = urgent_watcher("Condition budget proof", "priority-desk", "1000");
-    let (limited_watcher, limited_version) = proof.draft(&one, limited_draft.clone()).await?;
-    proof.setting(&one, "watchers.conditions", json!(1)).await?;
-    let client = proof.db.get().await?;
+    let (limited_watcher, limited_version) = proof.draft(db, &one, limited_draft.clone()).await?;
+    proof
+        .setting(db, &one, "watchers.conditions", json!(1))
+        .await?;
+    let client = db.get().await?;
     let limits = proof.watchers.vocabulary(&**client, &one).await?;
     check(
         limits["limits"]["conditions"] == json!(1),
         "the vocabulary reports the lowered condition budget",
     );
-    drop(client);
+    db.release();
     check(
         proof
-            .write(&one, "base.watchers.draft", limited_draft)
+            .write(db, &one, "base.watchers.draft", limited_draft)
             .await
             .is_err_and(|why| why.contains("watchers.conditions")),
         "a lowered condition budget refuses a larger draft",
     );
     check(
         proof
-            .approve(&one, limited_watcher, limited_version)
+            .approve(db, &one, limited_watcher, limited_version)
             .await
             .is_err_and(|why| why.contains("watchers.conditions")),
         "approval enforces a condition budget lowered after drafting",
     );
     proof
-        .setting(&one, "watchers.conditions", json!(20))
+        .setting(db, &one, "watchers.conditions", json!(20))
         .await?;
     let a = proof
-        .open(&one, 1, "Server down", "urgent", "1500.00")
+        .open(db, &one, 1, "Server down", "urgent", "1500.00")
         .await?;
     let b = proof
-        .open(&two, 100, "Server down", "urgent", "1500.00")
+        .open(db, &two, 100, "Server down", "urgent", "1500.00")
         .await?;
     let quiet = proof
-        .open(&one, 1, "Printer jam", "normal", "1500.00")
+        .open(db, &one, 1, "Printer jam", "normal", "1500.00")
         .await?;
-    proof.settled().await?;
+    proof.settled(db).await?;
     for case in [a, b, quiet] {
-        proof.show(case).await?;
+        proof.show(db, case).await?;
     }
     check(
-        proof.case(a).await?.0.as_deref() == Some("priority-desk"),
+        proof.case(db, a).await?.0.as_deref() == Some("priority-desk"),
         "tenant 1's urgent case went to its priority desk",
     );
     check(
-        proof.case(b).await?.0.as_deref() == Some("vip-line"),
+        proof.case(db, b).await?.0.as_deref() == Some("vip-line"),
         "tenant 2's urgent case went to its VIP line",
     );
-    let cross: i64 = proof.db.get().await?.query_one(
+    let cross: i64 = db.get().await?.query_one(
         "SELECT count(*) FROM base_watcher_runs u JOIN watcher_cases_cases c ON c.id::text=u.subject WHERE u.tenant_id<>c.tenant_id", &[],
     ).await?.get(0);
     check(cross == 0, "no run touched a case of another tenant");
     check(
         proof
-            .receipts(quiet)
+            .receipts(db, quiet)
             .await?
             .first()
             .is_some_and(|r| r.1 == "no_match"),
@@ -1302,22 +1359,22 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
     println!("\n== A restart between the commit and the watcher's job");
     proof.stop().await;
     let c = proof
-        .open(&one, 1, "Database down", "urgent", "2500.00")
+        .open(db, &one, 1, "Database down", "urgent", "2500.00")
         .await?;
     check(
-        proof.case(c).await?.0.is_none(),
+        proof.case(db, c).await?.0.is_none(),
         "committed with the queue stopped: nothing has acted yet",
     );
-    proof.start()?;
-    proof.settled().await?;
+    proof.start(pool)?;
+    proof.settled(db).await?;
     check(
-        proof.case(c).await?.1 == 1,
+        proof.case(db, c).await?.1 == 1,
         "after the restart the case was routed exactly once",
     );
     // The state a crash leaves after the effect committed and before the
     // job's completion was written: the run still matched, the job alive.
     proof.stop().await;
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     client.execute("UPDATE base_watcher_runs SET state='matched',finished_at=NULL WHERE subject=$1 AND watcher_id=$2", &[&c.to_string(), &r1]).await?;
     let retry: i64 = client.query_one(
         "UPDATE base_queue_jobs SET state='retryable',available_at=now() + interval '1 hour',
@@ -1326,9 +1383,10 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
             RETURNING id",
         &[&c.to_string(), &r1],
     ).await?.get(0);
-    drop(client);
+    db.release();
     let later = proof
         .open(
+            db,
             &one,
             1,
             "Later event during action backoff",
@@ -1336,10 +1394,9 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
             "2500.00",
         )
         .await?;
-    proof.start()?;
-    proof.settled().await?;
-    let retry_waits: bool = proof
-        .db
+    proof.start(pool)?;
+    proof.settled(db).await?;
+    let retry_waits: bool = db
         .get()
         .await?
         .query_one(
@@ -1349,22 +1406,20 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         .await?
         .get(0);
     check(
-        retry_waits && proof.case(later).await?.1 == 1,
+        retry_waits && proof.case(db, later).await?.1 == 1,
         "an admitted run's retry backoff leaves later events in the tenant free to act",
     );
-    proof
-        .db
-        .get()
+    db.get()
         .await?
         .execute(
             "UPDATE base_queue_jobs SET available_at=now() WHERE tenant_id=$1 AND id=$2",
             &[&one.tenant(), &retry],
         )
         .await?;
-    proof.settled().await?;
-    proof.show(c).await?;
+    proof.settled(db).await?;
+    proof.show(db, c).await?;
     check(
-        proof.case(c).await?.1 == 1,
+        proof.case(db, c).await?.1 == 1,
         "a retry after the effect committed finds its receipt: still routed once",
     );
 
@@ -1379,7 +1434,12 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "explanation": "Flag every case of ten thousand or more."
     });
     let review = proof
-        .review(&proof.agent.clone(), "base.watchers.draft", flag.clone())
+        .review(
+            db,
+            &proof.agent.clone(),
+            "base.watchers.draft",
+            flag.clone(),
+        )
         .await;
     println!("     the agent's review card: {review}");
     check(
@@ -1389,9 +1449,8 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "the review shows each example passing",
     );
     let agent = proof.agent.clone();
-    let (r3, v3) = proof.draft(&agent, flag).await?;
-    let via: String = proof
-        .db
+    let (r3, v3) = proof.draft(db, &agent, flag).await?;
+    let via: String = db
         .get()
         .await?
         .query_one(
@@ -1418,7 +1477,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
             "examples": [{"facts": "{}", "expect": "match"}]});
         check(
             proof
-                .review(&agent, "base.watchers.draft", malformed.clone())
+                .review(db, &agent, "base.watchers.draft", malformed.clone())
                 .await
                 .to_string()
                 .contains(path),
@@ -1426,7 +1485,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         );
         check(
             proof
-                .write(&agent, "base.watchers.draft", malformed)
+                .write(db, &agent, "base.watchers.draft", malformed)
                 .await
                 .is_err_and(|why| why.contains(path)),
             "saving rejects invalid action parameters at their field",
@@ -1438,7 +1497,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
     empty_filter["if"] = json!({"match": "any", "conditions": []});
     check(
         proof
-            .review(&agent, "base.watchers.draft", empty_filter.clone())
+            .review(db, &agent, "base.watchers.draft", empty_filter.clone())
             .await
             .to_string()
             .contains("if.conditions"),
@@ -1446,27 +1505,29 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
     );
     check(
         proof
-            .write(&agent, "base.watchers.draft", empty_filter)
+            .write(db, &agent, "base.watchers.draft", empty_filter)
             .await
             .is_err_and(|why| why.contains("if.conditions")),
         "saving rejects a supplied empty filter",
     );
-    let (every_watcher, every_version) = proof.draft(&one, omitted).await?;
+    let (every_watcher, every_version) = proof.draft(db, &one, omitted).await?;
     check(
         proof
-            .approve(&one, every_watcher, every_version)
+            .approve(db, &one, every_watcher, every_version)
             .await
             .is_ok(),
         "a watcher with no if or examples is approved",
     );
-    let ordinary = proof.open(&one, 1, "Every event", "low", "1.00").await?;
-    proof.settled().await?;
+    let ordinary = proof
+        .open(db, &one, 1, "Every event", "low", "1.00")
+        .await?;
+    proof.settled(db).await?;
     check(
-        proof.case(ordinary).await?.2 == 1,
+        proof.case(db, ordinary).await?.2 == 1,
         "a watcher without if acts on an ordinary event",
     );
     proof
-        .switch(&one, every_watcher, false)
+        .switch(db, &one, every_watcher, false)
         .await
         .map_err(|_| Error::Internal)?;
     let wrong = json!({"name": "Wrong example", "watch": OPENED, "if": {"conditions": [{"field": "amount", "op": "ge", "value": "10000"}]},
@@ -1474,25 +1535,25 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "examples": [{"facts": json!({"amount": "5"}).to_string(), "expect": "match"}]});
     check(
         proof
-            .write(&agent, "base.watchers.draft", wrong)
+            .write(db, &agent, "base.watchers.draft", wrong)
             .await
             .is_err_and(|w| w.contains("expects a match")),
         "a draft whose example does not come out as stated is refused",
     );
     check(
-        proof.approve(&agent, r3, v3).await.is_err(),
+        proof.approve(db, &agent, r3, v3).await.is_err(),
         "the manager's agent may draft but not approve",
     );
     check(
-        proof.approve(&one, r3, v3).await.is_ok(),
+        proof.approve(db, &one, r3, v3).await.is_ok(),
         "the administrator approves the agent's draft",
     );
     let big = proof
-        .open(&one, 1, "Outage at the plant", "urgent", "25000.00")
+        .open(db, &one, 1, "Outage at the plant", "urgent", "25000.00")
         .await?;
-    proof.settled().await?;
-    proof.show(big).await?;
-    let (queue, _, flags) = proof.case(big).await?;
+    proof.settled(db).await?;
+    proof.show(db, big).await?;
+    let (queue, _, flags) = proof.case(db, big).await?;
     check(
         queue.as_deref() == Some("priority-desk") && flags == 1,
         "both approved watchers acted, with no AI call",
@@ -1504,7 +1565,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "examples": [{"facts": json!({"amount": "1.00"}).to_string(), "expect": "match"}]});
     check(
         proof
-            .write(&one, "base.watchers.draft", imprecise)
+            .write(db, &one, "base.watchers.draft", imprecise)
             .await
             .is_err_and(|why| why.contains("representable exactly")),
         "an unrepresentable decimal is refused rather than rounded to one",
@@ -1514,22 +1575,24 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "do": [{"operation": "watcher_cases.cases.flag", "input": json!({})}],
         "examples": [{"facts": json!({"amount": "1.00"}).to_string(), "expect": "no_match"},
             {"facts": json!({"amount": "1.0000000000000000000000000001"}).to_string(), "expect": "match"}]});
-    let (exact_watcher, exact_version) = proof.draft(&one, exact).await?;
+    let (exact_watcher, exact_version) = proof.draft(db, &one, exact).await?;
     check(
         proof
-            .approve(&one, exact_watcher, exact_version)
+            .approve(db, &one, exact_watcher, exact_version)
             .await
             .is_ok(),
         "an exactly representable decimal retains its last digit",
     );
-    let one_unit = proof.open(&one, 1, "Exact amount", "low", "1.00").await?;
-    proof.settled().await?;
+    let one_unit = proof
+        .open(db, &one, 1, "Exact amount", "low", "1.00")
+        .await?;
+    proof.settled(db).await?;
     check(
-        proof.case(one_unit).await?.2 == 0,
+        proof.case(db, one_unit).await?.2 == 0,
         "one does not equal one plus 10 to the power minus 28",
     );
     proof
-        .switch(&one, exact_watcher, false)
+        .switch(db, &one, exact_watcher, false)
         .await
         .map_err(|_| Error::Internal)?;
 
@@ -1548,7 +1611,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "explanation": "Send urgent and normal cases to the page queue."
     });
     let page_review = proof
-        .review(&one, "base.watchers.draft", from_page.clone())
+        .review(db, &one, "base.watchers.draft", from_page.clone())
         .await;
     check(
         page_review["valid"] != json!(false)
@@ -1560,7 +1623,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
                 .is_some_and(|e| e.len() == 2 && e.iter().all(|x| x["passes"] == json!(true))),
         "the page's review shows the conditions in words and each example passing",
     );
-    let (page_watcher, page_v1) = proof.draft(&one, from_page.clone()).await?;
+    let (page_watcher, page_v1) = proof.draft(db, &one, from_page.clone()).await?;
     let mut next = from_page;
     next["watcher_id"] = json!(page_watcher);
     next["if"]["conditions"] = json!([{"field": "priority", "op": "eq", "value": "urgent"}]);
@@ -1568,9 +1631,8 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         {"facts": json!({"priority": "urgent"}).to_string(), "expect": "match"},
         {"facts": json!({"priority": "normal"}).to_string(), "expect": "no_match"}
     ]);
-    let (same_watcher, page_v2) = proof.draft(&one, next).await?;
-    let via: String = proof
-        .db
+    let (same_watcher, page_v2) = proof.draft(db, &one, next).await?;
+    let via: String = db
         .get()
         .await?
         .query_one(
@@ -1584,80 +1646,89 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "the next version belongs to the same watcher and records that a person drafted it",
     );
     check(
-        proof.approve(&one, page_watcher, page_v2).await.is_ok(),
+        proof.approve(db, &one, page_watcher, page_v2).await.is_ok(),
         "a person approves the version the page drafted",
     );
     proof
-        .switch(&one, page_watcher, false)
+        .switch(db, &one, page_watcher, false)
         .await
         .map_err(|_| Error::Internal)?;
 
     println!("\n== A denied capability stops the effect");
     proof
-        .grant(&one, "watchers", "watcher-cases.case.route", Some(false))
+        .grant(
+            db,
+            &one,
+            "watchers",
+            "watcher-cases.case.route",
+            Some(false),
+        )
         .await?;
     let denied = proof
-        .open(&one, 1, "Network down", "urgent", "1500.00")
+        .open(db, &one, 1, "Network down", "urgent", "1500.00")
         .await?;
-    proof.settled().await?;
-    proof.show(denied).await?;
+    proof.settled(db).await?;
+    proof.show(db, denied).await?;
     check(
-        proof.case(denied).await?.0.is_none(),
+        proof.case(db, denied).await?.0.is_none(),
         "with route denied to the watchers principal the case was not routed",
     );
     check(
         proof
-            .receipts(denied)
+            .receipts(db, denied)
             .await?
             .iter()
             .any(|r| r.3.iter().any(|e| e.1.as_deref() == Some("forbidden"))),
         "the receipt says the action was forbidden",
     );
     proof
-        .grant(&one, "watchers", "watcher-cases.case.route", Some(true))
+        .grant(db, &one, "watchers", "watcher-cases.case.route", Some(true))
         .await?;
 
     println!("\n== A restricted field is never read");
     let margin = json!({"name": "Thin margins", "watch": OPENED, "if": {"conditions": [{"field": "margin", "op": "lt", "value": "500"}]},
         "do": [{"operation": "watcher_cases.cases.flag", "input": json!({})}],
         "examples": [{"facts": json!({"margin": "100"}).to_string(), "expect": "match"}]});
-    let (r4, v4) = proof.draft(&one, margin.clone()).await?;
+    let (r4, v4) = proof.draft(db, &one, margin.clone()).await?;
     check(
-        proof.approve(&one, r4, v4).await.is_ok(),
+        proof.approve(db, &one, r4, v4).await.is_ok(),
         "a watcher on the margin is approved while nobody restricts it",
     );
     let historical_margin = proof
-        .open(&one, 1, "Previously readable margin", "low", "800.00")
+        .open(db, &one, 1, "Previously readable margin", "low", "800.00")
         .await?;
-    proof.settled().await?;
+    proof.settled(db).await?;
     check(
-        proof.case(historical_margin).await?.2 == 1,
+        proof.case(db, historical_margin).await?.2 == 1,
         "the margin watcher records a successful match before restrictions change",
     );
     let restrictions = proof
         .services
         .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?;
     restrictions
-        .put(&one, "watcher_cases", "margin", &[2])
+        .put(db, &one, "watcher_cases", "margin", &[2])
         .await?;
     let thin = proof
-        .open(&one, 1, "Low-margin deal", "low", "800.00")
+        .open(db, &one, 1, "Low-margin deal", "low", "800.00")
         .await?;
-    proof.settled().await?;
-    proof.show(thin).await?;
+    proof.settled(db).await?;
+    proof.show(db, thin).await?;
     check(
         proof
-            .receipts(thin)
+            .receipts(db, thin)
             .await?
             .iter()
             .any(|r| r.0 == r4 && r.1 == "refused" && r.2.as_deref() == Some("restricted_field")),
         "once the margin is restricted, the watcher is refused before it reads it",
     );
-    check(proof.case(thin).await?.2 == 0, "and nothing was flagged");
-    let (r5, v5) = proof.draft(&one, json!({"name": "Thin margins again", "watch": OPENED, "if": {"conditions": [{"field": "margin", "op": "lt", "value": "500"}]},
+    check(
+        proof.case(db, thin).await?.2 == 0,
+        "and nothing was flagged",
+    );
+    let (r5, v5) = proof.draft(db, &one, json!({"name": "Thin margins again", "watch": OPENED, "if": {"conditions": [{"field": "margin", "op": "lt", "value": "500"}]},
         "do": [{"operation": "watcher_cases.cases.flag", "input": json!({})}],
         "examples": [{"facts": json!({"margin": "100"}).to_string(), "expect": "match"}]})).await.unwrap_or((0, 0));
-    let refused = proof.approve(&one, r5, v5).await;
+    let refused = proof.approve(db, &one, r5, v5).await;
     check(
         refused
             .as_ref()
@@ -1665,51 +1736,52 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
             || r5 == 0,
         "a new watcher on the restricted margin cannot be approved",
     );
-    restrictions.remove(&one, "watcher_cases", "margin").await?;
+    restrictions
+        .remove(db, &one, "watcher_cases", "margin")
+        .await?;
     proof
-        .switch(&one, r4, false)
+        .switch(db, &one, r4, false)
         .await
         .map_err(|_| Error::Internal)?;
-    custom_field_proof(proof, &restrictions).await?;
-    linked_custom_field_proof(proof).await?;
+    custom_field_proof(db, proof, &restrictions).await?;
+    linked_custom_field_proof(db, proof).await?;
 
     println!("\n== Cycles are refused at approval; a chain stops at the depth budget");
     let selfish = json!({"name": "Reroute forever", "watch": ROUTED,
         "do": [{"operation": "watcher_cases.cases.route", "input": json!({"queue": "again"})}],
         "examples": [{"facts": "{}", "expect": "match"}]});
-    let (rs, vs) = proof.draft(&one, selfish).await?;
+    let (rs, vs) = proof.draft(db, &one, selfish).await?;
     check(
         proof
-            .approve(&one, rs, vs)
+            .approve(db, &one, rs, vs)
             .await
             .is_err_and(|w| w.contains("would start itself")),
         "a watcher whose action records its own trigger is refused at approval",
     );
-    let (ra, va) = proof.draft(&one, json!({"name": "Flag routed cases", "watch": ROUTED,
+    let (ra, va) = proof.draft(db, &one, json!({"name": "Flag routed cases", "watch": ROUTED,
         "do": [{"operation": "watcher_cases.cases.flag", "input": json!({})}], "examples": [{"facts": "{}", "expect": "match"}]})).await?;
-    let (rb, vb) = proof.draft(&one, json!({"name": "Route flagged cases", "watch": FLAGGED,
+    let (rb, vb) = proof.draft(db, &one, json!({"name": "Route flagged cases", "watch": FLAGGED,
         "do": [{"operation": "watcher_cases.cases.route", "input": json!({"queue": "loop"})}], "examples": [{"facts": "{}", "expect": "match"}]})).await?;
     check(
-        proof.approve(&one, ra, va).await.is_ok(),
+        proof.approve(db, &one, ra, va).await.is_ok(),
         "\"flag routed cases\" is approved",
     );
     check(
         proof
-            .approve(&one, rb, vb)
+            .approve(db, &one, rb, vb)
             .await
             .is_err_and(|why| why.contains("cycle")),
         "the second watcher of the routed-to-flagged-to-routed cycle is refused",
     );
     proof
-        .setting(&one, "watchers.chain_depth", json!(1))
+        .setting(db, &one, "watchers.chain_depth", json!(1))
         .await?;
     let looped = proof
-        .open(&one, 1, "Loop starter", "urgent", "1500.00")
+        .open(db, &one, 1, "Loop starter", "urgent", "1500.00")
         .await?;
-    proof.settled().await?;
-    proof.show(looped).await?;
-    let depth: i32 = proof
-        .db
+    proof.settled(db).await?;
+    proof.show(db, looped).await?;
+    let depth: i32 = db
         .get()
         .await?
         .query_one(
@@ -1719,45 +1791,45 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         .await?
         .get(0);
     let budget = proof
-        .receipts(looped)
+        .receipts(db, looped)
         .await?
         .iter()
         .any(|r| r.2.as_deref() == Some("chain_budget"));
-    let (_, routed, flags) = proof.case(looped).await?;
+    let (_, routed, flags) = proof.case(db, looped).await?;
     println!("     the loop ran {routed} route(s) and {flags} flag(s), deepest run {depth}");
     check(
         budget && depth == 2 && routed == 1 && flags == 0,
         "the noncyclic opened-to-route-to-flag chain stopped with a visible chain_budget refusal",
     );
     proof
-        .switch(&one, ra, false)
+        .switch(db, &one, ra, false)
         .await
         .map_err(|_| Error::Internal)?;
     proof
-        .setting(&one, "watchers.chain_depth", json!(3))
+        .setting(db, &one, "watchers.chain_depth", json!(3))
         .await?;
 
     println!("\n== An archived company stops the effect");
     proof.stop().await;
     let archived = proof
-        .open(&one, 5, "Archived customer's case", "urgent", "1500.00")
+        .open(db, &one, 5, "Archived customer's case", "urgent", "1500.00")
         .await?;
     proof
         .services
         .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
-        .archive_company(&one, 5, Some("Watchers walkthrough"))
+        .archive_company(db, &one, 5, Some("Watchers walkthrough"))
         .await
         .map_err(|_| Error::Internal)?;
-    proof.start()?;
-    proof.settled().await?;
-    proof.show(archived).await?;
+    proof.start(pool)?;
+    proof.settled(db).await?;
+    proof.show(db, archived).await?;
     check(
-        proof.case(archived).await?.0.is_none(),
+        proof.case(db, archived).await?.0.is_none(),
         "the case of a company archived before the watcher acted was not routed",
     );
     check(
         proof
-            .receipts(archived)
+            .receipts(db, archived)
             .await?
             .iter()
             .any(|r| r.3.iter().any(|e| e.1.as_deref() == Some("refused"))),
@@ -1767,10 +1839,17 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
     println!("\n== A suspended tenant stops the effect");
     proof.stop().await;
     let suspended = proof
-        .open(&two, 100, "Suspended tenant's case", "urgent", "1500.00")
+        .open(
+            db,
+            &two,
+            100,
+            "Suspended tenant's case",
+            "urgent",
+            "1500.00",
+        )
         .await?;
     let operator = {
-        let client = proof.db.get().await?;
+        let client = db.get().await?;
         proof
             .services
             .get::<Authentication>("base/tenancy.authentication")?
@@ -1784,10 +1863,10 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     for change in [bilibi_tenancy::Move::Suspend] {
-        let mut client = proof.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 operator.mutation_context("watchers.walkthrough.tenant"),
             )
             .await?;
@@ -1797,22 +1876,22 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         check(moved.is_ok(), "the operator suspends tenant 2");
         tx.commit().await?;
     }
-    proof.start()?;
-    proof.settled().await?;
+    proof.start(pool)?;
+    proof.settled(db).await?;
     check(
-        proof.case(suspended).await?.0.is_none()
+        proof.case(db, suspended).await?.0.is_none()
             && proof
-                .receipts(suspended)
+                .receipts(db, suspended)
                 .await?
                 .iter()
                 .all(|r| r.1 != "done"),
         "nothing acted for the suspended tenant",
     );
     {
-        let mut client = proof.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 operator.mutation_context("watchers.walkthrough.tenant"),
             )
             .await?;
@@ -1829,8 +1908,10 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
     }
 
     println!("\n== A stale version and a switched-off watcher, and a threshold change");
-    let waiting = proof.hold_matching_case(&one, "Held back").await?;
-    let (r1b, v1b) = proof.draft(&one, json!({"watcher_id": r1, "name": "Urgent cases to the priority desk",
+    let waiting = proof
+        .hold_matching_case(db, pool, &one, "Held back")
+        .await?;
+    let (r1b, v1b) = proof.draft(db, &one, json!({"watcher_id": r1, "name": "Urgent cases to the priority desk",
         "watch": OPENED, "if": {"conditions": [{"field": "priority", "op": "eq", "value": "urgent"}, {"field": "amount", "op": "gt", "value": "5000"}]},
         "do": [{"operation": "watcher_cases.cases.route", "input": json!({"queue": "priority-desk"})}],
         "examples": [{"facts": json!({"priority": "urgent", "amount": "6000"}).to_string(), "expect": "match"}, {"facts": json!({"priority": "urgent", "amount": "3000"}).to_string(), "expect": "no_match"}],
@@ -1840,20 +1921,20 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "the threshold change is the watcher's version 2, data only",
     );
     check(
-        proof.approve(&one, r1, v1b).await.is_ok(),
+        proof.approve(db, &one, r1, v1b).await.is_ok(),
         "version 2 is approved, with no release",
     );
     check(
-        proof.switch(&one, r3, false).await.is_ok(),
+        proof.switch(db, &one, r3, false).await.is_ok(),
         "\"flag big cases\" is switched off",
     );
     check(
-        proof.resume_watcher_jobs(&one, 0).await? == 1,
+        proof.resume_watcher_jobs(db, &one, 0).await? == 1,
         "the held job is still scheduled with its original attempt budget",
     );
-    proof.start()?;
-    proof.settled().await?;
-    let held = proof.receipts(waiting).await?;
+    proof.start(pool)?;
+    proof.settled(db).await?;
+    let held = proof.receipts(db, waiting).await?;
     check(
         held.iter()
             .any(|r| r.0 == r1 && r.1 == "refused" && r.2.as_deref() == Some("stale_version")),
@@ -1865,59 +1946,59 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "the switched-off watcher is refused",
     );
     check(
-        proof.case(waiting).await? == (None, 0, 0),
+        proof.case(db, waiting).await? == (None, 0, 0),
         "the held case was neither routed nor flagged",
     );
     let mid = proof
-        .open(&one, 1, "Mid-size outage", "urgent", "3000.00")
+        .open(db, &one, 1, "Mid-size outage", "urgent", "3000.00")
         .await?;
     let large = proof
-        .open(&one, 1, "Large outage", "urgent", "6000.00")
+        .open(db, &one, 1, "Large outage", "urgent", "6000.00")
         .await?;
-    proof.settled().await?;
+    proof.settled(db).await?;
     check(
-        proof.case(mid).await?.0.is_none()
-            && proof.case(large).await?.0.as_deref() == Some("priority-desk"),
+        proof.case(db, mid).await?.0.is_none()
+            && proof.case(db, large).await?.0.as_deref() == Some("priority-desk"),
         "version 2 runs: 3000 stays, 6000 goes to the priority desk",
     );
     check(
-        proof.restore(&one, r1, 1).await.is_ok(),
+        proof.restore(db, &one, r1, 1).await.is_ok(),
         "an earlier approved version is restored after its checks pass again",
     );
     let restored = proof
-        .open(&one, 1, "Restored threshold", "urgent", "3000.00")
+        .open(db, &one, 1, "Restored threshold", "urgent", "3000.00")
         .await?;
-    proof.settled().await?;
+    proof.settled(db).await?;
     check(
-        proof.case(restored).await?.0.as_deref() == Some("priority-desk"),
+        proof.case(db, restored).await?.0.as_deref() == Some("priority-desk"),
         "the restored version 1 is active",
     );
     check(
-        proof.restore(&one, r1, 2).await.is_ok(),
+        proof.restore(db, &one, r1, 2).await.is_ok(),
         "version 2 can be restored after version 1",
     );
     let current = proof
-        .open(&one, 1, "Current threshold again", "urgent", "3000.00")
+        .open(db, &one, 1, "Current threshold again", "urgent", "3000.00")
         .await?;
-    proof.settled().await?;
+    proof.settled(db).await?;
     check(
-        proof.case(current).await?.0.is_none(),
+        proof.case(db, current).await?.0.is_none(),
         "restoring version 2 makes its higher threshold active again",
     );
 
     println!("\n== Watchers share a tenant bucket and resume in order");
     proof.stop().await;
     proof
-        .setting(&one, "watchers.runs_per_minute", json!(12))
+        .setting(db, &one, "watchers.runs_per_minute", json!(12))
         .await?;
     proof
-        .switch(&one, r3, true)
+        .switch(db, &one, r3, true)
         .await
         .map_err(|_| Error::Internal)?;
     let first = proof
-        .open(&one, 1, "First in the burst", "urgent", "12000.00")
+        .open(db, &one, 1, "First in the burst", "urgent", "12000.00")
         .await?;
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     client.execute(
         "INSERT INTO base_watcher_buckets (tenant_id,tokens,refilled_at) VALUES ($1,1,clock_timestamp())
             ON CONFLICT (tenant_id) DO UPDATE SET tokens=1,refilled_at=EXCLUDED.refilled_at",
@@ -1927,13 +2008,12 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "SELECT refilled_at + interval '5 seconds' FROM base_watcher_buckets WHERE tenant_id=$1",
         &[&one.tenant()],
     ).await?.get(0);
-    drop(client);
-    proof.start()?;
+    db.release();
+    proof.start(pool)?;
     let first_subject = first.to_string();
     let head = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let row = proof
-                .db
+            let row = db
                 .get()
                 .await?
                 .query_opt(
@@ -1963,16 +2043,15 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
     );
 
     let second = proof
-        .open(&one, 1, "Second in the burst", "urgent", "12000.00")
+        .open(db, &one, 1, "Second in the burst", "urgent", "12000.00")
         .await?;
     let other = proof
-        .open(&two, 100, "Meanwhile in tenant 2", "urgent", "1500.00")
+        .open(db, &two, 100, "Meanwhile in tenant 2", "urgent", "1500.00")
         .await?;
     let subjects = [first_subject, second.to_string()];
     let starts = tokio::time::timeout(Duration::from_secs(19), async {
         loop {
-            let starts = proof
-                .db
+            let starts = db
                 .get()
                 .await?
                 .query(
@@ -2002,8 +2081,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "each refill admits the next run in event order across both watchers",
     );
     let started: std::time::SystemTime = starts[1].get(2);
-    let timings = proof
-        .db
+    let timings = db
         .get()
         .await?
         .query_one(
@@ -2029,25 +2107,23 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "the same job resumes on the next token within the polling tolerance",
     );
     check(
-        timings.get::<_, bool>(2) && proof.case(other).await?.0.as_deref() == Some("vip-line"),
+        timings.get::<_, bool>(2) && proof.case(db, other).await?.0.as_deref() == Some("vip-line"),
         "another tenant runs while the first tenant waits for a refill",
     );
     for case in [first, second] {
         check(
-            proof.case(case).await? == (Some("priority-desk".into()), 1, 1),
+            proof.case(db, case).await? == (Some("priority-desk".into()), 1, 1),
             "the original deferred case is routed and flagged exactly once",
         );
     }
     proof
-        .switch(&one, r3, false)
+        .switch(db, &one, r3, false)
         .await
         .map_err(|_| Error::Internal)?;
     proof
-        .setting(&one, "watchers.runs_per_minute", json!(10000))
+        .setting(db, &one, "watchers.runs_per_minute", json!(10000))
         .await?;
-    proof
-        .db
-        .get()
+    db.get()
         .await?
         .execute(
             "DELETE FROM base_watcher_buckets WHERE tenant_id=$1",
@@ -2059,6 +2135,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         .services
         .get::<Grants>("base/authz.grants")?
         .set_direct(
+            db,
             &one,
             2,
             "admin.watchers.view",
@@ -2067,7 +2144,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
             )),
         )
         .await?;
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let viewer = proof
         .services
         .get::<Authentication>("base/tenancy.authentication")?
@@ -2078,7 +2155,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         .runs(&**client, &viewer, Some(r1), 50)
         .await?;
     let mine = proof.watchers.runs(&**client, &one, Some(r1), 50).await?;
-    drop(client);
+    db.release();
     check(
         !theirs.is_empty()
             && theirs.iter().all(|r| {
@@ -2095,6 +2172,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         .services
         .get::<Grants>("base/authz.grants")?
         .set_direct(
+            db,
             &one,
             2,
             "watcher-cases.case.view",
@@ -2103,7 +2181,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
             )),
         )
         .await?;
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let visible = proof
         .watchers
         .runs(&**client, &viewer, Some(r4), 50)
@@ -2114,11 +2192,11 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         }),
         "the receipt is visible while its field is readable",
     );
-    drop(client);
+    db.release();
     restrictions
-        .put(&one, "watcher_cases", "margin", &[2])
+        .put(db, &one, "watcher_cases", "margin", &[2])
         .await?;
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let hidden = proof
         .watchers
         .runs(&**client, &viewer, Some(r4), 50)
@@ -2131,9 +2209,11 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         }),
         "a later field restriction hides historical facts and outcomes despite the record read grant",
     );
-    drop(client);
-    restrictions.remove(&one, "watcher_cases", "margin").await?;
-    let before = proof.case(historical_margin).await?;
+    db.release();
+    restrictions
+        .remove(db, &one, "watcher_cases", "margin")
+        .await?;
+    let before = proof.case(db, historical_margin).await?;
     for (operation, input) in [
         (
             "watcher_cases.cases.route",
@@ -2145,20 +2225,20 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         ),
     ] {
         check(
-            proof.write(&one, operation, input).await.is_err(),
+            proof.write(db, &one, operation, input).await.is_err(),
             "the owner refuses an outdated record version",
         );
     }
     check(
-        proof.case(historical_margin).await? == before,
+        proof.case(db, historical_margin).await? == before,
         "stale route and flag calls preserve the newer record",
     );
     for _ in 0..21 {
         let mut draft = urgent_watcher("Pending threshold review", "priority-desk", "1000");
         draft["watcher_id"] = json!(r1);
-        proof.draft(&one, draft).await?;
+        proof.draft(db, &one, draft).await?;
     }
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let view = proof.watchers.get(&**client, &one, r1).await?;
     check(
         view.versions
@@ -2174,32 +2254,33 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         }),
         "every returned receipt has its version definition",
     );
-    drop(client);
+    db.release();
     proof
-        .setting(&one, "watchers.runs_per_minute", json!(10000))
+        .setting(db, &one, "watchers.runs_per_minute", json!(10000))
         .await?;
     let optional = json!({"name": "Cases without a parent title", "watch": OPENED,
         "if": {"conditions": [{"field": "parent.title", "op": "empty"}, {"field": "parent_edge.title", "op": "empty"}, {"field": "parent.parent.title", "op": "empty"}]},
         "do": [{"operation": "watcher_cases.cases.flag", "input": json!({})}],
         "examples": [{"facts": json!({"parent.title": null, "parent_edge.title": null, "parent.parent.title": null}).to_string(), "expect": "match"}]});
-    let (optional_watcher, optional_version) = proof.draft(&one, optional).await?;
+    let (optional_watcher, optional_version) = proof.draft(db, &one, optional).await?;
     check(
         proof
-            .approve(&one, optional_watcher, optional_version)
+            .approve(db, &one, optional_watcher, optional_version)
             .await
             .is_ok(),
         "an empty condition on optional links passes approval",
     );
-    let absent = proof.open(&one, 1, "No parent", "low", "1.00").await?;
-    proof.settled().await?;
+    let absent = proof.open(db, &one, 1, "No parent", "low", "1.00").await?;
+    proof.settled(db).await?;
     check(
-        proof.case(absent).await?.2 == 1,
+        proof.case(db, absent).await?.2 == 1,
         "absent direct, edge and chained links evaluate as null and allow the action",
     );
     proof
         .services
         .get::<Grants>("base/authz.grants")?
         .set_direct(
+            db,
             &one,
             2,
             "watcher-cases.case.open",
@@ -2208,15 +2289,16 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
             )),
         )
         .await?;
-    let child = proof.write(&viewer, "watcher_cases.cases.open", json!({"company_id": 1, "title": "Reader-owned child", "priority": "low", "amount": "1.00", "parent_id": absent})).await.map_err(|_| Error::Invalid)?["case_id"].as_i64().ok_or(Error::Invalid)?;
+    let child = proof.write(db, &viewer, "watcher_cases.cases.open", json!({"company_id": 1, "title": "Reader-owned child", "priority": "low", "amount": "1.00", "parent_id": absent})).await.map_err(|_| Error::Invalid)?["case_id"].as_i64().ok_or(Error::Invalid)?;
     let unlinked = proof
-        .open(&viewer, 1, "Reader-owned unlinked case", "low", "1.00")
+        .open(db, &viewer, 1, "Reader-owned unlinked case", "low", "1.00")
         .await?;
-    proof.settled().await?;
+    proof.settled(db).await?;
     proof
         .services
         .get::<Grants>("base/authz.grants")?
         .set_direct(
+            db,
             &one,
             2,
             "watcher-cases.case.view",
@@ -2225,7 +2307,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
             )),
         )
         .await?;
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let receipts = proof
         .watchers
         .runs(&**client, &viewer, Some(optional_watcher), 50)
@@ -2271,11 +2353,12 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
             );
         }
     }
-    drop(client);
+    db.release();
     let grants = proof.services.get::<Grants>("base/authz.grants")?;
     for key in ["admin.watchers.approve", "watcher-cases.case.flag"] {
         grants
             .set_direct(
+                db,
                 &one,
                 2,
                 key,
@@ -2289,10 +2372,11 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "if": {"conditions": [{"field": "amount", "op": "gt", "value": "0"}]},
         "do": [{"operation": "watcher_cases.cases.flag", "input": json!({})}],
         "examples": [{"facts": json!({"amount": "1.00"}).to_string(), "expect": "match"}]});
-    let (broad_watcher, broad_version) = proof.draft(&one, broad).await?;
+    let (broad_watcher, broad_version) = proof.draft(db, &one, broad).await?;
     for reach in [bilibi_authz::Reach::Own, bilibi_authz::Reach::Team] {
         grants
             .set_direct(
+                db,
                 &one,
                 2,
                 "watcher-cases.case.view",
@@ -2301,6 +2385,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
             .await?;
         let reviewed = proof
             .review(
+                db,
                 &viewer,
                 "base.watchers.approve",
                 json!({"watcher_id": broad_watcher, "version": broad_version}),
@@ -2312,7 +2397,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         );
         check(
             proof
-                .approve(&viewer, broad_watcher, broad_version)
+                .approve(db, &viewer, broad_watcher, broad_version)
                 .await
                 .is_err_and(|why| why.contains("access to all records")),
             "an approver limited to Own or Team cannot delegate reads of other owners' cases",
@@ -2320,6 +2405,7 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
     }
     grants
         .set_direct(
+            db,
             &one,
             2,
             "watcher-cases.case.view",
@@ -2330,17 +2416,18 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         .await?;
     check(
         proof
-            .approve(&viewer, broad_watcher, broad_version)
+            .approve(db, &viewer, broad_watcher, broad_version)
             .await
             .is_ok(),
         "an approver with All reach can approve the same watcher",
     );
     proof
-        .switch(&viewer, broad_watcher, false)
+        .switch(db, &viewer, broad_watcher, false)
         .await
         .map_err(|_| Error::Internal)?;
     grants
         .set_direct(
+            db,
             &one,
             2,
             "watcher-cases.case.view",
@@ -2350,11 +2437,15 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         )
         .await?;
     check(
-        proof.switch(&viewer, broad_watcher, true).await.is_err(),
+        proof
+            .switch(db, &viewer, broad_watcher, true)
+            .await
+            .is_err(),
         "Own reach cannot switch tenant-wide automation back on",
     );
     grants
         .set_direct(
+            db,
             &one,
             2,
             "watcher-cases.case.view",
@@ -2364,19 +2455,21 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         )
         .await?;
     check(
-        proof.switch(&viewer, broad_watcher, true).await.is_ok(),
+        proof.switch(db, &viewer, broad_watcher, true).await.is_ok(),
         "All reach can switch the approved watcher back on",
     );
     proof
-        .switch(&one, broad_watcher, false)
+        .switch(db, &one, broad_watcher, false)
         .await
         .map_err(|_| Error::Internal)?;
-    proof.setting(&one, "watchers.facts_read", json!(1)).await?;
-    let fact_limited = proof
-        .open(&one, 1, "Lowered fact budget", "urgent", "6000.00")
+    proof
+        .setting(db, &one, "watchers.facts_read", json!(1))
         .await?;
-    proof.settled().await?;
-    let fact_receipts = proof.receipts(fact_limited).await?;
+    let fact_limited = proof
+        .open(db, &one, 1, "Lowered fact budget", "urgent", "6000.00")
+        .await?;
+    proof.settled(db).await?;
+    let fact_receipts = proof.receipts(db, fact_limited).await?;
     check(
         fact_receipts
             .iter()
@@ -2388,32 +2481,32 @@ async fn mounted_proof(proof: &mut Proof) -> Result<()> {
         "a lowered fact budget refuses already-approved watchers at runtime",
     );
     check(
-        proof.case(fact_limited).await? == (None, 0, 0),
+        proof.case(db, fact_limited).await? == (None, 0, 0),
         "the fact budget stops effects before reading condition facts",
     );
     proof
-        .setting(&one, "watchers.facts_read", json!(21))
+        .setting(db, &one, "watchers.facts_read", json!(21))
         .await?;
     let attempt_limited = proof
-        .hold_matching_case(&one, "Exhausted attempt budget")
+        .hold_matching_case(db, pool, &one, "Exhausted attempt budget")
         .await?;
     proof
-        .setting(&one, "watchers.max_attempts", json!(1))
+        .setting(db, &one, "watchers.max_attempts", json!(1))
         .await?;
     check(
-        proof.resume_watcher_jobs(&one, 1).await? == 1,
+        proof.resume_watcher_jobs(db, &one, 1).await? == 1,
         "the held job resumes with its allowed attempt already spent",
     );
-    proof.start()?;
-    proof.settled().await?;
-    let attempt_receipts = proof.receipts(attempt_limited).await?;
+    proof.start(pool)?;
+    proof.settled(db).await?;
+    let attempt_receipts = proof.receipts(db, attempt_limited).await?;
     check(attempt_receipts.iter().any(|run| run.2.as_deref() == Some("attempt_limit")) && attempt_receipts.iter().all(|run| run.1 == "refused" && matches!(run.2.as_deref(), Some("attempt_limit" | "watcher_off"))), "the existing ending hook refuses waiting runs when the configured attempt budget is exhausted");
     check(
-        proof.case(attempt_limited).await? == (None, 0, 0),
+        proof.case(db, attempt_limited).await? == (None, 0, 0),
         "the attempt limit stops all effects on the matching case",
     );
     proof
-        .setting(&one, "watchers.max_attempts", json!(25))
+        .setting(db, &one, "watchers.max_attempts", json!(25))
         .await?;
     Ok(())
 }

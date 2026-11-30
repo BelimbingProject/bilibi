@@ -14,7 +14,7 @@ pub use store::{health_status, Filter, Page, State, Status};
 pub use supervisor::{Config, Supervisor};
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{
     contributions::{Access, CompanyScope, Method, Route, ROUTES},
     Catalog, Contribution, Layer, Module, Provenance, Service,
@@ -191,7 +191,6 @@ inventory::submit! {
             } },
             Service { id: PAGES, factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     residents: services.get(SERVICE)?,
                     tenants: services.get("base/tenancy.tenants")?,
                     display: services.get("base/datetime.display")?,

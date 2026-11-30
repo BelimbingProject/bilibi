@@ -4,7 +4,6 @@ use bilibi_agent_api::{
 };
 use bilibi_authz::grants::Grants;
 use bilibi_base::session::session_id;
-use bilibi_database::pool;
 use bilibi_grid::{PageColumns, PageViews, View, ViewCaller, PAGE_VIEWS, SHARE_VIEWS};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use bilibi_ui::{BuiltinColumn, ListSpec, ListState};
@@ -33,14 +32,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_GRID_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_GRID_DEMO=disposable on a disposable migrated database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    assert_eq!(db.status().max_size, 1, "run with DATABASE_POOL_SIZE=1");
-    bilibi_database::migrate(&db, &bilibi_web::modules()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35567")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    assert_eq!(pool.status().max_size, 1, "run with DATABASE_POOL_SIZE=1");
+    bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35567")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
@@ -94,6 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     contracts
         .submit(
+            db,
             &call("base.grid.view.save"),
             json!({
                 "page":"reference_items", "view":View::new("reference_items").to_json().to_string(),
@@ -104,7 +106,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Agent discovery and review use the same page contracts and reader scope.
     let input = json!({"page":"companies", "view":json!({"columns":["name,revenue"],"lenses":{},"zoom":18,"since":null}).to_string(), "params":json!({"status":"active"}).to_string(), "name":"Reviewed companies", "audience":{"roles":[role]}});
     let review = contracts
-        .preview(&call("base.grid.view.save"), input.clone())
+        .preview(db, &call("base.grid.view.save"), input.clone())
         .await?;
     assert_eq!(review["valid"], true, "{review}");
     let preview = &review["results"][0]["preview"]["result"]["audience_preview"];
@@ -120,7 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     assert_eq!(columns, [&json!("name"), &json!("revenue")]);
     let saved = contracts
-        .submit(&call("base.grid.view.save"), input)
+        .submit(db, &call("base.grid.view.save"), input)
         .await?;
     let company_id = saved["result"]["id"].as_i64().ok_or("missing saved id")?;
     assert_eq!(saved["result"]["view"]["name"], "Reviewed companies");
@@ -130,7 +132,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     assert!(saved["result"]["view"].get("query").is_none());
     let list = contracts
-        .read(&admin, "base.grid.view.list", &json!({"page":"companies"}))
+        .read(
+            db,
+            &admin,
+            "base.grid.view.list",
+            &json!({"page":"companies"}),
+        )
         .await?;
     assert!(list["result"]["views"]
         .as_array()
@@ -139,6 +146,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .any(|v| v["id"] == company_id));
     let saved = contracts
         .read(
+            db,
             &admin,
             "base.grid.view.get",
             &json!({"page":"companies","id":company_id}),
@@ -150,7 +158,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         json!(["name", "revenue"])
     );
     assert!(saved["result"].get("query").is_none());
-    let shared = views.shared(&admin, "companies").await?;
+    let shared = views.shared(db, &admin, "companies").await?;
     let link = shared
         .iter()
         .find(|v| v.id == company_id)
@@ -161,7 +169,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     assert_eq!(params["cols"], "name,revenue");
     let users = contracts
-        .submit(
+        .submit(db,
             &call("base.grid.view.save"),
             json!({"page":"users", "view":"{}", "params":json!({"search":"staff@example.test"}).to_string(), "name":"Employee lookup", "audience":{"everyone":true}}),
         )
@@ -179,7 +187,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         assert!(
             matches!(
-                contracts.read(&reader, operation, &input).await,
+                contracts.read(db, &reader, operation, &input).await,
                 Err(bilibi_agent_api::Error::Backend(
                     bilibi_database::Error::Forbidden
                 ))
@@ -197,6 +205,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ).await?;
     let users_view = contracts
         .read(
+            db,
             &reader,
             "base.grid.view.get",
             &json!({"page":"users","id":users_id}),
@@ -208,6 +217,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let fields = contracts
         .read(
+            db,
             &admin,
             "base.grid.view.fields",
             &json!({"page":"companies"}),
@@ -224,6 +234,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let members = contracts
         .read(
+            db,
             &admin,
             "base.grid.view.fields",
             &json!({"page":"team-members"}),
@@ -234,6 +245,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let exchange_fields = contracts
         .read(
+            db,
             &admin,
             "base.grid.view.fields",
             &json!({"page":"integration-exchanges","search":"outcome"}),
@@ -244,7 +256,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         json!([{"spec":"outcome","label":"Outcome","type":"page"}])
     );
     let exchange = contracts
-        .preview(
+        .preview(db,
             &Call { service: "base/integration.pages", ..call("base.grid.view.save") },
             json!({"page":"integration-exchanges","view":json!({"columns":["outcome"]}).to_string(),"params":"{}","name":"By outcome","audience":{"everyone":true}}),
         )
@@ -260,6 +272,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(matches!(
         contracts
             .read(
+                db,
                 &admin,
                 "base.grid.view.fields",
                 &json!({"page":"product-prices"})
@@ -272,6 +285,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let prices = json!({"page":"product-prices","view":json!({"columns":["amount"]}).to_string(),"params":"{}","name":"Price amount","audience":{"everyone":true}});
     let price_review = contracts
         .preview(
+            db,
             &Call {
                 service: "core/product.pages",
                 ..call("base.grid.view.save")
@@ -291,6 +305,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(reader.current_company().is_some());
     let price_fields = contracts
         .read(
+            db,
             &reader,
             "base.grid.view.fields",
             &json!({"page":"product-prices"}),
@@ -307,6 +322,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db.get().await?.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) VALUES(1,$1,'companies','revenue') ON CONFLICT DO NOTHING", &[&role]).await?;
     let restricted = contracts
         .read(
+            db,
             &reader,
             "base.grid.view.fields",
             &json!({"page":"companies", "search":"revenue"}),
@@ -319,6 +335,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .any(|c| c["spec"] == "revenue"));
     let reader_view = contracts
         .read(
+            db,
             &reader,
             "base.grid.view.get",
             &json!({"page":"companies", "id":company_id}),
@@ -328,7 +345,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hidden_audience = json!({"name":"People with a role it is shared with"});
     assert_eq!(reader_view["result"]["audience"], hidden_audience);
     let reader_list = contracts
-        .read(&reader, "base.grid.view.list", &json!({"page":"companies"}))
+        .read(
+            db,
+            &reader,
+            "base.grid.view.list",
+            &json!({"page":"companies"}),
+        )
         .await?;
     assert_eq!(
         reader_list["result"]["views"][0]["audience"],
@@ -336,6 +358,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let reader_discovery = contracts
         .read(
+            db,
             &reader,
             "base.labels.customisations.discover",
             &json!({"on_page":"/companies","purpose":"shared list views"}),
@@ -354,6 +377,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (scope, count) in [(&admin, 1), (&reader, 0)] {
         let found = contracts
             .read(
+                db,
                 scope,
                 "base.labels.customisations.discover",
                 &json!({"on_page":"/companies","purpose":"delete view"}),
@@ -391,16 +415,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let price_save = save(prices);
     let price_authority = HeldAgent(&agent);
-    let valid = plans.preview(&price_authority, &price_save).await?;
+    let valid = plans.preview(db, &price_authority, &price_save).await?;
     assert_eq!(valid["valid"], true, "{valid}");
     let price_preview = &valid["results"][0]["preview"]["result"]["audience_preview"];
     assert_eq!(
         price_preview["visible_to_current_reader"],
         json!([{"spec":"amount","label":"Amount per base unit"}])
     );
-    plans.commit(&agent, &price_authority, &price_save).await?;
+    plans
+        .commit(db, &agent, &price_authority, &price_save)
+        .await?;
     let authorized = contracts
-        .read(&reader, "base.grid.view.pages", &json!({}))
+        .read(db, &reader, "base.grid.view.pages", &json!({}))
         .await?;
     let price_page = authorized["result"]["pages"]
         .as_array()
@@ -408,7 +434,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("missing product prices page for reader with a desk")?;
     assert_eq!(price_page["saved_views"][0]["name"], "Price amount");
     let denied = contracts
-        .read(&admin, "base.grid.view.pages", &json!({}))
+        .read(db, &admin, "base.grid.view.pages", &json!({}))
         .await?;
     assert!(denied["result"]["pages"]
         .as_array()
@@ -417,6 +443,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .all(|page| page["page"] != "product-prices"));
     let denied = contracts
         .read(
+            db,
             &admin,
             "base.labels.customisations.discover",
             &json!({"record_kind":"product-prices"}),
@@ -428,18 +455,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     for scope in [agent.clone(), agent.over_mcp()] {
         let authority = HeldAgent(&scope);
-        let review = plans.preview(&authority, &typo).await?;
+        let review = plans.preview(db, &authority, &typo).await?;
         assert_eq!(review["valid"], false);
         assert_eq!(
             review["results"][0]["error"]["fields"]["page"],
             json!(["choose a registered list page"])
         );
         assert!(matches!(
-            plans.commit(&scope, &authority, &typo).await,
+            plans.commit(db, &scope, &authority, &typo).await,
             Err(bilibi_agent_api::Error::PlanRejected(_))
         ));
     }
-    assert!(views.shared(&reader, "contacts").await?.is_empty());
+    assert!(views.shared(db, &reader, "contacts").await?.is_empty());
     db.get()
         .await?
         .execute(
@@ -453,6 +480,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     assert!(contracts
         .read(
+            db,
             &other,
             "base.grid.view.get",
             &json!({"page":"companies", "id":company_id})
@@ -461,10 +489,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .is_err());
     db.get().await?.execute("DELETE FROM field_restrictions WHERE tenant_id=1 AND role_id=$1 AND table_id='companies' AND field_id='revenue'", &[&role]).await?;
     contracts
-        .submit(&call("base.grid.view.delete"), json!({"id":company_id}))
+        .submit(db, &call("base.grid.view.delete"), json!({"id":company_id}))
         .await?;
     println!("PASS: scoped view discovery, named audience review, saved readback, restricted reader and second tenant.");
-    let owned = views.shared(&admin, "reference_items").await?;
+    let owned = views.shared(db, &admin, "reference_items").await?;
     assert_eq!(owned.len(), 1);
     assert!(owned[0].owned);
     let id = owned[0].id;
@@ -478,7 +506,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             scope.current_company().map(|company| company.get()),
             Some(company)
         );
-        let found = views.shared(&scope, "reference_items").await?;
+        let found = views.shared(db, &scope, "reference_items").await?;
         assert_eq!(
             found.iter().any(|view| view.id == id),
             visible,
@@ -490,11 +518,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         auth.authenticate(&**client, 2, 5, String::new()).await?
     };
     assert!(views
-        .shared(&other_tenant, "reference_items")
+        .shared(db, &other_tenant, "reference_items")
         .await?
         .is_empty());
     let denied = contracts
         .submit(
+            db,
             &Call {
                 scope: &reader,
                 credential: &reader_token,
@@ -548,14 +577,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 && operation["available"] == true));
     }
     assert!(views
-        .shared(&admin, "reference_items")
+        .shared(db, &admin, "reference_items")
         .await?
         .iter()
         .any(|view| view.id == id && view.owned));
     contracts
-        .submit(&call("base.grid.view.delete"), json!({"id":id}))
+        .submit(db, &call("base.grid.view.delete"), json!({"id":id}))
         .await?;
-    assert!(views.shared(&admin, "reference_items").await?.is_empty());
+    assert!(views
+        .shared(db, &admin, "reference_items")
+        .await?
+        .is_empty());
     println!("PASS: an owner without sharing permission can discover and delete their view.");
     db.get()
         .await?
@@ -570,10 +602,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         vec![BuiltinColumn::new("name", "Name")],
     )?;
     let mut list = ListState::parse(&HashMap::new(), ListSpec::default().shared()?)?;
-    columns.from_params(&admin, &HashMap::new()).await?;
+    columns.from_params(db, &admin, &HashMap::new()).await?;
     list.apply_filters(&HashMap::from([("search".into(), "latest filter".into())]));
     columns
         .handle(
+            db,
             &admin,
             &HashMap::from([
                 ("op".into(), "save_view".into()),
@@ -590,7 +623,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .await?;
-    let saved = views.shared(&admin, "reference_items").await?;
+    let saved = views.shared(db, &admin, "reference_items").await?;
     let queued = saved
         .iter()
         .find(|view| view.name == "Queued filter")
@@ -601,6 +634,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     contracts
         .submit(
+            db,
             &Call {
                 scope: &second_admin,
                 credential: &second_token,
@@ -611,7 +645,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!({"id":queued.id}),
         )
         .await?;
-    assert!(views.shared(&admin, "reference_items").await?.is_empty());
+    assert!(views
+        .shared(db, &admin, "reference_items")
+        .await?
+        .is_empty());
     println!("PASS: owners without sharing permission can discover and delete their views; other owners need sharing permission; queued saves use the latest server filters.");
     let label_call = |contract| Call {
         scope: &admin,
@@ -620,11 +657,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         event: "save_field",
         contract,
     };
-    contracts.submit(&label_call("base.labels.set"), json!({
+    contracts.submit(db, &label_call("base.labels.set"), json!({
         "kind":"record", "subject":"reference_items", "label":"Monday items", "version":"0:0"
     })).await?;
     let listed = contracts
-        .read(&admin, "base.labels.list", &json!({"kind":"record"}))
+        .read(db, &admin, "base.labels.list", &json!({"kind":"record"}))
         .await?;
     let label = listed["result"]
         .as_array()
@@ -639,6 +676,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_owned();
     contracts
         .submit(
+            db,
             &label_call("base.labels.clear"),
             json!({
                 "kind":"record", "subject":"reference_items", "version":version
@@ -646,7 +684,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let cleared = contracts
-        .read(&admin, "base.labels.list", &json!({"kind":"record"}))
+        .read(db, &admin, "base.labels.list", &json!({"kind":"record"}))
         .await?;
     let label = cleared["result"]
         .as_array()
@@ -668,7 +706,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let before = bilibi_grid::Catalog::for_scope(&**client, &admin).await?;
         assert_eq!(catalog_label(&before)?, "Quantity");
     }
-    contracts.submit(&label_call("base.labels.set"), json!({
+    contracts.submit(db, &label_call("base.labels.set"), json!({
         "kind":"field", "subject":"reference_items.quantity", "label":"Stock on hand", "version":"0:0"
     })).await?;
     {
@@ -700,7 +738,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let refused = contracts
-        .submit(&label_call("base.labels.set"), json!({
+        .submit(db, &label_call("base.labels.set"), json!({
             "kind":"field", "subject":"reference_items.group_id", "label":"Hidden", "version":"0:0"
         }))
         .await;
@@ -710,6 +748,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let listed = contracts
         .read(
+            db,
             &admin,
             "base.labels.list",
             &json!({"kind":"field","search":"stock on hand"}),
@@ -719,7 +758,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(field["subject"], json!("reference_items.quantity"));
     assert_eq!(field["default"], json!("Quantity"));
     contracts
-        .submit(
+        .submit(db,
             &label_call("base.labels.clear"),
             json!({"kind":"field", "subject":"reference_items.quantity", "version":field["version"]}),
         )
@@ -735,56 +774,59 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         contracts
             .submit(
+                db,
                 &label_call("base.labels.set"),
                 json!({
                     "kind":"field", "subject":subject, "label":tenant_word, "version":"0:0"
                 }),
             )
             .await?;
-        let (heading, form, filters) = bilibi_web::render_fields(&app, Some(&admin), async {
-            let columns = bilibi_ui::ListColumns::mount(
-                "renderer-proof",
-                vec![BuiltinColumn::new("display-slot", owner_word).grid_field(subject)],
-            )
-            .map_err(|_| bilibi_database::Error::Internal)?;
-            let table = bilibi_ui::FlexTable::new("renderer-list", columns.flex_columns(), vec![]);
-            let field = bilibi_ui::Field::in_form("create", "input_key")
-                .grid_field(subject)
-                .label(owner_word);
-            let form = bilibi_ui::Form {
-                id: "renderer-create",
-                body: bilibi_ui::Html::render(&field)
-                    .map_err(|_| bilibi_database::Error::Internal)?,
-                ..bilibi_ui::Form::default()
-            };
-            // A set filter: its toolbar label and its narrow-screen chip.
-            let filters = bilibi_ui::FilterToolbar::new(
-                "renderer-filters",
-                vec![bilibi_ui::ToolbarControl::select(
-                    "renderer-filter",
-                    "filter_key",
-                    owner_word,
-                    "set",
-                    vec![
-                        bilibi_ui::Choice::new("All", ""),
-                        bilibi_ui::Choice::new("Set", "set"),
-                    ],
+        let (heading, form, filters) =
+            bilibi_web::render_fields(db, Some(&admin), async |_db: &mut bilibi_database::Db| {
+                let columns = bilibi_ui::ListColumns::mount(
+                    "renderer-proof",
+                    vec![BuiltinColumn::new("display-slot", owner_word).grid_field(subject)],
                 )
-                .grid_field(subject)],
-            );
-            Ok((
-                bilibi_ui::Html::render(&table)
-                    .map_err(|_| bilibi_database::Error::Internal)?
-                    .to_string(),
-                bilibi_ui::Html::render(&form)
-                    .map_err(|_| bilibi_database::Error::Internal)?
-                    .to_string(),
-                bilibi_ui::Html::render(&filters)
-                    .map_err(|_| bilibi_database::Error::Internal)?
-                    .to_string(),
-            ))
-        })
-        .await?;
+                .map_err(|_| bilibi_database::Error::Internal)?;
+                let table =
+                    bilibi_ui::FlexTable::new("renderer-list", columns.flex_columns(), vec![]);
+                let field = bilibi_ui::Field::in_form("create", "input_key")
+                    .grid_field(subject)
+                    .label(owner_word);
+                let form = bilibi_ui::Form {
+                    id: "renderer-create",
+                    body: bilibi_ui::Html::render(&field)
+                        .map_err(|_| bilibi_database::Error::Internal)?,
+                    ..bilibi_ui::Form::default()
+                };
+                // A set filter: its toolbar label and its narrow-screen chip.
+                let filters = bilibi_ui::FilterToolbar::new(
+                    "renderer-filters",
+                    vec![bilibi_ui::ToolbarControl::select(
+                        "renderer-filter",
+                        "filter_key",
+                        owner_word,
+                        "set",
+                        vec![
+                            bilibi_ui::Choice::new("All", ""),
+                            bilibi_ui::Choice::new("Set", "set"),
+                        ],
+                    )
+                    .grid_field(subject)],
+                );
+                Ok((
+                    bilibi_ui::Html::render(&table)
+                        .map_err(|_| bilibi_database::Error::Internal)?
+                        .to_string(),
+                    bilibi_ui::Html::render(&form)
+                        .map_err(|_| bilibi_database::Error::Internal)?
+                        .to_string(),
+                    bilibi_ui::Html::render(&filters)
+                        .map_err(|_| bilibi_database::Error::Internal)?
+                        .to_string(),
+                ))
+            })
+            .await?;
         assert!(
             filters.contains(&format!(">{tenant_word}<"))
                 && filters.contains(&format!("{tenant_word}: Set"))
@@ -800,7 +842,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "the shared create-form label uses the saved tenant label for {subject}"
         );
         let labels = contracts
-            .read(&admin, "base.labels.list", &json!({"kind":"field"}))
+            .read(db, &admin, "base.labels.list", &json!({"kind":"field"}))
             .await?;
         let version = &labels["result"]
             .as_array()
@@ -810,23 +852,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("missing saved label")?["version"];
         contracts
             .submit(
+                db,
                 &label_call("base.labels.clear"),
                 json!({
                     "kind":"field", "subject":subject, "version":version,
                 }),
             )
             .await?;
-        let restored = bilibi_web::render_fields(&app, Some(&admin), async {
-            Ok(bilibi_ui::ListColumns::mount(
-                "renderer-proof",
-                vec![BuiltinColumn::new("display-slot", owner_word).grid_field(subject)],
-            )
-            .map_err(|_| bilibi_database::Error::Internal)?
-            .flex_columns()[0]
-                .label
-                .clone())
-        })
-        .await?;
+        let restored =
+            bilibi_web::render_fields(db, Some(&admin), async |_db: &mut bilibi_database::Db| {
+                Ok(bilibi_ui::ListColumns::mount(
+                    "renderer-proof",
+                    vec![BuiltinColumn::new("display-slot", owner_word).grid_field(subject)],
+                )
+                .map_err(|_| bilibi_database::Error::Internal)?
+                .flex_columns()[0]
+                    .label
+                    .clone())
+            })
+            .await?;
         assert_eq!(
             restored, owner_word,
             "clearing restores the owner word on the next render"
@@ -837,7 +881,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "PASS: shared-view save/delete and label set/list/clear finish with a one-connection pool."
     );
-    db.resize(2);
+    pool.resize(2);
     let save = |name: String, audience| {
         json!({
             "page":"companies", "view":View::new("companies").to_json().to_string(),
@@ -847,6 +891,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for index in 0..99 {
         contracts
             .submit(
+                db,
                 &call("base.grid.view.save"),
                 save(format!("Limit {index}"), json!({"roles":[role]})),
             )
@@ -854,6 +899,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let before = contracts
         .read(
+            db,
             &second_admin,
             "base.labels.customisations.discover",
             &json!({"on_page":"/companies","purpose":"save view"}),
@@ -866,6 +912,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let first = tokio::spawn({
+        let mut db = pool.open();
         let contracts = contracts.clone();
         let scope = admin.clone();
         let token = token.clone();
@@ -873,6 +920,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         async move {
             contracts
                 .submit(
+                    &mut db,
                     &Call {
                         scope: &scope,
                         credential: &token,
@@ -886,6 +934,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let second = tokio::spawn({
+        let mut db = pool.open();
         let contracts = contracts.clone();
         let scope = second_admin.clone();
         let token = second_token.clone();
@@ -893,6 +942,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         async move {
             contracts
                 .submit(
+                    &mut db,
                     &Call {
                         scope: &scope,
                         credential: &token,
@@ -916,7 +966,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         refused,
         bilibi_agent_api::Error::Backend(bilibi_database::Error::Refused(_))
     ));
-    assert_eq!(views.shared(&admin, "companies").await?.len(), 100);
+    assert_eq!(views.shared(db, &admin, "companies").await?.len(), 100);
     let total: i64 = db
         .get()
         .await?
@@ -930,6 +980,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (scope, visible) in [(&admin, 100), (&second_admin, 1)] {
         let after = contracts
             .read(
+                db,
                 scope,
                 "base.labels.customisations.discover",
                 &json!({"on_page":"/companies","purpose":"save view"}),

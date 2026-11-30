@@ -6,6 +6,7 @@
 use super::{company_accounts, event, render, verified_badge, Listed, Strong};
 use crate::web::Pages;
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_security::Scope;
 use bilibi_ui::{
@@ -115,11 +116,11 @@ impl CompanyUsers {
         }
         users
     }
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        self.pages.require(scope, bilibi_company::VIEW).await?;
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        self.pages.require(db, scope, bilibi_company::VIEW).await?;
         self.list.search = self.list.search.trim().chars().take(255).collect();
         let users = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             company_accounts(&**client, scope, self.company).await?
         };
         let count = users.len();
@@ -241,7 +242,7 @@ impl LiveState<Scope, Error> for CompanyUsers {
                     _ => return Err(Error::Invalid),
                 },
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

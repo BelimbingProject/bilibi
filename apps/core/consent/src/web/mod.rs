@@ -27,7 +27,6 @@ pub struct Pages {
     pub directory: Arc<PrincipalDirectory>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
-    pub db: Db,
 }
 impl Pages {
     fn shared(&self) -> Self {
@@ -38,7 +37,6 @@ impl Pages {
             directory: self.directory.clone(),
             display: self.display.clone(),
             locales: self.locales.clone(),
-            db: self.db.clone(),
         }
     }
     fn call<'a>(
@@ -58,13 +56,13 @@ impl Pages {
     }
     /// The reader's display context: their clock mode and their company's
     /// time zone.
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display.display(&**client, scope, None, locale).await
     }
     /// Account names for the ids given, in one directory read.
-    async fn names(&self, scope: &Scope, users: &[i64]) -> Result<HashMap<i64, String>> {
+    async fn names(&self, db: &Db, scope: &Scope, users: &[i64]) -> Result<HashMap<i64, String>> {
         let principals: Vec<PrincipalRef> = users
             .iter()
             .filter_map(|id| PrincipalRef::new(PrincipalKind::User, *id).ok())
@@ -72,7 +70,7 @@ impl Pages {
         if principals.is_empty() {
             return Ok(HashMap::new());
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let ranked = self
             .directory
             .rank(&**client, scope, &principals, &Query::default())
@@ -250,6 +248,7 @@ struct LiftDialog<'a> {
 /// Calls `core.consent.lift` for the confirmed draft; the message says how it
 /// went.
 pub(crate) async fn lift(
+    db: &mut Db,
     pages: &Pages,
     scope: &Scope,
     credential: &str,
@@ -260,6 +259,7 @@ pub(crate) async fn lift(
     match pages
         .contracts
         .submit(
+            db,
             &call,
             serde_json::json!({"suppression_id": draft.id, "reason": reason}),
         )
@@ -303,6 +303,7 @@ impl Page<Scope, Error> for Pages {
             let mut state = self.state(&request)?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,

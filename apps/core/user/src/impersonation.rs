@@ -21,6 +21,7 @@ use crate::{
     UserService,
 };
 use bilibi_audit::{record_action, Attribution, RequestInfo};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_security::Holder;
 use bilibi_tenancy::{AccountKind, Scope};
@@ -98,12 +99,13 @@ impl UserService {
     /// it must be the session's current one.
     pub async fn impersonate(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         target: i64,
         request: &RequestInfo,
     ) -> std::result::Result<String, Refusal> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         if scope.csrf != csrf {
             return Err(Error::Forbidden.into());
@@ -111,8 +113,8 @@ impl UserService {
         if scope.impersonator().is_some() {
             return Err(Refusal::AlreadyImpersonating);
         }
-        // Decided on the pooled connection so a refusal's decision-log row
-        // commits even though nothing else does.
+        // Decided on the unit's connection, outside the transaction, so a
+        // refusal's decision-log row commits even though nothing else does.
         match bilibi_authz::authorize_key(&**client, &scope, IMPERSONATE).await {
             Ok(()) => {}
             Err(Error::Forbidden) => return Err(Refusal::Forbidden),
@@ -182,11 +184,12 @@ impl UserService {
     /// borrowed account.
     pub async fn leave_impersonation(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         request: &RequestInfo,
     ) -> Result<Left> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         // The operator may have been removed meanwhile: the session no longer
         // authenticates, which is already the signed-out outcome.
         let scope = self.sessions.check(&**client, token).await?;
@@ -196,18 +199,18 @@ impl UserService {
         let Some(impersonator) = scope.impersonator().map(|operator| operator.user()) else {
             return Ok(Left::NotImpersonating);
         };
-        drop(client);
-        match self.restore(token, &scope, impersonator, request).await {
+        db.release();
+        match self.restore(db, token, &scope, impersonator, request).await {
             Ok(()) => Ok(Left::Restored),
             Err(error) => {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "warning: leaving impersonation failed, ending the session: {error:?}"
                 );
-                let mut client = self.db.get().await?;
+                let client = db.get_mut().await?;
                 let mut tx = self
                     .mutations
-                    .begin(&mut client, scope.mutation_context("session.sign_out"))
+                    .begin(&mut *client, scope.mutation_context("session.sign_out"))
                     .await?;
                 self.sessions.delete(&mut tx, &scope, token).await?;
                 tx.commit().await?;
@@ -218,12 +221,13 @@ impl UserService {
 
     async fn restore(
         &self,
+        db: &mut Db,
         token: &str,
         scope: &Scope,
         impersonator: i64,
         request: &RequestInfo,
     ) -> Result<()> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         if !matches!(
             standing(&*tx, scope.tenant(), impersonator).await?,

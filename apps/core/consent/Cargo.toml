@@ -36,6 +36,7 @@ thiserror.workspace = true
 tokio-postgres.workspace = true
 
 [dev-dependencies]
+bilibi-database-pool.workspace = true
 bilibi-base.workspace = true
 bilibi-core.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }

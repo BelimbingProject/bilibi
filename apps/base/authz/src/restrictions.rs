@@ -92,18 +92,15 @@ pub enum Removed {
 }
 
 pub struct FieldRestrictions {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     authentication: Arc<bilibi_tenancy::Authentication>,
 }
 impl FieldRestrictions {
     pub fn new(
-        db: Db,
         boundary: Arc<MutationBoundary>,
         authentication: Arc<bilibi_tenancy::Authentication>,
     ) -> Self {
         Self {
-            db,
             boundary,
             authentication,
         }
@@ -112,14 +109,14 @@ impl FieldRestrictions {
     /// What an operator of `actor`'s tenant may restrict: the installed
     /// catalog plus the tenant's own fields (custom fields). Requires nothing;
     /// pages still gate on their route capability.
-    pub async fn catalog(&self, actor: &Scope) -> Result<FieldCatalog> {
-        let client = self.db.get().await?;
+    pub async fn catalog(&self, db: &Db, actor: &Scope) -> Result<FieldCatalog> {
+        let client = db.get().await?;
         crate::field_catalog::tenant_catalog(&**client, actor).await
     }
 
     /// The tenant's roles, by name, for choosing whom a field is restricted for.
-    pub async fn roles(&self, actor: &Scope) -> Result<Vec<RoleChoice>> {
-        let client = self.db.get().await?;
+    pub async fn roles(&self, db: &Db, actor: &Scope) -> Result<Vec<RoleChoice>> {
+        let client = db.get().await?;
         self.administrator(&**client, actor).await?;
         Ok(client
             .query(
@@ -137,8 +134,8 @@ impl FieldRestrictions {
     }
 
     /// The tenant's restrictions, ordered by table label, field label and ids.
-    pub async fn list(&self, actor: &Scope) -> Result<Vec<RestrictionSummary>> {
-        let client = self.db.get().await?;
+    pub async fn list(&self, db: &Db, actor: &Scope) -> Result<Vec<RestrictionSummary>> {
+        let client = db.get().await?;
         self.administrator(&**client, actor).await?;
         let catalog = crate::field_catalog::tenant_catalog(&**client, actor).await?;
         list_in(&**client, actor.tenant(), &catalog).await
@@ -150,18 +147,20 @@ impl FieldRestrictions {
     /// (remove it instead).
     pub async fn put(
         &self,
+        db: &mut Db,
         actor: &Scope,
         table: &str,
         field: &str,
         roles: &[i64],
     ) -> Result<RestrictionSummary> {
-        self.put_mode(actor, table, field, roles, Mode::Withhold)
+        self.put_mode(db, actor, table, field, roles, Mode::Withhold)
             .await
     }
     /// [`put`](Self::put) in `mode`. Masking a field the catalog does not mark
     /// personal is `Invalid`.
     pub async fn put_mode(
         &self,
+        db: &mut Db,
         actor: &Scope,
         table: &str,
         field: &str,
@@ -169,7 +168,13 @@ impl FieldRestrictions {
         mode: Mode,
     ) -> Result<RestrictionSummary> {
         let mut written = self
-            .put_many_mode(actor, &[(table.to_owned(), field.to_owned())], roles, mode)
+            .put_many_mode(
+                db,
+                actor,
+                &[(table.to_owned(), field.to_owned())],
+                roles,
+                mode,
+            )
             .await?;
         written.pop().ok_or(Error::Internal)
     }
@@ -180,22 +185,24 @@ impl FieldRestrictions {
     /// `roles`.
     pub async fn put_many(
         &self,
+        db: &mut Db,
         actor: &Scope,
         fields: &[(String, String)],
         roles: &[i64],
     ) -> Result<Vec<RestrictionSummary>> {
-        self.put_many_mode(actor, fields, roles, Mode::Withhold)
+        self.put_many_mode(db, actor, fields, roles, Mode::Withhold)
             .await
     }
     /// [`put_many`](Self::put_many) in `mode`, the same for every field.
     pub async fn put_many_mode(
         &self,
+        db: &mut Db,
         actor: &Scope,
         fields: &[(String, String)],
         roles: &[i64],
         mode: Mode,
     ) -> Result<Vec<RestrictionSummary>> {
-        let catalog = self.catalog(actor).await?;
+        let catalog = self.catalog(db, actor).await?;
         let fields: BTreeSet<(String, String)> = fields.iter().cloned().collect();
         let roles: BTreeSet<i64> = roles.iter().copied().collect();
         if fields.is_empty()
@@ -213,11 +220,11 @@ impl FieldRestrictions {
         {
             return Err(Error::Invalid);
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 actor.mutation_context("authz.field_restriction.set"),
             )
             .await?;
@@ -297,15 +304,21 @@ impl FieldRestrictions {
     /// Remove every role's restriction of `field` of `table`. A field that is
     /// not restricted in this tenant is `NotFound` and records nothing. A stale
     /// restriction (no longer in the catalog) can still be removed.
-    pub async fn remove(&self, actor: &Scope, table: &str, field: &str) -> Result<Removed> {
+    pub async fn remove(
+        &self,
+        db: &mut Db,
+        actor: &Scope,
+        table: &str,
+        field: &str,
+    ) -> Result<Removed> {
         if table.is_empty() || table.len() > 200 || field.is_empty() || field.len() > 200 {
             return Err(Error::Invalid);
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 actor.mutation_context("authz.field_restriction.removed"),
             )
             .await?;

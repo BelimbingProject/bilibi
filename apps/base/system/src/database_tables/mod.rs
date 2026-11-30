@@ -31,25 +31,26 @@ pub(crate) struct DatabaseTables {
     owners: Arc<owners::Owners>,
 }
 impl DatabaseTables {
-    pub(crate) fn new(db: Db, modules: &[&'static Module]) -> Self {
+    pub(crate) fn new(modules: &[&'static Module]) -> Self {
         Self {
-            gate: gate::Gate::new(db),
+            gate: gate::Gate,
             rules: Arc::new(sensitive::Rules::from_inventory()),
             owners: Arc::new(owners::Owners::new(modules)),
         }
     }
 
     /// The first paint, after the route's step-up and the owner proof.
-    pub(crate) async fn render(&self, request: &PageRequest<'_, Scope>) -> Result<Html> {
+    pub(crate) async fn render(&self, request: &mut PageRequest<'_, Scope>) -> Result<Html> {
         let scope = request.scope.ok_or(Error::Unauthorized)?;
-        self.gate.owner(scope).await?;
+        self.gate.owner(request.db, scope).await?;
         match request.operation {
-            "tables" => index::Index::new(self.clone(), request)?.body(scope).await,
+            "tables" => {
+                let mut index = index::Index::new(self.clone(), request)?;
+                index.body(request.db, scope).await
+            }
             "table" => {
-                show::Show::new(self.clone(), request)
-                    .await?
-                    .body(scope)
-                    .await
+                let mut show = show::Show::new(request.db, self.clone(), request).await?;
+                show.body(request.db, scope).await
             }
             _ => Err(Error::NotFound),
         }
@@ -57,13 +58,14 @@ impl DatabaseTables {
 
     pub(crate) async fn mount(
         &self,
+        db: &Db,
         request: &PageRequest<'_, Scope>,
     ) -> Result<Box<dyn LiveState<Scope, Error>>> {
         let scope = request.scope.ok_or(Error::Unauthorized)?;
-        self.gate.owner(scope).await?;
+        self.gate.owner(db, scope).await?;
         Ok(match request.operation {
             "tables" => Box::new(index::Index::new(self.clone(), request)?),
-            "table" => Box::new(show::Show::new(self.clone(), request).await?),
+            "table" => Box::new(show::Show::new(db, self.clone(), request).await?),
             _ => return Err(Error::NotFound),
         })
     }

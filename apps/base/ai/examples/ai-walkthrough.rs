@@ -26,7 +26,7 @@ use bilibi_ai::{
     Ai, Answer, Availability, Filter, Reason, Request, COMPANY_ENABLED, ENABLED, LIST, PROVIDERS,
     PROVIDER_KEYS, RETENTION_WORKER, SERVICE, TEXT_CHARACTERS_MAX, TIMEOUT_SECONDS,
 };
-use bilibi_database::{pool, Db, Error, MutationBoundary};
+use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Services};
 use bilibi_settings::{
     Definition, Editor, ScopeKind, Setting, Settings, Target, ValueType, DEFINITIONS,
@@ -156,7 +156,7 @@ impl Checks {
 }
 
 async fn put(
-    db: &Db,
+    db: &mut Db,
     boundary: &MutationBoundary,
     settings: &Settings,
     scope: &Scope,
@@ -164,14 +164,9 @@ async fn put(
     key: &str,
     value: Value,
 ) -> bilibi_database::Result<()> {
-    let mut client = db
-        .get_detached("a settings write between calls, released before each one")
-        .await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut client,
-            scope.mutation_context("ai.walkthrough.configure"),
-        )
+        .begin(client, scope.mutation_context("ai.walkthrough.configure"))
         .await?;
     settings.put(&mut tx, scope, target, key, value).await?;
     tx.commit().await?;
@@ -203,12 +198,12 @@ async fn rows(client: &tokio_postgres::Client) -> Result<i64, tokio_postgres::Er
 }
 
 /// The most connections in use between `from` and `until` after the start.
-async fn busiest(db: &Db, from: Duration, until: Duration) -> usize {
+async fn busiest(pool: &bilibi_database_pool::Pool, from: Duration, until: Duration) -> usize {
     tokio::time::sleep(from).await;
     let stop = Instant::now() + (until - from);
     let mut most = 0;
     while Instant::now() < stop {
-        let status = db.status();
+        let status = pool.status();
         most = most.max(status.size.saturating_sub(status.available));
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -223,12 +218,21 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut checks = Checks { failed: 0 };
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     let ai = services.get::<Ai>(SERVICE)?;
@@ -237,9 +241,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     // The walkthrough's own checking connection; detached, so the service's
     // short connections are each the task's first.
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = db.get().await?;
     client.execute("INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING", &[]).await?;
     // Tenant 2's manager may read the log; tenant 1's viewer may not.
     client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(2,5,$1,true) ON CONFLICT DO NOTHING", &[&LIST]).await?;
@@ -266,14 +268,8 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let Some(first) = manager.current_company() else {
         return Err("the fixture manager has no company".into());
     };
-    let set = |target: Target, key: &'static str, value: Value| {
-        let (db, boundary, settings, admin) = (
-            db.clone(),
-            boundary.clone(),
-            settings.clone(),
-            admin.clone(),
-        );
-        async move { put(&db, &boundary, &settings, &admin, target, key, value).await }
+    let set = async |db: &mut Db, target: Target, key: &'static str, value: Value| {
+        put(db, &boundary, &settings, &admin, target, key, value).await
     };
     let seen: Shared = Arc::default();
     let port = fake_server(seen.clone()).await?;
@@ -338,7 +334,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         ),
     ];
     for (case, value) in bad {
-        let result = set(Target::Global, PROVIDERS, value).await;
+        let result = set(db, Target::Global, PROVIDERS, value).await;
         checks.check(
             &format!("providers refused: {case}"),
             matches!(result, Err(Error::Invalid)),
@@ -346,6 +342,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         );
     }
     let result = set(
+        db,
         Target::Global,
         PROVIDER_KEYS,
         json!({"keyed": "sk with spaces"}),
@@ -356,7 +353,13 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         matches!(result, Err(Error::Invalid)),
         format!("{result:?}"),
     );
-    let result = set(Target::Tenant, PROVIDERS, json!([provider("local", "ok")])).await;
+    let result = set(
+        db,
+        Target::Tenant,
+        PROVIDERS,
+        json!([provider("local", "ok")]),
+    )
+    .await;
     checks.check(
         "providers are installation-wide: tenant value refused",
         result.is_err(),
@@ -370,10 +373,10 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         {"name": "hosted-name", "base_url": format!("https://localhost:{trip}/v1"), "model": "walkthrough-model", "local": false},
         {"name": "local-tls", "base_url": format!("https://127.0.0.1:{trip}/v1"), "model": "walkthrough-model", "local": true},
     ]);
-    set(Target::Global, PROVIDERS, listed.clone()).await?;
-    set(Target::Global, PROVIDER_KEYS, json!({"keyed": KEY})).await?;
+    set(db, Target::Global, PROVIDERS, listed.clone()).await?;
+    set(db, Target::Global, PROVIDER_KEYS, json!({"keyed": KEY})).await?;
     let read = settings
-        .get(&**client, &admin, Target::Global, PROVIDERS)
+        .get(&**db.get().await?, &admin, Target::Global, PROVIDERS)
         .await?;
     checks.check(
         "eleven providers stored and read back",
@@ -381,7 +384,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         "local first, so it is the default",
     );
     let masked = settings
-        .resolve_masked(&**client, &admin, Target::Global, &[PROVIDER_KEYS])
+        .resolve_masked(&**db.get().await?, &admin, Target::Global, &[PROVIDER_KEYS])
         .await?;
     checks.check(
         "keys read masked: no value, a stored source",
@@ -390,7 +393,9 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             && masked[PROVIDER_KEYS].encrypted,
         "value null, source global",
     );
-    let stored: Vec<String> = client
+    let stored: Vec<String> = db
+        .get()
+        .await?
         .query(
             "SELECT value::text FROM base_settings WHERE key=$1",
             &[&PROVIDER_KEYS],
@@ -404,7 +409,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         stored.len() == 1 && !stored[0].contains(KEY),
         format!("{} stored row", stored.len()),
     );
-    let audited: i64 = client
+    let audited: i64 = db.get().await?
         .query_one("SELECT count(*) FROM base_audit_mutations WHERE to_jsonb(base_audit_mutations)::text LIKE '%' || $1 || '%'", &[&KEY])
         .await?.get(0);
     checks.check(
@@ -417,6 +422,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let page = editor
         .0
         .render(PageRequest {
+            db,
             operation: "global",
             scope: Some(&admin),
             path: &empty,
@@ -436,12 +442,13 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     );
     // The admin holds the stored-secret reveal by name; the walkthrough's
     // own revealable secret offers it, the provider keys never do.
-    client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,4,$1,true) ON CONFLICT DO NOTHING", &[&SECRET_VIEW]).await?;
-    set(Target::Global, REVEALABLE, json!(REVEALABLE_VALUE)).await?;
+    db.get().await?.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,4,$1,true) ON CONFLICT DO NOTHING", &[&SECRET_VIEW]).await?;
+    set(db, Target::Global, REVEALABLE, json!(REVEALABLE_VALUE)).await?;
     let area: HashMap<String, String> = HashMap::from([("area".to_owned(), "AI".to_owned())]);
     let mut live = editor
         .0
         .mount(PageRequest {
+            db,
             operation: "global",
             scope: Some(&admin),
             path: &empty,
@@ -461,6 +468,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         let event = json!({"type": "edit_setting", "key": key});
         let body = live
             .update(LiveRequest {
+                db,
                 scope: &admin,
                 credential: "walkthrough",
                 input: LiveInput::Event(&event),
@@ -478,18 +486,19 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         edited == [(true, true, false), (false, true, false)],
         format!("(offered, stored, plaintext) per row: {edited:?}"),
     );
-    let refused_before: i64 = client
+    let refused_before: i64 = db.get().await?
         .query_one("SELECT count(*) FROM base_audit_actions WHERE event='settings.secret.reveal' AND payload->>'setting_key'=$1 AND payload->>'result'='refused'", &[&PROVIDER_KEYS])
         .await?.get(0);
     let forged = json!({"type": "request_secret_reveal", "key": PROVIDER_KEYS});
     let body = live
         .update(LiveRequest {
+            db,
             scope: &admin,
             credential: "walkthrough",
             input: LiveInput::Event(&forged),
         })
         .await?;
-    let refused_after: i64 = client
+    let refused_after: i64 = db.get().await?
         .query_one("SELECT count(*) FROM base_audit_actions WHERE event='settings.secret.reveal' AND payload->>'setting_key'=$1 AND payload->>'result'='refused'", &[&PROVIDER_KEYS])
         .await?.get(0);
     checks.check(
@@ -523,53 +532,55 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
 
     println!("== switches and configuration (no model call)");
     let before = calls();
-    let available = ai.availability(&**client, &manager, None).await?;
+    let available = ai.availability(&**db.get().await?, &manager, None).await?;
     checks.check(
         "installation off: availability",
         available == Availability::Unavailable(Reason::Disabled),
         format!("{available:?}"),
     );
-    let answer = ai.generate(&manager, request(None, second)).await;
+    let answer = ai.generate(db, &manager, request(None, second)).await;
     checks.check(
         "installation off: unavailable",
         reason(&answer) == Some(Reason::Disabled),
         format!("{answer:?}"),
     );
-    set(Target::Global, ENABLED, json!(true)).await?;
-    let answer = ai.generate(&manager, request(None, second)).await;
+    set(db, Target::Global, ENABLED, json!(true)).await?;
+    let answer = ai.generate(db, &manager, request(None, second)).await;
     checks.check(
         "installation on, company off: unavailable",
         reason(&answer) == Some(Reason::Disabled),
         format!("{answer:?}"),
     );
-    set(Target::Company(first), COMPANY_ENABLED, json!(true)).await?;
-    let answer = ai.generate(&contractor, request(None, second)).await;
+    set(db, Target::Company(first), COMPANY_ENABLED, json!(true)).await?;
+    let answer = ai.generate(db, &contractor, request(None, second)).await;
     checks.check(
         "another company of the tenant stays off",
         company(&contractor) != company(&manager) && reason(&answer) == Some(Reason::Disabled),
         format!("company {:?}: {answer:?}", company(&contractor)),
     );
-    let answer = ai.generate(&admin, request(None, second)).await;
+    let answer = ai.generate(db, &admin, request(None, second)).await;
     checks.check(
         "a scope with no company stays off",
         reason(&answer) == Some(Reason::Disabled),
         format!("{answer:?}"),
     );
-    let answer = ai.generate(&manager, request(Some("nobody"), second)).await;
+    let answer = ai
+        .generate(db, &manager, request(Some("nobody"), second))
+        .await;
     checks.check(
         "unknown provider name: not configured",
         reason(&answer) == Some(Reason::NotConfigured),
         format!("{answer:?}"),
     );
-    set(Target::Global, PROVIDERS, json!([])).await?;
-    let answer = ai.generate(&manager, request(None, second)).await;
+    set(db, Target::Global, PROVIDERS, json!([])).await?;
+    let answer = ai.generate(db, &manager, request(None, second)).await;
     checks.check(
         "no providers: not configured",
         reason(&answer) == Some(Reason::NotConfigured),
         format!("{answer:?}"),
     );
-    set(Target::Global, PROVIDERS, listed.clone()).await?;
-    let available = ai.availability(&**client, &manager, None).await?;
+    set(db, Target::Global, PROVIDERS, listed.clone()).await?;
+    let available = ai.availability(&**db.get().await?, &manager, None).await?;
     checks.check(
         "both switches on: available, default provider",
         available
@@ -586,7 +597,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     );
 
     println!("== invalid requests (no row)");
-    let counted = rows(&client).await?;
+    let counted = rows(&**db.get().await?).await?;
     let long_text = "x".repeat(TEXT_CHARACTERS_MAX + 1);
     let cases: [(&str, Request<'_>); 5] = [
         (
@@ -617,7 +628,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         ("zero deadline", request(None, Duration::ZERO)),
     ];
     for (case, invalid) in cases {
-        let result = ai.generate(&manager, invalid).await;
+        let result = ai.generate(db, &manager, invalid).await;
         checks.check(
             case,
             matches!(result, Err(Error::Invalid)),
@@ -626,12 +637,12 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     checks.check(
         "invalid requests write no row",
-        rows(&client).await? == counted,
+        rows(&**db.get().await?).await? == counted,
         "0 rows",
     );
 
     println!("== calls through the fake OpenAI-compatible server");
-    let answer = ai.generate(&manager, request(None, five)).await?;
+    let answer = ai.generate(db, &manager, request(None, five)).await?;
     let generated_id = match &answer {
         Answer::Generated(generated) => generated.interaction_id.clone(),
         Answer::Unavailable { .. } => String::new(),
@@ -658,7 +669,9 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             format!("{:?}", seen.authorization.is_some()),
         );
     }
-    let answer = ai.generate(&manager, request(Some("keyed"), five)).await?;
+    let answer = ai
+        .generate(db, &manager, request(Some("keyed"), five))
+        .await?;
     let sent_key = seen
         .lock()
         .expect("fake server state")
@@ -676,7 +689,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         ("silent", "empty reply"),
         ("gone", "unreachable provider"),
     ] {
-        let answer = ai.generate(&manager, request(Some(name), five)).await;
+        let answer = ai.generate(db, &manager, request(Some(name), five)).await;
         checks.check(
             &format!("{label}: provider error"),
             reason(&answer) == Some(Reason::ProviderError),
@@ -684,7 +697,9 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         );
     }
     let before = calls();
-    let answer = ai.generate(&manager, request(Some("moved"), five)).await;
+    let answer = ai
+        .generate(db, &manager, request(Some("moved"), five))
+        .await;
     checks.check(
         "redirect is not followed, so the key goes nowhere else",
         reason(&answer) == Some(Reason::ProviderError) && calls() == before + 1,
@@ -698,8 +713,8 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         ),
     ] {
         let before = connections();
-        let answer = ai.generate(&manager, request(Some(name), five)).await;
-        let exchange: Option<String> = client
+        let answer = ai.generate(db, &manager, request(Some(name), five)).await;
+        let exchange: Option<String> = db.get().await?
             .query_one("SELECT exchange_id FROM base_ai_interactions WHERE provider=$1 ORDER BY id DESC LIMIT 1", &[&name])
             .await?
             .get(0);
@@ -716,7 +731,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     let before = connections();
     let answer = ai
-        .generate(&manager, request(Some("local-tls"), five))
+        .generate(db, &manager, request(Some("local-tls"), five))
         .await;
     checks.check(
         "the same address marked local is reached",
@@ -724,21 +739,25 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         format!("{answer:?}, {} connections", connections() - before),
     );
     let started = Instant::now();
-    let answer = ai.generate(&manager, request(Some("slow"), second)).await;
+    let answer = ai
+        .generate(db, &manager, request(Some("slow"), second))
+        .await;
     let elapsed = started.elapsed();
     checks.check(
         "request deadline of 1 s: timeout",
         reason(&answer) == Some(Reason::Timeout) && elapsed < Duration::from_millis(2_500),
         format!("{answer:?} after {} ms", elapsed.as_millis()),
     );
-    set(Target::Global, TIMEOUT_SECONDS, json!(5)).await?;
-    let idle = db.status();
+    set(db, Target::Global, TIMEOUT_SECONDS, json!(5)).await?;
+    let idle = pool.status();
     let idle = idle.size.saturating_sub(idle.available);
+    // The caller's unit holds its connection now; it goes back for the call.
+    let own = usize::from(db.holds());
     let started = Instant::now();
     let (answer, most) = tokio::join!(
-        ai.generate(&manager, request(Some("slow"), Duration::from_secs(60))),
+        ai.generate(db, &manager, request(Some("slow"), Duration::from_secs(60))),
         busiest(
-            &db,
+            &pool,
             Duration::from_millis(500),
             Duration::from_millis(4_500)
         ),
@@ -752,13 +771,13 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         format!("{answer:?} after {} ms", elapsed.as_millis()),
     );
     checks.check(
-        "no pooled connection held while the provider works",
-        most == idle,
-        format!("{idle} in use before, at most {most} during the call"),
+        "no connection held while the provider works, not even the caller's",
+        own == 1 && most + own <= idle,
+        format!("{idle} in use before (the caller's: {own}), at most {most} during the call"),
     );
 
     println!("== interaction log");
-    let columns: Vec<String> = client
+    let columns: Vec<String> = db.get().await?
         .query("SELECT column_name FROM information_schema.columns WHERE table_name='base_ai_interactions' ORDER BY ordinal_position", &[])
         .await?.iter().map(|row| row.get(0)).collect();
     let texty = [
@@ -781,13 +800,15 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     );
     // 6 refused before a call, 2 generated, 4 provider errors, 1 redirect,
     // 3 hosted or local refusals, 2 timeouts.
-    let total = rows(&client).await?;
+    let total = rows(&**db.get().await?).await?;
     checks.check(
         "one row per valid call",
         total == 18,
         format!("{total} rows for 18 calls"),
     );
-    let dumped: Vec<String> = client
+    let dumped: Vec<String> = db
+        .get()
+        .await?
         .query(
             "SELECT row_to_json(i)::text FROM base_ai_interactions i",
             &[],
@@ -807,7 +828,9 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         !dumped.iter().any(leaks),
         format!("{} rows scanned", dumped.len()),
     );
-    let exchanges: Vec<String> = client
+    let exchanges: Vec<String> = db
+        .get()
+        .await?
         .query(
             "SELECT row_to_json(e)::text FROM base_integration_exchanges e WHERE system='ai'",
             &[],
@@ -823,7 +846,9 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             && !exchanges.iter().any(|row| row.contains("Bearer")),
         format!("{} exchanges scanned", exchanges.len()),
     );
-    let row = ai.interaction(&**client, &admin, &generated_id).await?;
+    let row = ai
+        .interaction(&**db.get().await?, &admin, &generated_id)
+        .await?;
     checks.check(
         "generated row: who, module, provider, sizes, outcome, duration",
         row.module == MODULE
@@ -837,7 +862,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             && row.exchange_id.is_some(),
         format!("{row:?}"),
     );
-    let refused = client
+    let refused = db.get().await?
         .query_one("SELECT count(*) FROM base_ai_interactions WHERE reason='disabled' AND provider IS NULL AND model IS NULL AND exchange_id IS NULL", &[])
         .await?.get::<_, i64>(0);
     checks.check(
@@ -847,24 +872,24 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     );
 
     println!("== installation switch is the master switch");
-    set(Target::Global, ENABLED, json!(false)).await?;
-    let answer = ai.generate(&manager, request(None, second)).await;
+    set(db, Target::Global, ENABLED, json!(false)).await?;
+    let answer = ai.generate(db, &manager, request(None, second)).await;
     checks.check(
         "installation off overrides a company that is on",
         reason(&answer) == Some(Reason::Disabled),
         format!("{answer:?}"),
     );
-    set(Target::Global, ENABLED, json!(true)).await?;
+    set(db, Target::Global, ENABLED, json!(true)).await?;
 
     println!("== tenant isolation");
-    let answer = ai.generate(&other, request(None, second)).await;
+    let answer = ai.generate(db, &other, request(None, second)).await;
     checks.check(
         "tenant 1's company switch does not turn tenant 2 on",
         reason(&answer) == Some(Reason::Disabled),
         format!("company {:?}: {answer:?}", company(&other)),
     );
     let everyone = ai
-        .interactions(&**client, &admin, &Filter::default(), 1, 25)
+        .interactions(&**db.get().await?, &admin, &Filter::default(), 1, 25)
         .await?;
     let tenants: std::collections::BTreeSet<i64> =
         everyone.entries.iter().map(|row| row.tenant_id).collect();
@@ -874,7 +899,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         format!("tenants {tenants:?}"),
     );
     let own = ai
-        .interactions(&**client, &other, &Filter::default(), 1, 25)
+        .interactions(&**db.get().await?, &other, &Filter::default(), 1, 25)
         .await?;
     let other_id = own
         .entries
@@ -886,14 +911,16 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         own.total_entries == 1 && own.entries.iter().all(|row| row.tenant_id == 2),
         format!("{} rows", own.total_entries),
     );
-    let result = ai.interaction(&**client, &other, &generated_id).await;
+    let result = ai
+        .interaction(&**db.get().await?, &other, &generated_id)
+        .await;
     checks.check(
         "tenant 2 cannot open tenant 1's row",
         matches!(result, Err(Error::NotFound)),
         format!("{:?}", result.map(|row| row.id)),
     );
     let result = ai
-        .interactions(&**client, &viewer, &Filter::default(), 1, 25)
+        .interactions(&**db.get().await?, &viewer, &Filter::default(), 1, 25)
         .await;
     checks.check(
         "no list capability, no rows",
@@ -904,12 +931,16 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     // The pages render under the pool's second-connection guard.
     println!("== operator pages");
     let pages = services.get::<PageService<Scope, Error>>("base/ai.pages")?;
-    let render = |operation: &'static str, actor: &Scope, path: HashMap<String, String>| {
+    let render = async |db: &mut Db,
+                        operation: &'static str,
+                        actor: &Scope,
+                        path: HashMap<String, String>| {
         let (pages, actor, empty) = (pages.clone(), actor.clone(), empty.clone());
-        async move {
+        {
             pages
                 .0
                 .render(PageRequest {
+                    db,
                     operation,
                     scope: Some(&actor),
                     path: &path,
@@ -921,7 +952,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 .map(|body| body.html)
         }
     };
-    let list = render("interactions", &admin, HashMap::new()).await;
+    let list = render(db, "interactions", &admin, HashMap::new()).await;
     checks.check(
         "list page shows every tenant's rows to the operator, as markup",
         list.as_ref().is_ok_and(|html| {
@@ -933,21 +964,21 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }),
         format!("{} bytes", list.as_ref().map_or(0, String::len)),
     );
-    let list = render("interactions", &other, HashMap::new()).await;
+    let list = render(db, "interactions", &other, HashMap::new()).await;
     checks.check(
         "list page shows tenant 2 only its own rows",
         list.as_ref()
             .is_ok_and(|html| html.contains(&other_id) && !html.contains(&generated_id)),
         format!("{} bytes", list.as_ref().map_or(0, String::len)),
     );
-    let list = render("interactions", &viewer, HashMap::new()).await;
+    let list = render(db, "interactions", &viewer, HashMap::new()).await;
     checks.check(
         "list page refuses a reader without the capability",
         matches!(list, Err(Error::Forbidden)),
         format!("{:?}", list.map(|html| html.len())),
     );
     let id = HashMap::from([("id".to_owned(), generated_id.clone())]);
-    let record = render("interaction", &admin, id.clone()).await;
+    let record = render(db, "interaction", &admin, id.clone()).await;
     checks.check(
         "record page shows the metadata as markup, never text",
         record.as_ref().is_ok_and(|html| {
@@ -960,7 +991,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }),
         format!("{} bytes", record.as_ref().map_or(0, String::len)),
     );
-    let record = render("interaction", &other, id).await;
+    let record = render(db, "interaction", &other, id).await;
     checks.check(
         "record page hides another tenant's row",
         matches!(record, Err(Error::NotFound)),
@@ -978,45 +1009,36 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     );
     // The facade has no delete: pruning runs only as the reviewed schedule's
     // job, under the scheduler principal's execute grant.
-    client.execute("UPDATE base_ai_interactions SET created_at=now()-interval '400 days' WHERE public_id=$1", &[&generated_id]).await?;
-    let total = rows(&client).await?;
+    db.get().await?.execute("UPDATE base_ai_interactions SET created_at=now()-interval '400 days' WHERE public_id=$1", &[&generated_id]).await?;
+    let total = rows(&**db.get().await?).await?;
     let schedule = services.get::<bilibi_base::schedule::Schedule>("base/schedule.store")?;
     let grants = services.get::<bilibi_base::authz::grants::Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let mut client = client;
+    grants.reconcile(db).await?;
+    let client = db.get_mut().await?;
     let unreviewed = schedule
-        .run_now(
-            &mut client,
-            &admin,
-            RETENTION_WORKER,
-            jiff::Timestamp::now(),
-        )
+        .run_now(client, &admin, RETENTION_WORKER, jiff::Timestamp::now())
         .await;
     checks.check(
         "retention runs nothing until an operator reviews it",
-        !matches!(unreviewed, Ok(Ok(_))) && rows(&client).await? == total,
+        !matches!(unreviewed, Ok(Ok(_))) && rows(client).await? == total,
         format!("run now: {:?}", unreviewed.map(|claim| claim.is_ok())),
     );
     let executor = bilibi_base::queue::Executor::from_services(
         &services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let workers = tokio::spawn(executor.run(stopped));
     schedule
-        .review(&mut client, &admin, RETENTION_WORKER, true)
+        .review(client, &admin, RETENTION_WORKER, true)
         .await?;
     // The scheduler principal's execute grant, as an operator gives it on
     // the access page (that page asks for a second factor this fixture
     // account has not enrolled).
     client.execute("INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES(1,$1,$2,true) ON CONFLICT(tenant_id,principal,capability) DO UPDATE SET is_allowed=true", &[&bilibi_base::schedule::PRINCIPAL, &bilibi_base::schedule::EXECUTE]).await?;
     let queued = schedule
-        .run_now(
-            &mut client,
-            &admin,
-            RETENTION_WORKER,
-            jiff::Timestamp::now(),
-        )
+        .run_now(client, &admin, RETENTION_WORKER, jiff::Timestamp::now())
         .await?;
     let mut state = String::new();
     for _ in 0..60 {
@@ -1033,7 +1055,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let _ = stop.send(true);
     let _ = workers.await;
     let gone = ai.interaction(&**client, &admin, &generated_id).await;
-    let left = rows(&client).await?;
+    let left = rows(client).await?;
     checks.check(
         "the reviewed schedule's job prunes only rows past the period",
         queued.is_ok()

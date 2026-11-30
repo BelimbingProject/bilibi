@@ -9,6 +9,7 @@ use crate::{
     UserService,
 };
 use bilibi_audit::{record_action, Attribution};
+use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, Result};
 use bilibi_security::Scope;
 use bilibi_settings::Target;
@@ -201,12 +202,13 @@ impl UserService {
     /// expired, used and revoked links have the same answer.
     pub async fn member_invitation(
         &self,
+        db: &Db,
         raw_token: &str,
     ) -> std::result::Result<InvitationAcceptance, InvitationError> {
         if !token_shaped(raw_token) {
             return Err(InvitationError::Link);
         }
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let row = client
             .query_opt(
                 "SELECT t.name,b.invitation_id IS NOT NULL,EXISTS(SELECT 1 FROM user_identities d
@@ -235,25 +237,25 @@ impl UserService {
     }
 
     /// Whether the bearer can request a new link for this expired invitation.
-    pub async fn member_invitation_can_be_renewed(&self, raw_token: &str) -> Result<bool> {
+    pub async fn member_invitation_can_be_renewed(&self, db: &Db, raw_token: &str) -> Result<bool> {
         if !token_shaped(raw_token) {
             return Ok(false);
         }
-        let client = self.db.get().await?;
-        Ok(renewable_invitation(&client, &digest(raw_token))
+        let client = db.get().await?;
+        Ok(renewable_invitation(client, &digest(raw_token))
             .await?
             .is_some())
     }
 
     /// Reissues an expired, still-pending invitation identified by its bearer token.
     /// All other tokens have the same successful response and send no mail.
-    pub async fn resend_member_invitation(&self, raw_token: &str) -> Result<()> {
+    pub async fn resend_member_invitation(&self, db: &mut Db, raw_token: &str) -> Result<()> {
         if !token_shaped(raw_token) {
             return Ok(());
         }
         let old_hash = digest(raw_token);
-        let mut client = self.db.get().await?;
-        let Some(row) = renewable_invitation(&client, &old_hash).await? else {
+        let client = db.get_mut().await?;
+        let Some(row) = renewable_invitation(client, &old_hash).await? else {
             return Ok(());
         };
         let tenant: i64 = row.get(0);
@@ -266,7 +268,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, crate::sign_in::PRINCIPAL, "user.invitation.reissue"),
             )
             .await?;
@@ -291,15 +293,16 @@ impl UserService {
         let (message, link) =
             self.invitation_mail((&name, &email), &tenant_name, None, &new_token)?;
         let mailer = self.mailer.clone();
-        let db = self.db.clone();
+        let background = self.background.clone();
         let mutations = self.mutations.clone();
         tx.after_commit(move || {
-            tokio::spawn(async move {
-                if let Err(error) = mailer.deliver_linked_for(tenant, &message, Some(&link)).await {
+            background.spawn("a user invitation email", move |mut unit| async move {
+                let db = &mut unit;
+                if let Err(error) = mailer.deliver_linked_for(db, tenant, &message, Some(&link)).await {
                     bilibi_module_registry::server_log!(Warning,"mail: user invitation {id} was not delivered: {error}");
                     let restore = async {
-                        let mut client = db.get().await?;
-                        let mut tx = mutations.begin(&mut client, Context::system(tenant, crate::sign_in::PRINCIPAL, "user.invitation.reissue_withdrawn")).await?;
+                        let client = db.get_mut().await?;
+                        let mut tx = mutations.begin(client, Context::system(tenant, crate::sign_in::PRINCIPAL, "user.invitation.reissue_withdrawn")).await?;
                         let restored = tx.mutate(move |sql| Box::pin(async move {
                             let row = sql.query_opt("UPDATE user_invitations SET token_hash=$3,expires_at=$5,created_at=$6 WHERE tenant_id=$1 AND id=$2 AND token_hash=$4 AND accepted_at IS NULL AND revoked_at IS NULL RETURNING id", &[&tenant, &id, &rollback_old_hash, &rollback_new_hash, &old_expires_at, &old_created_at]).await?;
                             if row.is_none() { return Err(Error::Conflict); }
@@ -320,15 +323,16 @@ impl UserService {
     /// The response never reveals whether the address already has a sign-in.
     pub async fn invite_member(
         &self,
+        db: &mut Db,
         scope: &Scope,
         input: &InvitationInput,
     ) -> std::result::Result<Invitation, InvitationError> {
         invitation_shape(scope, input)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.invitation.create"),
             )
             .await?;
@@ -557,11 +561,13 @@ impl UserService {
         let tenant = scope.tenant();
         let (message, link) =
             self.invitation_mail((&name, &email), &tenant_name, Some(days), &raw_token)?;
-        let (mailer, id) = (self.mailer.clone(), invitation.id);
+        let (mailer, id, background) =
+            (self.mailer.clone(), invitation.id, self.background.clone());
         tx.after_commit(move || {
-            tokio::spawn(async move {
+            background.spawn("a member invitation email", move |mut unit| async move {
+                let db = &mut unit;
                 if let Err(error) = mailer
-                    .deliver_linked_for(tenant, &message, Some(&link))
+                    .deliver_linked_for(db, tenant, &message, Some(&link))
                     .await
                 {
                     bilibi_module_registry::server_log!(
@@ -581,10 +587,11 @@ impl UserService {
     /// revoked.
     pub async fn pending_member_invitation(
         &self,
+        db: &Db,
         scope: &Scope,
         user: i64,
     ) -> Result<Option<(InvitationInput, Vec<(i64, String)>)>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         bilibi_authz::authorize_key(&**client, &scope, INVITE).await?;
         let Some(row) = client
@@ -620,17 +627,18 @@ impl UserService {
     /// same not-found answer.
     pub async fn revoke_member_invitation(
         &self,
+        db: &mut Db,
         scope: &Scope,
         invitation: i64,
     ) -> std::result::Result<(), InvitationError> {
         if invitation <= 0 {
             return Err(InvitationError::Link);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.invitation.revoke"),
             )
             .await?;
@@ -746,25 +754,27 @@ impl UserService {
     /// membership through the result or its audit payload.
     pub async fn accept_member_invitation(
         &self,
+        db: &mut Db,
         signed_in: &Scope,
         raw_token: &str,
     ) -> std::result::Result<i64, InvitationError> {
         if signed_in.impersonator().is_some() {
-            let client = self.db.get().await.map_err(Error::from)?;
-            record_acceptance_refusal(&client, signed_in, "impersonating").await?;
+            let client = db.get().await.map_err(Error::from)?;
+            record_acceptance_refusal(client, signed_in, "impersonating").await?;
             return Err(Error::Forbidden.into());
         }
         if !token_shaped(raw_token) {
             return Err(InvitationError::Link);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
-        self.accept_with_identity(&mut client, raw_token, signed_in)
+        let client = db.get_mut().await.map_err(Error::from)?;
+        self.accept_with_identity(client, raw_token, signed_in)
             .await
     }
 
     /// Accepts an invitation for a new address and creates its home sign-in.
     pub async fn accept_new_member_invitation(
         &self,
+        db: &mut Db,
         raw_token: &str,
         password: &str,
     ) -> std::result::Result<i64, InvitationError> {
@@ -777,7 +787,7 @@ impl UserService {
                 error.to_string(),
             )]));
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let row = client
             .query_opt(
                 "SELECT i.tenant_id,i.user_id,i.email,b.invitation_id IS NOT NULL
@@ -808,7 +818,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::user(tenant, user, "user.invitation.accept"),
             )
             .await?;

@@ -6,6 +6,7 @@ use super::{
     form_values, render, summary, text, AddDraft, CreateDraft, Picker, Record, RoleDraft, State,
 };
 use crate::{operations, MANAGE};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::*;
@@ -283,8 +284,18 @@ impl State {
         self.create.as_mut().map(|d| &mut d.leads)
     }
     /// Fills the open dialog's picker; an empty query offers the first staff.
-    pub(super) async fn search_staff(&mut self, scope: &Scope, query: String) -> Result<()> {
-        let hits = match self.pages.users.search_staff(scope, MANAGE, &query).await {
+    pub(super) async fn search_staff(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        query: String,
+    ) -> Result<()> {
+        let hits = match self
+            .pages
+            .users
+            .search_staff(db, scope, MANAGE, &query)
+            .await
+        {
             Ok(hits) => hits,
             Err(Error::Forbidden) => {
                 self.refuse("You do not have permission to choose staff for a team.");
@@ -303,6 +314,7 @@ impl State {
     }
     pub(super) async fn dialog_event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -333,7 +345,7 @@ impl State {
         match event {
             "new" => {
                 let companies = {
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     let mut companies = vec![Choice::new("No company", "")];
                     companies.extend(
                         self.pages
@@ -361,7 +373,7 @@ impl State {
                     companies,
                     ..CreateDraft::default()
                 });
-                self.search_staff(scope, String::new()).await?;
+                self.search_staff(db, scope, String::new()).await?;
             }
             "close_new" => self.create = None,
             "add_open" => {
@@ -370,12 +382,12 @@ impl State {
                     team: self.id,
                     ..AddDraft::default()
                 });
-                self.search_staff(scope, String::new()).await?;
+                self.search_staff(db, scope, String::new()).await?;
             }
             "close_add" => self.add = None,
             "staff_search" => {
                 let query: String = text(v, "query").trim().chars().take(100).collect();
-                self.search_staff(scope, query).await?;
+                self.search_staff(db, scope, query).await?;
             }
             "staff_pick" | "staff_remove" => {
                 let Ok(id) = text(v, "value").parse::<i64>() else {
@@ -407,7 +419,7 @@ impl State {
                     "leads":draft.leads.selected.iter().map(|(id,_)|*id).collect::<Vec<_>>()});
                 draft.values = values;
                 match self
-                    .submit(scope, credential, "create", operations::CREATE, input)
+                    .submit(db, scope, credential, "create", operations::CREATE, input)
                     .await?
                 {
                     Ok(result) => {
@@ -440,6 +452,7 @@ impl State {
                 let input = json!({"team_id":team,"user_ids":users});
                 match self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "add_members",
@@ -479,6 +492,7 @@ impl State {
                 };
                 let saved = self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "save_field",
@@ -506,7 +520,14 @@ impl State {
                 let user = user.parse::<i64>().map_err(|_| Error::Invalid)?;
                 let input = json!({"team_id":id,"user_id":user,"lead":lead == "1"});
                 if let Ok(result) = self
-                    .submit(scope, credential, "set_lead", operations::SET_LEAD, input)
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "set_lead",
+                        operations::SET_LEAD,
+                        input,
+                    )
                     .await?
                 {
                     self.flash = Some((
@@ -561,6 +582,7 @@ impl State {
                 };
                 match self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "add_role",
@@ -589,6 +611,7 @@ impl State {
                 };
                 if let Ok(result) = self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "confirm_remove_role",
@@ -606,6 +629,7 @@ impl State {
                 let input = json!({"team_id":id,"user_ids":users});
                 if let Ok(result) = self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "confirm_remove",

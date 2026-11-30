@@ -5,6 +5,7 @@
 use super::{Outcome, PageColumns, ViewCaller};
 use crate::shared_views::{Audience, SharedView, ROLE_AUDIENCE_LABEL};
 use bilibi_agent_api::page::Call;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::flex_table::{ViewLink, ViewsBar};
@@ -24,12 +25,12 @@ pub(super) struct Saved {
 }
 
 impl PageColumns {
-    pub async fn refresh_views(&mut self, scope: &Scope) -> Result<()> {
+    pub async fn refresh_views(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         if !self.named_views {
             return Ok(());
         }
-        self.saved.shared = self.views.shared(scope, &self.table).await?;
-        self.saved.roles = self.views.share_roles(scope).await?;
+        self.saved.shared = self.views.shared(db, scope, &self.table).await?;
+        self.saved.roles = self.views.share_roles(db, scope).await?;
         let confirming = self.saved.confirming;
         if !self
             .saved
@@ -68,6 +69,7 @@ impl PageColumns {
     /// Applies the views ops; `None` when `op` is not one of them.
     pub(super) async fn handle_views(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         params: &HashMap<String, String>,
         caller: ViewCaller<'_>,
@@ -88,10 +90,10 @@ impl PageColumns {
                     _ => return Err(Error::Invalid),
                 };
                 let query = crate::shared_views::clean_params(&caller.query.into_iter().collect())?;
-                let result = caller.contracts.submit(&Call { scope, credential: caller.credential, service: caller.service, event: caller.event, contract: "base.grid.view.save" },
+                let result = caller.contracts.submit(db, &Call { scope, credential: caller.credential, service: caller.service, event: caller.event, contract: "base.grid.view.save" },
                     json!({"page": self.table, "view": self.view.to_json().to_string(), "params": serde_json::to_string(&query).map_err(|_| Error::Invalid)?, "name": get("name"), "audience": audience})).await;
                 self.saved.notice = refusal(result)?;
-                self.refresh_views(scope).await?;
+                self.refresh_views(db, scope).await?;
             }
             "ask_delete_view" => {
                 self.saved.notice = None;
@@ -110,6 +112,7 @@ impl PageColumns {
                     caller
                         .contracts
                         .submit(
+                            db,
                             &Call {
                                 scope,
                                 credential: caller.credential,
@@ -121,7 +124,7 @@ impl PageColumns {
                         )
                         .await,
                 )?;
-                self.refresh_views(scope).await?;
+                self.refresh_views(db, scope).await?;
             }
             _ => return Ok(None),
         }

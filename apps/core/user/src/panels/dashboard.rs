@@ -7,6 +7,7 @@ use super::{event, render, summary, verified_badge, Listed, Strong, Summary};
 use crate::{contributions::LIST, web::Pages};
 use askama::Template;
 use bilibi_dashboard::PanelArgs;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_security::Scope;
 use bilibi_ui::{
@@ -24,6 +25,7 @@ struct Cache {
 impl Cache {
     async fn summary(
         &mut self,
+        db: &Db,
         pages: &Pages,
         scope: &Scope,
         args: &PanelArgs,
@@ -33,8 +35,8 @@ impl Cache {
             *cached == company && (args.refresh.is_zero() || at.elapsed() < args.refresh)
         });
         if !fresh {
-            let value = if pages.allowed(scope, LIST).await? {
-                let client = pages.db.get().await?;
+            let value = if pages.allowed(db, scope, LIST).await? {
+                let client = db.get().await?;
                 Some(summary(&**client, scope).await?)
             } else {
                 None
@@ -67,7 +69,7 @@ impl LiveState<Scope, Error> for Stats {
             }
             let read = self
                 .cache
-                .summary(&self.pages, request.scope, &self.args)
+                .summary(request.db, &self.pages, request.scope, &self.args)
                 .await?;
             let (total, verified, pending) = match read {
                 Some(summary) => (
@@ -166,7 +168,7 @@ impl LiveState<Scope, Error> for People {
             }
             let read = self
                 .cache
-                .summary(&self.pages, request.scope, &self.args)
+                .summary(request.db, &self.pages, request.scope, &self.args)
                 .await?;
             let users: &[Listed] = read.as_ref().map_or(&[], |s| s.users.as_slice());
             if rows_changed {

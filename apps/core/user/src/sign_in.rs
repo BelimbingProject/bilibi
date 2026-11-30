@@ -5,6 +5,7 @@ use crate::{
     identity::Audience,
     CredentialError, Login, UserService,
 };
+use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_session::AuthenticationAuthority;
@@ -140,33 +141,34 @@ impl UserService {
 impl UserService {
     pub(crate) async fn begin_sign_in(
         &self,
+        db: &mut Db,
         audience: Audience,
         target_tenant: Option<i64>,
         email: &str,
         password: &str,
     ) -> std::result::Result<Login, CredentialError> {
         let (tenant, user, stored) =
-            crate::identity::password_identity(self, audience, target_tenant, email, password)
+            crate::identity::password_identity(db, self, audience, target_tenant, email, password)
                 .await?;
         let operation = match audience {
             Audience::Staff => SIGN_IN,
             Audience::Customer { .. } => PORTAL_SIGN_IN,
         };
         let pending = {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             let scope = self
                 .authentication
                 .authenticate(&**client, tenant, user, String::new())
                 .await?;
-            drop(client);
+            db.release();
             self.step_up.required(&scope, operation).await?
         };
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut context = Context::user(tenant, user, "user.sign_in.password_verified");
         if matches!(audience, Audience::Customer { .. }) {
             context.actor_role = Some("customer".into());
         }
-        let mut tx = self.mutations.begin(&mut client, context).await?;
+        let mut tx = self.mutations.begin(&mut *client, context).await?;
         // Serialize against password replacement between verification and admission.
         let row = tx.sql().query_opt("SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR SHARE OF i", &[&tenant,&user]).await?.ok_or(CredentialError::Rejected)?;
         if row.get::<_, String>(0) != stored {
@@ -267,12 +269,12 @@ impl UserService {
     // A pending sign-in completes only on the form of its own audience (ADR
     // 15): the staff second-factor step never admits a customer's password
     // into a staff session, nor the portal's a staff member's.
-    async fn pending(&self, token: &str, kind: AccountKind) -> Result<Pending> {
+    async fn pending(&self, db: &mut Db, token: &str, kind: AccountKind) -> Result<Pending> {
         if token.len() != 32 {
             return Err(Error::Unauthorized);
         }
         let hash = fingerprint(token);
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let row = client.query_opt("SELECT p.id,p.tenant_id,p.user_id,p.csrf,p.credential_hash,c.company_id,p.identity_provider_id IS NULL FROM user_sign_ins p LEFT JOIN user_identity_providers c ON c.tenant_id=p.tenant_id AND c.id=p.identity_provider_id WHERE p.token_hash=$1 AND p.state='pending' AND p.audience=$2", &[&hash,&kind.as_str()]).await?.ok_or(Error::Unauthorized)?;
         let (id, tenant, user, csrf, stored, company): (
             i64,
@@ -293,7 +295,7 @@ impl UserService {
         if kind == AccountKind::Customer {
             context.actor_role = Some("customer".into());
         }
-        let mut tx = self.mutations.begin(&mut client, context).await?;
+        let mut tx = self.mutations.begin(&mut *client, context).await?;
         let expired = tx.sql().query_opt("SELECT expires_at<=clock_timestamp() FROM user_sign_ins WHERE tenant_id=$1 AND id=$2 AND state='pending' FOR UPDATE", &[&tenant,&id]).await?.ok_or(Error::Unauthorized)?.get::<_,bool>(0);
         if expired {
             tx.mutate(move |sql| {
@@ -343,16 +345,22 @@ impl UserService {
 
     /// The staff sign-in's second-factor step (`/login/challenge`); a
     /// customer's pending sign-in is not found here.
-    pub async fn pending_sign_in(&self, token: &str) -> Result<PendingSignIn> {
-        self.pending_sign_in_of(token, AccountKind::Staff).await
+    pub async fn pending_sign_in(&self, db: &mut Db, token: &str) -> Result<PendingSignIn> {
+        self.pending_sign_in_of(db, token, AccountKind::Staff).await
     }
     /// A customer's pending portal sign-in, for the portal's challenge page;
     /// a staff pending sign-in is not found here.
-    pub async fn portal_pending_sign_in(&self, token: &str) -> Result<PendingSignIn> {
-        self.pending_sign_in_of(token, AccountKind::Customer).await
+    pub async fn portal_pending_sign_in(&self, db: &mut Db, token: &str) -> Result<PendingSignIn> {
+        self.pending_sign_in_of(db, token, AccountKind::Customer)
+            .await
     }
-    async fn pending_sign_in_of(&self, token: &str, kind: AccountKind) -> Result<PendingSignIn> {
-        let pending = self.pending(token, kind).await?;
+    async fn pending_sign_in_of(
+        &self,
+        db: &mut Db,
+        token: &str,
+        kind: AccountKind,
+    ) -> Result<PendingSignIn> {
+        let pending = self.pending(db, token, kind).await?;
         Ok(PendingSignIn {
             csrf: pending.scope.csrf.clone(),
             password_origin: pending.password_origin,
@@ -364,35 +372,38 @@ impl UserService {
     /// the password proof and its own CSRF value.
     pub async fn request_sign_in_two_factor_reset(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
     ) -> Result<crate::two_factor::recovery::RequestOutcome> {
-        self.request_sign_in_two_factor_reset_of(token, csrf, AccountKind::Staff)
+        self.request_sign_in_two_factor_reset_of(db, token, csrf, AccountKind::Staff)
             .await
     }
 
     /// The same request from a customer portal pending sign-in.
     pub async fn portal_request_sign_in_two_factor_reset(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
     ) -> Result<crate::two_factor::recovery::RequestOutcome> {
-        self.request_sign_in_two_factor_reset_of(token, csrf, AccountKind::Customer)
+        self.request_sign_in_two_factor_reset_of(db, token, csrf, AccountKind::Customer)
             .await
     }
 
     async fn request_sign_in_two_factor_reset_of(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         kind: AccountKind,
     ) -> Result<crate::two_factor::recovery::RequestOutcome> {
-        let pending = self.pending(token, kind).await?;
-        let mut client = self.db.get().await?;
+        let pending = self.pending(db, token, kind).await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 pending
                     .scope
                     .mutation_context("user.two_factor.reset_requested"),
@@ -448,31 +459,34 @@ impl UserService {
     /// Explicit start/resend. GET never delivers a challenge.
     pub async fn start_sign_in_challenge(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         method: &str,
     ) -> Result<Challenge> {
-        self.start_challenge_of(token, csrf, method, AccountKind::Staff)
+        self.start_challenge_of(db, token, csrf, method, AccountKind::Staff)
             .await
     }
     /// The portal's explicit start/resend of a customer's second step.
     pub async fn portal_start_sign_in_challenge(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         method: &str,
     ) -> Result<Challenge> {
-        self.start_challenge_of(token, csrf, method, AccountKind::Customer)
+        self.start_challenge_of(db, token, csrf, method, AccountKind::Customer)
             .await
     }
     async fn start_challenge_of(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         method: &str,
         kind: AccountKind,
     ) -> Result<Challenge> {
-        let pending = self.pending(token, kind).await?;
+        let pending = self.pending(db, token, kind).await?;
         if csrf != pending.scope.csrf {
             return Err(Error::Forbidden);
         }
@@ -489,11 +503,11 @@ impl UserService {
                 },
             )
             .await?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 pending
                     .scope
                     .mutation_context("user.sign_in.challenge_requested"),
@@ -501,9 +515,9 @@ impl UserService {
             .await?;
         if let Err(error) = self.hold_pending(&tx, &pending, csrf).await {
             tx.rollback().await?;
-            drop(client);
+            db.release();
             // Record an expiry observed while delivery/verification was in flight.
-            self.pending(token, kind).await?;
+            self.pending(db, token, kind).await?;
             return Err(error);
         }
         let id = pending.id;
@@ -535,35 +549,38 @@ impl UserService {
     /// row lock serializes competing submits; proof alone never admits twice.
     pub async fn complete_sign_in(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         method: &str,
         code: &str,
     ) -> Result<Option<Login>> {
-        self.complete_of(token, csrf, method, code, AccountKind::Staff)
+        self.complete_of(db, token, csrf, method, code, AccountKind::Staff)
             .await
     }
     /// A customer's second step: the same proof, row lock and admission as
     /// staff's, for a customer's pending portal sign-in only.
     pub async fn portal_complete_sign_in(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         method: &str,
         code: &str,
     ) -> Result<Option<Login>> {
-        self.complete_of(token, csrf, method, code, AccountKind::Customer)
+        self.complete_of(db, token, csrf, method, code, AccountKind::Customer)
             .await
     }
     async fn complete_of(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         method: &str,
         code: &str,
         kind: AccountKind,
     ) -> Result<Option<Login>> {
-        let pending = self.pending(token, kind).await?;
+        let pending = self.pending(db, token, kind).await?;
         if csrf != pending.scope.csrf {
             return Err(Error::Forbidden);
         }
@@ -586,11 +603,11 @@ impl UserService {
         }
         // Verification commits through its provider before admission begins.
         // Never nest a provider's transaction in the admission boundary.
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 pending.scope.mutation_context("user.sign_in.admitted"),
             )
             .await?;
@@ -600,9 +617,9 @@ impl UserService {
             Ok(held) => held,
             Err(error) => {
                 tx.rollback().await?;
-                drop(client);
+                db.release();
                 // Record an expiry observed while delivery/verification was in flight.
-                self.pending(token, kind).await?;
+                self.pending(db, token, kind).await?;
                 return Err(error);
             }
         };
@@ -639,29 +656,29 @@ impl UserService {
         Ok(Some(login))
     }
 
-    pub async fn cancel_sign_in(&self, token: &str, csrf: &str) -> Result<()> {
-        self.cancel(token, csrf, AccountKind::Staff).await
+    pub async fn cancel_sign_in(&self, db: &mut Db, token: &str, csrf: &str) -> Result<()> {
+        self.cancel(db, token, csrf, AccountKind::Staff).await
     }
     /// A customer's pending portal sign-in ends (ADR 16), on the challenge
     /// page's Cancel.
-    pub async fn portal_cancel_sign_in(&self, token: &str, csrf: &str) -> Result<()> {
-        self.cancel(token, csrf, AccountKind::Customer).await
+    pub async fn portal_cancel_sign_in(&self, db: &mut Db, token: &str, csrf: &str) -> Result<()> {
+        self.cancel(db, token, csrf, AccountKind::Customer).await
     }
-    async fn cancel(&self, token: &str, csrf: &str, kind: AccountKind) -> Result<()> {
-        let pending = self.pending(token, kind).await?;
-        let mut client = self.db.get().await?;
+    async fn cancel(&self, db: &mut Db, token: &str, csrf: &str, kind: AccountKind) -> Result<()> {
+        let pending = self.pending(db, token, kind).await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 pending.scope.mutation_context("user.sign_in.cancelled"),
             )
             .await?;
         if let Err(error) = self.hold_pending(&tx, &pending, csrf).await {
             tx.rollback().await?;
-            drop(client);
+            db.release();
             // Record an expiry observed while delivery/verification was in flight.
-            self.pending(token, kind).await?;
+            self.pending(db, token, kind).await?;
             return Err(error);
         }
         transition(&mut tx, &pending.scope, pending.id, "cancelled").await?;
@@ -790,17 +807,17 @@ impl UserService {
     }
 
     /// Most sign-in attempts one address may make per minute.
-    pub async fn sign_in_per_sender(&self) -> Result<u32> {
-        self.per_sender(SIGN_IN_PER_SENDER).await
+    pub async fn sign_in_per_sender(&self, db: &Db) -> Result<u32> {
+        self.per_sender(db, SIGN_IN_PER_SENDER).await
     }
     /// The operator's limit on password recovery requests per sender per
     /// minute, which the host checks before a forgotten-password or reset
     /// request reaches any password work.
-    pub async fn recovery_per_sender(&self) -> Result<u32> {
-        self.per_sender(RECOVERY_PER_SENDER).await
+    pub async fn recovery_per_sender(&self, db: &Db) -> Result<u32> {
+        self.per_sender(db, RECOVERY_PER_SENDER).await
     }
-    async fn per_sender(&self, key: &str) -> Result<u32> {
-        let client = self.db.get().await?;
+    async fn per_sender(&self, db: &Db, key: &str) -> Result<u32> {
+        let client = db.get().await?;
         self.settings
             .get_global(&**client, key)
             .await?
@@ -813,16 +830,17 @@ impl UserService {
     /// (`user.sign_in.passed`), so the next lock starts at one minute again.
     pub(crate) async fn sign_in_passed(
         &self,
+        db: &mut Db,
         tenant: i64,
         user: i64,
         audience: Audience,
     ) -> Result<()> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut context = Context::user(tenant, user, "user.sign_in.passed");
         if matches!(audience, Audience::Customer { .. }) {
             context.actor_role = Some("customer".into());
         }
-        let mut tx = self.mutations.begin(&mut client, context).await?;
+        let mut tx = self.mutations.begin(&mut *client, context).await?;
         let forgotten = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -858,15 +876,16 @@ impl crate::reset::ResetMail {
     /// real address takes no longer than one on an unknown address.
     pub(crate) async fn sign_in_failed(
         &self,
+        db: &mut Db,
         tenant: i64,
         user: i64,
         limits: Limits,
     ) -> Result<()> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, PRINCIPAL, "user.sign_in.failed"),
             )
             .await?;
@@ -900,7 +919,7 @@ impl crate::reset::ResetMail {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, PRINCIPAL, "user.sign_in.locked"),
             )
             .await?;
@@ -919,10 +938,10 @@ impl crate::reset::ResetMail {
             })
             .await?;
         tx.commit().await?;
-        drop(client);
+        db.release();
         if lock.locks > 1 {
             return Ok(());
         }
-        self.mail_lock_notice(tenant, user, lock.minutes).await
+        self.mail_lock_notice(db, tenant, user, lock.minutes).await
     }
 }

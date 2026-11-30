@@ -66,7 +66,6 @@ pub(crate) fn publish(
 }
 
 pub struct AddressService {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     authentication: Arc<Authentication>,
     geonames: Arc<Geonames>,
@@ -91,10 +90,10 @@ impl AddressService {
     }
     /// Normalize and check the location against Geonames: the only way to a
     /// `ValidAddress`, which every store write takes.
-    pub async fn validate(&self, input: &AddressInput) -> WriteResult<ValidAddress> {
+    pub async fn validate(&self, db: &Db, input: &AddressInput) -> WriteResult<ValidAddress> {
         let input = model::normalize(input).map_err(WriteError::Invalid)?;
         if input.country_iso.is_some() {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             location::check(&**client, &self.geonames, &input).await?;
         }
         Ok(ValidAddress(input))
@@ -111,27 +110,28 @@ impl AddressService {
     /// The location cascade a form runs as values change (see `location`).
     pub async fn suggest(
         &self,
+        db: &Db,
         incoming: &Location,
         previous: &Location,
         previous_auto: Auto,
     ) -> Result<(Location, Auto)> {
-        location::suggest(&self.geonames, incoming, previous, previous_auto).await
+        location::suggest(db, &self.geonames, incoming, previous, previous_auto).await
     }
-    pub async fn options(&self, location: &Location) -> Result<Options> {
+    pub async fn options(&self, db: &Db, location: &Location) -> Result<Options> {
         if bilibi_geonames::normalize_iso(&location.country_iso).is_none() {
             return Ok(Options::default());
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         location::options(&**client, &self.geonames, location).await
     }
 
-    pub async fn read(&self, scope: &Scope, id: AddressId) -> Result<Address> {
-        let client = self.db.get().await?;
+    pub async fn read(&self, db: &Db, scope: &Scope, id: AddressId) -> Result<Address> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         store::read(&**client, &scope, id).await
     }
-    pub async fn detail(&self, scope: &Scope, id: AddressId) -> Result<Detail> {
-        let client = self.db.get().await?;
+    pub async fn detail(&self, db: &Db, scope: &Scope, id: AddressId) -> Result<Detail> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         let address = store::read(&**client, &scope, id).await?;
         let owners = store::owners(&**client, &scope, id).await?;
@@ -156,8 +156,8 @@ impl AddressService {
             owners,
         })
     }
-    pub async fn search(&self, scope: &Scope, query: &Search) -> Result<Page> {
-        let client = self.db.get().await?;
+    pub async fn search(&self, db: &Db, scope: &Scope, query: &Search) -> Result<Page> {
+        let client = db.get().await?;
         self.search_on(&**client, scope, query).await
     }
     /// `search` on the caller's held connection or transaction.
@@ -170,38 +170,54 @@ impl AddressService {
         let scope = self.fresh(client, scope).await?;
         store::search(client, &scope, query).await
     }
-    pub async fn attached(&self, scope: &Scope, owner: PartyId) -> Result<Vec<AttachedAddress>> {
-        let client = self.db.get().await?;
+    pub async fn attached(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        owner: PartyId,
+    ) -> Result<Vec<AttachedAddress>> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         store::attached(&**client, &scope, owner).await
     }
-    pub async fn primary(&self, scope: &Scope, owner: PartyId) -> Result<Option<AttachedAddress>> {
-        let client = self.db.get().await?;
+    pub async fn primary(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        owner: PartyId,
+    ) -> Result<Option<AttachedAddress>> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         store::primary(&**client, &scope, owner).await
     }
     pub async fn available(
         &self,
+        db: &Db,
         scope: &Scope,
         owner: PartyId,
         q: &Option<String>,
     ) -> Result<Vec<Address>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         store::available(&**client, &scope, owner, q).await
     }
     /// Installation-locale facts for `Locales::resolve` (see `bootstrap`).
-    pub async fn platform_operator_bootstrap(&self) -> Result<Option<Bootstrap>> {
-        let client = self.db.get().await?;
+    pub async fn platform_operator_bootstrap(&self, db: &Db) -> Result<Option<Bootstrap>> {
+        let client = db.get().await?;
         bootstrap::platform_operator(&**client).await
     }
 
-    pub async fn create(&self, scope: &Scope, input: &AddressInput) -> WriteResult<Address> {
-        let input = self.validate(input).await?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn create(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        input: &AddressInput,
+    ) -> WriteResult<Address> {
+        let input = self.validate(db, input).await?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("address.create"))
+            .begin(&mut *client, scope.mutation_context("address.create"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let result = store::create(&mut tx, &scope, &input).await?;
@@ -210,26 +226,33 @@ impl AddressService {
     }
     pub async fn update(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: AddressId,
         update: &Update,
     ) -> WriteResult<Address> {
-        let input = self.validate(&update.address).await?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let input = self.validate(db, &update.address).await?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("address.update"))
+            .begin(&mut *client, scope.mutation_context("address.update"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let result = store::update(&mut tx, &scope, id, update.version, &input, false).await?;
         tx.commit().await?;
         Ok(result)
     }
-    pub async fn delete(&self, scope: &Scope, id: AddressId, version: i64) -> WriteResult<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn delete(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: AddressId,
+        version: i64,
+    ) -> WriteResult<()> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("address.delete"))
+            .begin(&mut *client, scope.mutation_context("address.delete"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         store::delete(&mut tx, &scope, id, version).await?;
@@ -238,15 +261,16 @@ impl AddressService {
     }
     pub async fn attach(
         &self,
+        db: &mut Db,
         scope: &Scope,
         address: AddressId,
         owner: PartyId,
         input: &AttachmentInput,
     ) -> WriteResult<Attachment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("address.attach"))
+            .begin(&mut *client, scope.mutation_context("address.attach"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let result = store::attach(&mut tx, &scope, address, owner, input).await?;
@@ -255,17 +279,18 @@ impl AddressService {
     }
     pub async fn create_and_attach(
         &self,
+        db: &mut Db,
         scope: &Scope,
         owner: PartyId,
         input: &AddressInput,
         attachment: &AttachmentInput,
     ) -> WriteResult<AttachedAddress> {
-        let input = self.validate(input).await?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let input = self.validate(db, input).await?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("address.create_and_attach"),
             )
             .await?;
@@ -276,15 +301,16 @@ impl AddressService {
     }
     pub async fn update_attachment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: AttachmentId,
         update: &AttachmentUpdate,
     ) -> WriteResult<Attachment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("address.update_attachment"),
             )
             .await?;
@@ -293,11 +319,17 @@ impl AddressService {
         tx.commit().await?;
         Ok(result)
     }
-    pub async fn detach(&self, scope: &Scope, id: AttachmentId, version: i64) -> WriteResult<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn detach(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: AttachmentId,
+        version: i64,
+    ) -> WriteResult<()> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("address.detach"))
+            .begin(&mut *client, scope.mutation_context("address.detach"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         store::detach(&mut tx, &scope, id, version).await?;
@@ -314,7 +346,6 @@ inventory::submit! {
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             CHANGES.set(broadcast::channel(128).0).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate address change sender".into()))?;
             let addresses = Arc::new(AddressService {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 mutations: services.get("base/database.mutations")?,
                 authentication: services.get("base/tenancy.authentication")?,
                 geonames: services.get(bilibi_geonames::SERVICE)?,
@@ -327,7 +358,6 @@ inventory::submit! {
             Ok(addresses)
         }}, bilibi_module_registry::Service { id: web::SERVICE, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 addresses: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             }))))

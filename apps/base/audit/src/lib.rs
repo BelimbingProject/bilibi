@@ -28,7 +28,7 @@ pub use verification::{
     Verification, STEP_LINKS, VERIFICATION_KIND,
 };
 
-use bilibi_database::{Capture, CaptureFuture, Change, Context, Db, Error, Result};
+use bilibi_database::{Capture, CaptureFuture, Change, Context, Error, Independent, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Map, Value};
 use std::{
@@ -325,10 +325,10 @@ pub fn bounded_text(text: &str) -> String {
 /// transaction; bulk changes are inserted in chunks of one statement each.
 pub struct AuditCapture {
     policy: RedactionPolicy,
-    diagnostics: Db,
+    diagnostics: Arc<Independent>,
 }
 impl AuditCapture {
-    pub fn new(policy: RedactionPolicy, diagnostics: Db) -> Self {
+    pub fn new(policy: RedactionPolicy, diagnostics: Arc<Independent>) -> Self {
         Self {
             policy,
             diagnostics,
@@ -401,13 +401,11 @@ impl AuditCapture {
             _ => "other",
         };
         let write = async {
-            let client = self
-                .diagnostics
-                .get_detached(
-                    "a capture failure is recorded beside the write that failed, which rolls \
-                     back and so cannot carry it; the write gives up after DIAGNOSTICS_TIMEOUT",
-                )
-                .await?;
+            let db = self.diagnostics.open(
+                "a capture failure is recorded beside the write that failed, which rolls \
+                 back and so cannot carry it; the write gives up after DIAGNOSTICS_TIMEOUT",
+            );
+            let client = db.try_get().await?;
             client.execute("INSERT INTO base_audit_capture_failures(stage,auditable_type,error_type,actor_type,actor_id,impersonator_id,system_principal,tenant_id,trace_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", &[&stage,&kind,&error_type,&who.actor_type,&who.actor_id,&who.impersonator_id,&who.system_principal,&who.tenant,&who.trace_id]).await?;
             Ok::<(), Error>(())
         };
@@ -647,8 +645,10 @@ inventory::submit! {
             ("base-audit-017-mutation-actor-tenant", include_str!("../migrations/017-mutation-actor-tenant.sql")),
             ("base-audit-018-saved-without-review", include_str!("../migrations/018-saved-without-review.sql"))],
         services: &[bilibi_module_registry::Service { id: "base/audit.capture", factory: |services| {
-            let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
-            let capture = Arc::new(AuditCapture::new(RedactionPolicy::from_inventory(), db));
+            let capture = Arc::new(AuditCapture::new(
+                RedactionPolicy::from_inventory(),
+                services.get(bilibi_database::INDEPENDENT)?,
+            ));
             services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?.bind_capture(capture.clone())?;
             Ok(capture)
         } }],

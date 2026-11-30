@@ -153,8 +153,8 @@ impl From<tokio_postgres::Error> for OAuthError {
         Error::from(error).into()
     }
 }
-impl From<deadpool_postgres::PoolError> for OAuthError {
-    fn from(error: deadpool_postgres::PoolError) -> Self {
+impl From<bilibi_database::PoolError> for OAuthError {
+    fn from(error: bilibi_database::PoolError) -> Self {
         Error::from(error).into()
     }
 }
@@ -271,10 +271,15 @@ async fn replace_connections(
         .collect();
     Ok((changes, cancelled))
 }
+enum GrantLock {
+    None,
+    Shared,
+    Exclusive,
+}
+
 /// `core/agent.grants`: the owner API behind the device, consent,
 /// token and connection pages and the host OAuth endpoints.
 pub struct AgentAccess {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     authentication: Arc<Authentication>,
@@ -295,6 +300,8 @@ pub struct AgentAccess {
     /// confirms or cancels `/ai/confirm/{id}`.
     confirmations: tokio::sync::broadcast::Sender<String>,
     session_bridge: std::sync::Once,
+    /// The listener that hears ended sessions runs on a unit of its own.
+    background: Arc<bilibi_database::Background>,
 }
 
 struct Connection {
@@ -508,26 +515,29 @@ impl AgentAccess {
     /// displaying consent.
     pub async fn authorization_request(
         &self,
+        db: &mut Db,
         params: &AuthorizeParams,
         resource: &str,
     ) -> std::result::Result<AuthorizationRequest, OAuthError> {
-        let metadata = self.client_metadata(&params.client_id).await?;
+        let metadata = self.client_metadata(db, &params.client_id).await?;
         oauth_client::request(&metadata, params, resource)
     }
     /// Creates a person-owned MCP grant only after explicit browser consent,
     /// returning the one-time authorization code for the registered callback.
     pub async fn authorize(
         &self,
+        db: &mut Db,
         scope: &Scope,
         params: &AuthorizeParams,
         resource: &str,
     ) -> std::result::Result<String, OAuthError> {
-        self.authorize_reviewed(scope, params, resource, None, &[])
+        self.authorize_reviewed(db, scope, params, resource, None, &[])
             .await
     }
     /// Keep the app's currently declared facts equal to what the person saw.
     pub(crate) async fn authorize_reviewed(
         &self,
+        db: &mut Db,
         scope: &Scope,
         params: &AuthorizeParams,
         resource: &str,
@@ -535,7 +545,7 @@ impl AgentAccess {
         replace: &[i64],
     ) -> std::result::Result<String, OAuthError> {
         self_service(scope)?;
-        let request = self.authorization_request(params, resource).await?;
+        let request = self.authorization_request(db, params, resource).await?;
         if reviewed.is_some_and(|reviewed| reviewed != &request) {
             return Err(OAuthError::InvalidRequest);
         }
@@ -547,14 +557,14 @@ impl AgentAccess {
             )
             .await?;
         let browser = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             self.sessions.client(&**client, scope).await?
         };
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("agent_access.connection.authorize"),
             )
             .await?;
@@ -603,15 +613,17 @@ impl AgentAccess {
     /// the S256 verifier. A second redemption revokes the whole connection.
     pub async fn exchange_code(
         &self,
+        db: &mut Db,
         params: &CodeExchange,
         resource: &str,
     ) -> std::result::Result<TokenResponse, OAuthError> {
-        self.exchange_code_from(params, resource, None).await
+        self.exchange_code_from(db, params, resource, None).await
     }
     /// `exchange_code` for a host that observed the transport client: its
     /// label is recorded on the action audit.
     pub async fn exchange_code_from(
         &self,
+        db: &mut Db,
         params: &CodeExchange,
         resource: &str,
         client_identity: Option<&ClientIdentity>,
@@ -620,7 +632,7 @@ impl AgentAccess {
             return Err(OAuthError::InvalidGrant);
         }
         loop {
-            let mut client = self.db.get().await?;
+            let client = db.get_mut().await?;
             let found = client
                 .query_opt(
                     "SELECT id,connection_id,tenant_id,user_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,approved_client,replace_connection_ids,enabled_session_id FROM core_agent_authorization_codes WHERE code_hash=$1",
@@ -636,7 +648,7 @@ impl AgentAccess {
                 let unlocked = self.connection(&**client, connection_id, false).await?;
                 let mut context = unlocked.agent_context("agent_access.code.exchange");
                 context.client_identity = client_identity.map(|client| client.as_str().to_owned());
-                let mut tx = self.mutations.begin(&mut client, context).await?;
+                let mut tx = self.mutations.begin(&mut *client, context).await?;
                 let connection = self.connection(tx.sql(), connection_id, true).await?;
                 let auth = tx.sql().query_one(
                     "SELECT code_challenge,redirect_uri,expires_at>now() AS live,used_at IS NOT NULL AS used FROM core_agent_authorization_codes WHERE id=$1 FOR UPDATE",
@@ -666,7 +678,7 @@ impl AgentAccess {
             let pending = PendingAuthorization::from_row(&found);
             let mut context = pending.agent_context("agent_access.code.exchange");
             context.client_identity = client_identity.map(|client| client.as_str().to_owned());
-            let mut tx = self.mutations.begin(&mut client, context).await?;
+            let mut tx = self.mutations.begin(&mut *client, context).await?;
             let auth = tx.sql().query_one(
                 "SELECT id,connection_id,tenant_id,user_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,approved_client,replace_connection_ids,enabled_session_id,code_challenge,redirect_uri,expires_at>now() AS live,used_at IS NOT NULL AS used FROM core_agent_authorization_codes WHERE id=$1 FOR UPDATE",
                 &[&code_id],
@@ -735,10 +747,11 @@ impl AgentAccess {
     /// Its tokens are for `/api/v1`.
     pub async fn start_device(
         &self,
+        db: &Db,
         client_id: &str,
         agent_id: &str,
     ) -> std::result::Result<DeviceStart, OAuthError> {
-        self.start_device_for(client_id, Some(agent_id), None, "")
+        self.start_device_for(db, client_id, Some(agent_id), None, "")
             .await
     }
     /// `start_device` as the host's endpoint takes it. The client is the
@@ -754,6 +767,7 @@ impl AgentAccess {
     /// still reach the MCP edge.
     pub async fn start_device_for(
         &self,
+        db: &Db,
         client_id: &str,
         agent_id: Option<&str>,
         resource: Option<&str>,
@@ -762,7 +776,7 @@ impl AgentAccess {
         let registered = if client_id == CLIENT_ID {
             None
         } else {
-            let metadata = self.registered_client(client_id).await?;
+            let metadata = self.registered_client(db, client_id).await?;
             if !oauth_client::device_client(&metadata) {
                 return Err(OAuthError::UnauthorizedClient);
             }
@@ -780,7 +794,7 @@ impl AgentAccess {
         }
         let device_code = secrets::secret()?;
         let user_code = secrets::user_code()?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         client.execute(
             "INSERT INTO core_agent_devices(device_hash,user_hash,client_id,agent_id,resource,expires_at,next_poll_at,interval,status) VALUES($1,$2,$3,$4,$5,now()+make_interval(secs => $6::double precision),now(),$7,'pending')",
             &[&secrets::digest(&device_code),&secrets::digest(&user_code),&client_id,&agent_id,&resource,&(DEVICE_SECONDS as f64),&POLL_INTERVAL_SECONDS],
@@ -797,6 +811,7 @@ impl AgentAccess {
     /// is `slow_down` whatever the code.
     pub async fn device(
         &self,
+        db: &Db,
         scope: &Scope,
         user_code: &str,
     ) -> std::result::Result<DeviceReview, OAuthError> {
@@ -808,7 +823,7 @@ impl AgentAccess {
         {
             return Err(OAuthError::SlowDown);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let row = client
             .query_opt(
                 "SELECT agent_id,expires_at FROM core_agent_devices WHERE user_hash=$1 AND status='pending' AND expires_at>now()",
@@ -825,15 +840,18 @@ impl AgentAccess {
     /// Both are the person's audited action.
     pub async fn decide(
         &self,
+        db: &mut Db,
         scope: &Scope,
         user_code: &str,
         decision: Decision,
     ) -> std::result::Result<(), OAuthError> {
-        self.decide_replacing(scope, user_code, decision, &[]).await
+        self.decide_replacing(db, scope, user_code, decision, &[])
+            .await
     }
     /// `decide` that also revokes the reviewed matching connections.
     pub(crate) async fn decide_replacing(
         &self,
+        db: &mut Db,
         scope: &Scope,
         user_code: &str,
         decision: Decision,
@@ -842,10 +860,9 @@ impl AgentAccess {
         self_service(scope)?;
         if decision == Decision::Approve {
             // The tenant's 2FA policy for approving a connection, asked only
-            // for a code that is still waiting, and before any write. No
-            // pooled connection is held while Step-up takes its own.
+            // for a code that is still waiting, and before any write.
             let pending = {
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 client
                     .query_opt(
                         "SELECT id FROM core_agent_devices WHERE user_hash=$1 AND status='pending' AND expires_at>now()",
@@ -859,14 +876,14 @@ impl AgentAccess {
                 .await?;
         }
         let browser = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             self.sessions.client(&**client, scope).await?
         };
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("agent_access.device.decide"),
             )
             .await?;
@@ -945,6 +962,7 @@ impl AgentAccess {
     /// an approved receipt is spent once and tokens are issued under audit.
     pub async fn exchange(
         &self,
+        db: &mut Db,
         client_id: &str,
         device_code: &str,
     ) -> std::result::Result<TokenResponse, OAuthError> {
@@ -955,7 +973,7 @@ impl AgentAccess {
                 OAuthError::InvalidClient
             });
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         // Receipt state is pre-authentication housekeeping; the lock serializes
         // concurrent polls so slow_down counts every early one.
         let tx = client.transaction().await?;
@@ -1009,7 +1027,7 @@ impl AgentAccess {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 unlocked.agent_context("agent_access.device.exchange"),
             )
             .await?;
@@ -1050,6 +1068,7 @@ impl AgentAccess {
     /// whole connection, and that revocation commits before the refusal.
     pub async fn refresh(
         &self,
+        db: &mut Db,
         client_id: &str,
         refresh_token: &str,
         resource: Option<&str>,
@@ -1061,7 +1080,7 @@ impl AgentAccess {
                 OAuthError::InvalidClient
             });
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         // Locate the immutable parent first, then lock parent before token.
         let found = client
             .query_opt(
@@ -1075,7 +1094,7 @@ impl AgentAccess {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 unlocked.agent_context("agent_access.token.refresh"),
             )
             .await?;
@@ -1129,13 +1148,14 @@ impl AgentAccess {
     /// connection read. Returns stable claims only, never a scope.
     pub async fn authenticate(
         &self,
+        db: &Db,
         access_token: &str,
         resource: Option<&str>,
     ) -> std::result::Result<AgentClaims, OAuthError> {
         if !secret_shaped(access_token) {
             return Err(OAuthError::InvalidToken);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let row = client
             .query_opt(
                 "SELECT c.id,c.tenant_id,c.user_id,c.organisation_id,c.person_id,c.resource,c.enabled_session_id,t.expires_at>now() AND c.revoked_at IS NULL AS live FROM core_agent_tokens t JOIN core_agent_connections c ON c.id=t.connection_id WHERE t.token_hash=$1 AND t.kind='access'",
@@ -1184,7 +1204,15 @@ impl AgentAccess {
             other => other,
         };
         let connection = self
-            .own_connection(tx, claims, lock)
+            .own_connection(
+                tx,
+                claims,
+                if lock {
+                    GrantLock::Shared
+                } else {
+                    GrantLock::None
+                },
+            )
             .await
             .map_err(unproven)?;
         let Some(session) = claims.enabled_session.as_deref() else {
@@ -1216,29 +1244,29 @@ impl AgentAccess {
     /// to share it with.
     pub async fn seal(
         &self,
+        db: &mut Db,
         claims: &AgentClaims,
         trace: &str,
         self_report: Option<&SelfReport>,
     ) -> std::result::Result<Scope, OAuthError> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         tx.batch_execute("SET LOCAL lock_timeout = '150ms'").await?;
         let scope = match self.prove(&tx, claims, false, trace, self_report).await {
             Err(OAuthError::TenantUnavailable) => {
                 tx.rollback().await?;
-                drop(client);
-                self.return_home(claims).await?;
+                self.return_home(db, claims).await?;
                 return Err(OAuthError::TenantUnavailable);
             }
             other => other?,
         };
         tx.batch_execute("SET LOCAL lock_timeout = DEFAULT").await?;
         tx.commit().await?;
-        if scope.tenant() != claims.tenant && scope.actor().person().is_none() {
-            drop(client);
-            if self.users.seat_acting_owner(&scope).await? {
-                return Box::pin(self.seal(claims, trace, self_report)).await;
-            }
+        if scope.tenant() != claims.tenant
+            && scope.actor().person().is_none()
+            && self.users.seat_acting_owner(db, &scope).await?
+        {
+            return Box::pin(self.seal(db, claims, trace, self_report)).await;
         }
         Ok(scope)
     }
@@ -1249,6 +1277,7 @@ impl AgentAccess {
     /// way; a request without one, or with a known one, writes nothing.
     pub async fn observe(
         &self,
+        db: &mut Db,
         claims: &AgentClaims,
         stated: Option<&str>,
         self_report: Option<&SelfReport>,
@@ -1259,8 +1288,10 @@ impl AgentAccess {
             Some(_) => return Err(OAuthError::InvalidRequest),
             None => UNSTATED.to_owned(),
         };
-        let mut client = self.db.get().await?;
-        let connection = self.own_connection(&**client, claims, false).await?;
+        let client = db.get_mut().await?;
+        let connection = self
+            .own_connection(&**client, claims, GrantLock::None)
+            .await?;
         let client_anew = |connection: &Connection| {
             client_identity.is_some_and(|client| connection.clients.get(client.as_str()).is_none())
         };
@@ -1273,8 +1304,10 @@ impl AgentAccess {
         let mut context = connection.agent_context("agent_access.connection.observe");
         context.client_identity = client_identity.map(|client| client.as_str().to_owned());
         context.agent_self_report = self_report.map(|report| report.as_str().to_owned());
-        let mut tx = self.mutations.begin(&mut client, context).await?;
-        let connection = self.own_connection(tx.sql(), claims, true).await?;
+        let mut tx = self.mutations.begin(&mut *client, context).await?;
+        let connection = self
+            .own_connection(tx.sql(), claims, GrantLock::Exclusive)
+            .await?;
         let seen_anew = !connection.knows(&label);
         let report = self_report
             .filter(|_| connection.reports_anew(self_report))
@@ -1321,10 +1354,11 @@ impl AgentAccess {
     /// The person's own connections, live first and newest first within each group.
     pub async fn list_connections(
         &self,
+        db: &Db,
         scope: &Scope,
     ) -> std::result::Result<Vec<ConnectionSummary>, OAuthError> {
         self_service(scope)?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let rows = client
             .query(
                 "SELECT c.id,c.agent_id,c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,t.name,(c.save_without_asking AND (c.save_without_asking_until IS NULL OR c.save_without_asking_until > now())) AS save_without_asking_active,c.save_without_asking_until FROM core_agent_connections c LEFT JOIN tenants t ON t.id=c.acting_tenant_id WHERE c.tenant_id=$1 AND c.user_id=$2 ORDER BY (c.revoked_at IS NULL) DESC,c.id DESC",
@@ -1371,6 +1405,7 @@ impl AgentAccess {
     /// must still work in the review's tenant and account.
     pub async fn review_claims(
         &self,
+        db: &Db,
         scope: &Scope,
         connection: i64,
         tenant: i64,
@@ -1380,7 +1415,7 @@ impl AgentAccess {
         let session = scope
             .browser_session_fingerprint()
             .ok_or(OAuthError::InvalidGrant)?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let row = client.query_opt(
             "SELECT tenant_id,user_id,organisation_id,person_id,enabled_session_id FROM core_agent_connections WHERE id=$1 AND COALESCE(acting_tenant_id,tenant_id)=$2 AND COALESCE(acting_user_id,user_id)=$3 AND revoked_at IS NULL AND enabled_session_id IS NOT NULL AND (($2=$4 AND $3=$5) OR (tenant_id=$4 AND user_id=$5 AND enabled_session_id=encode($6,'hex')))",
             &[&connection, &tenant, &user, &scope.tenant(), &scope.user(), &session],
@@ -1414,12 +1449,13 @@ impl AgentAccess {
     /// regardless of which session currently holds it.
     pub async fn set_enabled(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         enabled: bool,
     ) -> std::result::Result<(), OAuthError> {
         self_service(scope)?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let session = if enabled {
             Some(self.sessions.client(&**client, scope).await?.id)
         } else {
@@ -1428,7 +1464,7 @@ impl AgentAccess {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("agent_access.connection.switch"),
             )
             .await?;
@@ -1462,6 +1498,7 @@ impl AgentAccess {
             let _ = self
                 .reviews
                 .cancel_connection_session(
+                    db,
                     id,
                     &previous_session,
                     None,
@@ -1475,11 +1512,12 @@ impl AgentAccess {
     /// Enrolled 2FA methods for the tenant a live connection currently works in.
     pub(crate) async fn connection_enrolled_methods(
         &self,
+        db: &Db,
         scope: &Scope,
         id: i64,
     ) -> Result<Vec<bilibi_step_up::Method>> {
         let acting = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             client
                 .query_opt(
                     "SELECT acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL",
@@ -1495,7 +1533,7 @@ impl AgentAccess {
             return self.step_up.enrolled_methods(scope).await;
         };
         let target_scope = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             match self
                 .users
                 .acting_scope(&**client, scope, acting_tenant, acting_user)
@@ -1518,6 +1556,7 @@ impl AgentAccess {
     /// code (`STEP_UP_SAVE_WITHOUT_ASKING`); turning it off needs no 2FA.
     pub async fn set_save_without_asking(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         enabled: bool,
@@ -1529,11 +1568,11 @@ impl AgentAccess {
         }
         let tenant = scope.tenant();
         let user = scope.user();
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("agent_access.connection.save_without_asking"),
             )
             .await?;
@@ -1658,13 +1697,18 @@ impl AgentAccess {
         Ok(())
     }
     /// Ends one of the person's live connections and every token under it.
-    pub async fn revoke(&self, scope: &Scope, id: i64) -> std::result::Result<(), OAuthError> {
+    pub async fn revoke(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> std::result::Result<(), OAuthError> {
         self_service(scope)?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("agent_access.connection.revoke"),
             )
             .await?;
@@ -1698,18 +1742,19 @@ impl AgentAccess {
     pub(crate) fn ensure_session_bridge(&self) {
         self.session_bridge.call_once(|| {
             let mut ended = self.sessions.subscribe_terminations();
-            let db = self.db.clone();
             let reviews = self.reviews.clone();
             let connections = self.connections.clone();
             let confirmations = self.confirmations.clone();
-            tokio::spawn(async move {
+            self.background.spawn("ending agent reviews of ended sessions", move |mut db| async move {
                 loop {
+                    // No connection waits with the listener.
+                    db.release();
                     let id = match ended.recv().await {
                         Ok(terminated) => terminated.id,
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     };
-                    let _ = reviews.cancel_session(&id).await;
+                    let _ = reviews.cancel_session(&db, &id).await;
                     confirmations::cancel_pending_for_session(&db, &confirmations, &id).await;
                     let Ok(client) = db.get().await else { continue };
                     let Ok(rows) = client
@@ -1789,11 +1834,15 @@ impl AgentAccess {
         &self,
         client: &impl tokio_postgres::GenericClient,
         claims: &AgentClaims,
-        lock: bool,
+        lock: GrantLock,
     ) -> std::result::Result<Connection, OAuthError> {
         let sql = format!(
             "SELECT {CONNECTION_COLUMNS} FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3{}",
-            if lock { " FOR UPDATE" } else { "" }
+            match lock {
+                GrantLock::None => "",
+                GrantLock::Shared => " FOR SHARE",
+                GrantLock::Exclusive => " FOR UPDATE",
+            }
         );
         let connection = client
             .query_opt(&sql, &[&claims.connection, &claims.tenant, &claims.user])
@@ -2056,7 +2105,6 @@ inventory::submit! {
             let access = Arc::new(AgentAccess {
             users,
             reviews: services.get("base/agent_api.reviews")?,
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             mutations: services.get("base/database.mutations")?,
             settings: services.get("base/settings.store")?,
             authentication: services.get("base/tenancy.authentication")?,
@@ -2069,13 +2117,13 @@ inventory::submit! {
             connections: tokio::sync::broadcast::channel(128).0,
             confirmations: tokio::sync::broadcast::channel(128).0,
             session_bridge: std::sync::Once::new(),
+            background: services.get(bilibi_database::BACKGROUND)?,
             });
             services.get::<bilibi_session::Sessions>("base/session.sessions")?.register_credential_revoker("core.agent", access.clone())?;
             working::bind(access.clone())?;
             auto_save::bind(access.clone())?;
             Ok(access) } }, bilibi_module_registry::Service { id: "core/agent.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(web::Pages {
             access: services.get("core/agent.grants")?,
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             display: services.get("base/datetime.display")?,
             locales: services.get("base/locale.locales")?,
             settings: services.get("base/settings.store")?,
@@ -2093,7 +2141,6 @@ inventory::submit! {
         })))) },
         bilibi_module_registry::Service { id: plugin::PLUGIN_SERVICE, factory: |services| Ok(Arc::new(AgentPlugins {
             registry: services.get("base/agent_api.registry")?,
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             settings: services.get("base/settings.store")?,
             origin: std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),
         })) },

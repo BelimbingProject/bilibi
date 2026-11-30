@@ -132,6 +132,7 @@ Every record carries these header lines: Document Type, Status, Agents, Scope, L
 | [22 Shared products in Core, selling rules in Domains](./22-shared-products-in-core.md) | Accepted |
 | [23 Shared documents in Core, business workflows in Domains](./23-shared-documents-in-core.md) | Accepted |
 | [24 Shared activities in Core, private by default, reminded in the same module](./24-shared-activities-in-core.md) | Accepted; implemented |
+| [38 One connection per unit of work, held by the host and passed down](./38-one-connection-per-unit-of-work.md) | Proposed |
 
 ### Business time
 

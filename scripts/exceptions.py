@@ -3,14 +3,16 @@
 
 Reads the lines this change adds (comment lines excluded) and finds each new
 escape hatch: `#[allow(`, `#[expect(`, `Pending::Every`, `Pending::Events`, `Pending::Temporary`, `Pending::HumanOnly`,
-`begin_view_state(`, `get_detached(`, `Html::raw(` and `|safe`. Every one is
+`begin_view_state(`, a host connection through `Independent`, `Background` or `Notifications` (its service
+lookup, or an `independent….open("…")` / `background….spawn("…", …)`,
+ADR 38), `Html::raw(` and `|safe`. Every one is
 printed to the job summary, so a reviewer sees all exceptions in one place.
 
 The check fails only when a hatch has no line in the pull request body, under
 "## Exceptions", of the form "<path>: <hatch>: <reason>" (one line per file and
 hatch, however many times the file adds it). `<hatch>` is `allow`, `expect`,
-`Pending::Every`, `Pending::Events`, `Pending::Temporary`, `Pending::HumanOnly`, `begin_view_state`, `get_detached`,
-`Html::raw` or `safe`. Without PR_BODY (a local run) it only lists.
+`Pending::Every`, `Pending::Events`, `Pending::Temporary`, `Pending::HumanOnly`, `begin_view_state`, `Independent`,
+`Background`, `Notifications`, `Html::raw` or `safe`. Without PR_BODY (a local run) it only lists.
 `Html::raw` and `|safe` in apps/base/ui are the shared components and are not
 listed. Files under target/ are skipped.
 
@@ -20,6 +22,7 @@ the repository of the current directory, so a Domain or Extension runs the
 Platform's copy over its own checkout.
 """
 import argparse
+from collections import Counter
 import os
 import re
 import subprocess
@@ -35,9 +38,14 @@ HATCHES = [
     ("Pending::Temporary", re.compile(r"\bPending::Temporary\b")),
     ("Pending::HumanOnly", re.compile(r"\bPending::HumanOnly\b")),
     ("begin_view_state", re.compile(r"(?<!fn )\bbegin_view_state\(")),
-    ("get_detached", re.compile(r"(?<!fn )\bget_detached\(")),
+    # ADR 38: a connection separate from the unit of work, named with its why.
     ("Html::raw", re.compile(r"\bHtml::raw\(")),
     ("safe", re.compile(r"\|\s*safe\b")),
+]
+CONNECTION_HATCHES = [
+    ("Independent", re.compile(r'(?i)\bindependent\b(?:\s*(?:\.\s*\w+|\(\s*\)))*?\s*\.\s*open\s*\(\s*"|\bbilibi_database\s*::\s*INDEPENDENT\b|"base/database\.independent"')),
+    ("Background", re.compile(r'(?i)\bbackground\b(?:\s*(?:\.\s*\w+|\(\s*\)))*?\s*\.\s*spawn\s*\(\s*"|\bbilibi_database\s*::\s*BACKGROUND\b|"base/database\.background"')),
+    ("Notifications", re.compile(r"\bbilibi_database\s*::\s*NOTIFICATIONS\b")),
 ]
 SHARED_UI = "apps/base/ui/"
 SHARED_UI_HATCHES = {"Html::raw", "safe"}
@@ -69,6 +77,42 @@ def added_lines(base):
             line += 1
 
 
+def connection_occurrences(source):
+    lines = source.splitlines(keepends=True)
+    source = "".join("".join("\n" if c == "\n" else " " for c in line)
+                     if line.strip().startswith(COMMENT) else line for line in lines)
+    for hatch, pattern in CONNECTION_HATCHES:
+        for match in pattern.finditer(source):
+            start = source.count("\n", 0, match.start()) + 1
+            end = source.count("\n", 0, match.end()) + 1
+            yield hatch, re.sub(r"\s+", "", match.group()), start, end
+
+
+def connection_hatches(base, additions):
+    renamed = {}
+    for entry in git("diff", "--name-status", "-M", base, "HEAD").splitlines():
+        fields = entry.split("\t")
+        if fields[0].startswith("R") and len(fields) == 3:
+            renamed[fields[2]] = fields[1]
+    for path, changed in additions.items():
+        if not path.endswith(".rs"):
+            continue
+        try:
+            before = git("show", f"{base}:{renamed.get(path, path)}")
+        except subprocess.CalledProcessError:
+            before = ""
+        after = git("show", f"HEAD:{path}")
+        previous = Counter((hatch, key) for hatch, key, _, _ in connection_occurrences(before))
+        current = list(connection_occurrences(after))
+        current.sort(key=lambda item: any(n in changed for n in range(item[2], item[3] + 1)))
+        for hatch, key, start, end in current:
+            if previous[(hatch, key)]:
+                previous[(hatch, key)] -= 1
+                continue
+            number = next((n for n in range(start, end + 1) if n in changed), start)
+            yield path, hatch, number
+
+
 def explained(section, path, hatch):
     for line in section.splitlines():
         if re.fullmatch(
@@ -84,12 +128,20 @@ def main():
     parser.add_argument("--base")
     base = resolve_base(parser.parse_args().base)
     found = {}
+    additions = {}
     for path, number, text in added_lines(base):
-        if not path.endswith(SUFFIXES) or path.startswith("target/") or text.strip().startswith(COMMENT):
+        if not path.endswith(SUFFIXES) or path.startswith("target/"):
+            continue
+        additions.setdefault(path, set()).add(number)
+        if text.strip().startswith(COMMENT):
             continue
         for hatch, pattern in HATCHES:
             if pattern.search(text) and not (path.startswith(SHARED_UI) and hatch in SHARED_UI_HATCHES):
                 found.setdefault((path, hatch), []).append(number)
+    for path, hatch, number in connection_hatches(base, additions):
+        found.setdefault((path, hatch), []).append(number)
+    for numbers in found.values():
+        numbers.sort()
     body = os.environ.get("PR_BODY")
     section = ""
     if body is not None:

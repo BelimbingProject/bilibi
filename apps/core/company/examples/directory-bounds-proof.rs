@@ -14,6 +14,7 @@ use bilibi_authz::{
     grants::{CreatedRole, Grants},
     roles::{self, NewRole, Query, Sort},
 };
+use bilibi_database::Db;
 use bilibi_tenancy::{PartyProofs, Scope};
 use std::collections::BTreeSet;
 
@@ -55,25 +56,25 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_COMPANY_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_COMPANY_DEMO=disposable for this walkthrough".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35576")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35576")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let parties = app.services.get::<PartyProofs>("base/tenancy.parties")?;
-    async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(&login.token).await?)
+        Ok(app.security.guard(db, &login.token).await?)
     }
-    let admin = login(&app, "admin@example.test").await?;
-    let manager = login(&app, "manager@example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let manager = login(db, &app, "manager@example.test").await?;
     let tenant = admin.tenant();
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let client: &tokio_postgres::Client = &client;
     // Re-runs start from the seeded state.
     client.batch_execute("DELETE FROM roles WHERE code LIKE 'bound\\_%'; DELETE FROM companies WHERE code LIKE 'bound\\_%'").await?;
@@ -105,6 +106,7 @@ async fn main() -> Result<(), Error> {
     for (company_id, code) in [(owner, "bound_owned"), (gone, "bound_gone")] {
         let created = grants
             .create_role(
+                db,
                 &admin,
                 &NewRole {
                     company_id: Some(company_id),

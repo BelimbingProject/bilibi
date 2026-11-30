@@ -57,13 +57,17 @@ pub(crate) struct QueueRetention {
     pub schedule: Arc<Schedule>,
     pub queue: Arc<Queue>,
     pub settings: Arc<Settings>,
-    pub db: Db,
 }
 impl Handler for QueueRetention {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
             let pruned = async {
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 let days = self
                     .settings
                     .get_global(&**client, KEEP_DAYS)

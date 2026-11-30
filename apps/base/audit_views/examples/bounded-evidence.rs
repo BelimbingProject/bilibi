@@ -25,7 +25,7 @@ use bilibi_audit::{
     ActionQuery, Attribution, MutationQuery, MAX_COUNT, STEP_LINKS,
 };
 use bilibi_audit_views::VERIFY_WORKER;
-use bilibi_database::{pool, Error, MutationBoundary};
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_queue::Queue;
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -81,27 +81,31 @@ async fn main() -> Outcome {
                 .into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:35576".into());
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin = app.security.guard(&login.token).await?;
+    let admin = app.security.guard(db, &login.token).await?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let queue = app.services.get::<Queue>(bilibi_queue::SERVICE)?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let mut second = db.get().await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
+    let second = db.get_mut().await?;
 
     println!("== #576: one chain per tenant, linked in one pass as the transaction commits");
     let writing = client.transaction().await?;
@@ -246,6 +250,7 @@ async fn main() -> Outcome {
     )?;
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped_signal) = tokio::sync::watch::channel(false);

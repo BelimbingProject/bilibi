@@ -14,7 +14,7 @@ use bilibi_base::{
     },
     tenancy::{Authentication, Scope},
 };
-use bilibi_database::{pool, Db, MutationBoundary};
+use bilibi_database::{Db, MutationBoundary};
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use bilibi_queue::{
     Execution, Handler, HandlerBinding, HandlerFuture, HandlerService, Outcome, Queue, Worker,
@@ -59,16 +59,20 @@ const PREVIEW_SOURCE: Provenance = Provenance {
 const PREVIEW_NAME: &str = "Job preview without saving";
 
 struct PreviewWorker {
-    db: Arc<Db>,
     contracts: Arc<JobContracts>,
 }
 impl Handler for PreviewWorker {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
-            let Ok(mut connection) = self.db.get().await else {
+            let Ok(connection) = db.get_mut().await else {
                 return Outcome::Cancel("no_connection");
             };
-            let client: &mut tokio_postgres::Client = &mut connection;
+            let client: &mut tokio_postgres::Client = connection;
             if args["refusal"] == true {
                 let Some(scope) = execution.scope() else {
                     return Outcome::Cancel("missing_scope");
@@ -95,7 +99,7 @@ impl Handler for PreviewWorker {
                         bilibi_database::Error::UnrecoveredTransaction(_)
                     ))
                 ) {
-                    drop(bilibi_database::Connection::take(connection));
+                    db.discard();
                     return Outcome::Cancel("unrecovered_transaction");
                 }
                 let after = count(client).await;
@@ -126,7 +130,7 @@ impl Handler for PreviewWorker {
                     bilibi_database::Error::UnrecoveredTransaction(_)
                 ))
             ) {
-                drop(bilibi_database::Connection::take(connection));
+                db.discard();
                 return Outcome::Cancel("unrecovered_transaction");
             }
             let create = self.contracts.preview(client, execution, "base.reports.create",
@@ -137,7 +141,7 @@ impl Handler for PreviewWorker {
                     bilibi_database::Error::UnrecoveredTransaction(_)
                 ))
             ) {
-                drop(bilibi_database::Connection::take(connection));
+                db.discard();
                 return Outcome::Cancel("unrecovered_transaction");
             }
             match (&pause, &create) {
@@ -161,7 +165,6 @@ inventory::submit! { Module {
     dependencies: &["base/agent_api", "base/database", "base/queue", "base/reports"],
     migrations: &[], services: &[Service { id: PREVIEW_SERVICE, factory: |services| {
         Ok(Arc::new(HandlerService(Arc::new(PreviewWorker {
-            db: services.get("base/database.pool")?,
             contracts: services.get(bilibi_base::agent_api::job::SERVICE)?,
         }))))
     }}],
@@ -289,17 +292,13 @@ fn lines(result: &RunResult) -> BTreeMap<String, Vec<String>> {
 
 async fn write<T>(
     boundary: &MutationBoundary,
-    db: &bilibi_database::Db,
     scope: &Scope,
     action: &str,
     body: impl for<'t> AsyncFnOnce(
         &mut bilibi_database::MutationTransaction<'t>,
     ) -> Result<T, ReportError>,
 ) -> Result<T, ReportError> {
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await
-        .map_err(bilibi_database::Error::from)?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = boundary
         .begin(&mut client, scope.mutation_context(action))
         .await?;
@@ -398,8 +397,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("set BILIBI_GRID_DEMO=disposable on a disposable migrated database".into());
     }
     let database_url = std::env::var("DATABASE_URL")?;
-    let db = pool(&database_url)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&database_url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // Before the first catalog read, which describes each source once.
     db.get().await?.batch_execute("CREATE OR REPLACE FUNCTION r1_heavy() RETURNS SETOF int LANGUAGE plpgsql STABLE ROWS 20000000 AS 'BEGIN RETURN NEXT 1; END'; CREATE OR REPLACE FUNCTION r1_slow() RETURNS int LANGUAGE plpgsql STABLE AS 'BEGIN PERFORM pg_sleep(2.5); RETURN 1; END'").await?;
     let commits_until_delay = Arc::new(AtomicUsize::new(0));
@@ -410,22 +411,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         seals_until_disconnect.clone(),
     )
     .await?;
-    let app = bilibi_web::App::new(pool(reports_url.as_str())?, "http://localhost:35567")?;
+    // The app's units go through the delaying proxy.
+    let reports_pool = bilibi_database_pool::pool(reports_url.as_str())?;
+    let app = bilibi_web::App::new(&reports_pool, "http://localhost:35567")?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let reports = app.services.get::<Reports>(bilibi_base::reports::SERVICE)?;
     let agents = app.services.get::<Registry>("base/agent_api.registry")?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let client: &mut tokio_postgres::Client = &mut client;
     let manager = auth.authenticate(client, 1, 1, String::new()).await?;
     let viewer = auth.authenticate(client, 1, 2, String::new()).await?;
@@ -443,7 +444,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let forged = summary_draft("Forged", vec![]);
     let mut forged = forged;
     forged.definition.measures[0].column = "no_such_field".into();
-    let refused = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let refused = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &forged).await
     })
     .await;
@@ -457,7 +458,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         column: "name".into(),
         agg: "sum".into(),
     };
-    let refused = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let refused = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &wrong).await
     })
     .await;
@@ -466,7 +467,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         matches!(refused, Err(ReportError::Invalid(_))),
         format!("{refused:?}").chars().take(120).collect::<String>(),
     );
-    let refused = write(&boundary, &db, &viewer, "reports.create", async |tx| {
+    let refused = write(&boundary, &viewer, "reports.create", async |tx| {
         reports
             .create(tx, &viewer, &summary_draft("Viewer's", vec![]))
             .await
@@ -481,7 +482,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Stock by category",
         vec![filter("active", "equals", json!("true"), true)],
     );
-    let id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &draft).await
     })
     .await?;
@@ -505,7 +506,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect::<BTreeMap<_, _>>(),
         )
     };
-    let run = reports.run(&manager, id, &RunInput::default()).await?;
+    let run = reports.run(db, &manager, id, &RunInput::default()).await?;
     let want = expected(true).await?;
     checks.check(
         "the stored default (active) matches SQL",
@@ -516,7 +517,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         answers: BTreeMap::from([(0, json!("false"))]),
         ..RunInput::default()
     };
-    let run = reports.run(&manager, id, &answered).await?;
+    let run = reports.run(db, &manager, id, &answered).await?;
     let want = expected(false).await?;
     checks.check(
         "an ask-when-run answer changes the question",
@@ -532,13 +533,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     println!("== Sharing: a saved question, run as each reader");
-    let refused = reports.get(&viewer, id).await;
+    let refused = reports.get(db, &viewer, id).await;
     checks.check(
         "unshared, the viewer cannot see it",
         matches!(refused, Err(ReportError::NotFound)),
         format!("{refused:?}").chars().take(80).collect::<String>(),
     );
-    let refused = write(&boundary, &db, &viewer, "reports.share", async |tx| {
+    let refused = write(&boundary, &viewer, "reports.share", async |tx| {
         reports.share(tx, &viewer, id, 1, true, &[]).await
     })
     .await;
@@ -547,24 +548,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         matches!(refused, Err(ReportError::Forbidden | ReportError::NotFound)),
         format!("{refused:?}").chars().take(80).collect::<String>(),
     );
-    write(&boundary, &db, &manager, "reports.share", async |tx| {
+    write(&boundary, &manager, "reports.share", async |tx| {
         reports.share(tx, &manager, id, 1, false, &[2]).await
     })
     .await?;
-    let (listed, _) = reports.page(&viewer, "", None, 0, 100).await?;
+    let (listed, _) = reports.page(db, &viewer, "", None, 0, 100).await?;
     checks.check(
         "shared with the viewer's role, it is listed",
         listed.iter().any(|r| r.id == id && !r.owned),
         format!("{} report(s)", listed.len()),
     );
-    let run = reports.run(&viewer, id, &RunInput::default()).await?;
+    let run = reports.run(db, &viewer, id, &RunInput::default()).await?;
     checks.check(
         "the viewer runs it and gets the same lines",
         lines(&run.result) == expected(true).await?,
         format!("left out {:?}", run.left_out),
     );
     client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) VALUES(1,2,'reference_items','unit_cost') ON CONFLICT DO NOTHING", &[]).await?;
-    let run = reports.run(&viewer, id, &RunInput::default()).await?;
+    let run = reports.run(db, &viewer, id, &RunInput::default()).await?;
     let measures = match &run.result {
         RunResult::Summary { measures, .. } => measures.len(),
         RunResult::Rows { .. } => 99,
@@ -574,13 +575,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         run.left_out == ["unit_cost"] && measures == 1,
         format!("left out {:?}, {measures} measure(s)", run.left_out),
     );
-    let run = reports.run(&manager, id, &RunInput::default()).await?;
+    let run = reports.run(db, &manager, id, &RunInput::default()).await?;
     checks.check(
         "the author, without the restriction, still sees it",
         run.left_out.is_empty(),
         format!("left out {:?}", run.left_out),
     );
-    let probe = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let probe = write(&boundary, &manager, "reports.create", async |tx| {
         reports
             .create(
                 tx,
@@ -598,17 +599,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await
     })
     .await?;
-    write(&boundary, &db, &manager, "reports.share", async |tx| {
+    write(&boundary, &manager, "reports.share", async |tx| {
         reports.share(tx, &manager, probe, 1, true, &[]).await
     })
     .await?;
-    let refused = reports.run(&viewer, probe, &RunInput::default()).await;
+    let refused = reports.run(db, &viewer, probe, &RunInput::default()).await;
     checks.check(
         "a filter on a field the reader cannot see refuses the run",
         matches!(refused, Err(ReportError::HiddenFilter(ref c)) if c == "unit_cost"),
         format!("{refused:?}").chars().take(100).collect::<String>(),
     );
-    let refused = reports.get(&other, id).await;
+    let refused = reports.get(db, &other, id).await;
     checks.check(
         "another tenant cannot reach it by id",
         matches!(refused, Err(ReportError::NotFound | ReportError::Forbidden)),
@@ -616,7 +617,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     println!("== Changing: only the author, at the current version");
-    let refused = write(&boundary, &db, &manager, "reports.update", async |tx| {
+    let refused = write(&boundary, &manager, "reports.update", async |tx| {
         reports.update(tx, &manager, id, 1, &draft).await
     })
     .await;
@@ -628,21 +629,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut renamed = draft.clone();
     renamed.name = "Stock by category (all)".into();
     renamed.definition.filters.clear();
-    write(&boundary, &db, &manager, "reports.update", async |tx| {
+    write(&boundary, &manager, "reports.update", async |tx| {
         reports.update(tx, &manager, id, 2, &renamed).await
     })
     .await?;
-    let current = reports.get(&manager, id).await?;
+    let current = reports.get(db, &manager, id).await?;
     checks.check(
         "the author's change lands at version 3",
         current.version == 3 && current.name == renamed.name,
         format!("v{} {}", current.version, current.name),
     );
-    let copy = write(&boundary, &db, &manager, "reports.copy", async |tx| {
+    let copy = write(&boundary, &manager, "reports.copy", async |tx| {
         reports.copy(tx, &manager, id, None).await
     })
     .await?;
-    let copied = reports.get(&manager, copy).await?;
+    let copied = reports.get(db, &manager, copy).await?;
     checks.check(
         "a copy is the reader's own, unshared",
         copied.owned
@@ -675,15 +676,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..Definition::default()
             },
         };
-        let exact_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+        let exact_id = write(&boundary, &manager, "reports.create", async |tx| {
             reports.create(tx, &manager, &exact).await
         })
         .await?;
         let run = reports
-            .run(&manager, exact_id, &RunInput::default())
+            .run(db, &manager, exact_id, &RunInput::default())
             .await?;
         let file = reports
-            .export(&manager, exact_id, &RunInput::default(), Format::Csv)
+            .export(db, &manager, exact_id, &RunInput::default(), Format::Csv)
             .await?;
         let csv = String::from_utf8(file.bytes)?;
         checks.check(
@@ -713,11 +714,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Definition::default()
         },
     };
-    let rows_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let rows_id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &rows).await
     })
     .await?;
-    let run = reports.run(&manager, rows_id, &RunInput::default()).await?;
+    let run = reports
+        .run(db, &manager, rows_id, &RunInput::default())
+        .await?;
     if let RunResult::Rows { rows, total, .. } = &run.result {
         let first = rows
             .first()
@@ -731,7 +734,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let csv = reports
-        .export(&manager, rows_id, &RunInput::default(), Format::Csv)
+        .export(db, &manager, rows_id, &RunInput::default(), Format::Csv)
         .await?;
     let text = String::from_utf8(csv.bytes.clone()).unwrap_or_default();
     let lines_out: Vec<&str> = text.split("\r\n").filter(|l| !l.is_empty()).collect();
@@ -749,7 +752,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // other 2 as keys and cells only (#555): the same file as one page.
     client.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('reports.page_size',0,'global',0,'10',false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value='10'", &[]).await?;
     let paged = reports
-        .export(&manager, rows_id, &RunInput::default(), Format::Csv)
+        .export(db, &manager, rows_id, &RunInput::default(), Format::Csv)
         .await;
     client
         .execute(
@@ -774,7 +777,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         exported.to_string(),
     );
     let refused = reports
-        .export(&viewer, id, &RunInput::default(), Format::Csv)
+        .export(db, &viewer, id, &RunInput::default(), Format::Csv)
         .await;
     checks.check(
         "a reader without reports.export cannot download",
@@ -782,7 +785,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{refused:?}").chars().take(60).collect::<String>(),
     );
     let pdf = reports
-        .export(&manager, rows_id, &RunInput::default(), Format::Pdf)
+        .export(db, &manager, rows_id, &RunInput::default(), Format::Pdf)
         .await?;
     checks.check(
         "the same result renders as a PDF",
@@ -802,12 +805,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Definition::default()
         },
     };
-    let totals_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let totals_id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &totals).await
     })
     .await?;
     let run = reports
-        .run(&manager, totals_id, &RunInput::default())
+        .run(db, &manager, totals_id, &RunInput::default())
         .await?;
     let want: f64 = client
         .query_one(
@@ -834,12 +837,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         let mut numeric_first = totals.clone();
         numeric_first.definition.columns = columns;
-        let numeric_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+        let numeric_id = write(&boundary, &manager, "reports.create", async |tx| {
             reports.create(tx, &manager, &numeric_first).await
         })
         .await?;
         let file = reports
-            .export(&manager, numeric_id, &RunInput::default(), Format::Csv)
+            .export(db, &manager, numeric_id, &RunInput::default(), Format::Csv)
             .await?;
         let csv = String::from_utf8(file.bytes)?;
         let expected = if numeric_first.definition.columns.len() == 1 {
@@ -858,7 +861,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         as_rows: true,
         ..RunInput::default()
     };
-    let run = reports.run(&manager, id, &drill).await;
+    let run = reports.run(db, &manager, id, &drill).await;
     let parts: i64 = client
         .query_one(
             "SELECT count(*) FROM base_grid_ref_items WHERE tenant_id=1 AND category='parts'",
@@ -894,12 +897,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Definition::default()
         },
     };
-    let matrix_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let matrix_id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &matrix).await
     })
     .await?;
     let run = reports
-        .run(&manager, matrix_id, &RunInput::default())
+        .run(db, &manager, matrix_id, &RunInput::default())
         .await?;
     let cells: i64 = client.query_one("SELECT count(*) FROM (SELECT DISTINCT i.category, g.name FROM base_grid_ref_items i JOIN base_grid_ref_groups g ON g.id=i.group_id WHERE i.tenant_id=1) c", &[]).await?.get(0);
     if let RunResult::Summary { lines, .. } = &run.result {
@@ -911,7 +914,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let file = reports
-        .export(&manager, matrix_id, &RunInput::default(), Format::Csv)
+        .export(db, &manager, matrix_id, &RunInput::default(), Format::Csv)
         .await?;
     let csv = String::from_utf8_lossy(&file.bytes).into_owned();
     let empty_matrix = Draft {
@@ -933,12 +936,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Definition::default()
         },
     };
-    let empty_matrix_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let empty_matrix_id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &empty_matrix).await
     })
     .await?;
     let empty_bucket = reports
-        .export(&manager, empty_matrix_id, &RunInput::default(), Format::Csv)
+        .export(
+            db,
+            &manager,
+            empty_matrix_id,
+            &RunInput::default(),
+            Format::Csv,
+        )
         .await?;
     let header = String::from_utf8_lossy(&empty_bucket.bytes)
         .lines()
@@ -981,12 +990,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Definition::default()
         },
     };
-    let ungrouped_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let ungrouped_id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &ungrouped).await
     })
     .await?;
     let file = reports
-        .export(&manager, ungrouped_id, &RunInput::default(), Format::Csv)
+        .export(
+            db,
+            &manager,
+            ungrouped_id,
+            &RunInput::default(),
+            Format::Csv,
+        )
         .await?;
     checks.check(
         "an ungrouped summary's file is one line and not empty",
@@ -995,7 +1010,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let mut lopsided = matrix.clone();
     lopsided.definition.groupings.pop();
-    let refused = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let refused = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &lopsided).await
     })
     .await;
@@ -1006,7 +1021,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     println!("== Phase 2: built-in reports");
-    let builtins = reports.builtins(&manager).await?;
+    let builtins = reports.builtins(db, &manager).await?;
     checks.check(
         "a module's built-in report is offered to a reader of its records",
         builtins
@@ -1018,7 +1033,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     );
     let run = reports
-        .run_builtin(&manager, "companies-by-status", &RunInput::default())
+        .run_builtin(db, &manager, "companies-by-status", &RunInput::default())
         .await;
     checks.check(
         "a built-in runs as the reader",
@@ -1030,19 +1045,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|e| e.to_string())
         ),
     );
-    let copy = write(&boundary, &db, &manager, "reports.copy", async |tx| {
+    let copy = write(&boundary, &manager, "reports.copy", async |tx| {
         reports
             .copy_builtin(tx, &manager, "companies-by-status", None)
             .await
     })
     .await?;
-    let copied = reports.get(&manager, copy).await?;
+    let copied = reports.get(db, &manager, copy).await?;
     checks.check(
         "a built-in copies into the reader's own report",
         copied.owned && copied.name == "Copy of Companies by status",
         copied.name.clone(),
     );
-    let missing = reports.builtin(&manager, "no-such-report").await;
+    let missing = reports.builtin(db, &manager, "no-such-report").await;
     checks.check(
         "an unknown built-in key is refused",
         matches!(missing, Err(ReportError::NotFound)),
@@ -1061,21 +1076,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         roles: Vec::new(),
         people: Vec::new(),
     };
-    let subscription = write(&boundary, &db, &manager, "reports.subscribe", async |tx| {
+    let subscription = write(&boundary, &manager, "reports.subscribe", async |tx| {
         reports.subscribe(tx, &manager, rows_id, &plan).await
     })
     .await?;
-    let prepared = write(
-        &boundary,
-        &db,
-        &manager,
-        "reports.prepare_export",
-        async |tx| {
-            reports
-                .prepare_export(tx, &manager, rows_id, &BTreeMap::new(), Format::Csv)
-                .await
-        },
-    )
+    let prepared = write(&boundary, &manager, "reports.prepare_export", async |tx| {
+        reports
+            .prepare_export(tx, &manager, rows_id, &BTreeMap::new(), Format::Csv)
+            .await
+    })
     .await;
     match &prepared {
         Ok(export) => {
@@ -1094,7 +1103,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let queue = app.services.get::<Queue>(bilibi_queue::SERVICE)?;
             let preview_job = write(
                 &boundary,
-                &db,
                 &manager,
                 "reports.walkthrough.preview",
                 async |tx| {
@@ -1113,7 +1121,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES($1,$2,'reports.author',true,'all'),($1,$2,'reports.view',false,'all') ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=EXCLUDED.is_allowed", &[&viewer.tenant(), &viewer.user()]).await?;
             let refusal_job = write(
                 &boundary,
-                &db,
                 &viewer,
                 "reports.walkthrough.refusal_preview",
                 async |tx| {
@@ -1126,6 +1133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
             let executor = bilibi_queue::Executor::from_services(
                 &app.services,
+                &pool,
                 bilibi_queue::Config::default(),
             )?;
             let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -1148,7 +1156,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     )
                     .await?
                     .get(0);
-                let listed = reports.exports(&manager, Some(rows_id)).await?;
+                let listed = reports.exports(db, &manager, Some(rows_id)).await?;
                 shown = listed.into_iter().find(|e| e.id == *export);
                 if shown.as_ref().is_some_and(|e| e.state != "queued")
                     && matches!(
@@ -1207,7 +1215,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // A file made under other access than the requester has now
             // is refused before any byte is read.
             client.execute("UPDATE base_report_exports SET state='ready', artifact_id='none', filename='stale.csv', access='0:stale' WHERE id=$1", &[export]).await?;
-            let stale = reports.exported(&manager, *export).await;
+            let stale = reports.exported(db, &manager, *export).await;
             checks.check(
                 "a stored file is refused once what its requester may see has changed",
                 matches!(&stale, Err(ReportError::Refused(m)) if m.contains("changed")),
@@ -1225,21 +1233,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..Definition::default()
                 },
             };
-            let contacts_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+            let contacts_id = write(&boundary, &manager, "reports.create", async |tx| {
                 reports.create(tx, &manager, &contacts).await
             })
             .await?;
-            let made = reports.access(&manager, contacts_id).await?;
+            let made = reports.access(db, &manager, contacts_id).await?;
             client
                 .execute(
                     "UPDATE base_report_exports SET report_id=$2, access=$3 WHERE id=$1",
                     &[export, &contacts_id, &made],
                 )
                 .await?;
-            let unmasked = reports.exported(&manager, *export).await;
+            let unmasked = reports.exported(db, &manager, *export).await;
             client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id,mode) VALUES(1,1,'persons','email','mask') ON CONFLICT DO NOTHING", &[]).await?;
-            let now = reports.access(&manager, contacts_id).await?;
-            let masked = reports.exported(&manager, *export).await;
+            let now = reports.access(db, &manager, contacts_id).await?;
+            let masked = reports.exported(db, &manager, *export).await;
             client
                 .execute(
                     "DELETE FROM field_restrictions WHERE tenant_id=1 AND role_id=1 AND table_id='persons'",
@@ -1275,22 +1283,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..Definition::default()
                 },
             };
-            let tasks_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+            let tasks_id = write(&boundary, &manager, "reports.create", async |tx| {
                 reports.create(tx, &manager, &tasks).await
             })
             .await?;
-            let made = reports.access(&manager, tasks_id).await?;
+            let made = reports.access(db, &manager, tasks_id).await?;
             client
                 .execute(
                     "UPDATE base_report_exports SET report_id=$2, access=$3 WHERE id=$1",
                     &[export, &tasks_id, &made],
                 )
                 .await?;
-            let same = reports.access(&manager, tasks_id).await?;
-            let unchanged = reports.exported(&manager, *export).await;
+            let same = reports.access(db, &manager, tasks_id).await?;
+            let unchanged = reports.exported(db, &manager, *export).await;
             client.execute("UPDATE principal_capabilities SET reach='own' WHERE tenant_id=$1 AND user_id=$2 AND capability=$3", &[&manager.tenant(), &manager.user(), &grid::reference::TASKS]).await?;
-            let now = reports.access(&manager, tasks_id).await?;
-            let narrowed = reports.exported(&manager, *export).await;
+            let now = reports.access(db, &manager, tasks_id).await?;
+            let narrowed = reports.exported(db, &manager, *export).await;
             client.execute("DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3", &[&manager.tenant(), &manager.user(), &grid::reference::TASKS]).await?;
             checks.check(
                 "an unchanged reach keeps the key a file or a dashboard drawing is reused under",
@@ -1318,17 +1326,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut waiting: Vec<i64> = Vec::new();
             let mut refused = None;
             for _ in 0..10 {
-                let asked = write(
-                    &boundary,
-                    &db,
-                    &manager,
-                    "reports.prepare_export",
-                    async |tx| {
-                        reports
-                            .prepare_export(tx, &manager, rows_id, &BTreeMap::new(), Format::Csv)
-                            .await
-                    },
-                )
+                let asked = write(&boundary, &manager, "reports.prepare_export", async |tx| {
+                    reports
+                        .prepare_export(tx, &manager, rows_id, &BTreeMap::new(), Format::Csv)
+                        .await
+                })
                 .await;
                 match asked {
                     Ok(id) => waiting.push(id),
@@ -1358,7 +1360,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         Err(error) => checks.check("a prepared export is accepted", false, error.to_string()),
     }
-    let refused = write(&boundary, &db, &viewer, "reports.subscribe", async |tx| {
+    let refused = write(&boundary, &viewer, "reports.subscribe", async |tx| {
         reports.subscribe(tx, &viewer, rows_id, &plan).await
     })
     .await;
@@ -1367,7 +1369,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         matches!(refused, Err(ReportError::Forbidden)),
         format!("{refused:?}").chars().take(60).collect::<String>(),
     );
-    let held = reports.subscriptions(&manager, rows_id).await?;
+    let held = reports.subscriptions(db, &manager, rows_id).await?;
     let next = held
         .first()
         .map(|s| s.next_run_at.clone())
@@ -1380,47 +1382,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     write(
         &boundary,
-        &db,
         &manager,
         "reports.pause_subscription",
         async |tx| reports.pause(tx, &manager, subscription, 1, true).await,
     )
     .await?;
-    let held = reports.subscriptions(&manager, rows_id).await?;
+    let held = reports.subscriptions(db, &manager, rows_id).await?;
     checks.check(
         "pausing holds the schedule",
         held.first().is_some_and(|s| s.paused && s.version == 2),
         format!("{:?}", held.first().map(|s| (s.paused, s.version))),
     );
-    let stale = write(
-        &boundary,
-        &db,
-        &manager,
-        "reports.unsubscribe",
-        async |tx| reports.unsubscribe(tx, &manager, subscription, 1).await,
-    )
+    let stale = write(&boundary, &manager, "reports.unsubscribe", async |tx| {
+        reports.unsubscribe(tx, &manager, subscription, 1).await
+    })
     .await;
     checks.check(
         "a stale schedule version is refused",
         matches!(stale, Err(ReportError::Conflict)),
         format!("{stale:?}"),
     );
-    write(
-        &boundary,
-        &db,
-        &manager,
-        "reports.unsubscribe",
-        async |tx| reports.unsubscribe(tx, &manager, subscription, 2).await,
-    )
+    write(&boundary, &manager, "reports.unsubscribe", async |tx| {
+        reports.unsubscribe(tx, &manager, subscription, 2).await
+    })
     .await?;
     checks.check(
         "unsubscribing removes it",
-        reports.subscriptions(&manager, rows_id).await?.is_empty(),
+        reports
+            .subscriptions(db, &manager, rows_id)
+            .await?
+            .is_empty(),
         "",
     );
     // CC people (#556): the offer is each page of holders proved staff in
     // one read, and a subscription proves only the people it names.
-    let offered = reports.share_people(&manager).await?;
+    let offered = reports.share_people(db, &manager).await?;
     checks.check(
         "the people offered are staff of the tenant who can run reports",
         offered.iter().any(|(id, _)| *id == 2) && offered.iter().all(|(id, _)| *id != 5),
@@ -1431,13 +1427,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let mut cc = plan.clone();
     cc.people = vec![2];
-    let named = write(&boundary, &db, &manager, "reports.subscribe", async |tx| {
+    let named = write(&boundary, &manager, "reports.subscribe", async |tx| {
         reports.subscribe(tx, &manager, rows_id, &cc).await
     })
     .await;
     let mut stranger = plan.clone();
     stranger.people = vec![2, 999_999];
-    let unknown = write(&boundary, &db, &manager, "reports.subscribe", async |tx| {
+    let unknown = write(&boundary, &manager, "reports.subscribe", async |tx| {
         reports.subscribe(tx, &manager, rows_id, &stranger).await
     })
     .await;
@@ -1452,20 +1448,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     );
     if let Ok(subscription) = named {
-        write(
-            &boundary,
-            &db,
-            &manager,
-            "reports.unsubscribe",
-            async |tx| reports.unsubscribe(tx, &manager, subscription, 1).await,
-        )
+        write(&boundary, &manager, "reports.unsubscribe", async |tx| {
+            reports.unsubscribe(tx, &manager, subscription, 1).await
+        })
         .await?;
     }
 
     println!("== Totals over every column once, wider than one Grid read, and agent date drills (review of #172)");
     let mut doubled = totals.clone();
     doubled.definition.columns = vec!["name".into(), "quantity".into(), "quantity".into()];
-    let refused = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let refused = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &doubled).await
     })
     .await;
@@ -1491,11 +1483,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .chain(numbers)
         .map(String::from)
         .collect();
-    let wide_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let wide_id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &wide).await
     })
     .await?;
-    let run = reports.run(&manager, wide_id, &RunInput::default()).await?;
+    let run = reports
+        .run(db, &manager, wide_id, &RunInput::default())
+        .await?;
     let want: (f64, f64) = {
         let row = client
             .query_one(
@@ -1532,7 +1526,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Definition::default()
         },
     };
-    let month_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let month_id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &by_month).await
     })
     .await?;
@@ -1557,7 +1551,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         as_rows: true,
         ..RunInput::default()
     };
-    let page_total = match reports.run(&manager, month_id, &page_drill).await?.result {
+    let page_total = match reports
+        .run(db, &manager, month_id, &page_drill)
+        .await?
+        .result
+    {
         RunResult::Rows { total, .. } => total,
         _ => -1,
     };
@@ -1565,8 +1563,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .services
         .get::<bilibi_base::agent_api::Registry>("base/agent_api.registry")?;
     let agent = registry
-        .call(
-            client,
+        .read(db,
             &manager,
             "base.reports.run",
             &json!({"id": month_id, "as_rows": true, "drill": [{"column": "recorded_at", "test": "range", "min": first, "max": last}]}),
@@ -1593,6 +1590,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let drill = vec![filter("category", "equals", json!("tools"), false)];
     let drilled = reports
         .export(
+            db,
             &manager,
             rows_id,
             &RunInput {
@@ -1626,18 +1624,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: "Zz late report".into(),
         ..rows.clone()
     };
-    let late_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let late_id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &late).await
     })
     .await?;
-    let (found, matched) = reports.page(&manager, "ZZ LATE", None, 0, 25).await?;
+    let (found, matched) = reports.page(db, &manager, "ZZ LATE", None, 0, 25).await?;
     checks.check(
         "search finds a report after the first 500, in any case",
         matched == 1 && found.first().is_some_and(|r| r.id == late_id),
         format!("{matched} match(es)"),
     );
-    let (_, all) = reports.page(&manager, "", None, 0, 25).await?;
-    let (last, _) = reports.page(&manager, "", None, all - 1, 25).await?;
+    let (_, all) = reports.page(db, &manager, "", None, 0, 25).await?;
+    let (last, _) = reports.page(db, &manager, "", None, all - 1, 25).await?;
     checks.check(
         "and the last page of all reports holds it",
         all > 500 && last.first().is_some_and(|r| r.id == late_id),
@@ -1645,8 +1643,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     // Agents page the same list: the page envelope's total reaches the last.
     let first = agents
-        .call(
-            client,
+        .read(
+            db,
             &manager,
             "base.reports.list",
             &json!({"page_size": 100}),
@@ -1655,8 +1653,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let total = first["meta"]["page"]["total"].as_u64().unwrap_or(0);
     let pages = total.div_ceil(100);
     let last = agents
-        .call(
-            client,
+        .read(
+            db,
             &manager,
             "base.reports.list",
             &json!({"page": pages, "page_size": 100}),
@@ -1673,8 +1671,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{total} report(s), {pages} page(s)"),
     );
     let found = agents
-        .call(
-            client,
+        .read(
+            db,
             &manager,
             "base.reports.list",
             &json!({"search": "zz late"}),
@@ -1686,8 +1684,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         found["meta"]["page"].to_string(),
     );
     let oversized = agents
-        .call(
-            client,
+        .read(
+            db,
             &manager,
             "base.reports.list",
             &json!({"page_size": 101}),
@@ -1719,11 +1717,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Definition::default()
         },
     };
-    let heavy_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let heavy_id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &heavy).await
     })
     .await?;
-    let refused = reports.run(&manager, heavy_id, &RunInput::default()).await;
+    let refused = reports
+        .run(db, &manager, heavy_id, &RunInput::default())
+        .await;
     checks.check(
         "a report over the interactive cost bound is refused with the export offer",
         matches!(&refused, Err(ReportError::TooHeavy(_)))
@@ -1744,7 +1744,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         background: true,
         ..RunInput::default()
     };
-    let run = reports.run(&manager, heavy_id, &background).await;
+    let run = reports.run(db, &manager, heavy_id, &background).await;
     checks.check(
         "the same report runs under the larger background bounds",
         run.is_ok(),
@@ -1767,11 +1767,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("r1_slow", "slow", "a list with a 2.5 s value"),
     ] {
         let draft = rows_of(record_type, column);
-        let id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+        let id = write(&boundary, &manager, "reports.create", async |tx| {
             reports.create(tx, &manager, &draft).await
         })
         .await?;
-        let refused = reports.run(&manager, id, &RunInput::default()).await;
+        let refused = reports.run(db, &manager, id, &RunInput::default()).await;
         checks.check(
             &format!("{what} is refused under the interactive bounds"),
             matches!(&refused, Err(ReportError::TooHeavy(_))),
@@ -1781,7 +1781,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect::<String>(),
         );
         let started = std::time::Instant::now();
-        let run = reports.run(&manager, id, &background).await;
+        let run = reports.run(db, &manager, id, &background).await;
         checks.check(
             &format!("{what} is read whole under the background bounds"),
             matches!(&run, Ok(r) if matches!(&r.result, RunResult::Rows { rows, .. } if rows.len() == 1)),
@@ -1789,20 +1789,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     println!("== Sharing at a stale version, instants and full definitions (review 2 of #168)");
-    let held = reports.get(&manager, rows_id).await?;
-    write(&boundary, &db, &manager, "reports.share", async |tx| {
+    let held = reports.get(db, &manager, rows_id).await?;
+    write(&boundary, &manager, "reports.share", async |tx| {
         reports
             .share(tx, &manager, rows_id, held.version, false, &[])
             .await
     })
     .await?;
-    let refused = write(&boundary, &db, &manager, "reports.share", async |tx| {
+    let refused = write(&boundary, &manager, "reports.share", async |tx| {
         reports
             .share(tx, &manager, rows_id, held.version, true, &[])
             .await
     })
     .await;
-    let after = reports.get(&manager, rows_id).await?;
+    let after = reports.get(db, &manager, rows_id).await?;
     checks.check(
         "a share from an older form is refused, and the report stays private",
         matches!(refused, Err(ReportError::Conflict)) && !after.shared_with_everyone,
@@ -1820,23 +1820,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Definition::default()
         },
     };
-    let since = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let since = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &movements).await
     })
     .await?;
-    let saved = reports.get(&manager, since).await?;
+    let saved = reports.get(db, &manager, since).await?;
     let described = Draft {
         description: "Every movement since the start of 2025.".into(),
         definition: saved.definition.clone(),
         ..movements.clone()
     };
-    write(&boundary, &db, &manager, "reports.update", async |tx| {
+    write(&boundary, &manager, "reports.update", async |tx| {
         reports
             .update(tx, &manager, since, saved.version, &described)
             .await
     })
     .await?;
-    let kept = reports.get(&manager, since).await?;
+    let kept = reports.get(db, &manager, since).await?;
     checks.check(
         "a timestamp default keeps its exact instant through an unrelated change",
         kept.definition.filters[0].value == json!(instant),
@@ -1859,15 +1859,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         ..summary_draft("Sixteen filters", vec![])
     };
-    let full_id = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let full_id = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &full).await
     })
     .await?;
-    let full_run = reports.run(&manager, full_id, &RunInput::default()).await;
+    let full_run = reports
+        .run(db, &manager, full_id, &RunInput::default())
+        .await;
     checks.check(
         "a definition at the filter bound saves and runs",
         reports
-            .get(&manager, full_id)
+            .get(db, &manager, full_id)
             .await?
             .definition
             .filters
@@ -1884,7 +1886,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     println!("== Deleting");
-    let refused = write(&boundary, &db, &viewer, "reports.delete", async |tx| {
+    let refused = write(&boundary, &viewer, "reports.delete", async |tx| {
         reports.delete(tx, &viewer, id, 3).await
     })
     .await;
@@ -1893,7 +1895,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         matches!(refused, Err(ReportError::Forbidden | ReportError::NotOwner)),
         format!("{refused:?}"),
     );
-    write(&boundary, &db, &manager, "reports.delete", async |tx| {
+    write(&boundary, &manager, "reports.delete", async |tx| {
         reports.delete(tx, &manager, id, 3).await
     })
     .await?;
@@ -1904,7 +1906,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?
         .get(0);
-    let gone = reports.get(&viewer, id).await;
+    let gone = reports.get(db, &viewer, id).await;
     checks.check(
         "deleted, its shares go with it",
         shares == 0 && matches!(gone, Err(ReportError::NotFound)),
@@ -1926,6 +1928,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &[&2_i64, &1_i64, &consent],
         )
         .await?;
+    client.batch_execute(
+        "INSERT INTO tenants(id,name,parent_id) SELECT n,'Timing child',1 FROM generate_series(10001,10008) n;
+         INSERT INTO base_tenancy_oversight(tenant_id,parent_id,active,tables)
+           SELECT n,1,true,'{\"reference_items\":{\"level\":\"rows\",\"withheld\":[],\"personal\":[]}}'::jsonb FROM generate_series(10001,10008) n;
+         CREATE FUNCTION r1_delay_oversight_child() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN IF NEW.event = 'tenancy.oversight.read' AND NEW.tenant_id BETWEEN 10001 AND 10008 THEN PERFORM pg_sleep(0.3); END IF; RETURN NEW; END $$;
+         CREATE TRIGGER r1_delay_oversight_child BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION r1_delay_oversight_child();"
+    ).await?;
+    let oversight = app
+        .services
+        .get::<grid::OversightQueries>(grid::OVERSIGHT_QUERIES)?;
+    let proof = oversight.prove(db, &manager).await?;
+    let started = std::time::Instant::now();
+    let timed_children = oversight
+        .read(
+            db,
+            &proof,
+            "reference_items",
+            &grid::OversightSpec::Summary(grid::SummarySpec {
+                filters: vec![],
+                groupings: vec![],
+                measures: vec![],
+                timezone: "UTC".into(),
+                max_groups: 1,
+                bounds: grid::Bounds::default(),
+            }),
+        )
+        .await;
+    let elapsed = started.elapsed();
+    client.batch_execute("DROP TRIGGER r1_delay_oversight_child ON base_audit_actions; DROP FUNCTION r1_delay_oversight_child(); DELETE FROM base_tenancy_oversight WHERE tenant_id BETWEEN 10001 AND 10008;").await?;
+    checks.check(
+        "eight delayed oversight children finish concurrently",
+        elapsed < Duration::from_millis(2100)
+            && timed_children.as_ref().is_ok_and(|result| {
+                result
+                    .children
+                    .iter()
+                    .filter(|child| {
+                        (10001..=10008).contains(&child.tenant) && child.outcome == "ok"
+                    })
+                    .count()
+                    == 8
+            }),
+        format!("{elapsed:?}: {timed_children:?}"),
+    );
     let mut oversight_summary = summary_draft("Oversight check", vec![]);
     oversight_summary.definition.oversight = true;
     let oversight_rows = Draft {
@@ -1938,6 +1985,55 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         ..oversight_summary.clone()
     };
+    let single_pool = bilibi_database_pool::pool_with(
+        reports_url.as_str(),
+        bilibi_database_pool::PoolLimits {
+            size: 4,
+            wait: Duration::from_secs(5),
+            independent: 1,
+        },
+    )?;
+    let single_oversight = grid::OversightQueries::new(
+        app.services.get("base/settings.store")?,
+        app.services.get(bilibi_tenancy::OVERSIGHT)?,
+        Arc::new(single_pool.independent()),
+    );
+    let (ready, held) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let independent = single_pool.independent();
+    let holder = tokio::spawn(async move {
+        let audit = independent.open("the walkthrough fills the independent audit pool");
+        let acquired = audit.get().await.is_ok();
+        let _ = ready.send(acquired);
+        let _ = released.await;
+    });
+    assert!(held.await.unwrap_or(false));
+    let saturated = {
+        let client = db.get_mut().await?;
+        let tx = client.transaction().await?;
+        let spec = grid::OversightSpec::Summary(grid::SummarySpec {
+            filters: vec![],
+            groupings: vec![],
+            measures: vec![],
+            timezone: "UTC".into(),
+            max_groups: 1,
+            bounds: grid::Bounds::default(),
+        });
+        let result = tokio::time::timeout(
+            Duration::from_millis(750),
+            single_oversight.probe_on(&tx, &manager, "reference_items", &spec),
+        )
+        .await;
+        tx.rollback().await?;
+        result
+    };
+    let _ = release.send(());
+    holder.await.map_err(|_| bilibi_database::Error::Internal)?;
+    checks.check(
+        "a saturated independent pool refuses an oversight probe promptly",
+        matches!(saturated, Ok(Err(_))),
+        format!("{saturated:?}"),
+    );
     let audit_counts = async || -> Result<(i64, i64), tokio_postgres::Error> {
         let counts = client
             .query_one(
@@ -1951,7 +2047,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok((counts.get(0), counts.get(1)))
     };
     let before = audit_counts().await?;
-    reports.check(&manager, &oversight_summary).await?;
+    reports.check(db, &manager, &oversight_summary).await?;
     let checked = audit_counts().await?;
     checks.check(
         "a standalone oversight check records both audits",
@@ -1959,7 +2055,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("parent and child audit counts: {before:?} to {checked:?}"),
     );
 
-    let refused = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let refused = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &oversight_rows).await?;
         let invalid = Draft {
             name: String::new(),
@@ -2005,11 +2101,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect())
         };
     let after = audit_watermark().await?;
-    let mut blocker = db.get_detached("the walkthrough's source lock").await?;
+    let mut blocker = bilibi_walkthrough_fixture::checking().await?;
     let lock = blocker.transaction().await?;
     lock.batch_execute("LOCK TABLE base_grid_ref_items IN ACCESS EXCLUSIVE MODE")
         .await?;
-    let refused = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    let refused = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &oversight_rows).await
     })
     .await;
@@ -2045,7 +2141,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                  EXECUTE FUNCTION r1_delay_probe_recheck()",
         )
         .await?;
-    let refused = reports.check(&manager, &oversight_summary).await;
+    let refused = reports.check(db, &manager, &oversight_summary).await;
     client
         .batch_execute(
             "DROP TRIGGER r1_delay_probe_recheck ON authz_decision_log;
@@ -2066,14 +2162,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let after = audit_watermark().await?;
-    let mut blocker = db.get_detached("the walkthrough's audit lock").await?;
+    let mut blocker = bilibi_walkthrough_fixture::checking().await?;
     let lock = blocker.transaction().await?;
     lock.query_one(
         "SELECT 1 FROM base_audit_chain_heads WHERE chain='actions' AND tenant_id=$1 FOR UPDATE",
         &[&2_i64],
     )
     .await?;
-    let refused = reports.check(&manager, &oversight_rows).await;
+    let refused = reports.check(db, &manager, &oversight_rows).await;
     let events = oversight_events(after).await?;
     checks.check(
         "a child audit timeout alone cannot validate an oversight draft",
@@ -2096,12 +2192,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     let timed = tokio::time::timeout(
         std::time::Duration::from_secs(4),
-        reports.check(&manager, &oversight_rows),
+        reports.check(db, &manager, &oversight_rows),
     )
     .await;
     lock.rollback().await?;
     drop(blocker);
-    reports.check(&manager, &oversight_rows).await?;
+    reports.check(db, &manager, &oversight_rows).await?;
     let after_retry = audit_counts().await?;
     checks.check(
         "a blocked audit times out without writing late and the next check can audit",
@@ -2129,11 +2225,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
              VALUES (9324,3,9305,'Deadline item','parts',1,1)",
         )
         .await?;
-    reports.check(&manager, &oversight_rows).await?;
+    reports.check(db, &manager, &oversight_rows).await?;
     let after = audit_watermark().await?;
-    let mut blocker = db
-        .get_detached("the walkthrough's second child audit lock")
-        .await?;
+    let mut blocker = bilibi_walkthrough_fixture::checking().await?;
     let lock = blocker.transaction().await?;
     lock.query_one(
         "SELECT 1 FROM base_audit_chain_heads WHERE chain='actions' AND tenant_id=$1 FOR UPDATE",
@@ -2142,7 +2236,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     let timed = tokio::time::timeout(
         std::time::Duration::from_secs(4),
-        write(&boundary, &db, &manager, "reports.create", async |tx| {
+        write(&boundary, &manager, "reports.create", async |tx| {
             reports.create(tx, &manager, &oversight_rows).await
         }),
     )
@@ -2165,27 +2259,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let after = audit_watermark().await?;
     commits_until_delay.store(2, Ordering::Relaxed);
-    let pool_size = app.db.status().max_size;
-    app.db.resize(1);
+    let pool_size = app.pool.status().max_size;
+    app.pool.resize(1);
     let (uncertain, contender) = tokio::time::timeout(Duration::from_secs(4), async {
         tokio::join!(
-            write(&boundary, &db, &manager, "reports.create", async |tx| {
+            write(&boundary, &manager, "reports.create", async |tx| {
                 reports.create(tx, &manager, &oversight_rows).await
             }),
             async {
                 while commits_until_delay.load(Ordering::Relaxed) != 0 {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
-                let connection = app.db.get().await?;
+                // The waiting checkout is another request: its own unit in
+                // its own task, taking the pool's only slot (ADR 38).
+                let contender = {
+                    let pool = app.pool.clone();
+                    tokio::spawn(async move {
+                        let unit = pool.open();
+                        unit.get()
+                            .await
+                            .map(|_| ())
+                            .map_err(bilibi_database::Error::from)?;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        Ok::<_, bilibi_database::Error>(())
+                    })
+                };
                 let summary_pending = oversight_events(after).await?.len() == 2;
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                drop(connection);
+                contender
+                    .await
+                    .map_err(|_| bilibi_database::Error::Internal)??;
                 Ok::<_, bilibi_database::Error>(summary_pending)
             },
         )
     })
     .await?;
-    app.db.resize(pool_size);
+    app.pool.resize(pool_size);
     let summary_pending = contender?;
     let events = oversight_events(after).await?;
     let unknown_message =
@@ -2209,7 +2317,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     commits_until_delay.store(3, Ordering::Relaxed);
     let uncertain = tokio::time::timeout(
         Duration::from_secs(4),
-        reports.check(&manager, &oversight_rows),
+        reports.check(db, &manager, &oversight_rows),
     )
     .await?
     .map_err(bilibi_agent_api::Error::from);
@@ -2228,9 +2336,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{uncertain:?}, oversight evidence: {events:?}"),
     );
     let after = audit_watermark().await?;
-    let mut blocker = db
-        .get_detached("the walkthrough's blocked parent audit")
-        .await?;
+    let mut blocker = bilibi_walkthrough_fixture::checking().await?;
     let lock = blocker.transaction().await?;
     lock.query_one(
         "SELECT 1 FROM base_audit_chain_heads WHERE chain='actions' AND tenant_id=$1 FOR UPDATE",
@@ -2240,7 +2346,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     commits_until_delay.store(2, Ordering::Relaxed);
     let failed = tokio::time::timeout(
         Duration::from_secs(5),
-        write(&boundary, &db, &manager, "reports.create", async |tx| {
+        write(&boundary, &manager, "reports.create", async |tx| {
             reports.create(tx, &manager, &oversight_rows).await
         }),
     )
@@ -2258,32 +2364,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let after = audit_watermark().await?;
-    let mut blocker = db
-        .get_detached("the walkthrough's refused first audit")
-        .await?;
+    let mut blocker = bilibi_walkthrough_fixture::checking().await?;
     let lock = blocker.transaction().await?;
     lock.query_one(
         "SELECT 1 FROM base_audit_chain_heads WHERE chain='actions' AND tenant_id=$1 FOR UPDATE",
         &[&2_i64],
     )
     .await?;
-    app.db.resize(1);
-    app.db
-        .get()
-        .await?
-        .batch_execute("SET lock_timeout = '100ms'")
-        .await?;
-    let recovered = write(&boundary, &db, &manager, "reports.create", async |tx| {
+    // Each child's audit commits on the independent pool (ADR 38): its one
+    // connection carries the short lock timeout, so the blocked audit is
+    // refused at once instead of waiting out the child's time.
+    let independent_size = app.pool.independent_status().max_size;
+    app.pool.resize_independent(1);
+    let audit_session = async |sql: &'static str| {
+        let audit = app
+            .pool
+            .independent()
+            .open("the walkthrough sets the audit connection's lock timeout");
+        audit.get().await?.batch_execute(sql).await?;
+        Ok::<(), bilibi_database::Error>(())
+    };
+    audit_session("SET lock_timeout = '100ms'").await?;
+    let recovered = write(&boundary, &manager, "reports.create", async |tx| {
         reports.create(tx, &manager, &oversight_rows).await?;
         Err::<(), _>(ReportError::NotFound)
     })
     .await;
-    app.db
-        .get()
-        .await?
-        .batch_execute("RESET lock_timeout")
-        .await?;
-    app.db.resize(pool_size);
+    audit_session("RESET lock_timeout").await?;
+    app.pool.resize_independent(independent_size);
     lock.rollback().await?;
     drop(blocker);
     let events = oversight_events(after).await?;
@@ -2302,7 +2410,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     seals_until_disconnect.store(3, Ordering::Relaxed);
     let recovered = tokio::time::timeout(
         Duration::from_secs(4),
-        reports.check(&manager, &oversight_rows),
+        reports.check(db, &manager, &oversight_rows),
     )
     .await?;
     let events = oversight_events(after).await?;
@@ -2340,7 +2448,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     oversight_summary.definition.groupings[0].column = "name".into();
-    let refused = reports.check(&manager, &oversight_summary).await;
+    let refused = reports.check(db, &manager, &oversight_summary).await;
     checks.check(
         "an oversight summary over the group limit cannot be saved",
         matches!(refused, Err(ReportError::Invalid(ref errors)) if errors.contains_key("definition")),

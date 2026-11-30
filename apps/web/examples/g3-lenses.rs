@@ -57,7 +57,6 @@ const COLUMNS: [(&str, Lens); 12] = [
 struct Lenses3;
 
 struct LensState {
-    db: Db,
     lenses: BTreeMap<String, Lens>,
     since: Option<civil::Date>,
     zoom: u16,
@@ -65,9 +64,8 @@ struct LensState {
 }
 
 impl LensState {
-    fn new(db: Db) -> Self {
+    fn new() -> Self {
         Self {
-            db,
             lenses: COLUMNS
                 .iter()
                 .map(|(spec, lens)| ((*spec).to_owned(), *lens))
@@ -98,16 +96,15 @@ impl LensState {
             .collect()
     }
 
-    async fn body(&self, scope: &Scope) -> Result<String> {
-        let ids = item_ids(&self.db, scope).await?;
+    async fn body(&self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let ids = item_ids(db, scope).await?;
         let specs = self.specs();
         let request = Lenses {
             trend: self.worn(Lens::Trend),
             delta: self.worn(Lens::Delta),
             since: self.since,
         };
-        let projection =
-            grid::project_lenses(&self.db, scope, ROOT, &ids, &specs, &request).await?;
+        let projection = grid::project_lenses(db, scope, ROOT, &ids, &specs, &request).await?;
         // Only a bar or a band scales to the column's range over the whole
         // table, so only then is that range read, and its cost with it.
         let mut scaled = self.worn(Lens::Bar);
@@ -115,7 +112,7 @@ impl LensState {
         let stats = if scaled.is_empty() {
             Stats::default()
         } else {
-            grid::stats(&self.db, scope, ROOT, &scaled).await?
+            grid::stats(db, scope, ROOT, &scaled).await?
         };
         let display = self.display();
         let lens_of = |column: &grid::Column| {
@@ -268,9 +265,7 @@ impl Page<Scope, Error> for Lenses3 {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Forbidden)?;
-            let html = LensState::new(DB.get().ok_or(Error::Internal)?.clone())
-                .body(scope)
-                .await?;
+            let html = LensState::new().body(request.db, scope).await?;
             Ok(PageBody {
                 html,
                 live: true,
@@ -281,8 +276,7 @@ impl Page<Scope, Error> for Lenses3 {
 
     fn mount<'a>(&'a self, _request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
-            let state: Box<dyn LiveState<Scope, Error>> =
-                Box::new(LensState::new(DB.get().ok_or(Error::Internal)?.clone()));
+            let state: Box<dyn LiveState<Scope, Error>> = Box::new(LensState::new());
             Ok(Some(state))
         })
     }
@@ -304,14 +298,12 @@ impl LiveState<Scope, Error> for LensState {
                 }
             }
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 ..LiveBody::default()
             })
         })
     }
 }
-
-static DB: std::sync::OnceLock<Db> = std::sync::OnceLock::new();
 
 inventory::submit! {
     Module {id: "extensions/g3_lenses", layer: Layer::Extensions,
@@ -330,7 +322,7 @@ inventory::submit! {
 /// Every cell of every column through every lens it allows, with what it was
 /// prepared from, as JSON lines (UTC display, so texts are deterministic).
 async fn dump(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     path: &str,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -408,14 +400,16 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_GRID_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_GRID_DEMO=disposable on a disposable migrated database".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN")?;
     let bind = std::env::var("BIND_ADDR")?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     db.get()
         .await?
@@ -427,11 +421,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .get::<Authentication>("base/tenancy.authentication")?;
         let client = db.get().await?;
         let manager = auth.authenticate(&**client, 1, 1, String::new()).await?;
-        dump(&db, &manager, &path).await?;
+        dump(db, &manager, &path).await?;
     }
-    let _ = DB.set(db);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     println!("Grid lenses at {origin}/g3-lenses");
+    db.release();
     axum::serve(listener, bilibi_web::staff_router(app))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

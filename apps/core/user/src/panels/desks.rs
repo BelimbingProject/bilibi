@@ -2,6 +2,7 @@
 use super::{event, render};
 use crate::web::Pages;
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_security::Scope;
@@ -94,19 +95,20 @@ impl Desks {
             selected: Vec::new(),
         })
     }
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        self.pages.require(scope, bilibi_company::VIEW).await?;
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        self.pages.require(db, scope, bilibi_company::VIEW).await?;
         if !self.company {
             self.pages
                 .users
                 .persons
                 .read(
+                    db,
                     scope,
                     bilibi_party_ids::PersonId::new(self.id).map_err(|_| Error::Invalid)?,
                 )
                 .await?;
         }
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let can_manage = if !bilibi_authz::holds_proof(&**client, scope, crate::DESK_MANAGE).await?
         {
             false
@@ -517,7 +519,12 @@ impl LiveState<Scope, Error> for Desks {
                                 contract: "core.user.desk.set",
                             };
                             let inputs = ids.iter().map(|id| json!({"company_id":id,"person_id":self.id,"assigned":true})).collect();
-                            match self.pages.contracts.submit_many(&call, inputs).await {
+                            match self
+                                .pages
+                                .contracts
+                                .submit_many(request.db, &call, inputs)
+                                .await
+                            {
                                 Ok(_) => {
                                     self.adding = false;
                                     self.selected.clear();
@@ -565,7 +572,7 @@ impl LiveState<Scope, Error> for Desks {
                             event: key,
                             contract: "core.user.desk.set",
                         };
-                        match self.pages.contracts.submit(&call,json!({"company_id":company,"person_id":person,"assigned":assigned})).await {
+                        match self.pages.contracts.submit(request.db, &call,json!({"company_id":company,"person_id":person,"assigned":assigned})).await {
       Ok(_)=>self.notice=Some((NoticeKind::Success,if assigned {"Desk added."}else{"Desk removed."}.into())),
       Err(bilibi_agent_api::Error::Backend(error @ (Error::Unauthorized|Error::StepUpRequired{..})))=>return Err(error),
       Err(error)=>self.notice=Some((NoticeKind::Error,error.to_string())),
@@ -574,7 +581,7 @@ impl LiveState<Scope, Error> for Desks {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

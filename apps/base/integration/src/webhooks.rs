@@ -60,11 +60,18 @@ pub struct Refused;
 pub type WebhookFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Refused>> + Send + 'a>>;
 pub trait WebhookHandler: Send + Sync {
     /// Authenticate the delivery (signature, credential, freshness) without
-    /// business effects. Only `Ok` reaches `handle`.
-    fn verify<'a>(&'a self, delivery: &'a Delivery<'a>) -> WebhookFuture<'a, Verified>;
-    /// Act on an authenticated delivery, idempotently. `Err` is a refusal.
+    /// business effects. Only `Ok` reaches `handle`. Both callbacks use the
+    /// same unit of work.
+    fn verify<'a>(
+        &'a self,
+        db: &'a bilibi_database::Db,
+        delivery: &'a Delivery<'a>,
+    ) -> WebhookFuture<'a, Verified>;
+    /// Act on an authenticated delivery, idempotently, on the delivery's unit
+    /// of work (ADR 38). `Err` is a refusal.
     fn handle<'a>(
         &'a self,
+        db: &'a mut bilibi_database::Db,
         delivery: &'a Delivery<'a>,
         verified: Verified,
     ) -> WebhookFuture<'a, ()>;

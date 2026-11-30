@@ -5,6 +5,7 @@
 use super::{clear_flash, flash_map, instant, refusal, render, report_path, Pages, Refusal};
 use crate::{Kind, Report};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -118,6 +119,7 @@ impl Index {
     /// Answers `Some(path)` when the event created a report to open.
     async fn event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -139,7 +141,7 @@ impl Index {
             "clear-flash" => clear_flash(&mut self.flash, value),
             "open_new" => self.new = Some(NewDraft::default()),
             "close_modal" => self.new = None,
-            "create" => return self.create(scope, credential, value).await,
+            "create" => return self.create(db, scope, credential, value).await,
             _ => return Err(Error::Invalid),
         }
         Ok(None)
@@ -147,6 +149,7 @@ impl Index {
 
     async fn create(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -180,7 +183,7 @@ impl Index {
                 let columns = match self
                     .pages
                     .reports
-                    .columns(scope, &draft.record_type, false)
+                    .columns(db, scope, &draft.record_type, false)
                     .await
                 {
                     Ok(columns) => columns,
@@ -221,7 +224,14 @@ impl Index {
         let input = json!({"name": draft.name.trim(), "description": "", "record_type": draft.record_type, "kind": kind.key(), "definition": definition});
         match self
             .pages
-            .submit(scope, credential, "create", "base.reports.create", input)
+            .submit(
+                db,
+                scope,
+                credential,
+                "create",
+                "base.reports.create",
+                input,
+            )
             .await
         {
             Ok(result) => {
@@ -251,13 +261,13 @@ impl Index {
         }
     }
 
-    pub async fn render(&mut self, scope: &Scope) -> Result<String> {
+    pub async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let can = pages.can(scope).await?;
-        let display = pages.display(scope).await?;
+        let can = pages.can(db, scope).await?;
+        let display = pages.display(db, scope).await?;
         let types: HashMap<String, String> = pages
             .reports
-            .record_types(scope, false)
+            .record_types(db, scope, false)
             .await
             .map_err(super::page_error)?
             .into_iter()
@@ -270,7 +280,7 @@ impl Index {
         // value from an old link that is no longer offered clears.
         let sources = pages
             .reports
-            .record_sources(scope)
+            .record_sources(db, scope)
             .await
             .map_err(super::page_error)?;
         let mut areas: Vec<(&str, &str)> = sources
@@ -306,7 +316,7 @@ impl Index {
         let filtered = narrowed.is_some();
         let builtins: Vec<_> = pages
             .reports
-            .builtins(scope)
+            .builtins(db, scope)
             .await
             .map_err(super::page_error)?
             .into_iter()
@@ -325,7 +335,7 @@ impl Index {
         let read = |offset: u64| {
             pages
                 .reports
-                .page(scope, &search, narrowed.as_deref(), offset, size)
+                .page(db, scope, &search, narrowed.as_deref(), offset, size)
         };
         let (mut entries, mut stored) =
             read(self.state.offset()).await.map_err(super::page_error)?;
@@ -636,7 +646,9 @@ impl LiveState<Scope, crate::web::Error> for Index {
                     }
                 }
                 LiveInput::Event(value) => {
-                    if let Some(path) = self.event(request.scope, request.credential, value).await?
+                    if let Some(path) = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await?
                     {
                         return Ok(LiveBody {
                             redirect: Some(path),
@@ -649,7 +661,7 @@ impl LiveState<Scope, crate::web::Error> for Index {
                     }
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),

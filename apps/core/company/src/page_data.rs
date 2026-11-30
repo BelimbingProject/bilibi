@@ -2,6 +2,7 @@
 use crate::{
     organisation, CompanyFieldValues, CompanyService, CreateOutcome, Edit, NewCompany, UPDATE,
 };
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -9,6 +10,7 @@ use serde_json::{json, Value};
 impl CompanyService {
     pub async fn create_with_context(
         &self,
+        db: &mut Db,
         scope: &Scope,
         new: &NewCompany,
         fields: &CompanyFieldValues,
@@ -20,10 +22,10 @@ impl CompanyService {
         {
             return Err(Error::Invalid);
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("company.create"))
+            .begin(&mut *client, scope.mutation_context("company.create"))
             .await?;
         // `create_with_fields` checks the parent after the tenant lock, the
         // order every company writer takes; checking it here first would lock
@@ -45,6 +47,7 @@ impl CompanyService {
 
     pub async fn save_fact(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         edit: &Edit,
@@ -57,12 +60,12 @@ impl CompanyService {
         ]
         .contains(&edit.field.as_str())
         {
-            return self.save(credential, edit).await.map_err(Into::into);
+            return self.save(db, credential, edit).await.map_err(Into::into);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("company.update"))
+            .begin(&mut *client, scope.mutation_context("company.update"))
             .await?;
         organisation::authorize_target(tx.sql(), scope, edit.id, UPDATE).await?;
         // Parent changes serialize before the company row, matching lifecycle.

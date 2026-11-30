@@ -66,7 +66,6 @@ impl Flash {
 }
 
 pub struct Pages {
-    pub db: Db,
     pub company: Arc<crate::CompanyService>,
     pub views: Arc<PageViews>,
     pub datetime: Arc<bilibi_datetime::DisplayPolicy>,
@@ -129,38 +128,31 @@ impl Pages {
     ) -> Result<Option<Box<dyn LiveState<Scope, Error>>>> {
         Ok(Some(match request.operation {
             "legal_entity_types" => Box::new(reference_types::ReferenceTypes::new(
-                self.db.clone(),
                 self.company.clone(),
                 &reference_types::LEGAL_ENTITY_TYPES,
             )?),
             "department_types" => Box::new(reference_types::ReferenceTypes::new(
-                self.db.clone(),
                 self.company.clone(),
                 &reference_types::DEPARTMENT_TYPES,
             )?),
-            "platform_operator_setup" => {
-                Box::new(setup::Setup::new(self.db.clone(), self.company.clone()))
-            }
-            "dashboard_companies" => Box::new(dashboard::Stats::new(self.db.clone(), request)?),
-            "dashboard_company" => {
-                Box::new(dashboard::CurrentCompany::new(self.db.clone(), request)?)
-            }
+            "platform_operator_setup" => Box::new(setup::Setup::new(self.company.clone())),
+            "dashboard_companies" => Box::new(dashboard::Stats::new(request)?),
+            "dashboard_company" => Box::new(dashboard::CurrentCompany::new(request)?),
             "departments" => Box::new(departments::Departments::new(
-                self.db.clone(),
                 self.company.clone(),
                 record_id(request)?,
             )?),
             _ => return Ok(None),
         }))
     }
-    async fn state(&self, request: &PageRequest<'_, Scope>) -> Result<CompanyPage> {
+    async fn state(&self, db: &Db, request: &PageRequest<'_, Scope>) -> Result<CompanyPage> {
         let scope = request.scope.ok_or(Error::Unauthorized)?;
         let id = match request.operation {
             "list" | "create" => None,
             "detail" => Some(record_id(request)?),
             _ => return Err(Error::NotFound),
         };
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let masked = crate::field_contributions::effective_restrictions(&**client, scope).await?;
         let custom = crate::field_contributions::custom_fields()?
             .active(
@@ -175,11 +167,9 @@ impl Pages {
             .filter(|field| crate::list_fields::custom_sortable(field.kind))
             .map(|field| crate::list_fields::custom_id(&field.key))
             .collect();
-        drop(client);
         let mut columns = views::columns(self.views.clone(), &masked, &custom)?;
-        columns.from_params(scope, request.query).await?;
+        columns.from_params(db, scope, request.query).await?;
         Ok(CompanyPage {
-            db: self.db.clone(),
             company: self.company.clone(),
             contracts: self.contracts.clone(),
             facts: self.facts.clone(),
@@ -264,6 +254,7 @@ impl Page<Scope, Error> for Pages {
                 let scope = request.scope.ok_or(Error::Unauthorized)?;
                 let body = other
                     .update(LiveRequest {
+                        db: request.db,
                         scope,
                         credential: "",
                         input: LiveInput::Refresh,
@@ -276,11 +267,11 @@ impl Page<Scope, Error> for Pages {
                 });
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let mut state = self.state(&request).await?;
-            let body = state.draw(scope).await?;
+            let mut state = self.state(request.db, &request).await?;
+            let body = state.draw(request.db, scope).await?;
             // The detail page is titled by the company it shows, using its display name.
             let title = if request.operation == "detail" {
-                let client = self.db.get().await?;
+                let client = request.db.get().await?;
                 let (company, _) = crate::detail(&**client, scope, record_id(&request)?).await?;
                 Some(company.display_name())
             } else {
@@ -298,9 +289,8 @@ impl Page<Scope, Error> for Pages {
             if let Some(other) = self.other(&request)? {
                 return Ok(Some(other));
             }
-            Ok(Some(
-                Box::new(self.state(&request).await?) as Box<dyn LiveState<Scope, Error>>
-            ))
+            Ok(Some(Box::new(self.state(request.db, &request).await?)
+                as Box<dyn LiveState<Scope, Error>>))
         })
     }
 }
@@ -450,7 +440,6 @@ struct Pending {
     error: String,
 }
 struct CompanyPage {
-    db: Db,
     /// The `cf_<key>` names the list may sort by, as of the last read.
     custom_sorts: Vec<String>,
     company: Arc<crate::CompanyService>,
@@ -537,14 +526,14 @@ impl CompanyPage {
     }
 
     /// Companies whose name contains `query`, without this company itself.
-    async fn search_parents(&mut self, scope: &Scope) -> Result<()> {
+    async fn search_parents(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.parent_hits = if self.parent_query.trim().is_empty() {
             Vec::new()
         } else {
             let own = self.id.map(|id| id.to_string());
             let mut hits = self
                 .records
-                .search(scope, &["company"], &self.parent_query)
+                .search(db, scope, &["company"], &self.parent_query)
                 .await?;
             hits.retain(|hit| hit.kind == "company" && Some(&hit.id) != own.as_ref());
             hits
@@ -566,19 +555,20 @@ impl CompanyPage {
     /// path as every inline fact, at the company's current version.
     async fn save_parent(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         parent: Option<i64>,
     ) -> Result<()> {
         let id = self.id.ok_or(Error::Invalid)?;
-        let version = self.current_version(scope).await?;
+        let version = self.current_version(db, scope).await?;
         let edit = Edit {
             id,
             field: "parent_id".into(),
             value: parent.map(|p| p.to_string()).unwrap_or_default(),
             version,
         };
-        let status = match self.company.save_fact(scope, credential, &edit).await {
+        let status = match self.company.save_fact(db, scope, credential, &edit).await {
             Ok(()) => {
                 self.parent_changing = false;
                 self.parent_query.clear();
@@ -609,9 +599,9 @@ impl CompanyPage {
     }
     /// The record page's company at its current version: a picker's pick or
     /// clear saves at once, so it starts from what is stored now.
-    async fn current_version(&self, scope: &Scope) -> Result<i64> {
+    async fn current_version(&self, db: &Db, scope: &Scope) -> Result<i64> {
         let id = self.id.ok_or(Error::Invalid)?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(client
             .query_one(
                 "SELECT version FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
@@ -623,10 +613,11 @@ impl CompanyPage {
     /// The tenant's active custom field `key`, if it is one.
     async fn custom_definition(
         &self,
+        db: &Db,
         scope: &Scope,
         key: &str,
     ) -> Result<Option<bilibi_custom_fields::Definition>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(crate::field_contributions::custom_fields()?
             .active(
                 &**client,
@@ -637,9 +628,14 @@ impl CompanyPage {
             .into_iter()
             .find(|definition| definition.key == key))
     }
-    async fn read_reference_queries(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn read_reference_queries(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        value: &Value,
+    ) -> Result<()> {
         let definitions = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             crate::field_contributions::custom_fields()?
                 .active(
                     &**client,
@@ -668,6 +664,7 @@ impl CompanyPage {
     /// through the update contract; the create form keeps it for the write.
     async fn pick_reference(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         name: &str,
@@ -675,7 +672,7 @@ impl CompanyPage {
     ) -> Result<()> {
         let key = name.strip_prefix("cf_").ok_or(Error::Invalid)?;
         let definition = self
-            .custom_definition(scope, key)
+            .custom_definition(db, scope, key)
             .await?
             .filter(|definition| definition.kind == bilibi_custom_fields::Kind::Reference)
             .ok_or(Error::Invalid)?;
@@ -683,9 +680,10 @@ impl CompanyPage {
         self.custom_pickers.queries.remove(name);
         self.custom_pickers.hits.remove(name);
         if self.operation == "detail" {
-            let version = self.current_version(scope).await?;
+            let version = self.current_version(db, scope).await?;
             return self
                 .save_custom(
+                    db,
                     scope,
                     credential,
                     name,
@@ -697,7 +695,7 @@ impl CompanyPage {
         let target = definition.target.as_deref().ok_or(Error::Internal)?;
         match self
             .records
-            .resolve(scope, &[bilibi_records::Reference::new(target, id)])
+            .resolve(db, scope, &[bilibi_records::Reference::new(target, id)])
             .await?
             .into_iter()
             .next()
@@ -717,6 +715,7 @@ impl CompanyPage {
     /// A refusal stays on the fact (`name`), never as a fatal error.
     async fn save_custom(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         name: &str,
@@ -732,6 +731,7 @@ impl CompanyPage {
         let result = self
             .contracts
             .submit(
+                db,
                 &Call {
                     scope,
                     credential,
@@ -814,11 +814,11 @@ impl CompanyPage {
         }
         values
     }
-    async fn draw(&mut self, scope: &Scope) -> Result<LiveBody> {
-        self.columns.refresh_views(scope).await?;
+    async fn draw(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.refresh_views(db, scope).await?;
         if self.operation != "list" {
             let definitions = {
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 crate::field_contributions::custom_fields()?
                     .active(
                         &**client,
@@ -843,17 +843,17 @@ impl CompanyPage {
                     .filter(|q| !q.trim().is_empty())
                 {
                     let hits = crate::field_contributions::custom_fields()?
-                        .reference_hits(scope, definition, query)
+                        .reference_hits(db, scope, definition, query)
                         .await?;
                     self.custom_pickers.hits.insert(name, hits);
                 }
             }
-            self.search_parents(scope).await?;
+            self.search_parents(db, scope).await?;
         }
         let mut chosen: Vec<_> = self.custom_pickers.chosen.values_mut().collect();
         for chunk in chosen.chunks_mut(100) {
             let references: Vec<_> = chunk.iter().map(|held| held.reference.clone()).collect();
-            let current = self.records.resolve(scope, &references).await?;
+            let current = self.records.resolve(db, scope, &references).await?;
             for (held, resolved) in chunk.iter_mut().zip(current) {
                 **held = resolved;
             }
@@ -862,6 +862,7 @@ impl CompanyPage {
             let current = self
                 .records
                 .resolve(
+                    db,
                     scope,
                     &[bilibi_records::Reference::new("company", id.to_string())],
                 )
@@ -872,13 +873,13 @@ impl CompanyPage {
                 .and_then(|r| r.label)
                 .unwrap_or_else(|| "Restricted".into());
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let masked = crate::field_contributions::effective_restrictions(&**client, scope).await?;
         let html = match self.operation {
             "list" => {
                 let mut query = query_params(&self.params);
                 query.field_filters = self.field_filters.clone();
-                let mut page = crate::list(&mut client, scope, &query).await?;
+                let mut page = crate::list(&mut *client, scope, &query).await?;
                 if !page.sort.is_empty() && page.sort != query.sort {
                     self.params.sort_by = Some(page.sort.clone());
                     self.params.sort_dir = Some(SortDir::Asc);
@@ -897,7 +898,7 @@ impl CompanyPage {
                     / self.params.page_size as i64) as u64;
                 if !page.limited && self.params.clamp_to_last_page(last, true) {
                     query.page = self.params.page as i64;
-                    page = crate::list(&mut client, scope, &query).await?;
+                    page = crate::list(&mut *client, scope, &query).await?;
                 }
                 let custom = if masked != self.masked {
                     Some(
@@ -926,15 +927,16 @@ impl CompanyPage {
                     crate::field_contributions::read(&**client, scope, &company_ids).await?;
                 let custom_values =
                     crate::field_contributions::custom_read(&**client, scope, &company_ids).await?;
-                drop(client);
+                db.release();
                 if let Some(custom) = custom {
                     let query = self.columns.params();
                     self.columns = views::columns(self.views.clone(), &masked, &custom)?;
-                    self.columns.from_params(scope, &query).await?;
+                    self.columns.from_params(db, scope, &query).await?;
                     self.masked = masked.clone();
                 }
                 self.columns
                     .load(
+                        db,
                         scope,
                         &page
                             .rows
@@ -951,9 +953,9 @@ impl CompanyPage {
                 self.columns = loaded_columns
                     .with_record_slots(&views::record_slots(&masked)?)
                     .map_err(|_| Error::Internal)?;
-                let add_to = self.records.add_to(scope, "company").await?;
+                let add_to = self.records.add_to(db, scope, "company").await?;
                 views::list(
-                    &self.db,
+                    db,
                     scope,
                     &page,
                     &query,
@@ -993,13 +995,13 @@ impl CompanyPage {
                 let anchors: Vec<_> = std::iter::once("company-relationships")
                     .chain(self.active_panels.iter().map(|panel| panel.id.as_str()))
                     .collect();
-                drop(client);
+                db.release();
                 let facts = self
                     .facts
-                    .record_facts(&self.db, scope, "core/company", &id.to_string())
+                    .record_facts(db, scope, "core/company", &id.to_string())
                     .await;
                 views::detail(
-                    &self.db,
+                    db,
                     scope,
                     id,
                     &self.picklists,
@@ -1072,6 +1074,7 @@ impl CompanyPage {
     }
     async fn event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -1084,6 +1087,7 @@ impl CompanyPage {
                 if let bilibi_grid::page_columns::Outcome::Sort(field) = self
                     .columns
                     .handle(
+                        db,
                         scope,
                         &values,
                         bilibi_grid::ViewCaller {
@@ -1220,6 +1224,7 @@ impl CompanyPage {
                 let result = self
                     .contracts
                     .submit(
+                        db,
                         &Call {
                             scope,
                             credential,
@@ -1269,7 +1274,7 @@ impl CompanyPage {
                 // Several choices travel as `values` (the shared editor joins
                 // its ticks with commas), every other kind as `value`.
                 let several =
-                    self.custom_definition(scope, &key)
+                    self.custom_definition(db, scope, &key)
                         .await?
                         .is_some_and(|definition| {
                             definition.kind == bilibi_custom_fields::Kind::Choices
@@ -1280,18 +1285,18 @@ impl CompanyPage {
                 } else {
                     serde_json::json!({"key": key, "value": submitted})
                 };
-                self.save_custom(scope, credential, &field, pair, version)
+                self.save_custom(db, scope, credential, &field, pair, version)
                     .await?;
             }
             "custom_reference_search" if self.operation == "detail" => {
-                self.read_reference_queries(scope, value).await?;
+                self.read_reference_queries(db, scope, value).await?;
             }
             views::CUSTOM_PICK if matches!(self.operation, "detail" | "create") => {
                 let name = get("key").to_owned();
                 if !name.starts_with("cf_") {
                     return Err(Error::Invalid);
                 }
-                self.pick_reference(scope, credential, &name, get("record"))
+                self.pick_reference(db, scope, credential, &name, get("record"))
                     .await?;
             }
             views::CUSTOM_CLEAR if matches!(self.operation, "detail" | "create") => {
@@ -1303,8 +1308,9 @@ impl CompanyPage {
                 self.custom_pickers.hits.remove(&name);
                 if self.operation == "detail" {
                     let key = name.strip_prefix("cf_").ok_or(Error::Invalid)?;
-                    let version = self.current_version(scope).await?;
+                    let version = self.current_version(db, scope).await?;
                     self.save_custom(
+                        db,
                         scope,
                         credential,
                         &name,
@@ -1354,6 +1360,7 @@ impl CompanyPage {
                 let status = match self
                     .contracts
                     .submit(
+                        db,
                         &call,
                         serde_json::json!({"company_id": id, "time_zone": zone}),
                     )
@@ -1400,7 +1407,7 @@ impl CompanyPage {
                     value: get("value").into(),
                     version: get("version").parse().map_err(|_| Error::Invalid)?,
                 };
-                let result = self.company.save_fact(scope, credential, &edit).await;
+                let result = self.company.save_fact(db, scope, credential, &edit).await;
                 let status = match result {
                     Ok(()) => CommitStatus::Saved,
                     Err(crate::WriteError::Access(Error::Unauthorized)) => {
@@ -1431,7 +1438,7 @@ impl CompanyPage {
                 if self.operation == "detail" =>
             {
                 let id = self.id.ok_or(Error::Invalid)?;
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 let row=client.query_one("SELECT scope_activities,version FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL", &[&scope.tenant(),&id]).await?;
                 let value: Option<Value> = row.get(0);
                 let version: i64 = row.get(1);
@@ -1476,8 +1483,8 @@ impl CompanyPage {
                         },
                         version: expected,
                     };
-                    drop(client);
-                    let status = match self.company.save_fact(scope, credential, &edit).await {
+                    db.release();
+                    let status = match self.company.save_fact(db, scope, credential, &edit).await {
                         Ok(()) => CommitStatus::Saved,
                         Err(crate::WriteError::Access(Error::Unauthorized)) => {
                             return Err(Error::Unauthorized);
@@ -1497,7 +1504,7 @@ impl CompanyPage {
             "request_lifecycle" if self.operation == "detail" => {
                 let op: Operation = serde_json::from_value(Value::String(get("operation").into()))
                     .map_err(|_| Error::Invalid)?;
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 let id = self.id.ok_or(Error::Invalid)?;
                 crate::organisation::authorize_target(&**client, scope, id, crate::UPDATE).await?;
                 let (company, _) = crate::detail(&**client, scope, id).await?;
@@ -1518,6 +1525,7 @@ impl CompanyPage {
                 match self
                     .company
                     .transition_company(
+                        db,
                         scope,
                         self.id.ok_or(Error::Invalid)?,
                         pending.operation,
@@ -1553,11 +1561,12 @@ impl CompanyPage {
                     .filter(|id| *id > 0)
                     .ok_or(Error::Invalid)?;
                 if self.operation == "detail" {
-                    self.save_parent(scope, credential, Some(id)).await?;
+                    self.save_parent(db, scope, credential, Some(id)).await?;
                 } else {
                     self.parent_chosen = self
                         .records
                         .resolve(
+                            db,
                             scope,
                             &[bilibi_records::Reference::new("company", id.to_string())],
                         )
@@ -1578,7 +1587,7 @@ impl CompanyPage {
                 self.parent_hits.clear();
             }
             "remove_parent" if self.operation == "detail" => {
-                self.save_parent(scope, credential, None).await?;
+                self.save_parent(db, scope, credential, None).await?;
             }
             "validate_company" if self.operation == "create" => {
                 let old_name = self.form.get("name").cloned().unwrap_or_default();
@@ -1604,9 +1613,9 @@ impl CompanyPage {
                 self.form = values;
                 self.errors = views::new_company(&self.form).4;
                 self.parent_query = query.chars().take(100).collect();
-                self.read_reference_queries(scope, value).await?;
+                self.read_reference_queries(db, scope, value).await?;
                 if name != old_name && !self.code_edited {
-                    let client = self.db.get().await?;
+                    let client = db.get().await?;
                     bilibi_authz::authorize_key(&**client, scope, crate::CREATE).await?;
                     let suggestion = if name.trim().is_empty() {
                         String::new()
@@ -1631,7 +1640,7 @@ impl CompanyPage {
                 self.duplicate_reason = get("reason").to_owned();
             }
             "create_company" | "confirm_create_anyway" if self.operation == "create" => {
-                let mut client = self.db.get().await?;
+                let client = db.get_mut().await?;
                 bilibi_authz::authorize_key(&**client, scope, crate::CREATE).await?;
                 let anyway = get("type") == "confirm_create_anyway";
                 if !anyway {
@@ -1677,7 +1686,7 @@ impl CompanyPage {
                 self.errors = errors;
                 let preview = if self.errors.is_empty() {
                     // In a transaction, so duplicate matching runs under its timeout.
-                    let raw: &mut tokio_postgres::Client = &mut client;
+                    let raw: &mut tokio_postgres::Client = client;
                     let tx = raw.transaction().await?;
                     let previewed =
                         crate::preview_create_with_fields(&tx, scope, &new, &company_fields).await;
@@ -1692,7 +1701,7 @@ impl CompanyPage {
                     None
                 };
                 // Release the preview checkout before the write facade opens its transaction.
-                drop(client);
+                db.release();
                 if let Some(preview) = preview {
                     let matches = preview.matches;
                     self.duplicate_likely = matches.likely;
@@ -1706,7 +1715,14 @@ impl CompanyPage {
                     if anyway || !matches.likely {
                         match self
                             .company
-                            .create_with_context(scope, &new, &company_fields, activities, metadata)
+                            .create_with_context(
+                                db,
+                                scope,
+                                &new,
+                                &company_fields,
+                                activities,
+                                metadata,
+                            )
                             .await?
                         {
                             CreateOutcome::Created(company) => {
@@ -1734,10 +1750,15 @@ impl LiveState<Scope, Error> for CompanyPage {
                     self.params = list_state(values, &self.custom_sorts)?;
                     self.field_filters = filter_drafts(values);
                     self.filter_notice = filter_notice(values);
-                    self.columns.from_params(request.scope, values).await?;
+                    self.columns
+                        .from_params(request.db, request.scope, values)
+                        .await?;
                 }
                 LiveInput::Event(value) => {
-                    if let Some(url) = self.event(request.scope, request.credential, value).await? {
+                    if let Some(url) = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await?
+                    {
                         return Ok(LiveBody {
                             redirect: Some(url),
                             flash: self.landing.take(),
@@ -1746,7 +1767,7 @@ impl LiveState<Scope, Error> for CompanyPage {
                     }
                 }
             }
-            self.draw(request.scope).await
+            self.draw(request.db, request.scope).await
         })
     }
     fn panels(&self) -> Vec<PanelSpec> {

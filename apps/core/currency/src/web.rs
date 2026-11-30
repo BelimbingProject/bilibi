@@ -49,7 +49,6 @@ const COMPANIES_SHOWN: i64 = 100;
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub currencies: Arc<Currencies>,
     pub settings: Arc<Settings>,
     pub addresses: Arc<AddressService>,
@@ -220,7 +219,13 @@ impl BaseTab {
         }
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         self.notice.clear();
         match get("type").ok_or(Error::Invalid)? {
@@ -231,6 +236,7 @@ impl BaseTab {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(scope, credential, "save_base", "core.currency.base.set"),
                         base_input(&submitted, None),
                     )
@@ -255,6 +261,7 @@ impl BaseTab {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(
                             scope,
                             credential,
@@ -280,6 +287,7 @@ impl BaseTab {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(
                             scope,
                             credential,
@@ -304,17 +312,16 @@ impl BaseTab {
 
     /// The currency the primary company's country uses, when the tenant has
     /// no base currency yet. A hint only: it is never saved unasked.
-    async fn suggestion(&self, scope: &Scope) -> Result<Option<(String, String)>> {
-        let client = self.pages.db.get().await?;
+    async fn suggestion(&self, db: &Db, scope: &Scope) -> Result<Option<(String, String)>> {
+        let client = db.get().await?;
         let Some(company) = bilibi_company::primary_company(&**client, scope.tenant()).await?
         else {
             return Ok(None);
         };
-        drop(client);
         let Some(address) = self
             .pages
             .addresses
-            .primary(scope, PartyId::Organisation(company.id))
+            .primary(db, scope, PartyId::Organisation(company.id))
             .await?
         else {
             return Ok(None);
@@ -322,7 +329,7 @@ impl BaseTab {
         let Some(iso) = address.address.address.country_iso.as_deref() else {
             return Ok(None);
         };
-        let Some(country) = self.pages.addresses.geonames().get_country(iso).await? else {
+        let Some(country) = self.pages.addresses.geonames().get_country(db, iso).await? else {
             return Ok(None);
         };
         Ok(country
@@ -364,9 +371,9 @@ impl BaseTab {
         })
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<TabBody> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<TabBody> {
         let pages = self.pages.clone();
-        let mut client = pages.db.get().await?;
+        let client = db.get_mut().await?;
         let manage = effective_capabilities(&**client, scope)
             .await?
             .contains(MANAGE);
@@ -381,7 +388,7 @@ impl BaseTab {
         // Companies are read through their own owner; a person who may not
         // list them simply gets no per-company section.
         let companies = match bilibi_company::list(
-            &mut client,
+            client,
             scope,
             &bilibi_company::Params {
                 size: COMPANIES_SHOWN,
@@ -408,9 +415,9 @@ impl BaseTab {
                 }
             }
         }
-        drop(client);
+        db.release();
         let suggestion = if base.is_none() && manage {
-            self.suggestion(scope).await?
+            self.suggestion(db, scope).await?
         } else {
             None
         };
@@ -586,10 +593,10 @@ impl CurrencyPage {
         }
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let (tab, flash) = match self.showing {
-            Showing::Base => (self.base.render(scope).await?, &self.base.flash),
-            Showing::Rates => (self.rates.render(scope).await?, self.rates.flash()),
+            Showing::Base => (self.base.render(db, scope).await?, &self.base.flash),
+            Showing::Rates => (self.rates.render(db, scope).await?, self.rates.flash()),
         };
         let header = render(Header {
             title: Html::text("Currencies"),
@@ -649,17 +656,17 @@ impl LiveState<Scope, Error> for CurrencyPage {
                 LiveInput::Event(value) => match self.showing {
                     Showing::Base => {
                         self.base
-                            .event(request.scope, request.credential, value)
+                            .event(request.db, request.scope, request.credential, value)
                             .await?
                     }
                     Showing::Rates => {
                         self.rates
-                            .event(request.scope, request.credential, value)
+                            .event(request.db, request.scope, request.credential, value)
                             .await?
                     }
                 },
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             let (rows, notice) = match self.showing {
                 Showing::Base => (0, self.base.notice.clone()),
                 Showing::Rates => (self.rates.shown(), self.rates.notice()),
@@ -688,7 +695,7 @@ impl Page<Scope, Error> for Pages {
             let html = match request.operation {
                 "currencies" => {
                     CurrencyPage::new(self.clone(), request.query)?
-                        .render(scope)
+                        .render(request.db, scope)
                         .await?
                 }
                 _ => return Err(Error::NotFound),

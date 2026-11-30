@@ -155,14 +155,20 @@ impl Show {
         })
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "clear-flash" => self.flash = None,
             "draft_next" => {
-                let client = self.pages.db.get().await?;
+                let client = db.get().await?;
                 let view = self.pages.watchers.get(&**client, scope, self.id).await?;
-                drop(client);
+                db.release();
                 self.flash = None;
                 self.editor = Some(super::editor::Editor::next_version(&view));
             }
@@ -174,9 +180,15 @@ impl Show {
                     event: "draft",
                     contract: "base.watchers.draft",
                 };
-                if let super::editor::Outcome::Saved { version, .. } =
-                    super::editor::Editor::event(&mut self.editor, &self.pages, call, kind, value)
-                        .await?
+                if let super::editor::Outcome::Saved { version, .. } = super::editor::Editor::event(
+                    db,
+                    &mut self.editor,
+                    &self.pages,
+                    call,
+                    kind,
+                    value,
+                )
+                .await?
                 {
                     self.flash = Some((
                         StatusKind::Success,
@@ -215,6 +227,7 @@ impl Show {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call,
                         json!({"watcher_id": self.id, "version": request.number}),
                     )
@@ -239,7 +252,11 @@ impl Show {
                 let outcome = self
                     .pages
                     .contracts
-                    .submit(&call, json!({"watcher_id": self.id, "enabled": enabled}))
+                    .submit(
+                        db,
+                        &call,
+                        json!({"watcher_id": self.id, "enabled": enabled}),
+                    )
                     .await;
                 self.answer(
                     outcome,
@@ -268,6 +285,7 @@ impl Show {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call,
                         json!({
                             "watcher_id": self.id,
@@ -516,10 +534,10 @@ impl Show {
         })
     }
 
-    pub(super) async fn render(&mut self, scope: &Scope) -> Result<String> {
+    pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
-        let display = pages.display(&client, scope).await?;
+        let client = db.get().await?;
+        let display = pages.display(client, scope).await?;
         let view = pages.watchers.get(&**client, scope, self.id).await?;
         let can_approve = bilibi_authz::decide(&**client, scope, APPROVE)
             .await?
@@ -567,7 +585,7 @@ impl Show {
             None
         };
         let labels = labels.as_ref();
-        drop(client);
+        db.release();
         let header = render(Header {
             title: Html::text(&view.summary.name),
             subtitle: &format!("When {}", view.summary.trigger_title.to_lowercase()),
@@ -773,7 +791,7 @@ impl Show {
             None => Html::EMPTY,
         };
         if let Some(editor) = &self.editor {
-            dialog.push(&editor.dialog(&pages, scope).await?);
+            dialog.push(&editor.dialog(db, &pages, scope).await?);
         }
         ShowView {
             flash: flash_map(&self.flash),
@@ -794,10 +812,11 @@ impl LiveState<Scope, Error> for Show {
             match request.input {
                 LiveInput::Refresh | LiveInput::Params(_) => {}
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 ..LiveBody::default()

@@ -25,6 +25,7 @@ use bilibi_base::agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
+use bilibi_database::Db;
 mod cases;
 mod review;
 
@@ -35,7 +36,7 @@ use bilibi_base::picklists::{
     self, NewValue, PickList, PickLists, Start, ValueUpdate, LISTS, SEEDS_SERVICE, SERVICE,
 };
 use bilibi_company::{provision_tenant, NewCompany, ProvisionOutcome};
-use bilibi_database::{pool, seeds, Error, MutationBoundary, Result};
+use bilibi_database::{seeds, Error, MutationBoundary, Result};
 use bilibi_module_registry::{
     contributions::{Seed, SeedAction, SeedMode, SEEDS},
     Catalog, Consumer, Contribution, Layer, Module, Provenance, Service, Services,
@@ -306,13 +307,15 @@ fn boot_refusals(modules: &[&'static Module]) -> Result<()> {
 }
 
 struct Proof {
-    db: bilibi_database::Db,
     boundary: Arc<MutationBoundary>,
     lists: Arc<PickLists>,
+    /// For the other people a race or a load needs: each a unit of work of
+    /// its own in a task of its own (ADR 38).
+    pool: bilibi_database_pool::Pool,
 }
 impl Proof {
-    async fn show(&self, scope: &Scope, heading: &str) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn show(&self, db: &Db, scope: &Scope, heading: &str) -> Result<()> {
+        let client = db.get().await?;
         let choices = |list, parent| self.lists.choices(&**client, scope, list, parent);
         let line = |choices: Vec<bilibi_ui::Choice>| {
             choices
@@ -342,16 +345,17 @@ impl Proof {
     /// One write in its own audited transaction, committed only when saved.
     async fn write<T: std::fmt::Debug>(
         &self,
+        db: &mut Db,
         scope: &Scope,
         what: &str,
         run: impl for<'t> AsyncFnOnce(
             &'t mut bilibi_database::MutationTransaction<'_>,
         ) -> Result<picklists::Checked<T>>,
     ) -> Result<()> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(&mut client, scope.mutation_context("picklists.reference"))
+            .begin(client, scope.mutation_context("picklists.reference"))
             .await?;
         match run(&mut tx).await {
             Ok(Ok(_)) => {
@@ -373,8 +377,8 @@ impl Proof {
         }
         Ok(())
     }
-    async fn version(&self, scope: &Scope, list: &str, code: &str) -> Result<i64> {
-        let client = self.db.get().await?;
+    async fn version(&self, db: &Db, scope: &Scope, list: &str, code: &str) -> Result<i64> {
+        let client = db.get().await?;
         self.lists
             .values(&**client, scope, list, true)
             .await?
@@ -385,15 +389,16 @@ impl Proof {
     }
     async fn check(
         &self,
+        db: &mut Db,
         scope: &Scope,
         list: &str,
         code: &str,
         parent: Option<&str>,
     ) -> Result<()> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let tx = self
             .boundary
-            .begin(&mut client, scope.mutation_context("picklists.reference"))
+            .begin(client, scope.mutation_context("picklists.reference"))
             .await?;
         let answer = self.lists.check(&tx, scope, list, code, parent).await?;
         tx.rollback().await?;
@@ -409,7 +414,7 @@ impl Proof {
 }
 
 async fn seed(
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     modules: &[&'static Module],
     services: &Services,
 ) -> Result<()> {
@@ -448,29 +453,32 @@ impl PlanAuthority for Browser<'_> {
 
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_web::modules()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into());
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let services = &app.services;
     services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     boot_refusals(&modules)?;
 
     let proof = Proof {
-        db: db.clone(),
         boundary: services.get("base/database.mutations")?,
         lists: services.get(SERVICE)?,
+        pool: pool.clone(),
     };
     println!(
         "mounted lists: {:?}",
         proof.lists.lists().map(|list| list.key).collect::<Vec<_>>()
     );
-    seed(&db, &modules, services).await?;
+    seed(db, &modules, services).await?;
 
     let client = db.get().await?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
@@ -486,13 +494,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let staff = authentication
         .authenticate(&**client, 1, 3, "picklists".into())
         .await?;
-    drop(client);
-    proof.show(&admin, "seeded").await?;
+    db.release();
+    proof.show(db, &admin, "seeded").await?;
 
     let lists = &proof.lists;
-    let version = proof.version(&admin, CATEGORY, "billing").await?;
+    let version = proof.version(db, &admin, CATEGORY, "billing").await?;
     proof
-        .write(&admin, "rename and translate billing", async |tx| {
+        .write(db, &admin, "rename and translate billing", async |tx| {
             let update = ValueUpdate {
                 label: "Billing and payments".into(),
                 labels: BTreeMap::from([("ms".into(), "Bil dan bayaran".into())]),
@@ -503,7 +511,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     proof
-        .write(&admin, "add warranty", async |tx| {
+        .write(db, &admin, "add warranty", async |tx| {
             let new = NewValue {
                 code: "warranty".into(),
                 label: "Warranty".into(),
@@ -513,7 +521,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     proof
-        .write(&admin, "add warranty again", async |tx| {
+        .write(db, &admin, "add warranty again", async |tx| {
             let new = NewValue {
                 code: "warranty".into(),
                 label: "Warranty".into(),
@@ -523,17 +531,22 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     proof
-        .write(&admin, "add a sub-category with no parent", async |tx| {
-            let new = NewValue {
-                code: "claim".into(),
-                label: "Claim".into(),
-                ..NewValue::default()
-            };
-            lists.create(tx, &admin, SUBCATEGORY, &new).await
-        })
+        .write(
+            db,
+            &admin,
+            "add a sub-category with no parent",
+            async |tx| {
+                let new = NewValue {
+                    code: "claim".into(),
+                    label: "Claim".into(),
+                    ..NewValue::default()
+                };
+                lists.create(tx, &admin, SUBCATEGORY, &new).await
+            },
+        )
         .await?;
     proof
-        .write(&admin, "add claim under warranty", async |tx| {
+        .write(db, &admin, "add claim under warranty", async |tx| {
             let new = NewValue {
                 code: "claim".into(),
                 label: "Claim".into(),
@@ -545,38 +558,41 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     let order = ["warranty", "technical", "billing", "feedback", "other"].map(String::from);
     proof
-        .write(&admin, "reorder", async |tx| {
+        .write(db, &admin, "reorder", async |tx| {
             lists.reorder(tx, &admin, CATEGORY, &order).await
         })
         .await?;
     proof
-        .write(&admin, "make billing the default", async |tx| {
+        .write(db, &admin, "make billing the default", async |tx| {
             lists
                 .set_default(tx, &admin, CATEGORY, Some("billing"))
                 .await
         })
         .await?;
-    let version = proof.version(&admin, CATEGORY, "feedback").await?;
+    let version = proof.version(db, &admin, CATEGORY, "feedback").await?;
     proof
-        .write(&admin, "retire feedback", async |tx| {
+        .write(db, &admin, "retire feedback", async |tx| {
             lists
                 .retire(tx, &admin, CATEGORY, "feedback", version)
                 .await
         })
         .await?;
-    let version = proof.version(&admin, CATEGORY, "other").await?;
+    let version = proof.version(db, &admin, CATEGORY, "other").await?;
     proof
-        .write(&admin, "retire other (locked)", async |tx| {
+        .write(db, &admin, "retire other (locked)", async |tx| {
             lists.retire(tx, &admin, CATEGORY, "other", version).await
         })
         .await?;
     proof
-        .write(&admin, "retire billing with a stale version", async |tx| {
-            lists.retire(tx, &admin, CATEGORY, "billing", 1).await
-        })
+        .write(
+            db,
+            &admin,
+            "retire billing with a stale version",
+            async |tx| lists.retire(tx, &admin, CATEGORY, "billing", 1).await,
+        )
         .await?;
     proof
-        .write(&viewer, "viewer adds a value", async |tx| {
+        .write(db, &viewer, "viewer adds a value", async |tx| {
             let new = NewValue {
                 code: "forged".into(),
                 label: "Forged".into(),
@@ -586,7 +602,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     proof
-        .show(&admin, "after the administrator's edits")
+        .show(db, &admin, "after the administrator's edits")
         .await?;
     let client = db.get().await?;
     let billing = lists
@@ -600,48 +616,50 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         billing.label_in("ms"),
         billing.label_in("en")
     );
-    drop(client);
+    db.release();
 
-    seed(&db, &modules, services).await?;
+    seed(db, &modules, services).await?;
     let inserted = picklists::provision(&**db.get().await?, 1).await?;
     println!(
         "reconcile tenant 1 again: {} value(s) inserted",
         inserted.len()
     );
-    proof.show(&admin, "edits survive the repeat").await?;
-    proof.show(&other, "the other tenant keeps its own").await?;
+    proof.show(db, &admin, "edits survive the repeat").await?;
+    proof
+        .show(db, &other, "the other tenant keeps its own")
+        .await?;
 
-    proof.check(&admin, CATEGORY, "technical", None).await?;
-    proof.check(&admin, CATEGORY, "feedback", None).await?;
-    proof.check(&admin, CATEGORY, "unknown", None).await?;
+    proof.check(db, &admin, CATEGORY, "technical", None).await?;
+    proof.check(db, &admin, CATEGORY, "feedback", None).await?;
+    proof.check(db, &admin, CATEGORY, "unknown", None).await?;
     proof
-        .check(&admin, SUBCATEGORY, "refund", Some("billing"))
+        .check(db, &admin, SUBCATEGORY, "refund", Some("billing"))
         .await?;
     proof
-        .check(&admin, SUBCATEGORY, "refund", Some("technical"))
+        .check(db, &admin, SUBCATEGORY, "refund", Some("technical"))
         .await?;
-    proof.check(&admin, SUBCATEGORY, "refund", None).await?;
+    proof.check(db, &admin, SUBCATEGORY, "refund", None).await?;
     let client = db.get().await?;
     println!(
         "a record holding feedback shows: {:?}",
         lists.label(&**client, &admin, CATEGORY, "feedback").await?
     );
-    drop(client);
-    let version = proof.version(&admin, CATEGORY, "feedback").await?;
+    db.release();
+    let version = proof.version(db, &admin, CATEGORY, "feedback").await?;
     proof
-        .write(&admin, "restore feedback", async |tx| {
+        .write(db, &admin, "restore feedback", async |tx| {
             lists
                 .restore(tx, &admin, CATEGORY, "feedback", version)
                 .await
         })
         .await?;
-    proof.check(&admin, CATEGORY, "feedback", None).await?;
+    proof.check(db, &admin, CATEGORY, "feedback", None).await?;
 
     let company = NewCompany {
         name: "Picklists Reference Co".into(),
         ..NewCompany::default()
     };
-    match provision_tenant(&db, "Picklists Reference", &company).await? {
+    match provision_tenant(db, "Picklists Reference", &company).await? {
         ProvisionOutcome::Provisioned(provisioned) => {
             let count: i64 = db.get().await?.query_one(
                 "SELECT count(*) FROM base_picklist_values WHERE tenant_id=$1 AND list LIKE 'extensions.picklists_reference.%'",
@@ -655,8 +673,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ProvisionOutcome::Refused(errors) => println!("provisioning refused: {errors:?}"),
     }
 
-    agent(&app, &db).await?;
-    review::run(&app, &proof, &admin, &staff).await?;
+    agent(&app, db).await?;
+    review::run(&pool, db, &app, &proof, &admin, &staff).await?;
 
     let client = db.get().await?;
     println!("-- audit (tenant 1, picklist_value):");
@@ -674,7 +692,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             row.get::<_, Option<String>>(2).unwrap_or_default()
         );
     }
-    drop(client);
+    db.release();
 
     // With BIND_ADDR set, serve the app with these lists for the operator
     // page (`/admin/picklists`) and the case form (`/reference/cases`),
@@ -697,6 +715,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 &[],
             )
             .await?;
+        db.release();
         let listener = tokio::net::TcpListener::bind(bind).await?;
         println!("Pick-lists reference listening at {origin}/admin/picklists and {origin}/reference/cases");
         axum::serve(listener, bilibi_web::staff_router(app))
@@ -712,19 +731,19 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 /// previewed (nothing is written), then committed with its code.
 async fn agent(
     app: &bilibi_web::App,
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let admin_login = app.user.login("admin@example.test", password).await?;
-    let viewer_login = app.user.login("viewer@example.test", password).await?;
-    let admin = app.security.guard(&admin_login.token).await?;
+    let admin_login = app.user.login(db, "admin@example.test", password).await?;
+    let viewer_login = app.user.login(db, "viewer@example.test", password).await?;
+    let admin = app.security.guard(db, &admin_login.token).await?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let browser = Browser {
         app,
         token: &admin_login.token,
     };
-    let delivery = || async {
+    let delivery = async |db: &mut Db| {
         let count: i64 = db
             .get()
             .await?
@@ -737,11 +756,9 @@ async fn agent(
         Ok::<_, Error>(count)
     };
     println!("-- reviewed writes (agent operations)");
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let lists = registry
-        .call(&mut **client, &admin, "base.picklists.lists", &json!({}))
+        .read(db, &admin, "base.picklists.lists", &json!({}))
         .await?;
     println!(
         "base.picklists.lists: {:?}",
@@ -753,8 +770,8 @@ async fn agent(
             .collect::<Vec<_>>()
     );
     let values = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             &admin,
             "base.picklists.values",
             &json!({"list": CATEGORY}),
@@ -775,18 +792,18 @@ async fn agent(
         key: "base.picklists.value.create".into(),
         input: json!({"list": CATEGORY, "code": "delivery", "label": "Delivery", "labels": {"ms": "Penghantaran"}}),
     }];
-    let plan = plans.preview(&browser, &create).await?;
+    let plan = plans.preview(db, &browser, &create).await?;
     println!(
         "create preview: valid {}, {}; rows written: {}",
         plan["valid"],
         plan["results"][0]["preview"]["result"]["summary"],
-        delivery().await?
+        delivery(db).await?
     );
-    let committed = plans.commit(&admin, &browser, &create).await?;
+    let committed = plans.commit(db, &admin, &browser, &create).await?;
     println!(
         "create commit: {} saved; rows: {}",
         committed["results"][0]["result"]["result"]["code"],
-        delivery().await?
+        delivery(db).await?
     );
     let version = |code: &str| {
         let values = &values["result"];
@@ -818,6 +835,7 @@ async fn agent(
     ] {
         let plan = plans
             .preview(
+                db,
                 &browser,
                 &[PlannedOperation {
                     key: key.into(),
@@ -834,7 +852,7 @@ async fn agent(
         app,
         token: &viewer_login.token,
     };
-    let plan = plans.preview(&viewer, &create).await?;
+    let plan = plans.preview(db, &viewer, &create).await?;
     println!(
         "the viewer plans a create: valid {}, {}",
         plan["valid"], plan["results"][0]["error"]

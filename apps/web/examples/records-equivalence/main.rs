@@ -7,7 +7,7 @@
 mod holder;
 
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Db, Error, MutationBoundary};
+use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_grid::{query::MAX_ROWS, BOUNDS, MAX_ESTIMATED_COST, MAX_OFFSET};
 use bilibi_module_registry::{Composition, PinState};
 use bilibi_records::{Records, ReferenceMatch};
@@ -73,8 +73,8 @@ async fn read(
 
 /// Whole-row membership carries the holder's tenant and kind boundary. An
 /// old ID-only holder query cannot consume this relation at all.
-async fn membership_scope(db: &Db, records: &Records, admin: &Scope, other: &Scope) -> Outcome {
-    let mut client = db.get().await?;
+async fn membership_scope(db: &mut Db, records: &Records, admin: &Scope, other: &Scope) -> Outcome {
+    let client = db.get_mut().await?;
     let tx = client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
@@ -122,14 +122,14 @@ async fn membership_scope(db: &Db, records: &Records, admin: &Scope, other: &Sco
 }
 
 async fn expect(
-    db: &Db,
+    db: &mut Db,
     records: &Records,
     scope: &Scope,
     source: &str,
     counts: (i64, i64, i64),
     pages: &[&[i64]],
 ) -> Outcome {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     // Owner permission decisions log on this same connection, so READ WRITE.
     let tx = client
         .build_transaction()
@@ -152,19 +152,16 @@ async fn expect(
 }
 
 async fn merge(
-    db: &Db,
+    db: &mut Db,
     boundary: &MutationBoundary,
     records: &Records,
     scope: &Scope,
     sources: &[String],
     to: &str,
 ) -> Outcome {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut client,
-            scope.mutation_context("records_equivalence.merge"),
-        )
+        .begin(client, scope.mutation_context("records_equivalence.merge"))
         .await?;
     for from in sources {
         records
@@ -175,8 +172,8 @@ async fn merge(
     Ok(())
 }
 
-async fn denial(db: &Db, records: &Records, admin: &Scope, viewer: &Scope) -> Outcome {
-    let mut client = db.get().await?;
+async fn denial(db: &mut Db, records: &Records, admin: &Scope, viewer: &Scope) -> Outcome {
+    let client = db.get_mut().await?;
     let tx = client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
@@ -202,14 +199,12 @@ async fn denial(db: &Db, records: &Records, admin: &Scope, viewer: &Scope) -> Ou
 }
 
 async fn snapshots(
-    db: &Db,
+    db: &mut Db,
     boundary: &MutationBoundary,
     records: &Records,
     admin: &Scope,
 ) -> Outcome {
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let tx = client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
@@ -286,13 +281,14 @@ async fn snapshots(
     Ok(())
 }
 
-async fn connections(db: &Db, records: &Records, admin: &Scope) -> Outcome {
+async fn connections(
+    pool: &bilibi_database_pool::Pool,
+    records: &Records,
+    admin: &Scope,
+) -> Outcome {
     let mut held = Vec::new();
-    for _ in 0..db.status().max_size {
-        held.push(
-            db.get_detached("the walkthrough's own checking connection")
-                .await?,
-        );
+    for _ in 0..pool.status().max_size {
+        held.push(bilibi_walkthrough_fixture::checking().await?);
     }
     let client = held.first_mut().ok_or(Error::Internal)?;
     let tx = client
@@ -322,10 +318,12 @@ async fn connections(db: &Db, records: &Records, admin: &Scope) -> Outcome {
 
 #[tokio::main]
 async fn main() -> Outcome {
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_web::modules()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:3000")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:3000")?;
     let composition = app.services.get::<Composition>("bootstrap.composition")?;
     assert_eq!(
         composition.pin,
@@ -338,7 +336,7 @@ async fn main() -> Outcome {
     );
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let records = app.services.get::<Records>(bilibi_records::SERVICE)?;
     let boundary = app
@@ -357,9 +355,9 @@ async fn main() -> Outcome {
     let other = authentication
         .authenticate(&**client, 2, 5, "records-equivalence".into())
         .await?;
-    drop(client);
+    db.release();
     holder::insert(
-        &db,
+        db,
         &boundary,
         &records,
         &admin,
@@ -376,19 +374,19 @@ async fn main() -> Outcome {
     )
     .await?;
     holder::insert(
-        &db,
+        db,
         &boundary,
         &records,
         &other,
         &[(9, "company", "100", None)],
     )
     .await?;
-    let original = holder::snapshot(&db, &admin).await?;
-    let other_original = holder::snapshot(&db, &other).await?;
-    expect(&db, &records, &admin, "61", (2, 1, 1), &[&[1, 2], &[]]).await?;
+    let original = holder::snapshot(db, &admin).await?;
+    let other_original = holder::snapshot(db, &other).await?;
+    expect(db, &records, &admin, "61", (2, 1, 1), &[&[1, 2], &[]]).await?;
     println!("PASS unmerged source: conditional counts and ordered pagination");
-    merge(&db, &boundary, &records, &admin, &["61".into()], "60").await?;
-    merge(&db, &boundary, &records, &admin, &["60".into()], "1").await?;
+    merge(db, &boundary, &records, &admin, &["61".into()], "60").await?;
+    merge(db, &boundary, &records, &admin, &["60".into()], "1").await?;
     // Executable reproduction of canonicalization followed by stored equality.
     let client = db.get().await?;
     let checked = records
@@ -397,11 +395,11 @@ async fn main() -> Outcome {
         .map_err(|_| Error::Forbidden)?;
     let equality: i64 = client.query_one("SELECT count(*) FROM records_equivalence_notes WHERE tenant_id=$1 AND record_kind=$2 AND record_id=$3", &[&admin.tenant(),&checked.kind,&checked.id]).await?.get(0);
     assert_eq!(equality, 1);
-    drop(client);
+    db.release();
     println!("REPRODUCED canonical equality returns 1; immutable merged references require 5");
     for source in ["61", "60", "1", "01"] {
         expect(
-            &db,
+            db,
             &records,
             &admin,
             source,
@@ -411,10 +409,10 @@ async fn main() -> Outcome {
         .await?;
     }
     println!("PASS merged/chain/canonical source: exact total/taken/owned counts and every page");
-    membership_scope(&db, &records, &admin, &other).await?;
-    snapshots(&db, &boundary, &records, &admin).await?;
-    assert_eq!(holder::snapshot(&db, &admin).await?, original);
-    assert_eq!(holder::snapshot(&db, &other).await?, other_original);
+    membership_scope(db, &records, &admin, &other).await?;
+    snapshots(db, &boundary, &records, &admin).await?;
+    assert_eq!(holder::snapshot(db, &admin).await?, original);
+    assert_eq!(holder::snapshot(db, &other).await?, other_original);
     println!(
         "PASS holder rows and complete holder audit history unchanged across merges and reads"
     );
@@ -423,18 +421,18 @@ async fn main() -> Outcome {
     // remains a SQL relation, with no client-side aliases or partial sums.
     db.get().await?.execute("INSERT INTO companies(id,tenant_id,name,code,status) SELECT n,$1,'Merge fixture '||n,'merge_fixture_'||n,'active' FROM generate_series(1000,1104) n", &[&admin.tenant()]).await?;
     holder::insert(
-        &db,
+        db,
         &boundary,
         &records,
         &admin,
         &[(10, "company", "1000", None)],
     )
     .await?;
-    let before_many = holder::snapshot(&db, &admin).await?;
+    let before_many = holder::snapshot(db, &admin).await?;
     let sources: Vec<_> = (1000..=1104).map(|n| n.to_string()).collect();
-    merge(&db, &boundary, &records, &admin, &sources, "1").await?;
+    merge(db, &boundary, &records, &admin, &sources, "1").await?;
     expect(
-        &db,
+        db,
         &records,
         &admin,
         "1000",
@@ -442,9 +440,9 @@ async fn main() -> Outcome {
         &[&[1, 2], &[3, 4], &[5, 6], &[10], &[]],
     )
     .await?;
-    assert_eq!(holder::snapshot(&db, &admin).await?, before_many);
+    assert_eq!(holder::snapshot(db, &admin).await?, before_many);
     let count = records
-        .referrers(&admin, "company", "1000")
+        .referrers(db, &admin, "company", "1000")
         .await?
         .into_iter()
         .find(|r| r.table == holder::TABLE)
@@ -461,8 +459,8 @@ async fn main() -> Outcome {
             &[&admin.tenant()],
         )
         .await?;
-    denial(&db, &records, &admin, &viewer).await?;
-    connections(&db, &records, &admin).await?;
+    denial(db, &records, &admin, &viewer).await?;
+    connections(&pool, &records, &admin).await?;
     println!("PASS all native Records equivalence assertions");
     Ok(())
 }

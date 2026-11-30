@@ -87,13 +87,13 @@ pub async fn run_development(
 }
 
 pub async fn run(
-    db: &Db,
+    db: &mut Db,
     modules: &[&'static Module],
     catalog: &Catalog,
     services: &Services,
 ) -> Result<Vec<SeedRun>> {
     let seeds = ordered(modules, catalog, services, SeedMode::Production)?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     // Shares the migration lock: no concurrent seed or migration can interleave.
     tx.execute("SELECT pg_advisory_xact_lock(841317)", &[])

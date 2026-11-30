@@ -26,6 +26,7 @@ use crate::{
 use bilibi_affiliation::{AffiliationInput, EffectiveDates, OrganisationId};
 use bilibi_audit::{record_action, Attribution};
 use bilibi_authz::grants::Grants;
+use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, Result};
 use bilibi_person::{PersonInput, PersonKind};
 use bilibi_tenancy::AccountKind;
@@ -72,8 +73,8 @@ impl UserService {
     /// Gives the bootstrap administrator its initial Person, affiliation and
     /// desk once; see the module documentation. Concurrent runs serialize on
     /// the receipt.
-    pub async fn settle_bootstrap_affiliation(&self) -> Result<BootstrapAffiliation> {
-        let mut client = self.db.get().await?;
+    pub async fn settle_bootstrap_affiliation(&self, db: &mut Db) -> Result<BootstrapAffiliation> {
+        let client = db.get_mut().await?;
         let Some((tenant, user, company, done)) = settled(&**client).await? else {
             return Ok(BootstrapAffiliation::NoReceipt);
         };
@@ -96,7 +97,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.bootstrap.affiliation"),
             )
             .await?;
@@ -324,8 +325,8 @@ impl From<tokio_postgres::Error> for OwnerClaimError {
 impl UserService {
     /// The installation owner, if bootstrap has completed. Authentication
     /// still re-proves the account live before a caller may use it.
-    pub async fn installation_owner(&self) -> Result<Option<InstallationOwner>> {
-        let client = self.db.get().await?;
+    pub async fn installation_owner(&self, db: &Db) -> Result<Option<InstallationOwner>> {
+        let client = db.get().await?;
         Ok(client
             .query_opt(
                 "SELECT tenant_id, user_id FROM user_bootstrap WHERE id=1",
@@ -340,14 +341,18 @@ impl UserService {
 
     /// The accounts the operator tenant already holds, `None` while it is
     /// empty: whether an owner exists, decided before any question is asked.
-    pub async fn operator_accounts(&self, tenant: i64) -> Result<Option<OperatorAccounts>> {
-        let client = self.db.get().await?;
+    pub async fn operator_accounts(
+        &self,
+        db: &Db,
+        tenant: i64,
+    ) -> Result<Option<OperatorAccounts>> {
+        let client = db.get().await?;
         operator_accounts(&**client, tenant).await
     }
 
     /// The owner's sign-in address as the bootstrap receipt records it.
-    pub async fn recorded_owner_email(&self, tenant: i64) -> Result<Option<String>> {
-        let client = self.db.get().await?;
+    pub async fn recorded_owner_email(&self, db: &Db, tenant: i64) -> Result<Option<String>> {
+        let client = db.get().await?;
         Ok(client
             .query_opt(
                 "SELECT admin_email FROM user_bootstrap WHERE id=1 AND tenant_id=$1",
@@ -366,6 +371,7 @@ impl UserService {
     /// Person, business affiliation and first desk.
     pub async fn create_first_administrator(
         &self,
+        db: &mut Db,
         grants: &Grants,
         operator: OperatorCompany,
         input: &FirstAdministrator,
@@ -380,11 +386,11 @@ impl UserService {
         let name = input.name.trim().to_owned();
         // Unusable until the owner chooses their own from the claim link.
         let hash = password::hash(&random_token()?).await?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(
                     operator.tenant,
                     CREATE_OWNER_PRINCIPAL,
@@ -475,8 +481,8 @@ impl UserService {
                     .await?;
                     crate::ownership::expire_offers(&mut tx, tenant, user).await?;
                     tx.commit().await?;
-                    drop(client);
-                    self.email_recovered_owner(tenant, &old_email).await;
+                    db.release();
+                    self.email_recovered_owner(db, tenant, &old_email).await;
                 }
                 return Ok(FirstAdministratorCreated {
                     user,
@@ -588,10 +594,10 @@ impl UserService {
             .await?;
         }
         tx.commit().await?;
-        drop(client);
+        db.release();
         if recover {
             if let Some(old_email) = former_email {
-                self.email_recovered_owner(tenant, &old_email).await;
+                self.email_recovered_owner(db, tenant, &old_email).await;
             }
         }
         Ok(FirstAdministratorCreated {
@@ -602,7 +608,7 @@ impl UserService {
         })
     }
 
-    async fn email_recovered_owner(&self, tenant: i64, email: &str) {
+    async fn email_recovered_owner(&self, db: &mut Db, tenant: i64, email: &str) {
         use bilibi_mail::{Address, Message};
         let Ok(address) = Address::new(None, email) else {
             bilibi_module_registry::server_log!(
@@ -619,7 +625,7 @@ impl UserService {
                 self.origin
             ),
         );
-        if self.mailer.deliver_for(tenant, &message).await.is_err() {
+        if self.mailer.deliver_for(db, tenant, &message).await.is_err() {
             bilibi_module_registry::server_log!(
                 Warning,
                 "Former owner notice could not be delivered."
@@ -634,8 +640,11 @@ impl UserService {
     /// setting up 2FA. Root can still do anything on its own server: this
     /// keeps the person running the install from holding the owner's sign-in
     /// by mistake or shortcut, not from a malicious administrator.
-    pub async fn claim_owner(&self) -> std::result::Result<OwnerClaim, OwnerClaimError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn claim_owner(
+        &self,
+        db: &mut Db,
+    ) -> std::result::Result<OwnerClaim, OwnerClaimError> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let Some(row) = client
             .query_opt(
                 "SELECT b.tenant_id,b.user_id,u.name,i.email,i.password_version>1 \
@@ -655,7 +664,7 @@ impl UserService {
             let tx = self
                 .mutations
                 .begin(
-                    &mut client,
+                    &mut *client,
                     Context::system(tenant, CREATE_OWNER_PRINCIPAL, "user.bootstrap.claim"),
                 )
                 .await?;
@@ -667,14 +676,14 @@ impl UserService {
                 OwnerClaim::PasswordChosen { email }
             });
         }
-        drop(client);
+        db.release();
         self.mailer
-            .ready()
+            .ready(db)
             .await
             .map_err(|error| OwnerClaimError::MailNotReady(error.to_string()))?;
         match self
             .reset_mail()
-            .mail_owner_claim(tenant, user, &name, &email)
+            .mail_owner_claim(db, tenant, user, &name, &email)
             .await?
         {
             ClaimMail::Sent => Ok(OwnerClaim::Sent { email }),

@@ -6,6 +6,7 @@ use crate::{
     Software, MANAGE, VIEW,
 };
 use bilibi_authz::authorize_operator;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_integration::{Call, Failure, Origin};
 use bilibi_system::Instance;
@@ -61,17 +62,18 @@ impl Software {
     }
 
     /// GitHub assets, installed identity and files uploaded here.
-    pub async fn releases(&self, scope: &Scope) -> Result<Value> {
-        self.releases_with(scope, false, false).await
+    pub async fn releases(&self, db: &Db, scope: &Scope) -> Result<Value> {
+        self.releases_with(db, scope, false, false).await
     }
     /// Refresh GitHub on request; page polling never calls this.
     pub async fn releases_with(
         &self,
+        db: &Db,
         scope: &Scope,
         force: bool,
         prerelease: bool,
     ) -> Result<Value> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize_operator(&**client, scope, VIEW).await?;
         let instance = Instance::resolve(&self.settings, &**client).await?;
         let uploads = self
@@ -131,14 +133,15 @@ impl Software {
     /// is then gone.
     pub async fn take_upload(
         &self,
+        db: &mut Db,
         scope: &Scope,
         filename: &str,
         bytes: Vec<u8>,
         proof: Option<(String, Vec<u8>)>,
     ) -> Result<std::result::Result<Upload, String>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize_operator(&**client, scope, MANAGE).await?;
-        drop(client);
+        db.release();
         let paths = match self.paths() {
             Ok(paths) => paths.clone(),
             Err(why) => return Ok(Err(why)),
@@ -233,11 +236,13 @@ impl Software {
     /// Removes an uploaded release file that will not be installed.
     pub async fn discard_upload(
         &self,
+        db: &mut Db,
         scope: &Scope,
         bundle: &str,
     ) -> Result<std::result::Result<(), String>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize_operator(&**client, scope, MANAGE).await?;
+        db.release();
         let paths = match self.paths() {
             Ok(paths) => paths,
             Err(why) => return Ok(Err(why)),
@@ -260,40 +265,44 @@ impl Software {
     /// Runs beside the server for as long as it serves: downloads the
     /// release of each install job that waits for one, then wakes the
     /// installer.
+    /// `db` is the loop's unit of work (ADR 38), released between rounds.
     pub async fn run_downloads(
         self: Arc<Self>,
+        mut db: Db,
         mut stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
+        let db = &mut db;
         loop {
             if *stop.borrow() {
                 return Ok(());
             }
-            if let Err(error) = self.transfer_once().await {
+            if let Err(error) = self.transfer_once(db).await {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "warning: release download round failed: {error:?}"
                 );
             }
+            db.release();
             tokio::select! {
                 _ = stop.changed() => {}
                 _ = tokio::time::sleep(TRANSFER_EVERY) => {}
             }
         }
     }
-    async fn transfer_once(&self) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn transfer_once(&self, db: &mut Db) -> Result<()> {
+        let client = db.get().await?;
         let waiting = jobs::awaiting_download(&**client).await?;
-        drop(client);
+        db.release();
         for (tenant, job) in waiting {
             let worker = self.download_worker();
-            match self.download_github(tenant, &job).await {
+            match self.download_github(db, tenant, &job).await {
                 Ok(true) => {}
                 Ok(false) => eprintln!(
                     "software job {}: download stopped because the job was cancelled",
                     job.id
                 ),
                 Err(why) => {
-                    let client = self.db.get().await?;
+                    let client = db.get().await?;
                     let message = format!("Nothing changed. {}", why.trim_end_matches('.'));
                     jobs::download_step(
                         &**client,
@@ -321,9 +330,11 @@ impl Software {
     /// stored.
     async fn download_github(
         &self,
+        db: &mut Db,
         tenant: i64,
         job: &jobs::Job,
     ) -> std::result::Result<bool, String> {
+        db.release();
         let pin = crate::github::Pin::from_request(&job.request["source"])?;
         let paths = self.paths()?.clone();
         let policy = release_proof::Policy::load(&paths)?;
@@ -334,7 +345,7 @@ impl Software {
         {
             return Err("The release request has no operator proof asset. Publish it beside the archive and ask again.".into());
         }
-        let mut client = self.db.get().await.map_err(db)?;
+        let client = db.get_mut().await.map_err(db_error)?;
         let scope = self
             .authentication
             .authenticate(
@@ -376,7 +387,8 @@ impl Software {
             ),
         )
         .await
-        .map_err(db)?;
+        .map_err(db_error)?;
+        db.release();
         // One fresh token for the recheck, download and provenance check.
         let token = self.github_token(&scope, &pin.repository).await?;
         crate::github::recheck(self, &scope, &pin, token.as_deref()).await?;
@@ -392,7 +404,7 @@ impl Software {
             }
         }
         jobs::download_step(
-            &**client,
+            &**db.get().await.map_err(db_error)?,
             tenant,
             job.id,
             "running",
@@ -406,7 +418,8 @@ impl Software {
             ),
         )
         .await
-        .map_err(db)?;
+        .map_err(db_error)?;
+        db.release();
         let file = tokio::fs::File::create(&part)
             .await
             .map_err(|error| format!("could not write {}: {error}", part.display()))?;
@@ -415,17 +428,19 @@ impl Software {
             inner: file,
             bytes: counted.clone(),
         };
-        let (cancelled_tx, mut cancelled) = tokio::sync::oneshot::channel::<()>();
+        // The download's progress, read and written on this loop's own unit
+        // beside the stream (ADR 38); it ends the download when the job was
+        // cancelled.
         let ticker = {
-            let db = self.db.clone();
+            let db = &mut *db;
             let counted = counted.clone();
             let name = pin.name.clone();
             let job_id = job.id;
-            tokio::spawn(async move {
+            async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     let got = counted.load(Ordering::Relaxed);
-                    if let Ok(client) = db.get().await {
+                    let cancelled = if let Ok(client) = db.get().await {
                         let queued = client
                             .query_opt(
                                 "SELECT state = 'queued' FROM base_software_jobs WHERE tenant_id=$1 AND id=$2",
@@ -434,17 +449,24 @@ impl Software {
                             .await
                             .map(|row| row.is_some_and(|row| row.get::<_, bool>(0)));
                         if let Ok(false) = queued {
-                            let _ = cancelled_tx.send(());
-                            return;
+                            true
+                        } else {
+                            let _ = jobs::download_step(&**client, tenant, job_id, "running", &json!({
+                                "message": format!("Downloading {name} from GitHub: {} of {}", transport::human(got), transport::human(size)),
+                                "bytes_total": size, "bytes": got,
+                            }))
+                            .await;
+                            false
                         }
-                        let _ = jobs::download_step(&**client, tenant, job_id, "running", &json!({
-                            "message": format!("Downloading {name} from GitHub: {} of {}", transport::human(got), transport::human(size)),
-                            "bytes_total": size, "bytes": got,
-                        }))
-                        .await;
+                    } else {
+                        false
+                    };
+                    db.release();
+                    if cancelled {
+                        return;
                     }
                 }
-            })
+            }
         };
         let request = crate::github::asset_request(&pin.repository, pin.asset_id, token.as_deref())
             .timeout(DOWNLOAD_TIMEOUT)
@@ -459,9 +481,9 @@ impl Software {
             .stream(Origin::User(&scope), &call, request, &mut sink);
         let streamed = tokio::select! {
             streamed = download => Some(streamed),
-            _ = &mut cancelled => None,
+            () = ticker => None,
         };
-        ticker.abort();
+        db.release();
         drop(sink);
         let Some(streamed) = streamed else {
             return Ok(false);
@@ -503,7 +525,7 @@ impl Software {
             .await?;
         }
         jobs::download_step(
-            &**client,
+            &**db.get_mut().await.map_err(db_error)?,
             tenant,
             job.id,
             "running",
@@ -517,7 +539,8 @@ impl Software {
             ),
         )
         .await
-        .map_err(db)?;
+        .map_err(db_error)?;
+        db.release();
         let part_for_check = part.clone();
         let into_for_unpack = into.clone();
         let expected = pin.digest.clone();
@@ -579,15 +602,20 @@ impl Software {
             "tag": pin.tag,
             "target": pin.target,
         });
-        let handed = jobs::download_done(&mut client, tenant, job.id, &detail)
-            .await
-            .map_err(db)?;
+        let handed = jobs::download_done(
+            &mut *db.get_mut().await.map_err(db_error)?,
+            tenant,
+            job.id,
+            &detail,
+        )
+        .await
+        .map_err(db_error)?;
         staged.keep_folder = handed;
-        drop(client);
+        db.release();
         if !handed {
             return Ok(false);
         }
-        if let Err(error) = self.reconcile_installer_activation().await {
+        if let Err(error) = self.reconcile_installer_activation(db).await {
             bilibi_module_registry::server_log!(
                 Warning,
                 "software job {}: ready installer jobs could not be signalled: {error:?}",
@@ -644,7 +672,7 @@ impl Software {
 }
 
 /// A database failure as the sentence a job fails with.
-fn db<E: Into<Error>>(error: E) -> String {
+fn db_error<E: Into<Error>>(error: E) -> String {
     format!(
         "The database could not be reached ({:?}). Ask again.",
         error.into()

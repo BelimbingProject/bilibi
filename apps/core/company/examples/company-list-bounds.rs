@@ -7,7 +7,7 @@
 //! ```
 use bilibi_agent_api::Registry;
 use bilibi_company::SearchQuery;
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -26,12 +26,12 @@ fn prove(label: &str, passed: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 
 #[tokio::main]
@@ -41,18 +41,18 @@ async fn main() -> Result<(), Failure> {
             "set BILIBI_COMPANY_LIST_BOUNDS=disposable on a freshly migrated disposable DB".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:43231")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43231")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
-    let manager = login(&app, "manager@example.test").await?;
+    let manager = login(db, &app, "manager@example.test").await?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
 
     // A large tenant: explicit ids far above the fixture's, so the identity
     // sequence and the fixture rows never collide.
@@ -74,26 +74,18 @@ async fn main() -> Result<(), Failure> {
     client.batch_execute("VACUUM ANALYZE companies").await?;
     println!("  inserted {BULK} companies in {:?}", started.elapsed());
 
-    let list = |search: &'static str| {
-        let registry = registry.clone();
-        let manager = manager.clone();
-        let db = db.clone();
-        async move {
-            let mut client = db
-                .get_detached("the walkthrough's own checking connection")
-                .await?;
-            let started = Instant::now();
-            let result = registry
-                .call(
-                    &mut **client,
-                    &manager,
-                    "core.company.list",
-                    &json!({"search": search, "page_size": 5}),
-                )
-                .await;
-            println!("  search {search:?} took {:?}", started.elapsed());
-            Ok::<_, Failure>(result)
-        }
+    let list = async |db: &mut bilibi_database::Db, search: &'static str| {
+        let started = Instant::now();
+        let result = registry
+            .read(
+                db,
+                &manager,
+                "core.company.list",
+                &json!({"search": search, "page_size": 5}),
+            )
+            .await;
+        println!("  search {search:?} took {:?}", started.elapsed());
+        result
     };
     let total = |value: &Value| value["meta"]["page"]["total"].as_u64();
     let names = |value: &Value| -> Vec<String> {
@@ -106,29 +98,29 @@ async fn main() -> Result<(), Failure> {
     };
 
     // Matching: whole words and word prefixes of name, code and legal name.
-    let found = list("zebra").await??;
+    let found = list(db, "zebra").await?;
     prove(
         "a name word prefix finds the company",
         total(&found) == Some(1) && names(&found) == ["Zebrafish Holdings"],
     )?;
-    let found = list("Quokka").await??;
+    let found = list(db, "Quokka").await?;
     prove(
         "a legal-name word finds the company, case-insensitively",
         names(&found) == ["Zebrafish Holdings"],
     )?;
-    let found = list("zf_unique").await??;
+    let found = list(db, "zf_unique").await?;
     prove(
         "the code finds the company",
         names(&found) == ["Zebrafish Holdings"],
     )?;
-    let found = list("zebrafish nomatch").await??;
+    let found = list(db, "zebrafish nomatch").await?;
     prove("every word must match", total(&found) == Some(0))?;
-    let found = list("%_\\").await??;
+    let found = list(db, "%_\\").await?;
     prove(
         "punctuation alone matches nothing and never errors",
         total(&found) == Some(0),
     )?;
-    let found = list("bulkfill").await??;
+    let found = list(db, "bulkfill").await?;
     prove(
         "a word shared by the whole large tenant counts every match within the bounds",
         total(&found) == Some(BULK as u64) && names(&found).len() == 5,
@@ -143,8 +135,8 @@ async fn main() -> Result<(), Failure> {
         .map(|row| row.get(0))
         .collect();
     let third = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             &manager,
             "core.company.list",
             &json!({"search": "bulkfill", "page": 3, "page_size": 5}),
@@ -159,14 +151,12 @@ async fn main() -> Result<(), Failure> {
     // this transaction, from PostgreSQL's own per-transaction counters. An
     // index scan counts its heap fetches on the index, so every index of
     // `companies` is summed in.
-    let mut reader = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut reader = bilibi_walkthrough_fixture::checking().await?;
     let tx = reader.transaction().await?;
     let read = "SELECT sum(pg_stat_get_xact_tuples_returned(oid)+pg_stat_get_xact_tuples_fetched(oid))::bigint FROM (SELECT 'companies'::regclass::oid AS oid UNION ALL SELECT indexrelid FROM pg_index WHERE indrelid='companies'::regclass) relations";
     let before: i64 = tx.query_one(read, &[]).await?.get(0);
     let page = bilibi_company::search(
-        &*tx,
+        &tx,
         &manager,
         &SearchQuery {
             search: "zebra".into(),
@@ -188,28 +178,25 @@ async fn main() -> Result<(), Failure> {
 
     // Bounds: another transaction holds `companies` exclusively. A bounded
     // read gives up at Grid's lock timeout; an unbounded one waits for ever.
-    let mut holder = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut holder = bilibi_walkthrough_fixture::checking().await?;
     let lock = holder.transaction().await?;
     lock.batch_execute("LOCK TABLE companies IN ACCESS EXCLUSIVE MODE")
         .await?;
     let started = Instant::now();
-    let waited = tokio::time::timeout(Duration::from_secs(5), list("zebra")).await;
+    let waited = tokio::time::timeout(Duration::from_secs(5), list(db, "zebra")).await;
     let elapsed = started.elapsed();
     lock.rollback().await?;
     drop(holder);
     match &waited {
-        Ok(Ok(Err(error))) => println!("  refused after {elapsed:?}: {error}"),
-        Ok(Ok(Ok(_))) => println!("  answered after {elapsed:?}"),
-        Ok(Err(error)) => println!("  failed after {elapsed:?}: {error}"),
+        Ok(Err(error)) => println!("  refused after {elapsed:?}: {error}"),
+        Ok(Ok(_)) => println!("  answered after {elapsed:?}"),
         Err(_) => println!("  still waiting after {elapsed:?}"),
     }
     prove(
         "a search blocked on a locked table is refused within Grid's lock timeout, not held for ever",
-        matches!(waited, Ok(Ok(Err(_)))) && elapsed < Duration::from_secs(3),
+        matches!(waited, Ok(Err(_))) && elapsed < Duration::from_secs(3),
     )?;
-    let found = list("zebra").await??;
+    let found = list(db, "zebra").await?;
     prove(
         "the same search answers once the lock is gone",
         names(&found) == ["Zebrafish Holdings"],

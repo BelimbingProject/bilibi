@@ -10,7 +10,7 @@ use axum::{
 };
 use bilibi_base::{
     perf::{Finish, Kind, Outcome, Recorder},
-    system::{Instance, Role},
+    system::Role,
 };
 use std::{
     sync::Arc,
@@ -54,10 +54,8 @@ impl Middleware {
                 return role == Role::Dev;
             }
         }
-        let Ok(client) = self.app.db.get().await else {
-            return false;
-        };
-        let Ok(instance) = Instance::resolve(&self.app.settings, &**client).await else {
+        // The downstream handler has returned and released its unit.
+        let Ok(instance) = self.app.instance(&self.app.pool.open()).await else {
             return false;
         };
         *self.role.write().await = Some((instance.role, Instant::now()));

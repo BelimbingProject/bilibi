@@ -19,7 +19,7 @@ use bilibi_agent_api::{
     Registry,
 };
 use bilibi_custom_fields::{CustomFields, NewField};
-use bilibi_database::{pool, Error, MutationBoundary};
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_person::{CustomFilter, PersonService, Search, Update, SERVICE};
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
@@ -76,14 +76,16 @@ async fn main() -> Result<(), Failure> {
             "set BILIBI_PERSON_DEMO=disposable and use a disposable migrated DATABASE_URL".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN")?;
     let bind = std::env::var("BIND_ADDR")?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let prepared: i64 = db
         .get()
@@ -117,12 +119,12 @@ async fn main() -> Result<(), Failure> {
         "admin@example.test",
         "manager@other.example.test",
     ] {
-        logins.push(app.user.login(email, password).await?);
+        logins.push(app.user.login(db, email, password).await?);
     }
     let scopes: Vec<Scope> = {
         let mut scopes = Vec::new();
         for login in &logins {
-            scopes.push(app.security.guard(&login.token).await?);
+            scopes.push(app.security.guard(db, &login.token).await?);
         }
         scopes
     };
@@ -136,9 +138,7 @@ async fn main() -> Result<(), Failure> {
         token: &logins[1].token,
     };
     let mut proof = Proof::default();
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
 
     println!("-- definitions");
     // Fixture setup: the fixture tenant gets its pick-lists as a new tenant
@@ -196,6 +196,7 @@ async fn main() -> Result<(), Failure> {
     };
     let bad = plans
         .preview(
+            db,
             &browser,
             &create(json!([
                 {"key": "shoe_size", "value": "9"},
@@ -222,8 +223,8 @@ async fn main() -> Result<(), Failure> {
         {"key": "anniversary", "value": "2024-02-29"},
         {"key": "tier", "value": first.code},
     ]));
-    let preview = plans.preview(&browser, &good).await?;
-    let committed = plans.commit(manager, &browser, &good).await?;
+    let preview = plans.preview(db, &browser, &good).await?;
+    let committed = plans.commit(db, manager, &browser, &good).await?;
     let nadia = committed["results"][0]["result"]["result"].clone();
     let nadia_id = nadia["id"].as_i64().ok_or("no person id")?;
     proof.check(
@@ -252,7 +253,7 @@ async fn main() -> Result<(), Failure> {
 
     println!("-- update");
     let person_id = bilibi_person::PersonId::new(nadia_id)?;
-    let current = people.read(manager, person_id).await?;
+    let current = people.read(db, manager, person_id).await?;
     let identity = bilibi_person::PersonInput {
         name: current.name.clone(),
         kind: current.kind,
@@ -267,6 +268,7 @@ async fn main() -> Result<(), Failure> {
     };
     let updated = people
         .update(
+            db,
             manager,
             person_id,
             &Update {
@@ -285,6 +287,7 @@ async fn main() -> Result<(), Failure> {
     );
     let stale = people
         .update(
+            db,
             manager,
             person_id,
             &Update {
@@ -302,7 +305,7 @@ async fn main() -> Result<(), Failure> {
         ),
     );
     let viewer_plan = plans
-        .preview(
+        .preview(db,
             &viewer_browser,
             &[PlannedOperation {
                 key: "core.person.update".into(),
@@ -311,8 +314,8 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     let foreign = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             other,
             "core.person.get",
             &json!({"person_id": nadia_id}),
@@ -337,6 +340,7 @@ async fn main() -> Result<(), Failure> {
     tx.commit().await?;
     let kept = people
         .update(
+            db,
             manager,
             person_id,
             &Update {
@@ -347,7 +351,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await;
     let fresh = plans
-        .preview(
+        .preview(db,
             &browser,
             &[PlannedOperation {
                 key: "core.person.create".into(),
@@ -378,8 +382,8 @@ async fn main() -> Result<(), Failure> {
         .map_err(|e| format!("{e:?}"))?;
     tx.commit().await?;
     let read = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             manager,
             "core.person.get",
             &json!({"person_id": nadia_id}),
@@ -395,6 +399,7 @@ async fn main() -> Result<(), Failure> {
         .get(0);
     let archived_write = people
         .update(
+            db,
             manager,
             person_id,
             &Update {
@@ -452,7 +457,7 @@ async fn main() -> Result<(), Failure> {
             key: "core.person.create".into(),
             input: json!({"name": name, "kind": "human", "custom": custom}),
         }];
-        let made = plans.commit(manager, &browser, &ops).await?;
+        let made = plans.commit(db, manager, &browser, &ops).await?;
         if made["results"][0]["result"]["result"]["id"].is_null() {
             println!("     {name}: {made}");
         }
@@ -476,12 +481,14 @@ async fn main() -> Result<(), Failure> {
     };
     let at_least = people
         .search(
+            db,
             manager,
             &find(vec![("credit_limit", "gte", "1000")], "name", false),
         )
         .await?;
     let at_most = people
         .search(
+            db,
             manager,
             &find(vec![("credit_limit", "lte", "1000")], "name", false),
         )
@@ -492,6 +499,7 @@ async fn main() -> Result<(), Failure> {
     );
     let dated = people
         .search(
+            db,
             manager,
             &find(
                 vec![
@@ -505,12 +513,14 @@ async fn main() -> Result<(), Failure> {
         .await?;
     let tiered = people
         .search(
+            db,
             manager,
             &find(vec![("tier", "eq", &second.code)], "name", false),
         )
         .await?;
     let region = people
         .search(
+            db,
             manager,
             &find(vec![("region", "contains", "KLANG")], "name", false),
         )
@@ -522,10 +532,10 @@ async fn main() -> Result<(), Failure> {
             && names(&region) == ["Lim Ah Kow"],
     );
     let ascending = people
-        .search(manager, &find(vec![], "cf_credit_limit", false))
+        .search(db, manager, &find(vec![], "cf_credit_limit", false))
         .await?;
     let descending = people
-        .search(manager, &find(vec![], "cf_credit_limit", true))
+        .search(db, manager, &find(vec![], "cf_credit_limit", true))
         .await?;
     let ordered = |page: &bilibi_person::Page| -> Vec<String> {
         names(page)
@@ -572,7 +582,10 @@ async fn main() -> Result<(), Failure> {
         ("unknown sort", find(vec![], "cf_shoe_size", false)),
         ("archived sort", find(vec![], "cf_nickname", false)),
     ] {
-        if !matches!(people.search(manager, &query).await, Err(Error::Invalid)) {
+        if !matches!(
+            people.search(db, manager, &query).await,
+            Err(Error::Invalid)
+        ) {
             refusals.push(label);
         }
     }
@@ -584,8 +597,7 @@ async fn main() -> Result<(), Failure> {
         println!("     not refused: {refusals:?}");
     }
     let listed = registry
-        .call(
-            &mut **client,
+        .read(db,
             manager,
             "core.person.list",
             &json!({"custom": [{"key": "tier", "op": "eq", "value": second.code}], "sort": "cf_credit_limit", "descending": true}),
@@ -615,11 +627,14 @@ async fn main() -> Result<(), Failure> {
                     true,
                 ),
             );
-            tokio::spawn(async move {
-                tokio::time::timeout(std::time::Duration::from_secs(30), async move {
-                    people.search(&manager, &query).await
-                })
-                .await
+            tokio::spawn({
+                let db = pool.open();
+                async move {
+                    tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+                        people.search(&db, &manager, &query).await
+                    })
+                    .await
+                }
             })
         })
         .collect();
@@ -642,7 +657,7 @@ async fn main() -> Result<(), Failure> {
     for _ in 0..40 {
         tokens.push(
             app.user
-                .login("manager@example.test", password)
+                .login(db, "manager@example.test", password)
                 .await?
                 .token,
         );
@@ -654,22 +669,26 @@ async fn main() -> Result<(), Failure> {
         .map(|token| {
             let (plans, app, token, input) =
                 (plans.clone(), app.clone(), token.clone(), input.clone());
-            tokio::spawn(async move {
-                let browser = Browser {
-                    app: &app,
-                    token: &token,
-                };
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
-                    plans.preview(
-                        &browser,
-                        &[PlannedOperation {
-                            key: "core.person.update".into(),
-                            input,
-                        }],
-                    ),
-                )
-                .await
+            tokio::spawn({
+                let mut db = pool.open();
+                async move {
+                    let browser = Browser {
+                        app: &app,
+                        token: &token,
+                    };
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(30),
+                        plans.preview(
+                            &mut db,
+                            &browser,
+                            &[PlannedOperation {
+                                key: "core.person.update".into(),
+                                input,
+                            }],
+                        ),
+                    )
+                    .await
+                }
             })
         })
         .collect();

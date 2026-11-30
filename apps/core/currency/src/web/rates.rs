@@ -12,6 +12,7 @@ use crate::{
 use askama::Template;
 use bilibi_agent_api::Error as ContractError;
 use bilibi_authz::effective_capabilities;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
@@ -167,6 +168,7 @@ impl Rates {
 
     pub(super) async fn event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -186,7 +188,7 @@ impl Rates {
             "clear-flash" => clear_flash(&mut self.flash, get("key")),
             "new" => {
                 let today = {
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     self.pages.today(&**client, scope).await?
                 };
                 let mut draft = Draft::default();
@@ -227,6 +229,7 @@ impl Rates {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(scope, credential, "create_rate", "core.currency.rates.set"),
                         input,
                     )
@@ -290,6 +293,7 @@ impl Rates {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(scope, credential, "save_rate", "core.currency.rates.set"),
                         input,
                     )
@@ -328,6 +332,7 @@ impl Rates {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(
                             scope,
                             credential,
@@ -377,7 +382,7 @@ impl Rates {
     /// Asks the shared conversion, as any module would, from the amount the
     /// person typed into the other row's currency; the line names the rate's
     /// date and where it came from, or why there is none.
-    async fn calculate(&mut self, scope: &Scope, side: Side) -> Result<()> {
+    async fn calculate(&mut self, db: &Db, scope: &Scope, side: Side) -> Result<()> {
         let check = &mut self.check;
         let (amount, from, to) = match side {
             Side::Top => (&check.top_amount, &check.top, &check.bottom),
@@ -404,7 +409,7 @@ impl Rates {
             check.line = Some(Err("Choose the date to convert on.".into()));
             return Ok(());
         };
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let request = Request::new(amount, &from, &to, on);
         match self
             .pages
@@ -513,9 +518,9 @@ impl Rates {
         inline
     }
 
-    pub(super) async fn render(&mut self, scope: &Scope) -> Result<TabBody> {
+    pub(super) async fn render(&mut self, db: &Db, scope: &Scope) -> Result<TabBody> {
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         let capabilities = effective_capabilities(&**client, scope).await?;
         let edits = capabilities.contains(RATES_MANAGE);
         let (limit, offset) = (self.state.page_size as i64, self.state.offset() as i64);
@@ -540,7 +545,6 @@ impl Rates {
             .value
             .as_i64()
             .unwrap_or(7);
-        drop(client);
         self.rates = rates;
         self.shown = self.rates.len();
         if self.rows_changed {
@@ -662,12 +666,12 @@ impl Rates {
         body.push(&card);
         if self.check.top.is_empty() && self.check.bottom.is_empty() {
             let base = {
-                let client = pages.db.get().await?;
+                let client = db.get().await?;
                 pages.currencies.base(&**client, scope, None).await?
             };
             self.start_check(&current, base.as_ref(), today);
         }
-        self.calculate(scope, self.check.side).await?;
+        self.calculate(db, scope, self.check.side).await?;
         body.push(&self.check_card(&current, edits)?);
         let dialog = match (&self.confirm, &self.draft) {
             (Some(rate), _) => render(ConfirmDialog {

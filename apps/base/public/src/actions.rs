@@ -12,6 +12,7 @@
 //! are kept per subject and hour, written at most once a minute per subject
 //! by each server.
 use crate::{contributions::PublicAction, Local, Public, PublicScope};
+use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, Result};
 use bilibi_ui::{Field, Html, InputKind};
 use hmac::{Hmac, KeyInit, Mac};
@@ -64,6 +65,8 @@ pub struct ActionRequest<'a> {
     pub path: &'a HashMap<String, String>,
     /// Each posted name's first value.
     pub fields: &'a HashMap<String, String>,
+    /// This request's unit of work (ADR 38), opened by the host.
+    pub db: &'a mut bilibi_database::Db,
 }
 
 /// The owner's answer, which settles the receipt.
@@ -225,7 +228,13 @@ impl Public {
     /// of a `PublicAction`) about `subject`: what the owner's places count by
     /// and what its request names. The page renders [`Ticket::fields`] in
     /// its form; nothing is written.
-    pub async fn ticket(&self, scope: &PublicScope, action: &str, subject: &str) -> Result<Ticket> {
+    pub async fn ticket(
+        &self,
+        db: &Db,
+        scope: &PublicScope,
+        action: &str,
+        subject: &str,
+    ) -> Result<Ticket> {
         if !subject_shaped(subject) {
             return Err(Error::Invalid);
         }
@@ -236,7 +245,7 @@ impl Public {
             .get(action)
             .copied()
             .ok_or(Error::NotFound)?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let key = self.ticket_key(&**client, scope.tenant).await?;
         let issued = now();
         let mut nonce = [0u8; 16];
@@ -253,6 +262,7 @@ impl Public {
     /// `None` for an unknown or older one, or another tenant's.
     pub async fn receipt(
         &self,
+        db: &Db,
         scope: &PublicScope,
         action: &str,
         token: &str,
@@ -260,7 +270,7 @@ impl Public {
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(None);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let row = client
             .query_opt(
                 "SELECT outcome,message FROM public_receipts WHERE tenant_id=$1 AND action=$2 AND receipt_hash=$3 AND created_at>now()-make_interval(hours => $4)",
@@ -303,7 +313,14 @@ impl Public {
     /// counts at most once a minute, with the request that finds the last
     /// write a minute old or the hour changed; until then they wait here (a
     /// restart loses them).
-    async fn count(&self, tenant: i64, action: &str, subject: &str, abuse: Abuse) -> Result<()> {
+    async fn count(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        action: &str,
+        subject: &str,
+        abuse: Abuse,
+    ) -> Result<()> {
         let (at, hour) = (now(), now() / 3600);
         let due = {
             let mut all = self.tallies.lock().unwrap_or_else(|p| p.into_inner());
@@ -336,11 +353,11 @@ impl Public {
             return Ok(());
         };
         let (action, subject) = (action.to_owned(), subject.to_owned());
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, PRINCIPAL, "base.public.abuse"),
             )
             .await?;
@@ -397,6 +414,7 @@ impl Public {
     /// `Err(Refused(BUSY))` when `places` were all taken this hour.
     async fn record(
         &self,
+        db: &mut Db,
         ticket: &Used<'_>,
         outcome: &'static str,
         reason: Option<&'static str>,
@@ -409,11 +427,11 @@ impl Public {
             ticket_hash,
             receipt_hash,
         } = *ticket;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, PRINCIPAL, "base.public.receipt"),
             )
             .await?;
@@ -482,7 +500,7 @@ impl Public {
         Ok(id)
     }
 
-    async fn settle(&self, tenant: i64, id: i64, acted: &Acted) -> Result<()> {
+    async fn settle(&self, db: &mut Db, tenant: i64, id: i64, acted: &Acted) -> Result<()> {
         let (outcome, message) = match acted {
             Acted::Accepted => ("accepted", None),
             Acted::Refused(message) => (
@@ -491,11 +509,11 @@ impl Public {
                     .filter(|m| !m.trim().is_empty()),
             ),
         };
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, PRINCIPAL, "base.public.receipt"),
             )
             .await?;
@@ -521,7 +539,7 @@ impl Public {
 
     /// The host's call for a POST to an action: every check in order, then
     /// the owner, and the address the visitor is sent back to.
-    pub async fn submit(&self, submission: Submission<'_>) -> Result<Local> {
+    pub async fn submit(&self, db: &mut Db, submission: Submission<'_>) -> Result<Local> {
         let Submission {
             scope,
             id,
@@ -558,11 +576,11 @@ impl Public {
             back(page, &query.finish())
         };
         let key = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             self.ticket_key(&**client, tenant).await?
         };
         let Some((subject, issued)) = read_ticket(&key, id, &ticket) else {
-            self.count(tenant, id, "-", Abuse::Expired).await?;
+            self.count(db, tenant, id, "-", Abuse::Expired).await?;
             return again("expired");
         };
         let token = mac(&key, &format!("receipt~{ticket}"))?;
@@ -577,7 +595,7 @@ impl Public {
         };
         // A ticket used before keeps its first answer.
         let replay = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             client
                 .query_opt(
                     "SELECT 1 FROM public_receipts WHERE tenant_id=$1 AND action=$2 AND ticket_hash=$3",
@@ -591,7 +609,7 @@ impl Public {
         }
         let age = now() - issued;
         if !(0..=TICKET_SECONDS).contains(&age) {
-            self.count(tenant, id, &subject, Abuse::Expired).await?;
+            self.count(db, tenant, id, &subject, Abuse::Expired).await?;
             return again("expired");
         }
         // Spam is decided before the hour's places, so it never spends a
@@ -605,17 +623,17 @@ impl Public {
         };
         if let Some((reason, abuse)) = spam {
             if self
-                .record(&used, "spam", Some(reason), None)
+                .record(db, &used, "spam", Some(reason), None)
                 .await?
                 .is_some()
             {
-                self.count(tenant, id, &subject, abuse).await?;
+                self.count(db, tenant, id, &subject, abuse).await?;
             }
             return receipt();
         }
         let places = match action.checks.places_per_hour {
             Some(setting) => {
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 Some(
                     self.settings
                         .get_tenant(&**client, tenant, setting)
@@ -626,12 +644,12 @@ impl Public {
             }
             None => None,
         };
-        let receipt_id = match self.record(&used, "pending", None, places).await {
+        let receipt_id = match self.record(db, &used, "pending", None, places).await {
             Ok(Some(receipt_id)) => receipt_id,
             // The same ticket was used meanwhile: its receipt stands.
             Ok(None) => return receipt(),
             Err(Error::Refused(why)) if why == BUSY => {
-                self.count(tenant, id, &subject, Abuse::Busy).await?;
+                self.count(db, tenant, id, &subject, Abuse::Busy).await?;
                 return again("busy");
             }
             Err(error) => return Err(error),
@@ -639,6 +657,7 @@ impl Public {
         let acted = owner
             .0
             .act(ActionRequest {
+                db,
                 operation: action.operation,
                 scope,
                 subject: &subject,
@@ -647,11 +666,11 @@ impl Public {
             })
             .await;
         match acted {
-            Ok(acted) => self.settle(tenant, receipt_id, &acted).await?,
+            Ok(acted) => self.settle(db, tenant, receipt_id, &acted).await?,
             Err(error) => {
                 // The visitor gets the page's own words; the fault is logged
                 // by the host when it is the server's.
-                self.settle(tenant, receipt_id, &Acted::Refused(String::new()))
+                self.settle(db, tenant, receipt_id, &Acted::Refused(String::new()))
                     .await?;
                 if !matches!(
                     error,

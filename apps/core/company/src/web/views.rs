@@ -2,6 +2,7 @@ use super::fields;
 use super::Pending;
 use crate::{Company, FieldError, NewCompany, Params};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_grid::{PageColumns, PageViews};
 use bilibi_tenancy::Scope;
@@ -170,7 +171,7 @@ struct CompanyName<'a> {
     legal: Option<&'a str>,
 }
 pub(super) async fn list(
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     scope: &Scope,
     data: &crate::Page,
     params: &Params,
@@ -186,6 +187,7 @@ pub(super) async fn list(
         .filter(|field| columns.columns.iter().any(|column| column.id == field.id))
         .collect();
     let named = custom_references(
+        db,
         scope,
         &custom_columns
             .iter()
@@ -539,6 +541,7 @@ pub(super) async fn list(
 /// `values`, in one call with the reader's own access, keyed by the
 /// reference as stored. A record the reader cannot see comes back unnamed.
 pub(super) async fn custom_references(
+    db: &mut Db,
     scope: &Scope,
     definitions: &[&bilibi_custom_fields::Definition],
     values: &[&serde_json::Map<String, Value>],
@@ -563,7 +566,7 @@ pub(super) async fn custom_references(
     let references: Vec<_> = references.into_iter().collect();
     Ok(crate::field_contributions::custom_fields()?
         .records()
-        .resolve(scope, &references)
+        .resolve(db, scope, &references)
         .await?
         .into_iter()
         .map(|resolved| (resolved.reference.clone(), resolved))
@@ -982,7 +985,7 @@ pub(super) struct DetailState<'a> {
     pub custom: &'a CustomPickers,
 }
 pub(super) async fn detail(
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     scope: &Scope,
     id: i64,
     picklists: &bilibi_picklists::PickLists,
@@ -1020,7 +1023,8 @@ pub(super) async fn detail(
             .unwrap_or_default();
         (company, masked, custom_defs, held)
     };
-    let named = custom_references(scope, &custom_defs.iter().collect::<Vec<_>>(), &[&held]).await?;
+    let named =
+        custom_references(db, scope, &custom_defs.iter().collect::<Vec<_>>(), &[&held]).await?;
     let connection = db.get().await?;
     let client = &**connection;
     let words = bilibi_grid::RecordWords::load(client, scope, "companies").await?;

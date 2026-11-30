@@ -2,19 +2,19 @@
 //! reach it: publish the case's default rules once per company, send a
 //! verified erasure for approval, then decide it through the case's action
 //! (`Engine::execute_action`), as Waiting for my approval does.
+use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
 use bilibi_privacy::{Privacy, RequestView, ERASURE_CASE, ERASURE_DECIDE};
 use bilibi_tenancy::Scope;
 use bilibi_workflow::{ActionRequest, ApprovalPolicyChange, Engine};
 use serde_json::json;
-use tokio_postgres::Client;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Publishes the erasure case's default rules for `company`, as `operator`.
 pub async fn publish_rules(
+    db: &mut Db,
     app: &bilibi_web::App,
-    client: &mut Client,
     operator: &Scope,
     company: i64,
 ) -> Result<i64> {
@@ -23,7 +23,7 @@ pub async fn publish_rules(
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let expected = match engine
-        .approval_policy(operator, ERASURE_CASE, company)
+        .approval_policy(db, operator, ERASURE_CASE, company)
         .await
     {
         Ok((id, _)) => Some(id),
@@ -32,7 +32,7 @@ pub async fn publish_rules(
     };
     let mut tx = boundary
         .begin(
-            client,
+            &mut **db.get_mut().await?,
             operator.mutation_context("walkthrough.erasure.rules"),
         )
         .await?;
@@ -56,23 +56,31 @@ pub async fn publish_rules(
 /// Sends `request` for approval as `sender`, then decides it as `approver`
 /// with a reason. `approve` false rejects it.
 pub async fn decide(
+    db: &mut Db,
     app: &bilibi_web::App,
     privacy: &Privacy,
-    client: &mut Client,
     sender: &Scope,
     approver: &Scope,
     request: &RequestView,
     approve: bool,
 ) -> std::result::Result<RequestView, bilibi_database::Error> {
     let sent = privacy
-        .submit_erasure(client, sender, request.id, request.version)
+        .submit_erasure(
+            &mut **db.get_mut().await?,
+            sender,
+            request.id,
+            request.version,
+        )
         .await?;
-    vote(app, approver, &sent, approve).await?;
-    privacy.request(&*client, approver, request.id).await
+    vote(db, app, approver, &sent, approve).await?;
+    privacy
+        .request(&**db.get().await?, approver, request.id)
+        .await
 }
 
 /// One vote on `request`'s open round, as `approver`.
 pub async fn vote(
+    db: &mut Db,
     app: &bilibi_web::App,
     approver: &Scope,
     request: &RequestView,
@@ -85,7 +93,7 @@ pub async fn vote(
     let round = request
         .approval_request
         .ok_or(bilibi_database::Error::Conflict)?;
-    let item = engine.approval_detail(approver, round).await?;
+    let item = engine.approval_detail(db, approver, round).await?;
     let stage = item
         .request
         .stages
@@ -108,15 +116,15 @@ pub async fn vote(
         "input": {},
     });
     engine
-        .execute_action(approver, bilibi_privacy::SUBJECT, request.id, action)
+        .execute_action(db, approver, bilibi_privacy::SUBJECT, request.id, action)
         .await
         .map(|_| ())
 }
 
 /// Recalls `request`'s open round with a reason, as `initiator`.
 pub async fn recall(
+    db: &mut Db,
     app: &bilibi_web::App,
-    client: &mut Client,
     initiator: &Scope,
     request: &RequestView,
 ) -> std::result::Result<(), bilibi_database::Error> {
@@ -134,13 +142,13 @@ pub async fn recall(
     // The initiator reads the round's history: the decision detail is only
     // for those who may decide it.
     let version = engine
-        .approval_history(initiator, round, 0, 1)
+        .approval_history(db, initiator, round, 0, 1)
         .await?
         .request
         .version;
     let mut tx = boundary
         .begin(
-            client,
+            &mut **db.get_mut().await?,
             initiator.mutation_context("walkthrough.erasure.recall"),
         )
         .await?;

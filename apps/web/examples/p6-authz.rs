@@ -12,7 +12,7 @@ use bilibi_base::{
     module_registry::{Contribution, Provenance},
     tenancy::{Authentication, Scope},
 };
-use bilibi_database::{pool, Result};
+use bilibi_database::Result;
 use serde_json::json;
 use tokio_postgres::Client;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -48,18 +48,18 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_AUTHZ_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_AUTHZ_DEMO=disposable for this fixture walkthrough".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35566")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35566")?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    grants.reconcile().await?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    grants.reconcile(db).await?;
+    grants.reconcile(db).await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let client: &Client = &client;
     let manager = auth.authenticate(client, 1, 1, String::new()).await?;
     let admin = auth.authenticate(client, 1, 4, String::new()).await?;
@@ -75,6 +75,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     show(client, &viewer, "companies.update").await?;
     grants
         .set_direct(
+            db,
             &admin,
             viewer.user(),
             "companies.update",
@@ -86,6 +87,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     show(client, &viewer, "companies.update").await?;
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             "companies.update",
@@ -93,14 +95,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     show(client, &admin, "companies.update").await?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     println!("after reconciliation (direct deny preserved):");
     show(client, &admin, "companies.update").await?;
     grants
-        .set_direct(&admin, admin.user(), "companies.update", None)
+        .set_direct(db, &admin, admin.user(), "companies.update", None)
         .await?;
     grants
-        .set_direct(&admin, viewer.user(), "companies.update", None)
+        .set_direct(db, &admin, viewer.user(), "companies.update", None)
         .await?;
     show(client, &admin, "uninstalled.resource.view").await?;
     println!("== Custom role grant, assignment and revocation");
@@ -108,6 +110,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let custom: i64 = row.get(0);
     grants
         .set_role_capability(
+            db,
             &admin,
             custom,
             "reference.records.view",
@@ -115,15 +118,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     grants
-        .assign_role(&admin, manager.user(), custom, true)
+        .assign_role(db, &admin, manager.user(), custom, true)
         .await?;
     show(client, &manager, "reference.records.view").await?;
     grants
-        .assign_role(&admin, manager.user(), custom, false)
+        .assign_role(db, &admin, manager.user(), custom, false)
         .await?;
     show(client, &manager, "reference.records.view").await?;
     println!("== General masking, including admin + viewer roles");
-    grants.assign_role(&admin, admin.user(), 2, true).await?;
+    grants
+        .assign_role(db, &admin, admin.user(), 2, true)
+        .await?;
     let mut company = json!({"name":"Example","email":"private@example.test","revenue":100});
     fields::mask_for(client, &admin, "companies", &mut company).await?;
     println!("admin holding viewer: {company}");
@@ -136,7 +141,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         json!([{"id":1,"private_note":"never print"},{"id":2,"private_note":"never print"}]);
     fields::mask_for(client, &admin, "reference_records", &mut records).await?;
     println!("generalized table projection: {records}");
-    grants.assign_role(&admin, admin.user(), 2, false).await?;
+    grants
+        .assign_role(db, &admin, admin.user(), 2, false)
+        .await?;
     println!("== Explicit operator identity, independent of grant_all");
     client.execute("DELETE FROM platform_operator", &[]).await?;
     show(client, &admin, "reference.platform.view").await?;
@@ -150,6 +157,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     show(client, &manager, "reference.platform.view").await?;
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             "reference.platform.view",
@@ -158,7 +166,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     show(client, &admin, "reference.platform.view").await?;
     grants
-        .set_direct(&admin, admin.user(), "reference.platform.view", None)
+        .set_direct(db, &admin, admin.user(), "reference.platform.view", None)
         .await?;
     println!("== Anonymous and declared system identities");
     let anonymous = SystemScope::rehydrate(client, 1, None).await?;
@@ -168,6 +176,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     system(client, &named, "reference.records.view").await?;
     grants
         .set_system(
+            db,
             &admin,
             "reference-reader",
             "reference.records.view",
@@ -179,6 +188,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     system(client, &named, "companies.view").await?;
     grants
         .set_system(
+            db,
             &admin,
             "reference-reader",
             "reference.records.view",
@@ -187,7 +197,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     system(client, &named, "reference.records.view").await?;
     grants
-        .set_system(&admin, "reference-reader", "reference.records.view", None)
+        .set_system(
+            db,
+            &admin,
+            "reference-reader",
+            "reference.records.view",
+            None,
+        )
         .await?;
     system(client, &named, "reference.records.view").await?;
     println!(
@@ -198,6 +214,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     client.batch_execute("CREATE OR REPLACE FUNCTION p6_refuse_action() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='authz.principal_capability.set' THEN RAISE EXCEPTION 'P6 demonstration refuses action capture'; END IF; RETURN NEW; END $$; CREATE TRIGGER p6_refuse_action BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION p6_refuse_action()").await?;
     let failed = grants
         .set_direct(
+            db,
             &admin,
             viewer.user(),
             "companies.update",

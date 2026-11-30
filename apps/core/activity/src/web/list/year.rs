@@ -3,6 +3,7 @@
 //! the items, so its numbers are right however busy the year is.
 use super::Index;
 use crate::web::Clock;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -16,6 +17,7 @@ impl Index {
     /// reader's company: rest, off, and a holiday with its name.
     pub(super) async fn day_marks(
         &self,
+        db: &Db,
         scope: &Scope,
         dates: &[jiff::civil::Date],
     ) -> Result<Vec<calendar::DayMark>> {
@@ -26,7 +28,7 @@ impl Index {
         for day in self
             .pages
             .activities
-            .work_days(scope, *first, *last)
+            .work_days(db, scope, *first, *last)
             .await?
         {
             use bilibi_work_calendar::{DayType, Reason};
@@ -56,6 +58,7 @@ impl Index {
     /// Returns the HTML, its address query and how many items the year holds.
     pub(super) async fn year_view(
         &self,
+        db: &Db,
         scope: &Scope,
         clock: &Clock,
         mut query: HashMap<String, String>,
@@ -91,7 +94,7 @@ impl Index {
         let counts = self
             .pages
             .activities
-            .day_counts(scope, &self.filter(), &days, end)
+            .day_counts(db, scope, &self.filter(), &days, end)
             .await?;
         let totals: Vec<DayTotal> = dates
             .iter()
@@ -114,9 +117,9 @@ impl Index {
         );
         drawn.query = query.clone();
         drawn.day_totals = Some(totals);
-        drawn.day_marks = self.day_marks(scope, &dates).await?;
+        drawn.day_marks = self.day_marks(db, scope, &dates).await?;
         drawn.follows_browser_zone = clock.display.mode == bilibi_datetime::Mode::Local;
-        drawn.creatable = self.pages.activities.may_create(scope).await?;
+        drawn.creatable = self.pages.activities.may_create(db, scope).await?;
         drawn.notice = self.calendar_notice(clock)?;
         let html = drawn.render().map_err(|_| Error::Internal)?;
         query.extend(state.to_params());

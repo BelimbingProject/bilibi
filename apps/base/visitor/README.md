@@ -29,14 +29,14 @@ inventory::submit! { Contribution::new(CHANNELS, "cx/chat", provenance!(), &Chan
 // service "cx/chat.visitor" resolves to bilibi_visitor::ChannelService(Arc<dyn VisitorChannel>)
 ```
 
-`VisitorChannel` has five methods. The host calls them only after it has proved the origin, the token and the limits.
+`VisitorChannel` has five methods. The host calls them only after it has proved the origin, the token and the limits. Each of the first four gets `db`, the unit of work the host opened for that step (ADR 38): read and write your own records through it.
 
 | Method | The Domain decides |
 | --- | --- |
-| `site(key)` | Which tenant and origins a site key means, from its own records. Asked before a session exists and again on every use, so a closed site or a removed origin stops its sessions at once. |
-| `admit(site, hello)` | Whether this visitor starts a conversation, and its `subject` (at most 128 printable characters). `hello.details` is untrusted JSON the embed sent (at most 4 KiB). |
-| `receive(scope, frame)` | A message (JSON, at most 16 KiB), a typing signal (1 KiB) or a complete file (`Upload`, bytes). The reply, if any, is the acknowledgement. |
-| `since(scope, cursor)` | What the visitor has not seen. The browser returns the last cursor, so a dropped connection loses nothing; with no cursor, return the whole conversation, because a new page asks without one. The cursor is the browser's text, not something to trust: read it as a position within `scope.subject()` only. |
+| `site(db, key)` | Which tenant and origins a site key means, from its own records. Asked before a session exists and again on every use, so a closed site or a removed origin stops its sessions at once. |
+| `admit(db, site, hello)` | Whether this visitor starts a conversation, and its `subject` (at most 128 printable characters). `hello.details` is untrusted JSON the embed sent (at most 4 KiB). |
+| `receive(db, scope, frame)` | A message (JSON, at most 16 KiB), a typing signal (1 KiB) or a complete file (`Upload`, bytes). The reply, if any, is the acknowledgement. |
+| `since(db, scope, cursor)` | What the visitor has not seen. The browser returns the last cursor, so a dropped connection loses nothing; with no cursor, return the whole conversation, because a new page asks without one. The cursor is the browser's text, not something to trust: read it as a position within `scope.subject()` only. |
 | `watch(scope)` | A wake-up when `since` has something new. No I/O. |
 
 Rules a channel keeps:

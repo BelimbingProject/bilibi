@@ -57,10 +57,13 @@ fn usage() -> Error {
     Error::Invalid
 }
 
-pub async fn create_owner(db: &Db, args: &[String]) -> Result<()> {
+pub async fn create_owner(pool: &bilibi_database_pool::Pool, args: &[String]) -> Result<()> {
+    // This command's unit of work (ADR 38).
+    let mut unit = pool.open();
+    let db = &mut unit;
     let options = parse(args).ok_or_else(usage)?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into());
-    let app = crate::App::new(db.clone(), &origin)?;
+    let app = crate::App::new(pool, &origin)?;
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
@@ -68,10 +71,10 @@ pub async fn create_owner(db: &Db, args: &[String]) -> Result<()> {
     let existing = existing_operator(db).await?;
     if let Some(operator) = &existing {
         if !options.recover {
-            if let Some(email) = app.user.recorded_owner_email(operator.tenant).await? {
+            if let Some(email) = app.user.recorded_owner_email(db, operator.tenant).await? {
                 println!("Recorded installation owner: {email}.");
-                settle(&app).await?;
-                return claim(&app, &origin).await;
+                settle(db, &app).await?;
+                return claim(db, &app, &origin).await;
             }
         }
     } else if options.recover {
@@ -118,7 +121,7 @@ pub async fn create_owner(db: &Db, args: &[String]) -> Result<()> {
     };
     match app
         .user
-        .create_first_administrator(&grants, operator, &input, options.recover)
+        .create_first_administrator(db, &grants, operator, &input, options.recover)
         .await
     {
         Ok(created) => {
@@ -128,7 +131,7 @@ pub async fn create_owner(db: &Db, args: &[String]) -> Result<()> {
             );
         }
         Err(FirstAdministratorError::AccountsExist) => {
-            let Some(email) = app.user.recorded_owner_email(operator.tenant).await? else {
+            let Some(email) = app.user.recorded_owner_email(db, operator.tenant).await? else {
                 eprintln!("The operator tenant already has accounts and has no recorded owner.");
                 return Err(Error::Invalid);
             };
@@ -141,14 +144,14 @@ pub async fn create_owner(db: &Db, args: &[String]) -> Result<()> {
         }
         Err(FirstAdministratorError::Access(error)) => return Err(error),
     }
-    settle(&app).await?;
-    claim(&app, &origin).await
+    settle(db, &app).await?;
+    claim(db, &app, &origin).await
 }
 
 /// The owner's Person, business affiliation and first desk, finished when an
 /// earlier run left them unfinished.
-async fn settle(app: &crate::App) -> Result<()> {
-    match app.user.settle_bootstrap_affiliation().await {
+async fn settle(db: &mut Db, app: &crate::App) -> Result<()> {
+    match app.user.settle_bootstrap_affiliation(db).await {
         Ok(BootstrapAffiliation::Linked { .. }) => {
             println!(
                 "The owner now has a Person, business affiliation and desk in the platform operator's company."
@@ -172,8 +175,8 @@ async fn settle(app: &crate::App) -> Result<()> {
 }
 
 /// Sends or reports the owner's claim. The last line names its state.
-async fn claim(app: &crate::App, origin: &str) -> Result<()> {
-    match app.user.claim_owner().await {
+async fn claim(db: &mut Db, app: &crate::App, origin: &str) -> Result<()> {
+    match app.user.claim_owner(db).await {
         Ok(OwnerClaim::Sent { email }) => {
             println!("A claim link was emailed to {email}. The owner opens it, chooses a password, signs in at {origin}/login and sets up 2FA.");
             println!("Next: when the owner has chosen a password and set up 2FA, rerun the same command to confirm.");
@@ -247,7 +250,7 @@ async fn existing_operator(db: &Db) -> Result<Option<OperatorCompany>> {
 
 /// The operator tenant and company, provisioned through Company as
 /// `platform-provision` does (an operator tenant without a company gets one).
-async fn provision_operator(db: &Db, new: &NewOperator) -> Result<OperatorCompany> {
+async fn provision_operator(db: &mut Db, new: &NewOperator) -> Result<OperatorCompany> {
     let company = NewCompany {
         name: new.name.clone(),
         code: Some(new.code.clone()),

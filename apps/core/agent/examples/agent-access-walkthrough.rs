@@ -10,15 +10,13 @@ use bilibi_agent::{
 };
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_audit::RequestInfo;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::Db;
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use bilibi_user::UserService;
 use serde_json::json;
-use std::{
-    sync::Arc,
-    time::{Duration, Instant, SystemTime},
-};
+use std::time::{Duration, Instant, SystemTime};
 use tokio_postgres::{Client, Transaction};
 
 struct AgentPlan<'a> {
@@ -81,25 +79,30 @@ async fn connection_state(client: &Client, id: i64) -> Result<String> {
 }
 /// One approved device connection, polled after its receipt is due.
 async fn connect(
+    db: &mut Db,
     grants: &AgentAccess,
-    client: &Client,
     actor: &Scope,
     label: &str,
 ) -> std::result::Result<(i64, bilibi_agent::TokenResponse), OAuthError> {
-    let start = grants.start_device(CLIENT_ID, label).await?;
+    let start = grants.start_device(db, CLIENT_ID, label).await?;
     grants
-        .decide(actor, &start.user_code, Decision::Approve)
+        .decide(db, actor, &start.user_code, Decision::Approve)
         .await?;
     // Time travel: the client is allowed to poll now.
-    client
+    db.get()
+        .await
+        .map_err(Error::from)?
         .execute(
             "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
             &[],
         )
         .await
         .map_err(Error::from)?;
-    let tokens = grants.exchange(CLIENT_ID, &start.device_code).await?;
-    let id: i64 = client
+    let tokens = grants.exchange(db, CLIENT_ID, &start.device_code).await?;
+    let id: i64 = db
+        .get()
+        .await
+        .map_err(Error::from)?
         .query_one(
             "SELECT max(id) FROM core_agent_connections WHERE agent_id=$1",
             &[&label],
@@ -129,12 +132,22 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -146,13 +159,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         services.get::<bilibi_core::company::CompanyService>(bilibi_core::company::SERVICE)?;
     let users = services.get::<UserService>("core/user.accounts")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = db.get().await?;
     // Approving a connection ties it to a real browser session, so give each
     // stand-in login the session row its sign-in would have written.
     for (tenant, user) in [(1_i64, 1_i64), (1, 3), (1, 4), (1, 6), (2, 5)] {
-        sign_in_session(&client, tenant, user).await?;
+        sign_in_session(client, tenant, user).await?;
     }
     let actor = authentication
         .authenticate(&**client, 1, 1, "walkthrough".into())
@@ -167,13 +178,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("== device authorization ==");
     println!(
         "unknown client:   {}",
-        outcome(&grants.start_device("other-client", "codex").await)
+        outcome(&grants.start_device(db, "other-client", "codex").await)
     );
     println!(
         "blank agent id:   {}",
-        outcome(&grants.start_device(CLIENT_ID, "   ").await)
+        outcome(&grants.start_device(db, CLIENT_ID, "   ").await)
     );
-    let start = grants.start_device(CLIENT_ID, "Codex CLI").await?;
+    let start = grants.start_device(db, CLIENT_ID, "Codex CLI").await?;
     println!(
         "started:          user_code={} device_code={} expires_in={} interval={}",
         start.user_code,
@@ -191,26 +202,28 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "first poll:       {}",
-        outcome(&grants.exchange(CLIENT_ID, &start.device_code).await)
+        outcome(&grants.exchange(db, CLIENT_ID, &start.device_code).await)
     );
     println!(
         "early poll:       {}",
-        outcome(&grants.exchange(CLIENT_ID, &start.device_code).await)
+        outcome(&grants.exchange(db, CLIENT_ID, &start.device_code).await)
     );
     println!(
         "early poll again: {}",
-        outcome(&grants.exchange(CLIENT_ID, &start.device_code).await)
+        outcome(&grants.exchange(db, CLIENT_ID, &start.device_code).await)
     );
-    let interval: i32 = client
+    let interval: i32 = db
+        .get()
+        .await?
         .query_one("SELECT interval FROM core_agent_devices", &[])
         .await?
         .get(0);
     println!("poll interval after two early polls: {interval}s (5 + 5 + 5)");
     println!(
         "unknown code:     {}",
-        outcome(&grants.device(&actor, "ZZZZ-ZZZZ").await)
+        outcome(&grants.device(db, &actor, "ZZZZ-ZZZZ").await)
     );
-    let review = grants.device(&actor, &start.user_code).await?;
+    let review = grants.device(db, &actor, &start.user_code).await?;
     println!(
         "review:           agent_id={:?} receipt ends in {}s",
         review.agent_id,
@@ -224,7 +237,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "approve:          {}",
         outcome(
             &grants
-                .decide(&actor, &start.user_code, Decision::Approve)
+                .decide(db, &actor, &start.user_code, Decision::Approve)
                 .await
         )
     );
@@ -232,22 +245,23 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "approve again:    {}",
         outcome(
             &grants
-                .decide(&actor, &start.user_code, Decision::Approve)
+                .decide(db, &actor, &start.user_code, Decision::Approve)
                 .await
         )
     );
     println!(
         "poll before due:  {}",
-        outcome(&grants.exchange(CLIENT_ID, &start.device_code).await)
+        outcome(&grants.exchange(db, CLIENT_ID, &start.device_code).await)
     );
     println!("time travel: next_poll_at = now()");
-    client
+    db.get()
+        .await?
         .execute(
             "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
             &[],
         )
         .await?;
-    let tokens = grants.exchange(CLIENT_ID, &start.device_code).await?;
+    let tokens = grants.exchange(db, CLIENT_ID, &start.device_code).await?;
     println!(
         "redeemed:         access={} refresh={} token_type={} expires_in={} scope={:?}",
         hint(&tokens.access_token),
@@ -258,9 +272,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "redeem again:     {}",
-        outcome(&grants.exchange(CLIENT_ID, &start.device_code).await)
+        outcome(&grants.exchange(db, CLIENT_ID, &start.device_code).await)
     );
-    let device_row = client.query_one("SELECT status, octet_length(device_hash), octet_length(user_hash) FROM core_agent_devices", &[]).await?;
+    let device_row = db.get().await?.query_one("SELECT status, octet_length(device_hash), octet_length(user_hash) FROM core_agent_devices", &[]).await?;
     println!(
         "receipt row:      status={} device_hash={} bytes user_hash={} bytes",
         device_row.get::<_, String>(0),
@@ -269,23 +283,30 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "raw device code in any device row: {}",
-        stored_plaintext(&client, "core_agent_devices", &start.device_code).await?
+        stored_plaintext(&**db.get().await?, "core_agent_devices", &start.device_code).await?
     );
     println!(
         "raw access token in any token row: {}",
-        stored_plaintext(&client, "core_agent_tokens", &tokens.access_token).await?
+        stored_plaintext(
+            &**db.get().await?,
+            "core_agent_tokens",
+            &tokens.access_token
+        )
+        .await?
     );
-    let connection_id: i64 = client
+    let connection_id: i64 = db
+        .get()
+        .await?
         .query_one("SELECT max(id) FROM core_agent_connections", &[])
         .await?
         .get(0);
     println!(
         "connection {connection_id}: {}",
-        connection_state(&client, connection_id).await?
+        connection_state(&**db.get().await?, connection_id).await?
     );
 
     println!("\n== bearer authentication ==");
-    let claims = grants.authenticate(&tokens.access_token, None).await?;
+    let claims = grants.authenticate(db, &tokens.access_token, None).await?;
     println!(
         "valid token:      connection={} tenant={} user={} organisation={:?} person={:?}",
         claims.connection, claims.tenant, claims.user, claims.organisation, claims.person
@@ -294,56 +315,58 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "wrong resource:   {}",
         outcome(
             &grants
-                .authenticate(&tokens.access_token, Some("https://mcp.example"))
+                .authenticate(db, &tokens.access_token, Some("https://mcp.example"))
                 .await
         )
     );
     println!(
         "garbage token:    {}",
-        outcome(&grants.authenticate("not-a-token", None).await)
+        outcome(&grants.authenticate(db, "not-a-token", None).await)
     );
     println!(
         "refresh as token: {}",
-        outcome(&grants.authenticate(&tokens.refresh_token, None).await)
+        outcome(&grants.authenticate(db, &tokens.refresh_token, None).await)
     );
 
     println!("\n== provider desk and agent plan binding ==");
-    client
+    db.get().await?
         .execute(
             "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,1),(1,3,2) ON CONFLICT DO NOTHING",
             &[],
         )
         .await?;
-    client
+    db.get()
+        .await?
         .execute(
             "UPDATE users SET last_desk_id=1 WHERE tenant_id=1 AND id=6",
             &[],
         )
         .await?;
     let remembered_provider_actor = authentication
-        .authenticate(&**client, 1, 6, "walkthrough".into())
+        .authenticate(&**db.get().await?, 1, 6, "walkthrough".into())
         .await?;
-    client
+    db.get().await?
         .execute(
             "DELETE FROM user_external_identities WHERE provider_id IN (SELECT id FROM user_identity_providers WHERE public_id='walkthrough-provider')",
             &[],
         )
         .await?;
-    client
+    db.get()
+        .await?
         .execute(
             "DELETE FROM user_identity_providers WHERE public_id='walkthrough-provider'",
             &[],
         )
         .await?;
-    let provider: i64 = client
+    let provider: i64 = db.get().await?
         .query_one("INSERT INTO user_identity_providers(tenant_id,company_id,public_id,configured_by,method,enabled,version) VALUES(1,2,'walkthrough-provider',6,'oidc',true,1) RETURNING id", &[])
         .await?
         .get(0);
-    let link: i64 = client
+    let link: i64 = db.get().await?
         .query_one("INSERT INTO user_external_identities(tenant_id,provider_id,company_id,user_id,issuer,subject) VALUES(1,$1,2,6,'https://id.example.test','agent') RETURNING id", &[&provider])
         .await?
         .get(0);
-    let provider_connection: i64 = client
+    let provider_connection: i64 = db.get().await?
         .query_one("INSERT INTO core_agent_connections(tenant_id,user_id,person_id,agent_id,client_id,expires_at,provider_public,provider_version,provider_link,provider_token_hash,enabled_session_id) VALUES(1,6,3,'Company identity provider','company-provider',now()+interval '1 hour','walkthrough-provider',1,$1,sha256(convert_to('walkthrough-provider-token','UTF8')),encode(sha256(convert_to('walkthrough-1-6','UTF8')),'hex')) RETURNING id", &[&link])
         .await?
         .get(0);
@@ -357,7 +380,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     let provider_company = users
         .prove_provider_access(
-            &**client,
+            &**db.get().await?,
             &remembered_provider_actor,
             "walkthrough-provider",
             1,
@@ -365,7 +388,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let provider_actor = authentication
-        .reprove_work_company(&**client, &remembered_provider_actor, provider_company)
+        .reprove_work_company(
+            &**db.get().await?,
+            &remembered_provider_actor,
+            provider_company,
+        )
         .await?;
     println!(
         "provider company overrides remembered desk: {}",
@@ -373,7 +400,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             && remembered_provider_actor.current_company() != Some(provider_company)
     );
     let browser = users
-        .login("ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
         .await?;
     println!("browser session for desk switch created: true");
     let authority = AgentPlan {
@@ -382,13 +409,16 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     users
         .choose_company(
+            db,
             &browser.token,
             &browser.csrf,
             Some(2),
             &RequestInfo::default(),
         )
         .await?;
-    let version = client
+    let version = db
+        .get()
+        .await?
         .query_opt(
             "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
             &[],
@@ -396,18 +426,19 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?
         .map_or(0, |row| row.get(0));
     let operations = [reference_operation(91, version)];
-    let mut held_client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let held_company = held_client.transaction().await?;
-    held_company
-        .query_one(
-            "SELECT id FROM companies WHERE tenant_id=1 AND id=$1 FOR UPDATE",
-            &[&provider_company.get()],
-        )
-        .await?;
+    // Another session holds the provider's company row.
+    let held_company = bilibi_walkthrough_fixture::Held::open(
+        &pool,
+        &format!(
+            "SELECT id FROM companies WHERE tenant_id=1 AND id={} FOR UPDATE",
+            provider_company.get()
+        ),
+    )
+    .await?;
     let started = Instant::now();
-    let held_seal = grants.seal(&provider_claims, "workplace-proof", None).await;
+    let held_seal = grants
+        .seal(db, &provider_claims, "workplace-proof", None)
+        .await;
     if !matches!(
         held_seal,
         Err(OAuthError::Other(ref error)) if error.is_retryable_lock_contention()
@@ -416,7 +447,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Internal.into());
     }
     let started = Instant::now();
-    let held_plan = plans.preview(&authority, &operations).await;
+    let held_plan = plans.preview(db, &authority, &operations).await;
     if !matches!(
         held_plan,
         Err(bilibi_agent_api::Error::Backend(Error::Conflict))
@@ -425,8 +456,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Internal.into());
     }
     println!("held company row returned retryable proof and plan refusals: true");
-    held_company.rollback().await?;
-    let plan = plans.preview(&authority, &operations).await?;
+    held_company.release().await?;
+    let plan = plans.preview(db, &authority, &operations).await?;
     let captured_company = plan["work_company_id"].as_i64().ok_or(Error::Internal)?;
     if captured_company != provider_company.get() {
         return Err(Error::Unauthorized.into());
@@ -434,6 +465,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("agent dry run used provider desk B: true");
     users
         .choose_company(
+            db,
             &browser.token,
             &browser.csrf,
             Some(1),
@@ -442,15 +474,19 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!("browser session switched from desk B to desk A: true");
     let agent_scope = grants
-        .seal(&provider_claims, "workplace-proof", None)
+        .seal(db, &provider_claims, "workplace-proof", None)
         .await?;
     if agent_scope.current_company() != Some(provider_company) {
         return Err(Error::Unauthorized.into());
     }
     println!("provider-bound agent grant re-proved after switch: true");
-    plans.commit(&agent_scope, &authority, &operations).await?;
+    plans
+        .commit(db, &agent_scope, &authority, &operations)
+        .await?;
     println!("browser desk changed after preview; agent write rechecked and committed: true");
-    let version = client
+    let version = db
+        .get()
+        .await?
         .query_one(
             "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
             &[],
@@ -458,44 +494,43 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     let operations = [reference_operation(92, version)];
-    let plan = plans.preview(&authority, &operations).await?;
+    let plan = plans.preview(db, &authority, &operations).await?;
     let captured_company = plan["work_company_id"].as_i64().ok_or(Error::Internal)?;
     if captured_company != provider_company.get() {
         return Err(Error::Unauthorized.into());
     }
-    client
+    db.get()
+        .await?
         .execute(
             "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=3 AND company_id=2",
             &[],
         )
         .await?;
-    let lost_desk = plans.commit(&agent_scope, &authority, &operations).await;
+    let lost_desk = plans
+        .commit(db, &agent_scope, &authority, &operations)
+        .await;
     if lost_desk.is_ok() {
         return Err(Error::Unauthorized.into());
     }
     println!("captured desk removed after preview; commit refused: true");
-    client
+    db.get().await?
         .execute(
             "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,2) ON CONFLICT DO NOTHING",
             &[],
         )
         .await?;
-    users.logout(&browser.token, &browser.csrf).await?;
-    let mut desk_client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let held_desk = desk_client.transaction().await?;
-    held_desk
-        .query_one(
-            "SELECT id FROM user_desks WHERE tenant_id=1 AND person_id=3 AND company_id=2 FOR UPDATE",
-            &[],
-        )
-        .await?;
+    users.logout(db, &browser.token, &browser.csrf).await?;
+    // Another session holds the desk row.
+    let held_desk = bilibi_walkthrough_fixture::Held::open(
+        &pool,
+        "SELECT id FROM user_desks WHERE tenant_id=1 AND person_id=3 AND company_id=2 FOR UPDATE",
+    )
+    .await?;
     // A desk row held by another transaction: the workplace proof takes the
     // company before the desk and bounds its wait, so the plan is refused as
     // retryable instead of hanging.
     let started = Instant::now();
-    let held_desk_plan = plans.preview(&authority, &operations).await;
+    let held_desk_plan = plans.preview(db, &authority, &operations).await;
     if !matches!(
         held_desk_plan,
         Err(bilibi_agent_api::Error::Backend(Error::Conflict))
@@ -510,11 +545,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // company/desk lock cycle for an archive to deadlock on.
     tokio::time::timeout(
         Duration::from_secs(2),
-        companies.archive_company(&actor, 2, Some("Walkthrough lock order")),
+        companies.archive_company(db, &actor, 2, Some("Walkthrough lock order")),
     )
     .await
     .map_err(|_| Error::Internal)??;
-    let kept: bool = client
+    let kept: bool = db.get().await?
         .query_one(
             "SELECT c.status='archived' AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=c.tenant_id AND d.company_id=c.id AND d.person_id=3) FROM companies c WHERE c.tenant_id=1 AND c.id=2",
             &[],
@@ -524,7 +559,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if !kept {
         return Err(Error::Internal.into());
     }
-    held_desk.rollback().await?;
+    held_desk.release().await?;
     println!("archive finished behind the held desk row and kept the desk: true");
 
     println!("\n== observed agent IDs ==");
@@ -537,10 +572,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         println!(
             "observe {:?}: {}",
             stated.unwrap_or("<none>"),
-            outcome(&grants.observe(&claims, stated, None, None).await)
+            outcome(&grants.observe(db, &claims, stated, None, None).await)
         );
     }
-    let listed = grants.list_connections(&actor).await?;
+    let listed = grants.list_connections(db, &actor).await?;
     println!(
         "listed: {} connection(s); first agent_id={:?} also seen as {:?}",
         listed.len(),
@@ -550,6 +585,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     for index in 0..25 {
         grants
             .observe(
+                db,
                 &claims,
                 Some(&format!("rotating-id-{index:02}")),
                 None,
@@ -557,7 +593,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
     }
-    let seen = &grants.list_connections(&actor).await?[0].seen_agent_ids;
+    let seen = &grants.list_connections(db, &actor).await?[0].seen_agent_ids;
     println!(
         "after 25 more distinct IDs: kept {} of limit {SEEN_LIMIT}; oldest kept={:?}; '(not stated)' kept={}",
         seen.len(),
@@ -566,16 +602,20 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "other tenant lists: {} connection(s)",
-        grants.list_connections(&other).await?.len()
+        grants.list_connections(db, &other).await?.len()
     );
 
     println!("\n== refresh rotation and replay ==");
     println!(
         "wrong client:     {}",
-        outcome(&grants.refresh("chatgpt", &tokens.refresh_token, None).await)
+        outcome(
+            &grants
+                .refresh(db, "chatgpt", &tokens.refresh_token, None)
+                .await
+        )
     );
     let rotated = grants
-        .refresh(CLIENT_ID, &tokens.refresh_token, None)
+        .refresh(db, CLIENT_ID, &tokens.refresh_token, None)
         .await?;
     println!(
         "rotated:          access={} refresh={} expires_in={}",
@@ -585,56 +625,60 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "first access token after rotation: {}",
-        outcome(&grants.authenticate(&tokens.access_token, None).await)
+        outcome(&grants.authenticate(db, &tokens.access_token, None).await)
     );
     println!(
         "connection {connection_id}: {}",
-        connection_state(&client, connection_id).await?
+        connection_state(&**db.get().await?, connection_id).await?
     );
     println!(
         "replay first refresh token: {}",
-        outcome(&grants.refresh(CLIENT_ID, &tokens.refresh_token, None).await)
+        outcome(
+            &grants
+                .refresh(db, CLIENT_ID, &tokens.refresh_token, None)
+                .await
+        )
     );
     println!(
         "connection {connection_id}: {}",
-        connection_state(&client, connection_id).await?
+        connection_state(&**db.get().await?, connection_id).await?
     );
     println!(
         "rotated access token now: {}",
-        outcome(&grants.authenticate(&rotated.access_token, None).await)
+        outcome(&grants.authenticate(db, &rotated.access_token, None).await)
     );
     println!(
         "rotated refresh token now: {}",
         outcome(
             &grants
-                .refresh(CLIENT_ID, &rotated.refresh_token, None)
+                .refresh(db, CLIENT_ID, &rotated.refresh_token, None)
                 .await
         )
     );
     println!(
         "observe on revoked grant: {}",
-        outcome(&grants.observe(&claims, Some("late"), None, None).await)
+        outcome(&grants.observe(db, &claims, Some("late"), None, None).await)
     );
 
     println!("\n== refusal ==");
-    let denied = grants.start_device(CLIENT_ID, "Denied agent").await?;
+    let denied = grants.start_device(db, CLIENT_ID, "Denied agent").await?;
     println!(
         "deny:             {}",
         outcome(
             &grants
-                .decide(&actor, &denied.user_code, Decision::Deny)
+                .decide(db, &actor, &denied.user_code, Decision::Deny)
                 .await
         )
     );
     println!(
         "poll after deny:  {}",
-        outcome(&grants.exchange(CLIENT_ID, &denied.device_code).await)
+        outcome(&grants.exchange(db, CLIENT_ID, &denied.device_code).await)
     );
 
     println!("\n== expiry ==");
-    let stale = grants.start_device(CLIENT_ID, "Slow agent").await?;
+    let stale = grants.start_device(db, CLIENT_ID, "Slow agent").await?;
     println!("time travel: receipt expires_at = now() - 1s");
-    client
+    db.get().await?
         .execute(
             "UPDATE core_agent_devices SET expires_at=now()-interval '1 second' WHERE status='pending'",
             &[],
@@ -642,23 +686,24 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!(
         "review expired:   {}",
-        outcome(&grants.device(&actor, &stale.user_code).await)
+        outcome(&grants.device(db, &actor, &stale.user_code).await)
     );
     println!(
         "approve expired:  {}",
         outcome(
             &grants
-                .decide(&actor, &stale.user_code, Decision::Approve)
+                .decide(db, &actor, &stale.user_code, Decision::Approve)
                 .await
         )
     );
     println!(
         "poll expired:     {}",
-        outcome(&grants.exchange(CLIENT_ID, &stale.device_code).await)
+        outcome(&grants.exchange(db, CLIENT_ID, &stale.device_code).await)
     );
-    let (ended_id, ended) = connect(&grants, &client, &actor, "Ending agent").await?;
+    let (ended_id, ended) = connect(db, &grants, &actor, "Ending agent").await?;
     println!("time travel: connection {ended_id} expires_at = now() - 1s");
-    client
+    db.get()
+        .await?
         .execute(
             "UPDATE core_agent_connections SET expires_at=now()-interval '1 second' WHERE id=$1",
             &[&ended_id],
@@ -666,62 +711,75 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!(
         "access after end: {}",
-        outcome(&grants.authenticate(&ended.access_token, None).await)
+        outcome(&grants.authenticate(db, &ended.access_token, None).await)
     );
     println!(
         "refresh after end: {}",
-        outcome(&grants.refresh(CLIENT_ID, &ended.refresh_token, None).await)
+        outcome(
+            &grants
+                .refresh(db, CLIENT_ID, &ended.refresh_token, None)
+                .await
+        )
     );
 
     println!("\n== injected identity proof ==");
-    let (frozen_id, frozen) = connect(&grants, &client, &actor, "Frozen agent").await?;
+    let (frozen_id, frozen) = connect(db, &grants, &actor, "Frozen agent").await?;
     println!("account 1 suspended (UPDATE users SET status='suspended')");
-    client
+    db.get()
+        .await?
         .execute("UPDATE users SET status='suspended' WHERE id=1", &[])
         .await?;
     println!(
         "refresh while suspended: {}",
-        outcome(&grants.refresh(CLIENT_ID, &frozen.refresh_token, None).await)
+        outcome(
+            &grants
+                .refresh(db, CLIENT_ID, &frozen.refresh_token, None)
+                .await
+        )
     );
     println!(
         "connection {frozen_id}: {} (refusal did not spend the token)",
-        connection_state(&client, frozen_id).await?
+        connection_state(&**db.get().await?, frozen_id).await?
     );
-    client
+    db.get()
+        .await?
         .execute("UPDATE users SET status='active' WHERE id=1", &[])
         .await?;
     println!(
         "refresh after reinstatement: {}",
-        outcome(&grants.refresh(CLIENT_ID, &frozen.refresh_token, None).await)
+        outcome(
+            &grants
+                .refresh(db, CLIENT_ID, &frozen.refresh_token, None)
+                .await
+        )
     );
 
     println!("\n== revocation by owner ==");
-    let (own_id, own) = connect(&grants, &client, &actor, "Revoked agent").await?;
+    let (own_id, own) = connect(db, &grants, &actor, "Revoked agent").await?;
     println!(
         "other tenant revokes {own_id}: {}",
-        outcome(&grants.revoke(&other, own_id).await)
+        outcome(&grants.revoke(db, &other, own_id).await)
     );
     println!(
         "owner revokes {own_id}:        {}",
-        outcome(&grants.revoke(&actor, own_id).await)
+        outcome(&grants.revoke(db, &actor, own_id).await)
     );
     println!(
         "owner revokes again:      {}",
-        outcome(&grants.revoke(&actor, own_id).await)
+        outcome(&grants.revoke(db, &actor, own_id).await)
     );
     println!(
         "access after revoke:      {}",
-        outcome(&grants.authenticate(&own.access_token, None).await)
+        outcome(&grants.authenticate(db, &own.access_token, None).await)
     );
 
     println!("\n== account credential resets revoke AI ==");
     let staff = authentication
-        .authenticate(&**client, 1, 3, "walkthrough".into())
+        .authenticate(&**db.get().await?, 1, 3, "walkthrough".into())
         .await?;
-    let (reset_id, reset_connection) =
-        connect(&grants, &client, &staff, "Password reset agent").await?;
+    let (reset_id, reset_connection) = connect(db, &grants, &staff, "Password reset agent").await?;
     let reset_token = "walkthrough-password-reset-token";
-    client
+    db.get().await?
         .execute(
             "INSERT INTO password_reset_tokens(identity_id,token_hash,created_at,expires_at) VALUES((SELECT identity_id FROM users WHERE tenant_id=1 AND id=3),sha256(convert_to($1,'UTF8')),now(),now()+interval '1 hour') ON CONFLICT (identity_id) DO UPDATE SET token_hash=excluded.token_hash,created_at=excluded.created_at,expires_at=excluded.expires_at",
             &[&reset_token],
@@ -729,45 +787,46 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     users
         .reset_password(
+            db,
             "staff@example.test",
             reset_token,
             "walkthrough-reset-secret",
         )
         .await?;
     let reset_refused = grants
-        .authenticate(&reset_connection.access_token, None)
+        .authenticate(db, &reset_connection.access_token, None)
         .await;
     if !matches!(reset_refused, Err(OAuthError::InvalidToken)) {
         return Err(Error::Internal.into());
     }
     println!(
         "password reset: next bearer refused invalid_token; {}",
-        connection_state(&client, reset_id).await?
+        connection_state(&**db.get().await?, reset_id).await?
     );
 
-    sign_in_session(&client, 1, 3).await?;
+    sign_in_session(&**db.get().await?, 1, 3).await?;
     let (two_factor_id, two_factor_connection) =
-        connect(&grants, &client, &staff, "2FA reset agent").await?;
-    client
+        connect(db, &grants, &staff, "2FA reset agent").await?;
+    db.get().await?
         .execute(
             "INSERT INTO user_two_factor(identity_id,secret,confirmed_at) VALUES((SELECT identity_id FROM users WHERE tenant_id=1 AND id=3),'{}',now()) ON CONFLICT (identity_id) DO UPDATE SET confirmed_at=now()",
             &[],
         )
         .await?;
     users
-        .reset_two_factor_by_email("staff@example.test")
+        .reset_two_factor_by_email(db, "staff@example.test")
         .await?;
     let two_factor_refused = grants
-        .authenticate(&two_factor_connection.access_token, None)
+        .authenticate(db, &two_factor_connection.access_token, None)
         .await;
     if !matches!(two_factor_refused, Err(OAuthError::InvalidToken)) {
         return Err(Error::Internal.into());
     }
     println!(
         "2FA reset: next bearer refused invalid_token; {}",
-        connection_state(&client, two_factor_id).await?
+        connection_state(&**db.get().await?, two_factor_id).await?
     );
-    let ended: i64 = client
+    let ended: i64 = db.get().await?
         .query_one(
             "SELECT count(*) FROM core_agent_connections WHERE tenant_id=1 AND user_id=3 AND revoked_at IS NOT NULL",
             &[],
@@ -789,7 +848,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "register wildcard client: {}",
         outcome(
             &grants
-                .register_client(&registration("https://*.chatgpt.com/cb"))
+                .register_client(db, &registration("https://*.chatgpt.com/cb"))
                 .await
         )
     );
@@ -797,11 +856,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "register http client: {}",
         outcome(
             &grants
-                .register_client(&registration("http://chatgpt.com/cb"))
+                .register_client(db, &registration("http://chatgpt.com/cb"))
                 .await
         )
     );
-    let registered = grants.register_client(&registration(callback)).await?;
+    let registered = grants.register_client(db, &registration(callback)).await?;
     let registered_id = registered["client_id"].as_str().unwrap();
     let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-verifier";
     let params = AuthorizeParams {
@@ -853,15 +912,15 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ] {
         println!(
             "{label:<22}{}",
-            outcome(&grants.authorization_request(&broken, resource).await)
+            outcome(&grants.authorization_request(db, &broken, resource).await)
         );
     }
-    let request = grants.authorization_request(&params, resource).await?;
+    let request = grants.authorization_request(db, &params, resource).await?;
     println!(
         "valid request:        client_name={:?} state={:?} scope={:?}",
         request.client_name, request.state, request.scope
     );
-    let code = grants.authorize(&actor, &params, resource).await?;
+    let code = grants.authorize(db, &actor, &params, resource).await?;
     println!("consented:            code={}", hint(&code));
     let exchange = CodeExchange {
         code: code.clone(),
@@ -875,6 +934,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         outcome(
             &grants
                 .exchange_code(
+                    db,
                     &CodeExchange {
                         code_verifier: format!("{verifier}x"),
                         ..exchange.clone()
@@ -886,9 +946,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "wrong resource:       {}",
-        outcome(&grants.exchange_code(&exchange, "https://elsewhere").await)
+        outcome(
+            &grants
+                .exchange_code(db, &exchange, "https://elsewhere")
+                .await
+        )
     );
-    let mcp = grants.exchange_code(&exchange, resource).await?;
+    let mcp = grants.exchange_code(db, &exchange, resource).await?;
     println!(
         "redeemed:             access={} scope={:?} expires_in={}",
         hint(&mcp.access_token),
@@ -897,27 +961,35 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "bearer for resource:  {}",
-        outcome(&grants.authenticate(&mcp.access_token, Some(resource)).await)
+        outcome(
+            &grants
+                .authenticate(db, &mcp.access_token, Some(resource))
+                .await
+        )
     );
     println!(
         "bearer without resource: {}",
-        outcome(&grants.authenticate(&mcp.access_token, None).await)
+        outcome(&grants.authenticate(db, &mcp.access_token, None).await)
     );
     let mcp_rotated = grants
-        .refresh("chatgpt", &mcp.refresh_token, Some(resource))
+        .refresh(db, "chatgpt", &mcp.refresh_token, Some(resource))
         .await;
     println!("refresh as chatgpt:   {}", outcome(&mcp_rotated));
     println!(
         "code replay:          {}",
-        outcome(&grants.exchange_code(&exchange, resource).await)
+        outcome(&grants.exchange_code(db, &exchange, resource).await)
     );
     println!(
         "bearer after replay:  {}",
-        outcome(&grants.authenticate(&mcp.access_token, Some(resource)).await)
+        outcome(
+            &grants
+                .authenticate(db, &mcp.access_token, Some(resource))
+                .await
+        )
     );
     println!(
         "raw code in any code row: {}",
-        stored_plaintext(&client, "core_agent_authorization_codes", &code).await?
+        stored_plaintext(&**db.get().await?, "core_agent_authorization_codes", &code).await?
     );
 
     println!("\n== device grant for the MCP resource ==");
@@ -925,6 +997,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // MCP audience, and may not name itself.
     let foreign = grants
         .start_device_for(
+            db,
             CLIENT_ID,
             Some("Cloud bot"),
             Some("https://elsewhere/mcp"),
@@ -933,35 +1006,38 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await;
     println!("foreign resource:     {}", outcome(&foreign));
     let cloud = grants
-        .start_device_for(CLIENT_ID, None, Some(resource), resource)
+        .start_device_for(db, CLIENT_ID, None, Some(resource), resource)
         .await?;
-    let review = grants.device(&actor, &cloud.user_code).await?;
+    let review = grants.device(db, &actor, &cloud.user_code).await?;
     println!("unnamed request:      reviewed as {:?}", review.agent_id);
     grants
-        .decide(&actor, &cloud.user_code, Decision::Approve)
+        .decide(db, &actor, &cloud.user_code, Decision::Approve)
         .await?;
-    client
+    db.get()
+        .await?
         .execute(
             "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
             &[],
         )
         .await?;
-    let cloud_tokens = grants.exchange(CLIENT_ID, &cloud.device_code).await?;
+    let cloud_tokens = grants.exchange(db, CLIENT_ID, &cloud.device_code).await?;
     let at_mcp = grants
-        .authenticate(&cloud_tokens.access_token, Some(resource))
+        .authenticate(db, &cloud_tokens.access_token, Some(resource))
         .await;
-    let at_api = grants.authenticate(&cloud_tokens.access_token, None).await;
+    let at_api = grants
+        .authenticate(db, &cloud_tokens.access_token, None)
+        .await;
     println!("token scope:          {:?}", cloud_tokens.scope);
     println!("bearer at /mcp:       {}", outcome(&at_mcp));
     println!("bearer at /api/v1:    {}", outcome(&at_api));
     let missing_resource = grants
-        .refresh(CLIENT_ID, &cloud_tokens.refresh_token, None)
+        .refresh(db, CLIENT_ID, &cloud_tokens.refresh_token, None)
         .await;
     let refreshed = grants
-        .refresh(CLIENT_ID, &cloud_tokens.refresh_token, Some(resource))
+        .refresh(db, CLIENT_ID, &cloud_tokens.refresh_token, Some(resource))
         .await?;
     let renewed = grants
-        .authenticate(&refreshed.access_token, Some(resource))
+        .authenticate(db, &refreshed.access_token, Some(resource))
         .await?;
     println!("refresh with no resource: {}", outcome(&missing_resource));
     println!("refresh for resource: same approved connection");
@@ -981,10 +1057,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // A cloud app registers itself for the device grant, with no callback,
     // and only that client redeems the code it was issued.
     let cloud = grants
-        .register_client(&serde_json::from_value(json!({
-            "client_name": "Cloud app",
-            "grant_types": [bilibi_agent::DEVICE_GRANT, "refresh_token"],
-        }))?)
+        .register_client(
+            db,
+            &serde_json::from_value(json!({
+                "client_name": "Cloud app",
+                "grant_types": [bilibi_agent::DEVICE_GRANT, "refresh_token"],
+            }))?,
+        )
         .await?;
     let cloud_client = cloud["client_id"].as_str().unwrap_or_default().to_owned();
     println!(
@@ -992,36 +1071,42 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         cloud["grant_types"], cloud["redirect_uris"]
     );
     let neither = grants
-        .register_client(&serde_json::from_value(
-            json!({"client_name": "No grant", "grant_types": ["refresh_token"]}),
-        )?)
+        .register_client(
+            db,
+            &serde_json::from_value(
+                json!({"client_name": "No grant", "grant_types": ["refresh_token"]}),
+            )?,
+        )
         .await;
     println!("neither grant:        {}", outcome(&neither));
     let unregistered = grants
-        .start_device_for("nobody-registered-this", None, None, resource)
+        .start_device_for(db, "nobody-registered-this", None, None, resource)
         .await;
     println!("unknown client:       {}", outcome(&unregistered));
     let code_only = grants
-        .start_device_for(registered_id, None, None, resource)
+        .start_device_for(db, registered_id, None, None, resource)
         .await;
     println!("code-grant client:    {}", outcome(&code_only));
     let by_client = grants
-        .start_device_for(&cloud_client, None, Some(resource), resource)
+        .start_device_for(db, &cloud_client, None, Some(resource), resource)
         .await?;
-    let named = grants.device(&actor, &by_client.user_code).await?;
+    let named = grants.device(db, &actor, &by_client.user_code).await?;
     println!("review names:         {:?}", named.agent_id);
     grants
-        .decide(&actor, &by_client.user_code, Decision::Approve)
+        .decide(db, &actor, &by_client.user_code, Decision::Approve)
         .await?;
-    let foreign_redeem = grants.exchange(CLIENT_ID, &by_client.device_code).await;
+    let foreign_redeem = grants.exchange(db, CLIENT_ID, &by_client.device_code).await;
     println!("redeem as another:    {}", outcome(&foreign_redeem));
-    client
+    db.get()
+        .await?
         .execute(
             "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
             &[],
         )
         .await?;
-    let own_redeem = grants.exchange(&cloud_client, &by_client.device_code).await;
+    let own_redeem = grants
+        .exchange(db, &cloud_client, &by_client.device_code)
+        .await;
     println!("redeem as itself:     {}", outcome(&own_redeem));
     if cloud["redirect_uris"] != json!([])
         || !matches!(neither, Err(OAuthError::InvalidClientMetadata))
@@ -1040,7 +1125,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut misses = 0u32;
     let mut slowed = 0u32;
     for _ in 0..=bilibi_agent::DEVICE_LOOKUPS_PER_MINUTE {
-        match grants.device(&other, "ZZZZ-ZZZZ").await {
+        match grants.device(db, &other, "ZZZZ-ZZZZ").await {
             Err(OAuthError::InvalidUserCode) => misses += 1,
             Err(OAuthError::SlowDown) => slowed += 1,
             answer => return Err(format!("unexpected lookup answer: {}", outcome(&answer)).into()),
@@ -1055,30 +1140,36 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // The public endpoint writes a receipt per request; the scheduled worker
     // deletes them a day after they expired. Time travel: every finished
     // receipt of this run expired two days ago.
-    let waiting = grants.start_device(CLIENT_ID, "Still waiting").await?;
-    let aged = client
+    let waiting = grants.start_device(db, CLIENT_ID, "Still waiting").await?;
+    let aged = db.get().await?
         .execute(
             "UPDATE core_agent_devices SET expires_at=now()-interval '2 days' WHERE status IN ('used','denied','approved')",
             &[],
         )
         .await?;
-    let connections_before: i64 = client
+    let connections_before: i64 = db
+        .get()
+        .await?
         .query_one("SELECT count(*) FROM core_agent_connections", &[])
         .await?
         .get(0);
-    let deleted = grants.prune_devices().await?;
-    let left: i64 = client
+    let deleted = grants.prune_devices(db).await?;
+    let left: i64 = db
+        .get()
+        .await?
         .query_one(
             "SELECT count(*) FROM core_agent_devices WHERE expires_at < now()-interval '1 day'",
             &[],
         )
         .await?
         .get(0);
-    let connections_after: i64 = client
+    let connections_after: i64 = db
+        .get()
+        .await?
         .query_one("SELECT count(*) FROM core_agent_connections", &[])
         .await?
         .get(0);
-    let still_waiting = grants.device(&actor, &waiting.user_code).await;
+    let still_waiting = grants.device(db, &actor, &waiting.user_code).await;
     println!("receipts aged two days: {aged}; deleted: {deleted}; old ones left: {left}");
     println!("a receipt still waiting: {}", outcome(&still_waiting));
     println!("connections before and after: {connections_before} and {connections_after}");
@@ -1090,7 +1181,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         return Err("the device receipt cleanup did not delete exactly the old receipts".into());
     }
-    println!("second run deletes: {}", grants.prune_devices().await?);
+    println!("second run deletes: {}", grants.prune_devices(db).await?);
 
     println!("\n== host throttle ==");
     let throttle = Throttle::default();
@@ -1100,7 +1191,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("four requests with limit 3 per minute: {decisions:?}");
 
     println!("\n== audit evidence ==");
-    for row in client
+    for row in db.get().await?
         .query(
             "SELECT event,actor_type,count(*) FROM base_audit_actions WHERE event LIKE 'agent_access.%' AND trace_id IS NOT NULL GROUP BY 1,2 ORDER BY 1,2",
             &[],
@@ -1114,7 +1205,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             row.get::<_, i64>(2)
         );
     }
-    for row in client
+    for row in db.get().await?
         .query(
             "SELECT auditable_type,event,count(*) FROM base_audit_mutations WHERE auditable_type LIKE 'agent_%' GROUP BY 1,2 ORDER BY 1,2",
             &[],
@@ -1128,7 +1219,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             row.get::<_, i64>(2)
         );
     }
-    let leaked: bool = client.query_one("SELECT coalesce(bool_or(new_values::text ~ '(device|user|token|code)_hash'), false) FROM base_audit_mutations WHERE auditable_type LIKE 'agent_%'", &[]).await?.get(0);
+    let leaked: bool = db.get().await?.query_one("SELECT coalesce(bool_or(new_values::text ~ '(device|user|token|code)_hash'), false) FROM base_audit_mutations WHERE auditable_type LIKE 'agent_%'", &[]).await?.get(0);
     println!("digest field names in audit values: {leaked}");
 
     println!(

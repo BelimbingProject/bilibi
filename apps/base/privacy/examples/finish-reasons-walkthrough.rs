@@ -10,7 +10,8 @@
 //! when a check fails. `BILIBI_FINISH_REASONS_KEEP_FAILING=yes` stops after
 //! the timeout, leaving the request failing for a look at its page.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_privacy::{NewRequest, Privacy, RequestKind, RequestView, FINISH_WORKER, SERVICE};
 use bilibi_settings::{Settings, Target};
@@ -77,14 +78,14 @@ fn code(key: &str, step: u64) -> String {
     ]);
     format!("{:06}", binary % 1_000_000)
 }
-async fn enroll(app: &bilibi_web::App, scope: &Scope) -> Result<String> {
+async fn enroll(db: &mut Db, app: &bilibi_web::App, scope: &Scope) -> Result<String> {
     let enrollment = app
         .user
-        .begin_two_factor(scope, bilibi_walkthrough_fixture::PASSWORD)
+        .begin_two_factor(db, scope, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|e| format!("begin two-factor: {e:?}"))?;
     app.user
-        .confirm_two_factor(scope, &code(&enrollment.key, now_step()))
+        .confirm_two_factor(db, scope, &code(&enrollment.key, now_step()))
         .await
         .map_err(|e| format!("confirm two-factor: {e:?}"))?;
     Ok(enrollment.key)
@@ -136,83 +137,83 @@ async fn main() -> Result<()> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if std::env::args().nth(1).as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
     // Background work needs real desks (ADR 19).
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human') ON CONFLICT DO NOTHING; \
         UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,3,1) ON CONFLICT DO NOTHING; \
         SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35579")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35579")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
-    async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope> {
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(&login.token).await?)
+        Ok(app.security.guard(db, &login.token).await?)
     }
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let admin = login(&app, "admin@example.test").await?;
-    let second = login(&app, "ai@agent.my").await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let second = login(db, &app, "ai@agent.my").await?;
     let privacy = app.services.get::<Privacy>(SERVICE)?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let settings = app.services.get::<Settings>("base/settings.store")?;
-    let second_key = enroll(&app, &second).await?;
+    let second_key = enroll(db, &app, &second).await?;
     // Enrollment can also accept the next step if the six digits coincide.
     let last_possible_enrollment_step = now_step() + 1;
-    erasure_approval::publish_rules(&app, &mut client, &admin, 1).await?;
+    erasure_approval::publish_rules(db, &app, &admin, 1).await?;
     let chromium =
         std::env::var("BILIBI_PRIVACY_DEMO_CHROMIUM").unwrap_or_else(|_| "chromium".into());
     let hang = std::path::Path::new(&root).join("never-answers.sh");
     std::fs::write(&hang, "#!/bin/sh\nsleep 60\n")?;
     std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o700))?;
-    let configure = |pairs: Vec<(&'static str, Value)>| {
-        let (db, boundary, settings, admin) = (
-            db.clone(),
-            boundary.clone(),
-            settings.clone(),
-            admin.clone(),
-        );
-        async move {
-            let mut client = db.get().await?;
-            let mut tx = boundary
-                .begin(
-                    &mut client,
-                    admin.mutation_context("privacy.walkthrough.configure"),
-                )
-                .await?;
-            for (key, value) in pairs {
-                println!("  setting {key} = {value}");
-                settings
-                    .put(&mut tx, &admin, Target::Global, key, value.clone())
-                    .await
-                    .map_err(|e| format!("{key}={value}: {e:?}"))?;
-            }
-            tx.commit().await?;
-            Ok::<(), Box<dyn std::error::Error>>(())
+    let configure = async |db: &mut Db, pairs: Vec<(&'static str, Value)>| {
+        let (boundary, settings, admin) = (boundary.clone(), settings.clone(), admin.clone());
+
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                admin.mutation_context("privacy.walkthrough.configure"),
+            )
+            .await?;
+        for (key, value) in pairs {
+            println!("  setting {key} = {value}");
+            settings
+                .put(&mut tx, &admin, Target::Global, key, value.clone())
+                .await
+                .map_err(|e| format!("{key}={value}: {e:?}"))?;
         }
+        tx.commit().await?;
+        Ok::<(), Box<dyn std::error::Error>>(())
     };
     println!("== no Chromium at the configured path");
-    configure(vec![
-        ("artifacts.storage_root", json!(root)),
-        ("pdf.chromium.binary", json!("/nonexistent/chromium")),
-    ])
+    configure(
+        db,
+        vec![
+            ("artifacts.storage_root", json!(root)),
+            ("pdf.chromium.binary", json!("/nonexistent/chromium")),
+        ],
+    )
     .await?;
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -247,7 +248,7 @@ async fn main() -> Result<()> {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     let approver = second.presenting_step_up(&code(&second_key, now_step()));
-    erasure_approval::vote(&app, &approver, &sent, true).await?;
+    erasure_approval::vote(db, &app, &approver, &sent, true).await?;
     let id = sent.id;
     let missing = wait(&privacy, &client, &admin, id, |r| {
         r.finish_error.is_some() || r.status != "running"
@@ -270,10 +271,13 @@ async fn main() -> Result<()> {
     )?;
 
     println!("== a browser that never answers (1 s start limit)");
-    configure(vec![
-        ("pdf.chromium.binary", json!(hang.display().to_string())),
-        ("pdf.launch_timeout_seconds", json!(1)),
-    ])
+    configure(
+        db,
+        vec![
+            ("pdf.chromium.binary", json!(hang.display().to_string())),
+            ("pdf.launch_timeout_seconds", json!(1)),
+        ],
+    )
     .await?;
     let timed_out = wait(&privacy, &client, &admin, id, |r| {
         r.finish_error.as_deref() != Some("pdf_engine_unavailable") || r.status != "running"
@@ -303,10 +307,13 @@ async fn main() -> Result<()> {
     }
 
     println!("== the real browser");
-    configure(vec![
-        ("pdf.chromium.binary", json!(chromium)),
-        ("pdf.launch_timeout_seconds", json!(60)),
-    ])
+    configure(
+        db,
+        vec![
+            ("pdf.chromium.binary", json!(chromium)),
+            ("pdf.launch_timeout_seconds", json!(60)),
+        ],
+    )
     .await?;
     let done = wait(&privacy, &client, &admin, id, |r| r.status != "running").await?;
     println!(

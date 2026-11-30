@@ -16,16 +16,18 @@ use tokio_postgres::{AsyncMessage, NoTls};
 const RETRY: Duration = Duration::from_secs(5);
 
 pub(crate) struct Follow {
-    db: Db,
     sender: broadcast::Sender<Change>,
     started: AtomicBool,
+    /// The listener runs on a unit of its own, beside its `LISTEN`
+    /// connection, which is outside the pool (ADR 38).
+    background: std::sync::Arc<bilibi_database::Background>,
 }
 impl Follow {
-    pub fn new(db: Db) -> Self {
+    pub fn new(background: std::sync::Arc<bilibi_database::Background>) -> Self {
         Self {
-            db,
             sender: broadcast::channel(64).0,
             started: AtomicBool::new(false),
+            background,
         }
     }
     /// A receiver of every job change on this server; the listener starts
@@ -36,16 +38,20 @@ impl Follow {
             // reads the same variable); without it the pages keep the
             // host's periodic refresh.
             if let Ok(url) = std::env::var("DATABASE_URL") {
-                tokio::spawn(listen(url, self.db.clone(), self.sender.clone()));
+                let sender = self.sender.clone();
+                self.background.spawn(
+                    "following software jobs for live pages",
+                    move |mut db| async move { listen(&mut db, url, sender).await },
+                );
             }
         }
         self.sender.subscribe()
     }
 }
 
-async fn listen(url: String, db: Db, sender: broadcast::Sender<Change>) {
+async fn listen(db: &mut Db, url: String, sender: broadcast::Sender<Change>) {
     loop {
-        if let Err(why) = listen_once(&url, &db, &sender).await {
+        if let Err(why) = listen_once(&url, db, &sender).await {
             bilibi_module_registry::server_log!(
                 Error,
                 "software: the job notification connection dropped: {why}"
@@ -56,9 +62,15 @@ async fn listen(url: String, db: Db, sender: broadcast::Sender<Change>) {
 }
 async fn listen_once(
     url: &str,
-    db: &Db,
+    db: &mut Db,
     sender: &broadcast::Sender<Change>,
 ) -> Result<(), tokio_postgres::Error> {
+    // The listening connection is this follower's own, outside the pool: it
+    // stays open to hear notifications (ADR 38).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the release follower's LISTEN connection stays open outside the pool (ADR 38)"
+    )]
     let (client, mut connection) = tokio_postgres::connect(url, NoTls).await?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let pump = tokio::spawn(async move {
@@ -96,6 +108,7 @@ async fn listen_once(
         if let Some(tenant) = tenant {
             let _ = sender.send(Change { tenant, user: None });
         }
+        db.release();
     }
     pump.abort();
     Ok(())

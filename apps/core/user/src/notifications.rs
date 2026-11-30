@@ -235,18 +235,18 @@ async fn record_rows(
 /// already read is returned unchanged with no write. Another account's
 /// notification is `NotFound`, never a hint that it exists.
 pub async fn mark_read(
-    db: &Db,
+    db: &mut Db,
     token: &str,
     id: i64,
     notifications: &Notifications,
     mutations: &MutationBoundary,
     sessions: &Sessions,
 ) -> DbResult<Item> {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let scope = guard(&**client, token, sessions).await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            &mut *client,
             scope.mutation_context("notifications.mark_read"),
         )
         .await?;
@@ -296,17 +296,17 @@ pub async fn mark_read(
 /// Marks every unread notification of the actor read in one audited bulk
 /// write, and returns how many changed.
 pub async fn mark_all_read(
-    db: &Db,
+    db: &mut Db,
     token: &str,
     notifications: &Notifications,
     mutations: &MutationBoundary,
     sessions: &Sessions,
 ) -> DbResult<u64> {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let scope = guard(&**client, token, sessions).await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            &mut *client,
             scope.mutation_context("notifications.mark_all_read"),
         )
         .await?;

@@ -98,63 +98,93 @@ enum Read {
     Runs,
     Trial,
 }
+impl Read {
+    /// Every read but the trial, on the client its door holds.
+    async fn read(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        input: &Value,
+    ) -> bilibi_agent_api::Result<Output> {
+        let watchers = watchers()?;
+        let data = match self {
+            Self::Trial => return Err(Error::Internal.into()),
+            Self::Vocabulary => watchers.vocabulary(client, scope).await?,
+            Self::List => {
+                let search = bilibi_agent_api::text_field(input, "search");
+                let (rows, total) = watchers.list(client, scope, &search, 100, 0).await?;
+                json!({"watchers": rows.iter().map(summary_json).collect::<Vec<_>>(), "total": total})
+            }
+            Self::Get => {
+                let view = watchers
+                    .get(
+                        client,
+                        scope,
+                        input["watcher_id"].as_i64().unwrap_or_default(),
+                    )
+                    .await?;
+                let mut watcher = summary_json(&view.summary);
+                watcher["versions"] = view.versions.iter().map(version_json).collect();
+                watcher["runs"] = view.runs.iter().map(run_json).collect();
+                watcher
+            }
+            Self::Runs => {
+                let runs = watchers
+                    .runs(
+                        client,
+                        scope,
+                        input["watcher_id"].as_i64(),
+                        input["limit"].as_i64().unwrap_or(50),
+                    )
+                    .await?;
+                json!({"runs": runs.iter().map(run_json).collect::<Vec<_>>()})
+            }
+        };
+        Ok(Output::Data(Data::Json(data)))
+    }
+}
 impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         "base/watchers"
     }
+    /// A trial runs other operations on the door's own unit of work, so it
+    /// cannot run inside another operation's transaction.
+    fn on_unit(&self) -> bool {
+        matches!(self, Self::Trial)
+    }
     fn call<'a>(
         &'a self,
-        operation_client: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let watchers = watchers()?;
             if matches!(self, Self::Trial) {
-                if !operation_client.detached_read() {
-                    return Err(AgentError::ChannelNotAllowed);
-                }
-                let days = input["days"].as_i64().unwrap_or(0);
-                let limit = input["limit"].as_i64().unwrap_or(0);
-                let draft_input = normalise(&input["draft"])?;
-                let (draft, problems) = parse_draft(&draft_input);
-                let data = watchers.trial(scope, draft, problems, days, limit).await?;
-                return Ok(Output::Data(Data::Json(data)));
+                return Err(AgentError::ChannelNotAllowed);
             }
-            let client = watchers.db.get().await.map_err(Error::from)?;
-            let data = match self {
-                Self::Trial => return Err(Error::Internal.into()),
-                Self::Vocabulary => watchers.vocabulary(&**client, scope).await?,
-                Self::List => {
-                    let search = bilibi_agent_api::text_field(input, "search");
-                    let (rows, total) = watchers.list(&**client, scope, &search, 100, 0).await?;
-                    json!({"watchers": rows.iter().map(summary_json).collect::<Vec<_>>(), "total": total})
-                }
-                Self::Get => {
-                    let view = watchers
-                        .get(
-                            &**client,
-                            scope,
-                            input["watcher_id"].as_i64().unwrap_or_default(),
-                        )
-                        .await?;
-                    let mut watcher = summary_json(&view.summary);
-                    watcher["versions"] = view.versions.iter().map(version_json).collect();
-                    watcher["runs"] = view.runs.iter().map(run_json).collect();
-                    watcher
-                }
-                Self::Runs => {
-                    let runs = watchers
-                        .runs(
-                            &**client,
-                            scope,
-                            input["watcher_id"].as_i64(),
-                            input["limit"].as_i64().unwrap_or(50),
-                        )
-                        .await?;
-                    json!({"runs": runs.iter().map(run_json).collect::<Vec<_>>()})
-                }
-            };
+            self.read(client.sql_client().await?, scope, input).await
+        })
+    }
+    fn call_unit<'a>(
+        &'a self,
+        db: &'a mut bilibi_database::Db,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            if !matches!(self, Self::Trial) {
+                return self
+                    .read(&**db.get().await.map_err(Error::from)?, scope, input)
+                    .await;
+            }
+            let watchers = watchers()?;
+            let days = input["days"].as_i64().unwrap_or(0);
+            let limit = input["limit"].as_i64().unwrap_or(0);
+            let draft_input = normalise(&input["draft"])?;
+            let (draft, problems) = parse_draft(&draft_input);
+            let data = watchers
+                .trial(db, scope, draft, problems, days, limit)
+                .await?;
             Ok(Output::Data(Data::Json(data)))
         })
     }
@@ -179,9 +209,9 @@ impl WriteHandler for DraftWatcher {
             let review = match client.transaction() {
                 Some(tx) => watchers.review_draft(tx, scope, &draft, problems).await?,
                 None => {
-                    let pooled = watchers.db.get().await.map_err(Error::from)?;
+                    let pooled = client.sql_client().await?;
                     watchers
-                        .review_draft(&**pooled, scope, &draft, problems)
+                        .review_draft(pooled, scope, &draft, problems)
                         .await?
                 }
             };
@@ -253,9 +283,9 @@ impl WriteHandler for Approve {
             let review = match client.transaction() {
                 Some(tx) => watchers.review_approval(tx, scope, watcher, number).await?,
                 None => {
-                    let pooled = watchers.db.get().await.map_err(Error::from)?;
+                    let pooled = client.sql_client().await?;
                     watchers
-                        .review_approval(&**pooled, scope, watcher, number)
+                        .review_approval(pooled, scope, watcher, number)
                         .await?
                 }
             };
@@ -326,9 +356,9 @@ impl WriteHandler for Restore {
             let review = match client.transaction() {
                 Some(tx) => watchers.review_restore(tx, scope, watcher, number).await?,
                 None => {
-                    let pooled = watchers.db.get().await.map_err(Error::from)?;
+                    let pooled = client.sql_client().await?;
                     watchers
-                        .review_restore(&**pooled, scope, watcher, number)
+                        .review_restore(pooled, scope, watcher, number)
                         .await?
                 }
             };
@@ -491,9 +521,9 @@ impl WriteHandler for Switch {
                     watchers.get(tx, scope, id).await?
                 }
                 None => {
-                    let pooled = watchers.db.get().await.map_err(Error::from)?;
-                    bilibi_authz::authorize_key(&**pooled, scope, APPROVE).await?;
-                    watchers.get(&**pooled, scope, id).await?
+                    let pooled = client.sql_client().await?;
+                    bilibi_authz::authorize_key(pooled, scope, APPROVE).await?;
+                    watchers.get(pooled, scope, id).await?
                 }
             };
             let enabled = input["enabled"].as_bool().unwrap_or_default();

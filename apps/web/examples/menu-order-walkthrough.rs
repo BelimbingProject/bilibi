@@ -5,7 +5,6 @@ use bilibi_agent_api::{
     Error,
 };
 use bilibi_base::menu_order::{MenuOrder, MANAGE, SERVICE, VIEW};
-use bilibi_database::pool;
 use bilibi_tenancy::ProofFuture;
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
@@ -56,35 +55,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_MENU_ORDER_DEMO").as_deref() != Ok("disposable") {
         return Err("use a disposable database and set BILIBI_MENU_ORDER_DEMO=disposable".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_web::modules()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35567")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35567")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     // Fixture-only grants let the two limited readers use the preview contract.
     db.get().await?.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES(1,2,$1,true,'all'),(2,5,$1,true,'all')", &[&VIEW]).await?;
     let admin_login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
     let reader_login = app
         .user
-        .login("viewer@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "viewer@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
     let other_login = app
         .user
         .login(
+            db,
             "manager@other.example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
-    let admin = app.security.guard(&admin_login.token).await?;
-    let reader = app.security.guard(&reader_login.token).await?;
-    let other = app.security.guard(&other_login.token).await?;
+    let admin = app.security.guard(db, &admin_login.token).await?;
+    let reader = app.security.guard(db, &reader_login.token).await?;
+    let other = app.security.guard(db, &other_login.token).await?;
     let browser = Browser {
         app: &app,
         token: &admin_login.token,
@@ -99,10 +109,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let service = app.services.get::<MenuOrder>(SERVICE)?;
     let list = contracts
-        .read(&admin, "base.menu_order.list", &json!({}))
+        .read(db, &admin, "base.menu_order.list", &json!({}))
         .await?;
     let before = contracts
-        .read(&admin, "base.menu_order.preview", &json!({}))
+        .read(db, &admin, "base.menu_order.preview", &json!({}))
         .await?;
     let product = children(&before["result"], "admin");
     assert!(product.len() >= 2);
@@ -115,6 +125,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let version = &group(&list, "admin")["version"];
     let proposed = contracts
         .read(
+            db,
             &admin,
             "base.menu_order.preview",
             &json!({"parent":"admin","item_ids":[last]}),
@@ -123,12 +134,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(children(&proposed["result"], "admin")[0]["id"], last);
     assert_eq!(
         contracts
-            .read(&admin, "base.menu_order.preview", &json!({}))
+            .read(db, &admin, "base.menu_order.preview", &json!({}))
             .await?["result"],
         before["result"]
     );
     let second_before = contracts
-        .read(&other, "base.menu_order.preview", &json!({}))
+        .read(db, &other, "base.menu_order.preview", &json!({}))
         .await?;
     let set = [op(
         "base.menu_order.set",
@@ -138,27 +149,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "base.menu_order.set",
         json!({"parent":"admin","item_ids":[last,last],"version":version}),
     )];
-    assert_eq!(plans.preview(&browser, &duplicate).await?["valid"], false);
+    assert_eq!(
+        plans.preview(db, &browser, &duplicate).await?["valid"],
+        false
+    );
     let wrong_parent = [op(
         "base.menu_order.set",
         json!({"parent":"core","item_ids":[last],"version":group(&list, "core")["version"]}),
     )];
     assert_eq!(
-        plans.preview(&browser, &wrong_parent).await?["valid"],
+        plans.preview(db, &browser, &wrong_parent).await?["valid"],
         false
     );
-    let set_review = plans.preview(&browser, &set).await?;
+    let set_review = plans.preview(db, &browser, &set).await?;
     assert_eq!(set_review["valid"], true);
     let menu = &set_review["results"][0]["preview"]["result"]["audience_preview"];
     assert_eq!(menu["audience"]["name"], "Everyone");
     assert_eq!(menu["visible_to_current_reader"], proposed["result"]);
-    plans.commit(&admin, &browser, &set).await?;
+    plans.commit(db, &admin, &browser, &set).await?;
     assert!(
-        plans.commit(&admin, &browser, &set).await.is_err(),
+        plans.commit(db, &admin, &browser, &set).await.is_err(),
         "stale token refused"
     );
     let preview = contracts
-        .read(&admin, "base.menu_order.preview", &json!({}))
+        .read(db, &admin, "base.menu_order.preview", &json!({}))
         .await?;
     let visible = children(&preview["result"], "admin");
     assert_eq!(visible[0]["id"], last);
@@ -175,12 +189,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(actual, remaining, "unlisted siblings stay in product order");
     assert_eq!(
         contracts
-            .read(&other, "base.menu_order.preview", &json!({}))
+            .read(db, &other, "base.menu_order.preview", &json!({}))
             .await?["result"],
         second_before["result"]
     );
     let discovered = contracts
         .read(
+            db,
             &admin,
             "base.labels.customisations.discover",
             &json!({"purpose":"sidebar navigation"}),
@@ -194,7 +209,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(order["value"], json!(expected));
     assert_eq!(order["verify_input"], json!({}));
     let reader_preview = contracts
-        .read(&reader, "base.menu_order.preview", &json!({}))
+        .read(db, &reader, "base.menu_order.preview", &json!({}))
         .await?;
     let reader_ids = reader_preview.to_string();
     assert!(
@@ -202,7 +217,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "ordering did not grant a restricted item"
     );
     assert!(
-        plans.commit(&reader, &reader_browser, &set).await.is_err(),
+        plans
+            .commit(db, &reader, &reader_browser, &set)
+            .await
+            .is_err(),
         "reader cannot write"
     );
     let audit: i64 = db.get().await?.query_one("SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='menu_order'", &[]).await?.get(0);
@@ -218,26 +236,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("admin node")?;
     assert_eq!(admin_node.children[0].item.item.id, last);
     assert!(admin_node.children.iter().any(|n| n.item.item.id == first));
-    drop(client);
+    db.release();
     let list = contracts
-        .read(&admin, "base.menu_order.list", &json!({}))
+        .read(db, &admin, "base.menu_order.list", &json!({}))
         .await?;
     let version = group(&list, "admin")["version"].as_str().ok_or("version")?;
     let restore = [op(
         "base.menu_order.restore",
         json!({"parent":"admin","version":version}),
     )];
-    let restore_review = plans.preview(&browser, &restore).await?;
+    let restore_review = plans.preview(db, &browser, &restore).await?;
     assert_eq!(restore_review["valid"], true);
     let menu = &restore_review["results"][0]["preview"]["result"]["audience_preview"];
     assert_eq!(menu["visible_to_current_reader"], before["result"]);
-    plans.commit(&admin, &browser, &restore).await?;
+    plans.commit(db, &admin, &browser, &restore).await?;
     let list = contracts
-        .read(&admin, "base.menu_order.list", &json!({}))
+        .read(db, &admin, "base.menu_order.list", &json!({}))
         .await?;
     assert!(group(&list, "admin")["item_ids"].is_null());
     let after = contracts
-        .read(&admin, "base.menu_order.preview", &json!({}))
+        .read(db, &admin, "base.menu_order.preview", &json!({}))
         .await?;
     assert_eq!(children(&after["result"], "admin")[0]["id"], first);
 
@@ -258,9 +276,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &[&parent, &hidden, &visible, &replacement],
     )
     .await?;
-    drop(sql);
+    db.release();
     let list = contracts
-        .read(&reader, "base.menu_order.list", &json!({}))
+        .read(db, &reader, "base.menu_order.list", &json!({}))
         .await?;
     assert_eq!(group(&list, parent)["item_ids"], json!([visible]));
     assert!(!list.to_string().contains(hidden));
@@ -268,6 +286,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let version = group(&list, parent)["version"].as_str().ok_or("version")?;
     assert!(contracts
         .read(
+            db,
             &reader,
             "base.menu_order.preview",
             &json!({"parent":parent,"item_ids":[hidden]}),
@@ -279,7 +298,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         json!({"parent":parent,"item_ids":[hidden],"version":version}),
     )];
     assert_eq!(
-        plans.preview(&reader_browser, &invalid_set).await?["valid"],
+        plans.preview(db, &reader_browser, &invalid_set).await?["valid"],
         false
     );
     let reviewed_writes = [
@@ -293,16 +312,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )],
     ];
     for write in &reviewed_writes {
-        assert_eq!(plans.preview(&reader_browser, write).await?["valid"], true);
+        assert_eq!(
+            plans.preview(db, &reader_browser, write).await?["valid"],
+            true
+        );
     }
     db.get().await?.execute(
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES(1,2,$1,true,'all')",
         &[&localization],
     ).await?;
     for write in &reviewed_writes {
-        let review = plans.preview(&reader_browser, write).await?;
+        let review = plans.preview(db, &reader_browser, write).await?;
         assert_eq!(review["results"][0]["error"]["reason"], "record_changed");
-        match plans.commit(&reader, &reader_browser, write).await {
+        match plans.commit(db, &reader, &reader_browser, write).await {
             Err(Error::PlanRejected(results)) => {
                 assert_eq!(results[0]["error"]["reason"], "record_changed");
             }
@@ -310,7 +332,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let list = contracts
-        .read(&reader, "base.menu_order.list", &json!({}))
+        .read(db, &reader, "base.menu_order.list", &json!({}))
         .await?;
     assert_eq!(
         group(&list, parent)["item_ids"],
@@ -321,10 +343,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "base.menu_order.set",
         json!({"parent":parent,"item_ids":[replacement],"version":version}),
     )];
-    let review = plans.preview(&reader_browser, &set).await?;
+    let review = plans.preview(db, &reader_browser, &set).await?;
     assert_eq!(review["valid"], true);
     assert!(!review.to_string().contains(hidden));
-    let result = plans.commit(&reader, &reader_browser, &set).await?;
+    let result = plans.commit(db, &reader, &reader_browser, &set).await?;
     assert!(!result.to_string().contains(hidden));
     let sql = db.get().await?;
     let saved: Vec<String> = sql
@@ -335,19 +357,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     assert_eq!(saved, [hidden, replacement]);
-    drop(sql);
+    db.release();
     let list = contracts
-        .read(&reader, "base.menu_order.list", &json!({}))
+        .read(db, &reader, "base.menu_order.list", &json!({}))
         .await?;
     let version = group(&list, parent)["version"].as_str().ok_or("version")?;
     let restore = [op(
         "base.menu_order.restore",
         json!({"parent":parent,"version":version}),
     )];
-    let review = plans.preview(&reader_browser, &restore).await?;
+    let review = plans.preview(db, &reader_browser, &restore).await?;
     assert_eq!(review["valid"], true);
     assert!(!review.to_string().contains(hidden));
-    let result = plans.commit(&reader, &reader_browser, &restore).await?;
+    let result = plans.commit(db, &reader, &reader_browser, &restore).await?;
     assert!(!result.to_string().contains(hidden));
     let saved: Vec<String> = db
         .get()
@@ -364,7 +386,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "base.menu_order.restore",
             json!({"parent":unsupported,"version":version}),
         )];
-        let review = plans.preview(&reader_browser, &restore).await?;
+        let review = plans.preview(db, &reader_browser, &restore).await?;
         assert_eq!(
             review["results"][0]["error"]["fields"]["item_ids"],
             json!(["Unknown staff menu parent."])

@@ -14,9 +14,29 @@ pub struct MailBrand {
     pub logo: Option<Attachment>,
 }
 
-pub type BrandFuture<'a> = Pin<Box<dyn Future<Output = MailBrand> + Send + 'a>>;
+pub type LogoFuture = Pin<Box<dyn Future<Output = Option<Attachment>> + Send>>;
+#[derive(Default)]
+pub struct PreparedBrand {
+    pub name: String,
+    pub accent: Accent,
+    pub logo: Option<LogoFuture>,
+}
+impl PreparedBrand {
+    pub(crate) async fn finish(self) -> MailBrand {
+        MailBrand {
+            name: self.name,
+            accent: self.accent,
+            logo: match self.logo {
+                Some(logo) => logo.await,
+                None => None,
+            },
+        }
+    }
+}
+pub type BrandFuture<'a> = Pin<Box<dyn Future<Output = PreparedBrand> + Send + 'a>>;
 pub trait BrandSource: Send + Sync {
-    fn current(&self) -> BrandFuture<'_>;
+    /// The installation's brand, read on the sender's connection.
+    fn current<'a>(&'a self, client: &'a tokio_postgres::Client) -> BrandFuture<'a>;
 }
 
 #[derive(Template)]

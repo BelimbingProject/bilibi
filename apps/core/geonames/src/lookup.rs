@@ -5,7 +5,7 @@
 use crate::model::*;
 use crate::query::*;
 use bilibi_database::{Db, MutationBoundary, Result};
-use bilibi_tenancy::{ProofClient, ReadClient};
+use bilibi_tenancy::{ProofClient, ReadClient, UnitRead};
 use std::sync::Arc;
 use tokio_postgres::GenericClient;
 
@@ -15,16 +15,13 @@ const POSTCODE_LOOKUP_LIMIT: i64 = 100;
 const MAX_POSTCODE: usize = 20;
 
 pub struct Geonames {
-    pub(crate) db: Db,
     /// Operator corrections (`corrections`) are business writes and go
     /// through mutation capture; lookups and the import do not.
     pub(crate) boundary: Arc<MutationBoundary>,
 }
 
-/// A two-letter ISO country code, trimmed and uppercased.
 /// Whether `iso` names an imported country, on the caller's connection or
-/// transaction. Company validates a jurisdiction with it inside its own
-/// write, where `Geonames::get_country` (a pooled read) cannot join.
+/// transaction. Company validates a jurisdiction with it inside its own write.
 pub async fn country_known(client: &impl GenericClient, iso: &str) -> Result<bool> {
     let Some(iso) = normalize_iso(iso) else {
         return Ok(false);
@@ -35,8 +32,7 @@ pub async fn country_known(client: &impl GenericClient, iso: &str) -> Result<boo
         .is_some())
 }
 /// One imported country by ISO code, on the caller's connection or
-/// transaction. Use it where the caller already holds a connection and
-/// `Geonames::get_country` would take a second one.
+/// transaction.
 pub async fn country_summary(
     client: &(impl ProofClient + ?Sized),
     iso: &str,
@@ -58,14 +54,13 @@ pub fn normalize_iso(value: &str) -> Option<String> {
 }
 
 impl Geonames {
-    pub fn new(db: Db, boundary: Arc<MutationBoundary>) -> Self {
-        Self { db, boundary }
+    pub fn new(boundary: Arc<MutationBoundary>) -> Self {
+        Self { boundary }
     }
 
     /// What this installation holds, including the migration's reference snapshot.
-    pub async fn presence(&self) -> Result<Presence> {
-        let row = self
-            .db
+    pub async fn presence(&self, db: &Db) -> Result<Presence> {
+        let row = db
             .get()
             .await?
             .query_one(
@@ -85,20 +80,19 @@ impl Geonames {
     }
 
     /// Every country, by name. At most `MAX_LIST`.
-    pub async fn list_countries(&self) -> Result<Vec<CountrySummary>> {
+    pub async fn list_countries(&self, db: &Db) -> Result<Vec<CountrySummary>> {
         let sql = format!(
             "SELECT {} FROM geonames_countries ORDER BY country, iso LIMIT {MAX_LIST}",
             CountrySummary::COLUMNS
         );
-        let rows = self.db.get().await?.query(&sql, &[]).await?;
+        let rows = db.get().await?.query(&sql, &[]).await?;
         Ok(rows.iter().map(CountrySummary::from_row).collect())
     }
 
     /// Every country as a `("Name (ISO)", iso)` select option, ordered like
     /// `list_countries`.
-    pub async fn country_options(&self) -> Result<Vec<(String, String)>> {
-        let rows = self
-            .db
+    pub async fn country_options(&self, db: &Db) -> Result<Vec<(String, String)>> {
+        let rows = db
             .get()
             .await?
             .query(
@@ -115,20 +109,20 @@ impl Geonames {
             .collect())
     }
 
-    pub async fn get_country(&self, iso: &str) -> Result<Option<CountrySummary>> {
+    pub async fn get_country(&self, db: &Db, iso: &str) -> Result<Option<CountrySummary>> {
         let Some(iso) = normalize_iso(iso) else {
             return Ok(None);
         };
-        country_summary(&**self.db.get().await?, &iso).await
+        country_summary(&**db.get().await?, &iso).await
     }
 
     /// A bounded, searchable, sortable page of the Countries index. Invalid
     /// query values normalise to the defaults.
-    pub async fn page_countries(&self, query: &IndexQuery) -> Result<Page<CountryIndex>> {
+    pub async fn page_countries(&self, db: &Db, query: &IndexQuery) -> Result<Page<CountryIndex>> {
         let n = Normal::<CountrySort>::of(query);
         let pattern = n.search.as_deref().map(contains_pattern);
         let filter = "($1::text IS NULL OR c.country ILIKE $1 OR c.iso ILIKE $1)";
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let total: i64 = client
             .query_one(
                 &format!("SELECT count(*) FROM geonames_countries c WHERE {filter}"),
@@ -154,7 +148,7 @@ impl Geonames {
 
     /// A page of the Admin1 index. `country_iso` filters to one country; a
     /// malformed value matches nothing rather than widening the query.
-    pub async fn page_admin1(&self, query: &IndexQuery) -> Result<Page<Admin1Index>> {
+    pub async fn page_admin1(&self, db: &Db, query: &IndexQuery) -> Result<Page<Admin1Index>> {
         let n = Normal::<Admin1Sort>::of(query);
         let pattern = n.search.as_deref().map(contains_pattern);
         let (filter_iso, impossible) = match query.country_iso.as_deref().map(str::trim) {
@@ -170,7 +164,7 @@ impl Geonames {
         let from = "FROM geonames_admin1 a LEFT JOIN geonames_countries c ON c.iso = a.country_iso \
                     WHERE ($1::text IS NULL OR a.name ILIKE $1 OR a.code ILIKE $1 OR c.country ILIKE $1) \
                     AND ($2::text IS NULL OR a.country_iso = $2)";
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let total: i64 = client
             .query_one(&format!("SELECT count(*) {from}"), &[&pattern, &filter_iso])
             .await?
@@ -194,9 +188,8 @@ impl Geonames {
     }
 
     /// Only the countries that have imported Admin1 divisions, by name.
-    pub async fn admin1_filter_countries(&self) -> Result<Vec<CountryOption>> {
-        let rows = self
-            .db
+    pub async fn admin1_filter_countries(&self, db: &Db) -> Result<Vec<CountryOption>> {
+        let rows = db
             .get()
             .await?
             .query(
@@ -219,11 +212,11 @@ impl Geonames {
 
     /// One division by its stored code; blank or unknown is `None`. Prefer
     /// this to listing a country when the code is already known.
-    pub async fn get_admin1(&self, code: &str) -> Result<Option<Admin1Summary>> {
+    pub async fn get_admin1(&self, db: &Db, code: &str) -> Result<Option<Admin1Summary>> {
         let Some(code) = admin1_code(code) else {
             return Ok(None);
         };
-        Self::admin1_by_code(&**self.db.get().await?, code).await
+        Self::admin1_by_code(&**db.get().await?, code).await
     }
 
     /// One division on the caller's held connection or transaction.
@@ -251,13 +244,13 @@ impl Geonames {
     }
 
     /// A country's divisions by name; an invalid country is empty.
-    pub async fn list_admin1(&self, country_iso: &str) -> Result<Vec<Admin1Summary>> {
-        self.list_admin1_using(None, country_iso).await
+    pub async fn list_admin1(&self, db: &Db, country_iso: &str) -> Result<Vec<Admin1Summary>> {
+        self.list_admin1_using(&UnitRead(db), country_iso).await
     }
 
     async fn list_admin1_using(
         &self,
-        client: Option<&dyn ReadClient>,
+        client: &dyn ReadClient,
         country_iso: &str,
     ) -> Result<Vec<Admin1Summary>> {
         let Some(iso) = normalize_iso(country_iso) else {
@@ -275,10 +268,11 @@ impl Geonames {
     /// is the name, or `Name (code)` with `name_and_code` (the postcode form).
     pub async fn admin1_options(
         &self,
+        db: &Db,
         country_iso: &str,
         name_and_code: bool,
     ) -> Result<Vec<(String, String)>> {
-        let divisions = self.list_admin1(country_iso).await?;
+        let divisions = self.list_admin1(db, country_iso).await?;
         Ok(admin1_choices(divisions, name_and_code))
     }
 
@@ -288,13 +282,13 @@ impl Geonames {
         country_iso: &str,
         name_and_code: bool,
     ) -> Result<Vec<(String, String)>> {
-        let divisions = self.list_admin1_using(Some(client), country_iso).await?;
+        let divisions = self.list_admin1_using(client, country_iso).await?;
         Ok(admin1_choices(divisions, name_and_code))
     }
 
     /// A page of the Postcodes index (search over code, place, ISO and
     /// country), each row with its provenance and revision.
-    pub async fn page_postcodes(&self, query: &IndexQuery) -> Result<Page<PostcodeIndex>> {
+    pub async fn page_postcodes(&self, db: &Db, query: &IndexQuery) -> Result<Page<PostcodeIndex>> {
         let n = Normal::<PostcodeSort>::of(query);
         let pattern = n.search.as_deref().map(contains_pattern);
         let from = format!(
@@ -302,7 +296,7 @@ impl Geonames {
              OR p.country_iso ILIKE $1 OR c.country ILIKE $1)",
             PostcodeIndex::FROM
         );
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let total: i64 = client
             .query_one(&format!("SELECT count(*) {from}"), &[&pattern])
             .await?
@@ -327,6 +321,7 @@ impl Geonames {
     /// index search, bounded by the imported-country set.
     pub async fn list_postcode_country_summaries(
         &self,
+        db: &Db,
         query: &IndexQuery,
     ) -> Result<Vec<PostcodeCountrySummary>> {
         let n = Normal::<SummarySort>::of(query);
@@ -337,7 +332,7 @@ impl Geonames {
             n.sort.sql(),
             n.dir.sql()
         );
-        let rows = self.db.get().await?.query(&sql, &[]).await?;
+        let rows = db.get().await?.query(&sql, &[]).await?;
         Ok(rows
             .iter()
             .map(|row| PostcodeCountrySummary {
@@ -351,23 +346,19 @@ impl Geonames {
     /// Distinct postcodes for an address form: a literal case-insensitive
     /// prefix within one country, ascending, at most ten. An empty prefix is
     /// the country's first ten; an invalid country is empty.
-    pub async fn search_postcodes(&self, country_iso: &str, prefix: &str) -> Result<Vec<String>> {
-        self.search_postcodes_using(None, country_iso, prefix).await
+    pub async fn search_postcodes(
+        &self,
+        db: &Db,
+        country_iso: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>> {
+        self.search_postcodes_on(&UnitRead(db), country_iso, prefix)
+            .await
     }
 
     pub async fn search_postcodes_on(
         &self,
         client: &dyn ReadClient,
-        country_iso: &str,
-        prefix: &str,
-    ) -> Result<Vec<String>> {
-        self.search_postcodes_using(Some(client), country_iso, prefix)
-            .await
-    }
-
-    async fn search_postcodes_using(
-        &self,
-        client: Option<&dyn ReadClient>,
         country_iso: &str,
         prefix: &str,
     ) -> Result<Vec<String>> {
@@ -400,28 +391,18 @@ impl Geonames {
     /// the same country; another country's identity matches nothing.
     pub async fn search_city_names(
         &self,
+        db: &Db,
         country_iso: &str,
         query: &str,
         admin1_code: Option<&str>,
     ) -> Result<Vec<String>> {
-        self.search_city_names_using(None, country_iso, query, admin1_code)
+        self.search_city_names_on(&UnitRead(db), country_iso, query, admin1_code)
             .await
     }
 
     pub async fn search_city_names_on(
         &self,
         client: &dyn ReadClient,
-        country_iso: &str,
-        query: &str,
-        admin1_code: Option<&str>,
-    ) -> Result<Vec<String>> {
-        self.search_city_names_using(Some(client), country_iso, query, admin1_code)
-            .await
-    }
-
-    async fn search_city_names_using(
-        &self,
-        client: Option<&dyn ReadClient>,
         country_iso: &str,
         query: &str,
         admin1_code: Option<&str>,
@@ -470,26 +451,17 @@ impl Geonames {
     /// 100 places by name.
     pub async fn lookup_postcode(
         &self,
+        db: &Db,
         country_iso: &str,
         postcode: &str,
     ) -> Result<Vec<PostcodeSummary>> {
-        self.lookup_postcode_using(None, country_iso, postcode)
+        self.lookup_postcode_on(&UnitRead(db), country_iso, postcode)
             .await
     }
 
     pub async fn lookup_postcode_on(
         &self,
         client: &dyn ReadClient,
-        country_iso: &str,
-        postcode: &str,
-    ) -> Result<Vec<PostcodeSummary>> {
-        self.lookup_postcode_using(Some(client), country_iso, postcode)
-            .await
-    }
-
-    async fn lookup_postcode_using(
-        &self,
-        client: Option<&dyn ReadClient>,
         country_iso: &str,
         postcode: &str,
     ) -> Result<Vec<PostcodeSummary>> {
@@ -511,17 +483,18 @@ impl Geonames {
 
     async fn lookup_rows(
         &self,
-        client: Option<&dyn ReadClient>,
+        client: &dyn ReadClient,
         statement: &str,
         params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     ) -> Result<Vec<tokio_postgres::Row>> {
-        match client {
-            Some(client) => client.query(statement, params).await,
-            None => Ok(self.db.get().await?.query(statement, params).await?),
-        }
+        client.query(statement, params).await
     }
 
-    pub async fn get_city_by_geoname_id(&self, geoname_id: i64) -> Result<Option<CitySummary>> {
+    pub async fn get_city_by_geoname_id(
+        &self,
+        db: &Db,
+        geoname_id: i64,
+    ) -> Result<Option<CitySummary>> {
         let Ok(geoname_id) = i32::try_from(geoname_id) else {
             return Ok(None);
         };
@@ -532,7 +505,7 @@ impl Geonames {
             "SELECT {} FROM geonames_cities WHERE geoname_id=$1",
             CitySummary::COLUMNS
         );
-        let row = self.db.get().await?.query_opt(&sql, &[&geoname_id]).await?;
+        let row = db.get().await?.query_opt(&sql, &[&geoname_id]).await?;
         Ok(row.as_ref().map(CitySummary::from_row))
     }
 }

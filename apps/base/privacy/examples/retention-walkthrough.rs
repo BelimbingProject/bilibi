@@ -6,7 +6,8 @@
 //! assertions or test harness. Run once with `seed` (production seeds build
 //! their own app), then without.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_privacy::{setting_keys, HoldTarget, Privacy, AUDIT_MINIMUM, SERVICE, SWEEP_SCHEDULE};
 use bilibi_settings::{Settings, Target};
@@ -61,14 +62,14 @@ fn code(key: &str, offset: i64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 /// Enrolls the account in the authenticator and returns its key.
-async fn enroll(app: &bilibi_web::App, scope: &Scope) -> Result<String> {
+async fn enroll(db: &mut Db, app: &bilibi_web::App, scope: &Scope) -> Result<String> {
     let enrollment = app
         .user
-        .begin_two_factor(scope, bilibi_walkthrough_fixture::PASSWORD)
+        .begin_two_factor(db, scope, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|e| format!("begin two-factor: {e:?}"))?;
     app.user
-        .confirm_two_factor(scope, &code(&enrollment.key, -1))
+        .confirm_two_factor(db, scope, &code(&enrollment.key, -1))
         .await
         .map_err(|e| format!("confirm two-factor: {e:?}"))?;
     Ok(enrollment.key)
@@ -173,40 +174,42 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if std::env::args().nth(1).as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35575")?;
-    async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope> {
+    let app = bilibi_web::App::new(&pool, "http://localhost:35575")?;
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(&login.token).await?)
+        Ok(app.security.guard(db, &login.token).await?)
     }
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    grants.reconcile(db).await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     client
         .batch_execute(
             "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(2,5,'privacy.retention.view') ON CONFLICT DO NOTHING",
         )
         .await?;
-    let admin = login(&app, "admin@example.test").await?;
-    let other = login(&app, "manager@other.example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let other = login(db, &app, "manager@other.example.test").await?;
     let privacy = app.services.get::<Privacy>(SERVICE)?;
     let settings = app.services.get::<Settings>("base/settings.store")?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     // Granting the scheduler is a Step-up operation; enrolling counts as a fresh check.
-    enroll(&app, &admin).await?;
+    enroll(db, &app, &admin).await?;
     let [accounts_on, accounts_days, accounts_minimum] = setting_keys("core/user.closed_accounts");
     let [notices_on, notices_days, _] = setting_keys("core/user.notifications");
     let [invitations_on, invitations_days, _] = setting_keys("core/user.lapsed_invitations");
@@ -320,10 +323,10 @@ async fn main() -> Result<()> {
     );
     println!("-- the period and the minimum saved at the same moment");
     let (a, b) = {
+        // Two people saving at once, each on a connection of their own.
         let (mut first, mut second) = (
-            db.get_detached("the walkthrough's own checking connection")
-                .await?,
-            db.get().await?,
+            bilibi_walkthrough_fixture::checking().await?,
+            bilibi_walkthrough_fixture::checking().await?,
         );
         tokio::join!(
             put(
@@ -543,6 +546,7 @@ async fn main() -> Result<()> {
     // Queue workers, as the app runs them.
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -554,6 +558,7 @@ async fn main() -> Result<()> {
         .await?;
     grants
         .set_system(
+            db,
             &admin,
             bilibi_base::schedule::PRINCIPAL,
             bilibi_base::schedule::EXECUTE,

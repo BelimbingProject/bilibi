@@ -14,6 +14,7 @@ use crate::{
     plans::{PlanAuthority, PlannedOperation, Plans},
     App, AppSource, Error, Registry, Reviews, SearchOptions, APP_MIME_TYPE,
 };
+use bilibi_database::Db;
 use bilibi_system::Instance;
 use bilibi_tenancy::{Scope, SelfReport};
 use serde_json::{json, Map, Value};
@@ -56,11 +57,10 @@ fn self_report_schema() -> Value {
     })
 }
 
-/// A private message's proven caller: the sealed scope, the pool its reads
-/// take connections from (none is held between them) and the credential
-/// authority plans reprove inside their own transaction.
+/// A private message's proven caller: the sealed scope, the message's unit
+/// of work (ADR 38) and the credential authority plans reprove inside their
+/// own transaction.
 pub struct Session<'a> {
-    pub db: &'a bilibi_database::Db,
     pub scope: &'a Scope,
     pub authority: &'a dyn PlanAuthority,
     /// Read-only presentation of the caller's enrolled 2FA methods.
@@ -112,6 +112,7 @@ fn method(message: &Value) -> Option<&str> {
 }
 
 pub async fn dispatch(
+    db: &mut Db,
     registry: &Registry,
     plans: &Plans,
     session: Option<Session<'_>>,
@@ -137,7 +138,7 @@ pub async fn dispatch(
         return error(Value::Null, -32_600, "Invalid request");
     }
     match method {
-        "initialize" => match plans.instance().await {
+        "initialize" => match plans.instance(db).await {
             Ok(instance) => initialize(id, params, &instance),
             Err(backend) => Outcome::Unavailable(backend),
         },
@@ -150,7 +151,7 @@ pub async fn dispatch(
             {
                 error(id, -32_602, "Invalid params")
             } else {
-                match plans.instance().await {
+                match plans.instance(db).await {
                     Ok(instance) => result(id, json!({"tools": listed(registry, &instance)})),
                     Err(backend) => Outcome::Unavailable(backend),
                 }
@@ -184,7 +185,7 @@ pub async fn dispatch(
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                match invoke(registry, plans, session, name, arguments, false).await {
+                match invoke(db, registry, plans, session, name, arguments, false).await {
                     Ok(value) => {
                         let text =
                             (name == "review_entries").then(|| crate::review::text_summary(&value));
@@ -276,6 +277,7 @@ fn storage(error: &bilibi_database::Error) -> bool {
 }
 
 async fn invoke(
+    db: &mut Db,
     registry: &Registry,
     plans: &Plans,
     session: Option<Session<'_>>,
@@ -322,7 +324,7 @@ async fn invoke(
             if !args.is_empty() {
                 return Err(mismatch());
             }
-            let instance = plans.instance().await.map_err(Error::Backend)?;
+            let instance = plans.instance(db).await.map_err(Error::Backend)?;
             Ok(
                 crate::hello(&instance, Some(session.scope), message.as_deref())
                     .ok_or_else(mismatch)?,
@@ -334,8 +336,7 @@ async fn invoke(
                 limit: 50,
                 ..SearchOptions::default()
             };
-            let client = session
-                .db
+            let client = db
                 .get()
                 .await
                 .map_err(|error| Error::Backend(error.into()))?;
@@ -346,8 +347,7 @@ async fn invoke(
         }
         "describe" if args.len() == 1 => {
             let key = string(&args, "key").ok_or_else(mismatch)?;
-            let client = session
-                .db
+            let client = db
                 .get()
                 .await
                 .map_err(|error| Error::Backend(error.into()))?;
@@ -355,8 +355,7 @@ async fn invoke(
         }
         "guide" if args.len() == 1 => {
             let key = string(&args, "key").ok_or_else(mismatch)?;
-            let client = session
-                .db
+            let client = db
                 .get()
                 .await
                 .map_err(|error| Error::Backend(error.into()))?;
@@ -369,20 +368,24 @@ async fn invoke(
                 _ => return Err(mismatch()),
             };
             let scope = match tenant {
-                Some(tenant) => plans.seal_tenant_setup(session.scope, tenant).await?,
+                Some(tenant) => plans.seal_tenant_setup(db, session.scope, tenant).await?,
                 None => session.scope.clone(),
             };
-            Ok(registry.read(session.db, &scope, &key, &input).await?)
+            Ok(registry.read(db, &scope, &key, &input).await?)
         }
         "plan" if args.len() == 1 => {
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
             Ok(match tenant {
                 Some(tenant) => {
                     plans
-                        .preview(&plans.tenant_setup(session.authority, tenant), &operations)
+                        .preview(
+                            db,
+                            &plans.tenant_setup(session.authority, tenant),
+                            &operations,
+                        )
                         .await?
                 }
-                None => plans.preview(session.authority, &operations).await?,
+                None => plans.preview(db, session.authority, &operations).await?,
             })
         }
         "commit" if (1..=4).contains(&args.len()) => {
@@ -410,13 +413,13 @@ async fn invoke(
                 (true, _) => crate::plans::CommitReview::WithoutReview,
                 (false, Some(id)) if tenant.is_none() => {
                     if trusted_card {
-                        if !session.reviews.is_pending(session.scope, &id).await? {
+                        if !session.reviews.is_pending(db, session.scope, &id).await? {
                             return Err(Invoke::Failed(Error::Forbidden));
                         }
                         crate::plans::CommitReview::ReviewedCard
                     } else if session
                         .reviews
-                        .matches_pending(session.scope, &id, &operations)
+                        .matches_pending(db, session.scope, &id, &operations)
                         .await?
                     {
                         crate::plans::CommitReview::ReviewedCard
@@ -428,15 +431,15 @@ async fn invoke(
             };
             Ok(match tenant {
                 Some(tenant) => {
-                    let scope = plans.seal_tenant_setup(&scope, tenant).await?;
+                    let scope = plans.seal_tenant_setup(db, &scope, tenant).await?;
                     let authority = plans.tenant_setup(session.authority, tenant);
                     plans
-                        .commit_with_review(&scope, &authority, &operations, review)
+                        .commit_with_review(db, &scope, &authority, &operations, review)
                         .await?
                 }
                 None => {
                     plans
-                        .commit_with_review(&scope, session.authority, &operations, review)
+                        .commit_with_review(db, &scope, session.authority, &operations, review)
                         .await?
                 }
             })
@@ -451,7 +454,7 @@ async fn invoke(
             })?;
             Ok(session
                 .reviews
-                .status(session.scope, &review_id, wait_seconds)
+                .status(db, session.scope, &review_id, wait_seconds)
                 .await?)
         }
         "review_outcome" if args.len() == 3 => {
@@ -463,7 +466,7 @@ async fn invoke(
                 .ok_or_else(mismatch)?;
             session
                 .reviews
-                .finish_agent(session.scope, &review_id, &status, outcome)
+                .finish_agent(db, session.scope, &review_id, &status, outcome)
                 .await?;
             Ok(json!({"review_id":review_id,"status":status}))
         }
@@ -472,10 +475,10 @@ async fn invoke(
         // name: the registry validates the input and checks the capability.
         _ if registry.apps.contains_key(name) => match registry.apps[name].definition.source {
             AppSource::Operation(operation) => Ok(registry
-                .read(session.db, session.scope, operation, &Value::Object(args))
+                .read(db, session.scope, operation, &Value::Object(args))
                 .await?),
             AppSource::ReviewEntries => {
-                Ok(crate::review::open(registry, plans, &session, Value::Object(args)).await?)
+                Ok(crate::review::open(db, registry, plans, &session, Value::Object(args)).await?)
             }
         },
         _ => Err(Invoke::Protocol(-32_602, "Unknown tool")),
@@ -486,13 +489,14 @@ async fn invoke(
 /// calls. Protocol and business refusals remain tool results; storage faults
 /// stay errors for the live page boundary.
 pub async fn card_call(
+    db: &mut Db,
     registry: &Registry,
     plans: &Plans,
     session: Session<'_>,
     name: &str,
     arguments: Value,
 ) -> std::result::Result<Value, bilibi_database::Error> {
-    match invoke(registry, plans, Some(session), name, arguments, true).await {
+    match invoke(db, registry, plans, Some(session), name, arguments, true).await {
         Ok(value) => Ok(tool_result(value, false)),
         Err(Invoke::Protocol(_, message)) => Ok(tool_result(
             json!({"error":"invalid_request","reason":message}),

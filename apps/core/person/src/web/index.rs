@@ -73,8 +73,8 @@ pub(super) struct Index {
     definitions: Vec<bilibi_custom_fields::Definition>,
 }
 /// The tenant's custom fields the list offers (the first of them).
-async fn offered(pages: &Pages, scope: &Scope) -> Result<Vec<bilibi_custom_fields::Definition>> {
-    let mut definitions = super::custom::active(pages, scope).await?;
+async fn offered(db: &Db, scope: &Scope) -> Result<Vec<bilibi_custom_fields::Definition>> {
+    let mut definitions = super::custom::active(db, scope).await?;
     definitions.truncate(super::custom::LIST_MAX);
     Ok(definitions)
 }
@@ -143,19 +143,19 @@ fn columns(
 }
 impl Index {
     pub async fn new(
+        db: &Db,
         pages: Pages,
         scope: &Scope,
         query: &HashMap<String, String>,
         framed: bool,
     ) -> Result<Self> {
-        let client = pages.db.get().await?;
-        let masked = withheld(&client, scope).await?;
-        drop(client);
-        let definitions = offered(&pages, scope).await?;
+        let client = db.get().await?;
+        let masked = withheld(client, scope).await?;
+        let definitions = offered(db, scope).await?;
         let mut columns = columns(pages.views.clone(), &masked, &definitions)?;
-        columns.from_params(scope, query).await?;
+        columns.from_params(db, scope, query).await?;
         let open = query.get("new").map(String::as_str) == Some("1")
-            && pages.allowed(scope, CREATE).await?;
+            && pages.allowed(db, scope, CREATE).await?;
         Ok(Self {
             pages,
             list: ListState::parse(query, spec(&definitions)?).map_err(|_| Error::Internal)?,
@@ -174,18 +174,17 @@ impl Index {
             definitions,
         })
     }
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        self.columns.refresh_views(scope).await?;
-        // Each read below takes its own pooled connection; none is held
-        // across another, so many open lists cannot exhaust the pool.
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.refresh_views(db, scope).await?;
+        // The reads below share the unit's one connection (ADR 38).
         let masked = {
-            let client = self.pages.db.get().await?;
-            withheld(&client, scope).await?
+            let client = db.get().await?;
+            withheld(client, scope).await?
         };
         // A field added, archived or renamed while the page is open: its
         // column, sort and filters follow, and a sort or filter on a field
         // the list no longer offers is dropped.
-        let definitions = offered(&self.pages, scope).await?;
+        let definitions = offered(db, scope).await?;
         let fields_changed = definitions != self.definitions;
         if fields_changed {
             self.list = ListState::parse(&self.list.to_params(), spec(&definitions)?)
@@ -195,26 +194,26 @@ impl Index {
         if masked != self.masked || fields_changed {
             let query = self.columns.params();
             self.columns = columns(self.pages.views.clone(), &masked, &self.definitions)?;
-            self.columns.from_params(scope, &query).await?;
+            self.columns.from_params(db, scope, &query).await?;
             self.masked = masked;
         }
         self.list.search = self.list.search.trim().chars().take(255).collect();
-        let mut page = self.pages.persons.search(scope, &self.search()).await?;
+        let mut page = self.pages.persons.search(db, scope, &self.search()).await?;
         let total_pages = (page.total as u64).div_ceil(self.list.page_size);
         if self.list.clamp_to_last_page(total_pages, true) {
-            page = self.pages.persons.search(scope, &self.search()).await?;
+            page = self.pages.persons.search(db, scope, &self.search()).await?;
         }
         let keys: Vec<_> = page.entries.iter().map(|p| json!(p.id.get())).collect();
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         // Pages hold 300 rows; Grid bounds each projection to 100
         // IDs. Compose the page from bounded batches without weakening that
         // shared query limit or dropping its walked columns on a large page.
         if keys.is_empty() {
-            self.columns.load(scope, &[], &display).await?;
+            self.columns.load(db, scope, &[], &display).await?;
         } else {
             let mut rows = Vec::with_capacity(keys.len());
             for batch in keys.chunks(bilibi_grid::query::MAX_ROWS) {
-                self.columns.load(scope, batch, &display).await?;
+                self.columns.load(db, scope, batch, &display).await?;
                 rows.append(&mut self.columns.rows);
             }
             self.columns.rows = rows;
@@ -223,7 +222,7 @@ impl Index {
         // What the person may do in bulk, from one look at their grants and
         // the restrictions this page already read.
         let offers = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             self.pages
                 .bulk
                 .offers(&**client, scope, EXPORT_TYPE, &self.masked)
@@ -239,7 +238,7 @@ impl Index {
                 ..Button::default()
             })?);
         }
-        if self.pages.allowed(scope, CREATE).await? {
+        if self.pages.allowed(db, scope, CREATE).await? {
             actions.push(&render(CreateButton {
                 noun: "Contact",
                 id: "person-new",
@@ -265,8 +264,7 @@ impl Index {
         let form = self.list.filters_form();
         let (_, custom_errors) = super::custom::conditions(&self.list.filters, &self.definitions);
         let custom_controls =
-            super::custom::controls(&self.pages, scope, &self.definitions, &form, &custom_errors)
-                .await?;
+            super::custom::controls(db, scope, &self.definitions, &form, &custom_errors).await?;
         body.push(&render(FilterToolbar::new(
             "persons-filters",
             [
@@ -303,7 +301,7 @@ impl Index {
         ))?);
         // Where a contact may go from here (issue 265): rows become draggable
         // and offer "Non-local actions" only when a page the person may use accepts one.
-        let add_to = self.pages.records.add_to(scope, PERSON_KIND).await?;
+        let add_to = self.pages.records.add_to(db, scope, PERSON_KIND).await?;
         // Only the custom fields whose column is on screen are read and
         // drawn, with the display settings this render already resolved.
         let on_screen: Vec<_> = self
@@ -316,19 +314,19 @@ impl Index {
             .collect();
         // Every record the on-screen record columns hold is named in one call.
         let names = super::custom::Names::read(
+            db,
             scope,
             &on_screen,
             page.entries.iter().map(|person| &person.custom),
         )
         .await?;
         let shown = super::custom::Shown {
-            pages: &self.pages,
             scope,
             display: &display,
             names: &names,
             framed: self.framed,
         };
-        let cells = super::custom::cells(&shown, &on_screen, &page.entries).await?;
+        let cells = super::custom::cells(db, &shown, &on_screen, &page.entries).await?;
         let mut rows = self.columns.rows.clone();
         for row in &mut rows {
             let Some(person) = page
@@ -473,7 +471,7 @@ impl Index {
             body: card,
             ..Card::default()
         })?);
-        if self.draft.is_some() && !self.pages.allowed(scope, CREATE).await? {
+        if self.draft.is_some() && !self.pages.allowed(db, scope, CREATE).await? {
             self.draft = None;
         }
         if let Some((field, refused)) = &self.bulk {
@@ -481,7 +479,7 @@ impl Index {
                 self.bulk = None;
             } else {
                 let banner = {
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     bilibi_system::Instance::resolve(&self.pages.settings, &**client)
                         .await?
                         .banner("persons-bulk-instance", "mb-4")
@@ -501,7 +499,7 @@ impl Index {
                 id: "person-create-modal",
                 title: "New contact",
                 cancel_event: "close_modal",
-                body: draft.form(&pages, scope).await?,
+                body: draft.form(db, &pages, scope).await?,
                 ..bilibi_ui::Modal::default()
             })?);
         }
@@ -589,7 +587,13 @@ impl Index {
     /// Starts a CSV export of the list as filtered (or of the ticked
     /// contacts), with the shown non-custom columns, through
     /// `base.bulk_data.export.start`, and opens it.
-    async fn export(&mut self, scope: &Scope, credential: &str, event: &str) -> Result<LiveBody> {
+    async fn export(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+    ) -> Result<LiveBody> {
         let custom_shown = self
             .columns
             .columns
@@ -610,7 +614,7 @@ impl Index {
         });
         if event == "export_selected" {
             if !self.chosen(&mut input) {
-                return self.view(scope).await;
+                return self.view(db, scope).await;
             }
         } else {
             input["filter"] = json!(self.list_filter().to_string());
@@ -618,7 +622,7 @@ impl Index {
         let call = self
             .pages
             .call(scope, credential, event, "base.bulk_data.export.start");
-        let refused = match self.pages.contracts.submit(&call, input).await {
+        let refused = match self.pages.contracts.submit(db, &call, input).await {
             Ok(result) => {
                 if let Some(id) = result["result"]["id"].as_i64() {
                     self.refused = None;
@@ -662,7 +666,7 @@ impl Index {
         };
         // A flash shows only with a redirect, so the page keeps the refusal.
         self.refused = Some(refused);
-        self.view(scope).await
+        self.view(db, scope).await
     }
 
     /// The dialog that sets one field on the ticked contacts.
@@ -747,12 +751,13 @@ impl Index {
     /// opens it.
     async fn bulk_update(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
     ) -> Result<LiveBody> {
         let Some((field, _)) = &self.bulk else {
-            return self.view(scope).await;
+            return self.view(db, scope).await;
         };
         let text =
             bilibi_ui::params::form_values_checked(value, "bulk", bilibi_ui::params::FIELD_LIMIT)
@@ -763,7 +768,7 @@ impl Index {
         let mut input = json!({"record_type": EXPORT_TYPE, "field": field.name, "value": text});
         if !self.chosen(&mut input) {
             self.bulk = None;
-            return self.view(scope).await;
+            return self.view(db, scope).await;
         }
         let call = self.pages.call(
             scope,
@@ -771,7 +776,7 @@ impl Index {
             "bulk_update",
             "base.bulk_data.update.start",
         );
-        let refused = match self.pages.contracts.submit(&call, input).await {
+        let refused = match self.pages.contracts.submit(db, &call, input).await {
             Ok(result) => match result["result"]["id"].as_i64() {
                 Some(id) => {
                     self.bulk = None;
@@ -805,7 +810,7 @@ impl Index {
         if let Some((_, why)) = &mut self.bulk {
             *why = Some(refused);
         }
-        self.view(scope).await
+        self.view(db, scope).await
     }
 }
 
@@ -825,10 +830,15 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Params(query) => {
                     self.list = ListState::parse(query, spec(&self.definitions)?)
                         .map_err(|_| Error::Internal)?;
-                    self.columns.from_params(request.scope, query).await?;
+                    self.columns
+                        .from_params(request.db, request.scope, query)
+                        .await?;
                     if query.get("new").map(String::as_str) == Some("1")
                         && self.draft.is_none()
-                        && self.pages.allowed(request.scope, CREATE).await?
+                        && self
+                            .pages
+                            .allowed(request.db, request.scope, CREATE)
+                            .await?
                     {
                         self.draft = Some(super::create::Draft::new());
                     }
@@ -855,6 +865,7 @@ impl LiveState<Scope, Error> for Index {
                         if let Outcome::Sort(key) = self
                             .columns
                             .handle(
+                                request.db,
                                 request.scope,
                                 &PageColumns::event_values(value)?,
                                 bilibi_grid::ViewCaller {
@@ -871,13 +882,19 @@ impl LiveState<Scope, Error> for Index {
                         }
                     }
                     "new" => {
-                        if self.pages.allowed(request.scope, CREATE).await? {
+                        if self
+                            .pages
+                            .allowed(request.db, request.scope, CREATE)
+                            .await?
+                        {
                             self.draft = Some(super::create::Draft::new());
                         }
                     }
                     "export" | "export_selected" => {
                         let event = event(value)?;
-                        return self.export(request.scope, request.credential, event).await;
+                        return self
+                            .export(request.db, request.scope, request.credential, event)
+                            .await;
                     }
                     "select" => self.selection.apply(
                         value["op"].as_str().unwrap_or(""),
@@ -886,7 +903,7 @@ impl LiveState<Scope, Error> for Index {
                     ),
                     "bulk_open" => {
                         let fields = {
-                            let client = self.pages.db.get().await?;
+                            let client = request.db.get().await?;
                             self.pages
                                 .bulk
                                 .offers(&**client, request.scope, EXPORT_TYPE, &self.masked)
@@ -902,17 +919,18 @@ impl LiveState<Scope, Error> for Index {
                     "bulk_close" => self.bulk = None,
                     "bulk_update" => {
                         return self
-                            .bulk_update(request.scope, request.credential, value)
+                            .bulk_update(request.db, request.scope, request.credential, value)
                             .await;
                     }
                     "close_modal" => self.draft = None,
                     "validate" | "create" => {
                         let pages = self.pages.clone();
                         let Some(draft) = &mut self.draft else {
-                            return self.view(request.scope).await;
+                            return self.view(request.db, request.scope).await;
                         };
                         if let Some(id) = draft
                             .submit(
+                                request.db,
                                 &pages,
                                 request.scope,
                                 request.credential,
@@ -935,9 +953,8 @@ impl LiveState<Scope, Error> for Index {
                     "clear-flash" => {}
                     // A record field's picker in the new-contact dialog.
                     other @ (super::custom::PICK_EVENT | super::custom::CLEAR_EVENT) => {
-                        let pages = self.pages.clone();
                         if let Some(draft) = &mut self.draft {
-                            draft.pick(&pages, request.scope, other, value).await?;
+                            draft.pick(request.db, request.scope, other, value).await?;
                         }
                     }
                     _ => return Err(Error::Invalid),
@@ -946,7 +963,7 @@ impl LiveState<Scope, Error> for Index {
             if self.list_filter() != filter || self.list.sort_by != sort {
                 self.selection.clear();
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

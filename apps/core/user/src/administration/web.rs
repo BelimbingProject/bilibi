@@ -88,7 +88,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub users: Arc<UserService>,
     pub grants: Arc<bilibi_authz::grants::Grants>,
     pub records: Arc<bilibi_records::Records>,
@@ -98,16 +97,16 @@ pub struct Pages {
     pub locales: Arc<Locales>,
 }
 impl Pages {
-    async fn allowed(&self, scope: &Scope, key: &str) -> Result<bool> {
-        let client = self.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, key: &str) -> Result<bool> {
+        let client = db.get().await?;
         match bilibi_authz::authorize_key(&**client, scope, key).await {
             Ok(()) => Ok(true),
             Err(Error::Forbidden) => Ok(false),
             Err(error) => Err(error),
         }
     }
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display.display(&**client, scope, None, locale).await
     }
@@ -119,9 +118,10 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let mut state = self.state(&request).await?;
+            let mut state = self.state(request.db, &request).await?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -137,13 +137,14 @@ impl Page<Scope, Error> for Pages {
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             request.scope.ok_or(Error::Unauthorized)?;
-            Ok(Some(self.state(&request).await?))
+            Ok(Some(self.state(request.db, &request).await?))
         })
     }
 }
 impl Pages {
     async fn state(
         &self,
+        db: &Db,
         request: &PageRequest<'_, Scope>,
     ) -> Result<Box<dyn LiveState<Scope, Error>>> {
         if request.operation != "index" {
@@ -151,7 +152,7 @@ impl Pages {
         }
         let scope = request.scope.ok_or(Error::Unauthorized)?;
         Ok(Box::new(
-            Index::new(self.clone(), scope, request.query, request.framed).await?,
+            Index::new(db, self.clone(), scope, request.query, request.framed).await?,
         ))
     }
 }
@@ -353,6 +354,7 @@ struct Index {
 }
 impl Index {
     async fn new(
+        db: &Db,
         pages: Pages,
         scope: &Scope,
         query: &HashMap<String, String>,
@@ -360,7 +362,7 @@ impl Index {
     ) -> Result<Self> {
         let mut columns = PageColumns::mount(pages.views.clone(), "users", builtins())
             .map_err(|_| Error::Internal)?;
-        columns.from_params(scope, query).await?;
+        columns.from_params(db, scope, query).await?;
         let mut index = Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
@@ -426,27 +428,31 @@ impl Index {
             page_size: self.list.page_size,
         }
     }
-    async fn grants(&self, scope: &Scope) -> Result<Grants> {
+    async fn grants(&self, db: &Db, scope: &Scope) -> Result<Grants> {
         Ok(Grants {
-            view: self.pages.allowed(scope, contributions::VIEW).await?,
-            invite: self.pages.allowed(scope, contributions::INVITE).await?,
-            delete: self.pages.allowed(scope, contributions::DELETE).await?,
-            impersonate: self.pages.allowed(scope, IMPERSONATE).await?,
-            reset: self.pages.allowed(scope, crate::RESET_TWO_FACTOR).await?,
+            view: self.pages.allowed(db, scope, contributions::VIEW).await?,
+            invite: self.pages.allowed(db, scope, contributions::INVITE).await?,
+            delete: self.pages.allowed(db, scope, contributions::DELETE).await?,
+            impersonate: self.pages.allowed(db, scope, IMPERSONATE).await?,
+            reset: self
+                .pages
+                .allowed(db, scope, crate::RESET_TWO_FACTOR)
+                .await?,
         })
     }
     /// The companies whose custom roles the actor may see, beside the
     /// system roles.
-    async fn visible_companies(&self, scope: &Scope) -> Result<Vec<i64>> {
-        let client = self.pages.db.get().await?;
+    async fn visible_companies(&self, db: &Db, scope: &Scope) -> Result<Vec<i64>> {
+        let client = db.get().await?;
         self.pages.grants.visible_companies(&**client, scope).await
     }
     async fn role_options(
         &self,
+        db: &Db,
         scope: &Scope,
         companies: &[i64],
     ) -> Result<Vec<bilibi_authz::roles::RoleSummary>> {
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         Ok(bilibi_authz::roles::list(
             &**client,
             scope,
@@ -601,19 +607,19 @@ impl Index {
             delete,
         })
     }
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        self.columns.refresh_views(scope).await?;
-        let grants = self.grants(scope).await?;
-        let companies = self.visible_companies(scope).await?;
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        self.columns.refresh_views(db, scope).await?;
+        let grants = self.grants(db, scope).await?;
+        let companies = self.visible_companies(db, scope).await?;
         let mut page = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             list_users(&**client, scope, &companies, &self.options()).await?
         };
         let cross_recovery = self
             .linked_recovery
             .filter(|(tenant, _)| *tenant != scope.tenant());
         if let Some((tenant, user)) = cross_recovery {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             page.entries = super::query::recovery_entry(&**client, scope, tenant, user)
                 .await?
                 .into_iter()
@@ -622,26 +628,26 @@ impl Index {
         }
         let total_pages = page.total_entries.div_ceil(self.list.page_size);
         if self.list.clamp_to_last_page(total_pages, true) {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             page = list_users(&**client, scope, &companies, &self.options()).await?;
         }
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let keys: Vec<Value> = page.entries.iter().map(|e| json!(e.id)).collect();
         // Grid bounds each projection to 100
         // ids, so a large page is composed from bounded batches.
         if cross_recovery.is_some() {
-            self.columns.load(scope, &[], &display).await?;
+            self.columns.load(db, scope, &[], &display).await?;
             self.columns.rows = page
                 .entries
                 .iter()
                 .map(|entry| FlexRow::new(entry.id.to_string()))
                 .collect();
         } else if keys.is_empty() {
-            self.columns.load(scope, &[], &display).await?;
+            self.columns.load(db, scope, &[], &display).await?;
         } else {
             let mut rows = Vec::with_capacity(keys.len());
             for batch in keys.chunks(bilibi_grid::query::MAX_ROWS) {
-                self.columns.load(scope, batch, &display).await?;
+                self.columns.load(db, scope, batch, &display).await?;
                 rows.append(&mut self.columns.rows);
             }
             self.columns.rows = rows;
@@ -652,7 +658,7 @@ impl Index {
         let add_to = if cross_recovery.is_some() {
             Vec::new()
         } else {
-            self.pages.records.add_to(scope, "user").await?
+            self.pages.records.add_to(db, scope, "user").await?
         };
         let cross_grants = Grants {
             view: false,
@@ -784,7 +790,7 @@ impl Index {
             actions,
         })?;
         let form = self.list.filters_form();
-        let roles = self.role_options(scope, &companies).await?;
+        let roles = self.role_options(db, scope, &companies).await?;
         let mut controls = vec![
             ToolbarControl::search(
                 "users-search",
@@ -939,7 +945,13 @@ impl Index {
             .or_else(|| value.get("id").and_then(Value::as_i64))?;
         self.listed.iter().find(|entry| entry.id == id)
     }
-    async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "filters" => {
                 let filters = params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
@@ -974,6 +986,7 @@ impl Index {
                 if let Outcome::Sort(key) = self
                     .columns
                     .handle(
+                        db,
                         scope,
                         &PageColumns::event_values(value)?,
                         bilibi_grid::ViewCaller {
@@ -991,7 +1004,7 @@ impl Index {
             }
             "request_delete" => {
                 self.flash.0 = None;
-                if !self.pages.allowed(scope, contributions::DELETE).await? {
+                if !self.pages.allowed(db, scope, contributions::DELETE).await? {
                     self.flash
                         .error("You do not have permission to remove users.");
                 } else if params::positive_id(value.get("id").and_then(Value::as_str))
@@ -1009,7 +1022,7 @@ impl Index {
             "cancel_delete" => self.pending_delete = None,
             "request_revoke" => {
                 self.flash.0 = None;
-                if !self.pages.allowed(scope, contributions::INVITE).await? {
+                if !self.pages.allowed(db, scope, contributions::INVITE).await? {
                     self.flash
                         .error("You do not have permission to revoke invitations.");
                 } else if let Some(entry) = self
@@ -1029,7 +1042,11 @@ impl Index {
             "cancel_revoke" => self.pending_revoke = None,
             "request_reset_two_factor" => {
                 self.flash.0 = None;
-                if !self.pages.allowed(scope, crate::RESET_TWO_FACTOR).await? {
+                if !self
+                    .pages
+                    .allowed(db, scope, crate::RESET_TWO_FACTOR)
+                    .await?
+                {
                     self.flash.error("You do not have permission to reset 2FA.");
                 } else if let Some(entry) = self
                     .listed(value)
@@ -1078,7 +1095,7 @@ impl Index {
                 match self
                     .pages
                     .contracts
-                    .submit(&call, json!({"tenant_id":tenant,"user_id":entry.id}))
+                    .submit(db, &call, json!({"tenant_id":tenant,"user_id":entry.id}))
                     .await
                 {
                     Ok(_) => {
@@ -1127,7 +1144,7 @@ impl Index {
                 match self
                     .pages
                     .contracts
-                    .submit(&call, serde_json::json!({"invitation_id": invitation}))
+                    .submit(db, &call, serde_json::json!({"invitation_id": invitation}))
                     .await
                 {
                     Ok(_) => self
@@ -1153,7 +1170,12 @@ impl Index {
                 let Some(entry) = self.pending_delete.take() else {
                     return Ok(());
                 };
-                match self.pages.users.remove_membership(scope, entry.id).await {
+                match self
+                    .pages
+                    .users
+                    .remove_membership(db, scope, entry.id)
+                    .await
+                {
                     Ok(()) => self
                         .flash
                         .success(format!("{}'s membership was removed.", entry.name)),
@@ -1197,14 +1219,16 @@ impl LiveState<Scope, Error> for Index {
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
                     self.read_params(query);
-                    self.columns.from_params(request.scope, query).await?;
+                    self.columns
+                        .from_params(request.db, request.scope, query)
+                        .await?;
                 }
                 LiveInput::Event(value) => {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

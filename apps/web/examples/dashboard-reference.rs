@@ -16,7 +16,7 @@
 //! * `ref-section`: a full-width section below the grid.
 use askama::Template;
 use bilibi_base::dashboard::{contribute, PanelArgs, PanelCache, Widget};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::{
     contributions::{Access, Contribution, Embed, EmbedContext, EMBEDS},
     Layer, Module, Provenance, Service,
@@ -88,11 +88,8 @@ fn clock() -> String {
     )
 }
 
-struct Panels {
-    db: Db,
-}
+struct Panels {}
 struct Panel {
-    db: Db,
     kind: Kind,
     args: PanelArgs,
     cache: PanelCache,
@@ -110,7 +107,6 @@ impl Page<Scope, Error> for Panels {
                 .find(|(operation, _)| *operation == request.operation)
                 .ok_or(Error::NotFound)?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(Panel {
-                db: self.db.clone(),
                 kind: *kind,
                 args,
                 cache: PanelCache::default(),
@@ -135,7 +131,7 @@ impl LiveState<Scope, Error> for Panel {
             let allowed = match self.kind.reads_with {
                 None => true,
                 Some(key) => {
-                    let client = self.db.get().await?;
+                    let client = request.db.get().await?;
                     match bilibi_authz::authorize_key(&**client, request.scope, key).await {
                         Ok(()) => true,
                         Err(Error::Forbidden) => false,
@@ -179,9 +175,8 @@ impl LiveState<Scope, Error> for Panel {
 inventory::submit! {
     Module {id: "extensions/dashboard_reference", layer: Layer::Extensions,
         dependencies: &["base/dashboard", "base/ui", "base/database", "base/authz"], migrations: &[], services: &[Service {
-            id: "extensions/dashboard_reference.panels", factory: |services| {
+            id: "extensions/dashboard_reference.panels", factory: |_services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(Panels {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 }))))
             },
         }],
@@ -243,17 +238,21 @@ contribute!(
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
     let bind = std::env::var("BIND_ADDR").map_err(|_| Error::Invalid)?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|_| Error::Internal)?;
     println!("Dashboard reference listening at {origin}");
+    db.release();
     axum::serve(
         listener,
-        bilibi_web::staff_router(bilibi_web::App::new(db, &origin)?),
+        bilibi_web::staff_router(bilibi_web::App::new(&pool, &origin)?),
     )
     .with_graceful_shutdown(async {
         let _ = tokio::signal::ctrl_c().await;

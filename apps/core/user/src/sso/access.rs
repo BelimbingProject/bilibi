@@ -1,6 +1,7 @@
 //! Resource-server admission. User owns the provider
 //! trust and exact account link; Agent Access owns the durable machine grant.
 use super::*;
+use bilibi_database::Db;
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{AccountKind, ProofClient};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,11 +21,12 @@ impl UserService {
     /// identity link select the account.
     pub async fn authenticate_provider_access(
         &self,
+        db: &mut Db,
         public: &str,
         token: &str,
         mcp: bool,
     ) -> Result<ProviderAccess> {
-        let c = self.sso_connection(public, true).await?;
+        let c = self.sso_connection(db, public, true).await?;
         let audience = if mcp {
             &c.config.mcp_audience
         } else {
@@ -33,6 +35,7 @@ impl UserService {
         if audience.is_empty() || token.len() > 65536 {
             return Err(Error::Unauthorized);
         }
+        db.release();
         let claims = self
             .identities
             .get(&c.config.method)?
@@ -60,7 +63,7 @@ impl UserService {
         if expires_at <= SystemTime::now() {
             return Err(Error::Unauthorized);
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         let row = tx.query_opt("SELECT id,user_id FROM user_external_identities WHERE tenant_id=$1 AND company_id=$2 AND provider_id=$3 AND issuer=$4 AND subject=$5", &[&c.tenant,&c.company,&c.id,&issuer,&subject]).await?.ok_or(Error::Unauthorized)?;
         let scope = self

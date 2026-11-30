@@ -29,7 +29,7 @@
 //! `BILIBI_DOCUMENT_CUSTOMER=disposable BILIBI_DOCUMENT_CUSTOMER_ROOT=/an/empty/folder
 //! DATABASE_URL=… cargo run -p bilibi-document --example customer-share-walkthrough --locked`
 use bilibi_authz::grants::Grants;
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_document::{
     CustomerShareInput, Documents, Draft, PortalFilter, Recipient, Source, Upload, WriteError,
     SERVICE,
@@ -141,6 +141,7 @@ fn code(key: &str, offset: i64) -> String {
 /// A Person, optionally affiliated with `company`, given a customer account
 /// (with the portal role when `role`), signed in to the portal.
 async fn customer(
+    db: &mut Db,
     app: &bilibi_web::App,
     grants: &Grants,
     authentication: &Authentication,
@@ -151,7 +152,7 @@ async fn customer(
     role: bool,
 ) -> Result<(i64, PortalScope)> {
     let tenant = staff.tenant();
-    let client = app.db.get().await?;
+    let client = db.get().await?;
     let code = email.replace(['@', '.', '-'], "_");
     let person: i64 = client
         .query_one(
@@ -172,11 +173,8 @@ async fn customer(
         ),
         None => None,
     };
-    drop(client);
-    let mut client = app
-        .db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    db.release();
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = app
         .mutations
         .begin(
@@ -214,31 +212,32 @@ async fn customer(
     tx.commit().await?;
     let login = app
         .user
-        .portal_login(tenant, email, PASSWORD)
+        .portal_login(db, tenant, email, PASSWORD)
         .await
         .map_err(|error| format!("portal sign-in {email}: {error:?}"))?;
-    Ok((person, app.security.guard_portal(&login.token).await?))
+    Ok((person, app.security.guard_portal(db, &login.token).await?))
 }
 
 /// A staff account signed in.
-async fn staff(app: &bilibi_web::App, email: &str) -> Result<Scope> {
-    let login = app.user.login(email, PASSWORD).await?;
-    Ok(app.security.guard(&login.token).await?)
+async fn staff(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
+    let login = app.user.login(db, email, PASSWORD).await?;
+    Ok(app.security.guard(db, &login.token).await?)
 }
 
 /// Shares document `id` with `recipient` as `admin`, with no end.
 async fn share(
+    db: &mut Db,
     app: &bilibi_web::App,
     documents: &Documents,
     admin: &Scope,
     id: i64,
     recipient: Recipient,
 ) -> Result<i64> {
-    let mut client = app.db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = app
         .mutations
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("core.document.customer_share"),
         )
         .await?;
@@ -258,9 +257,9 @@ async fn share(
 }
 
 /// The documents a customer lists, by id.
-async fn listed(documents: &Documents, portal: &PortalScope) -> Result<BTreeSet<i64>> {
+async fn listed(db: &mut Db, documents: &Documents, portal: &PortalScope) -> Result<BTreeSet<i64>> {
     let page = documents
-        .shared_with_me(portal, &PortalFilter::default())
+        .shared_with_me(db, portal, &PortalFilter::default())
         .await?;
     if page.total != page.entries.len() as i64 {
         return Err(format!(
@@ -274,9 +273,8 @@ async fn listed(documents: &Documents, portal: &PortalScope) -> Result<BTreeSet<
 }
 
 /// The refusal actions audited as `user` for `document`, newest first.
-async fn refusals(app: &bilibi_web::App, user: i64, document: i64) -> Result<Vec<String>> {
-    Ok(app
-        .db
+async fn refusals(db: &Db, user: i64, document: i64) -> Result<Vec<String>> {
+    Ok(db
         .get()
         .await?
         .query(
@@ -299,9 +297,11 @@ async fn main() -> Result<()> {
                 .into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let root = std::path::PathBuf::from(std::env::var("BILIBI_DOCUMENT_CUSTOMER_ROOT")?);
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     // A workplace for the administrator: files are kept by someone signed in
     // to a company.
     db.get().await?.batch_execute(
@@ -309,7 +309,7 @@ async fn main() -> Result<()> {
               u AS (UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING",
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35564")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35564")?;
     for (key, folder) in [
         ("artifacts.storage_root", "artifacts"),
         ("media.disks", "media"),
@@ -332,7 +332,7 @@ async fn main() -> Result<()> {
         .bind_scanner(Arc::new(FixtureScanner))?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     // The portal customer role now holds `portal.document.view`.
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let authentication = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
@@ -340,6 +340,7 @@ async fn main() -> Result<()> {
     let worker = tokio::spawn(
         Executor::from_services(
             &app.services,
+            &pool,
             Config {
                 concurrency: 2,
                 poll_interval: Duration::from_millis(200),
@@ -349,13 +350,14 @@ async fn main() -> Result<()> {
         .run(stopped),
     );
     let documents = app.services.get::<Documents>(SERVICE)?;
-    let admin = staff(&app, "admin@example.test").await?;
-    let viewer = staff(&app, "viewer@example.test").await?;
-    let other_tenant = staff(&app, "manager@other.example.test").await?;
+    let admin = staff(db, &app, "admin@example.test").await?;
+    let viewer = staff(db, &app, "viewer@example.test").await?;
+    let other_tenant = staff(db, &app, "manager@other.example.test").await?;
 
     // Customers: Ann on her own, Ben and Cai for company 2 (not the filing
     // company), Dee of tenant 2, and Eve without the portal role.
     let (ann_person, ann) = customer(
+        db,
         &app,
         &grants,
         &authentication,
@@ -367,6 +369,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     let (ben_person, ben) = customer(
+        db,
         &app,
         &grants,
         &authentication,
@@ -378,6 +381,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     let (_, cai) = customer(
+        db,
         &app,
         &grants,
         &authentication,
@@ -389,6 +393,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     let (_, dee) = customer(
+        db,
         &app,
         &grants,
         &authentication,
@@ -400,6 +405,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     let (eve_person, eve) = customer(
+        db,
         &app,
         &grants,
         &authentication,
@@ -427,6 +433,7 @@ async fn main() -> Result<()> {
     ] {
         let stored = documents
             .store_file(
+                db,
                 &admin,
                 Upload {
                     bytes,
@@ -434,10 +441,10 @@ async fn main() -> Result<()> {
                 },
             )
             .await?;
-        let mut client = app.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(&mut client, admin.mutation_context("core.document.create"))
+            .begin(client, admin.mutation_context("core.document.create"))
             .await?;
         let document = documents
             .create(
@@ -474,6 +481,7 @@ async fn main() -> Result<()> {
 
     for key in ["ann", "pending", "infected", "revoked", "ended", "expired"] {
         share(
+            db,
             &app,
             &documents,
             &admin,
@@ -483,6 +491,7 @@ async fn main() -> Result<()> {
         .await?;
     }
     share(
+        db,
         &app,
         &documents,
         &admin,
@@ -491,10 +500,10 @@ async fn main() -> Result<()> {
     )
     .await?;
     {
-        let mut client = app.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(&mut client, admin.mutation_context("core.document.link"))
+            .begin(client, admin.mutation_context("core.document.link"))
             .await?;
         documents
             .link(
@@ -510,6 +519,7 @@ async fn main() -> Result<()> {
         tx.commit().await?;
     }
     share(
+        db,
         &app,
         &documents,
         &admin,
@@ -518,6 +528,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     share(
+        db,
         &app,
         &documents,
         &admin,
@@ -526,6 +537,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     share(
+        db,
         &app,
         &documents,
         &admin,
@@ -544,27 +556,28 @@ async fn main() -> Result<()> {
     // Who sees what.
     let set = |keys: &[&str]| keys.iter().map(|key| ids[*key]).collect::<BTreeSet<i64>>();
     check(
-        listed(&documents, &ann).await? == set(&["ann", "pending", "infected", "revoked", "ended"]),
+        listed(db, &documents, &ann).await?
+            == set(&["ann", "pending", "infected", "revoked", "ended"]),
         "before step-up, Ann does not list the shared document linked to a protected record",
     )?;
     check(
         matches!(
-            documents.read_shared_file(&ann, ids["protected"]).await,
+            documents.read_shared_file(db, &ann, ids["protected"]).await,
             Err(WriteError::NotFound)
         ),
         "before step-up, Ann cannot download the protected record's document",
     )?;
     let enrollment = app
         .user
-        .begin_two_factor(ann.scope(), PASSWORD)
+        .begin_two_factor(db, ann.scope(), PASSWORD)
         .await
         .map_err(|error| format!("begin customer two-factor: {error:?}"))?;
     app.user
-        .confirm_two_factor(ann.scope(), &code(&enrollment.key, -1))
+        .confirm_two_factor(db, ann.scope(), &code(&enrollment.key, -1))
         .await
         .map_err(|error| format!("confirm customer two-factor: {error:?}"))?;
     check(
-        listed(&documents, &ann).await?
+        listed(db, &documents, &ann).await?
             == set(&[
                 "ann",
                 "pending",
@@ -577,33 +590,34 @@ async fn main() -> Result<()> {
     )?;
     check(
         documents
-            .read_shared_file(&ann, ids["protected"])
+            .read_shared_file(db, &ann, ids["protected"])
             .await?
             .bytes
             == b"clean: protected record",
         "after step-up, Ann downloads the protected record's document",
     )?;
     check(
-        listed(&documents, &ben).await? == set(&["company", "ben"]),
+        listed(db, &documents, &ben).await? == set(&["company", "ben"]),
         "Ben lists the company share and his own",
     )?;
     check(
-        listed(&documents, &cai).await? == set(&["company"]),
+        listed(db, &documents, &cai).await? == set(&["company"]),
         "Cai lists the company share but not Ben's",
     )?;
     check(
-        listed(&documents, &dee).await?.is_empty(),
+        listed(db, &documents, &dee).await?.is_empty(),
         "a customer of another tenant lists nothing",
     )?;
     check(
         documents
-            .shared_with_me(&eve, &PortalFilter::default())
+            .shared_with_me(db, &eve, &PortalFilter::default())
             .await
             .is_err(),
         "a customer without the portal role is refused the list",
     )?;
     let search = documents
         .shared_with_me(
+            db,
             &ann,
             &PortalFilter {
                 search: "pending".into(),
@@ -619,7 +633,7 @@ async fn main() -> Result<()> {
 
     // Downloads.
     let ann_user = ann.scope().user();
-    let file = documents.read_shared_file(&ann, ids["ann"]).await?;
+    let file = documents.read_shared_file(db, &ann, ids["ann"]).await?;
     check(
         file.bytes == b"clean: for Ann",
         "Ann downloads her clean file",
@@ -639,7 +653,7 @@ async fn main() -> Result<()> {
     )?;
     check(
         documents
-            .read_shared_file(&ben, ids["company"])
+            .read_shared_file(db, &ben, ids["company"])
             .await?
             .bytes
             == b"clean: for company 2",
@@ -655,7 +669,7 @@ async fn main() -> Result<()> {
         ("Dee", &dee, "ann", "not_shared"),
         ("Eve", &eve, "ann", "no_portal_capability"),
     ] {
-        let result = documents.read_shared_file(portal, ids[key]).await;
+        let result = documents.read_shared_file(db, portal, ids[key]).await;
         let expected = match refused {
             "scan_pending" => matches!(result, Err(WriteError::ScanPending)),
             "not_clean" => matches!(result, Err(WriteError::Quarantined)),
@@ -665,7 +679,7 @@ async fn main() -> Result<()> {
             ),
             _ => matches!(result, Err(WriteError::NotFound)),
         };
-        let trail = refusals(&app, portal.scope().user(), ids[key]).await?;
+        let trail = refusals(db, portal.scope().user(), ids[key]).await?;
         check(
             expected && trail.first().map(String::as_str) == Some(refused),
             &format!("{who} is refused the {key} document, audited as {refused}"),
@@ -673,13 +687,15 @@ async fn main() -> Result<()> {
     }
 
     // A revoked and an ended share disappear at once.
-    let shares = documents.customer_shares(&admin, ids["revoked"]).await?;
+    let shares = documents
+        .customer_shares(db, &admin, ids["revoked"])
+        .await?;
     {
-        let mut client = app.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
             .begin(
-                &mut client,
+                client,
                 admin.mutation_context("core.document.customer_unshare"),
             )
             .await?;
@@ -696,12 +712,12 @@ async fn main() -> Result<()> {
         )
         .await?;
     check(
-        listed(&documents, &ann).await? == set(&["ann", "pending", "infected", "protected"]),
+        listed(db, &documents, &ann).await? == set(&["ann", "pending", "infected", "protected"]),
         "a revoked and an ended share leave Ann's list",
     )?;
     for (key, refused) in [("revoked", "not_shared"), ("ended", "share_ended")] {
-        let result = documents.read_shared_file(&ann, ids[key]).await;
-        let trail = refusals(&app, ann_user, ids[key]).await?;
+        let result = documents.read_shared_file(db, &ann, ids[key]).await;
+        let trail = refusals(db, ann_user, ids[key]).await?;
         check(
             matches!(result, Err(WriteError::NotFound))
                 && trail.first().map(String::as_str) == Some(refused),
@@ -724,10 +740,10 @@ async fn main() -> Result<()> {
 
     // Sharing itself is guarded.
     let link = {
-        let mut client = app.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(&mut client, admin.mutation_context("core.document.create"))
+            .begin(client, admin.mutation_context("core.document.create"))
             .await?;
         let document = documents
             .create(
@@ -752,11 +768,11 @@ async fn main() -> Result<()> {
             ids["private"],
         ),
     ] {
-        let mut client = app.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("core.document.customer_share"),
             )
             .await?;

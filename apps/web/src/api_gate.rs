@@ -21,6 +21,7 @@ use crate::App;
 use axum::http::StatusCode;
 use bilibi_agent::OAUTH_REQUESTS_PER_MINUTE;
 use bilibi_base::audit::record_action;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use serde_json::json;
 use std::{
@@ -62,13 +63,13 @@ impl Gate {
     }
     /// Opens this minute's window when the last one has passed: reads the
     /// limit once and hands the closed window's counts to the audit log.
-    pub(crate) async fn open(&self, app: &App) -> Result<()> {
+    pub(crate) async fn open(&self, db: &Db, app: &App) -> Result<()> {
         let now = minute();
         if self.state().minute == now {
             return Ok(());
         }
         let limit = {
-            let client = app.db.get().await?;
+            let client = db.get().await?;
             app.api
                 .settings
                 .get_global(&**client, OAUTH_REQUESTS_PER_MINUTE)
@@ -181,8 +182,10 @@ fn flush(app: &App, closed: Counts) {
     if closed.is_empty() {
         return;
     }
-    let db = app.db.clone();
+    // Recorded after the request, on a unit of its own (ADR 38).
+    let pool = app.pool.clone();
     tokio::spawn(async move {
+        let db = pool.open();
         for ((endpoint, status), count) in closed {
             let payload = json!({"endpoint": endpoint, "status": status, "result": "refused", "count": count});
             let written = match db.get().await {

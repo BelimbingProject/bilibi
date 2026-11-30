@@ -15,6 +15,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use bilibi_base::menu;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::contributions::{Access, Method};
 use bilibi_tenancy::PortalScope;
@@ -58,8 +59,8 @@ enum Admission {
     StepUp(PortalScope),
 }
 
-pub(crate) async fn session(app: &App, credential: &str) -> Result<PortalScope> {
-    let portal = app.security.guard_portal(credential).await?;
+pub(crate) async fn session(db: &Db, app: &App, credential: &str) -> Result<PortalScope> {
+    let portal = app.security.guard_portal(db, credential).await?;
     // A customer of one tenant is nobody on another tenant's site.
     if app.public_scope()?.tenant() != portal.scope().tenant() {
         return Err(Error::Unauthorized);
@@ -74,6 +75,7 @@ pub(crate) async fn session(app: &App, credential: &str) -> Result<PortalScope> 
 /// `target` names the HTTP navigation being admitted, whose check extends
 /// the window; the live socket's recheck only reads it.
 async fn admit(
+    db: &Db,
     app: &App,
     access: Access,
     credential: Option<&str>,
@@ -82,15 +84,14 @@ async fn admit(
     let Access::Portal(key) = access.base() else {
         return Err(Error::Forbidden);
     };
-    let portal = session(app, credential.ok_or(Error::Unauthorized)?).await?;
+    let portal = session(db, app, credential.ok_or(Error::Unauthorized)?).await?;
     // A portal that is off answers 404 to its own customers too (issue 137,
     // behaviour 1), before any capability is decided.
-    if !portal_on(app, &portal).await? {
+    if !portal_on(db, app, &portal).await? {
         return Err(Error::NotFound);
     }
-    let client = app.db.get().await.map_err(Error::from)?;
+    let client = db.get().await.map_err(Error::from)?;
     bilibi_authz::authorize_key(&**client, portal.scope(), key).await?;
-    drop(client);
     if let Some(operation) = access.step_up() {
         let holds = match target {
             Some(target) => match app.step_up.require(portal.scope(), operation, target).await {
@@ -110,6 +111,7 @@ async fn admit(
 /// Draws the portal factor prompt over placeholders in the requested portal
 /// layout without rendering the protected page owner.
 async fn step_up_page(
+    db: &mut Db,
     app: &App,
     requested: &BoundPortalRoute,
     requested_path: &HashMap<String, String>,
@@ -127,6 +129,7 @@ async fn step_up_page(
     let (prompt_path, prompt_query) = routes::local_address(&destination)?;
     let (prompt, prompt_params) = routes::resolve_portal(app, prompt_path)?;
     match admit(
+        db,
         app,
         prompt.route.access,
         Some(credential),
@@ -137,18 +140,21 @@ async fn step_up_page(
         Admission::Admitted(_) => {}
         Admission::StepUp(_) => return Err(Error::Forbidden),
     }
-    let page = crate::render_fields(
-        app,
-        Some(portal.scope()),
-        prompt.page.0.render(PageRequest {
-            operation: prompt.route.operation,
-            scope: Some(portal),
-            path: &prompt_params,
-            query: &prompt_query,
-            body: &[],
-            framed: false,
-        }),
-    )
+    let page = crate::render_fields(db, Some(portal.scope()), async |db| {
+        prompt
+            .page
+            .0
+            .render(PageRequest {
+                db,
+                operation: prompt.route.operation,
+                scope: Some(portal),
+                path: &prompt_params,
+                query: &prompt_query,
+                body: &[],
+                framed: false,
+            })
+            .await
+    })
     .await?;
     let title = requested
         .page
@@ -162,8 +168,9 @@ async fn step_up_page(
         page.html,
     ))
     .map_err(|_| Error::Internal)?;
-    let (site, logo) = site_brand(app, portal).await?;
+    let (site, logo) = site_brand(db, app, portal).await?;
     let body = layout(
+        db,
         app,
         portal,
         &site,
@@ -206,15 +213,20 @@ impl live::Side for Portal {
             params,
         })
     }
-    async fn admit(app: &App, access: Access, token: &str) -> Result<live::Gate<PortalScope>> {
-        Ok(match admit(app, access, Some(token), None).await? {
+    async fn admit(
+        db: &Db,
+        app: &App,
+        access: Access,
+        token: &str,
+    ) -> Result<live::Gate<PortalScope>> {
+        Ok(match admit(db, app, access, Some(token), None).await? {
             Admission::Admitted(portal) => live::Gate::Open(Some(portal)),
             Admission::StepUp(_) => live::Gate::StepUp,
         })
     }
-    async fn activity(app: &App, token: &str) -> Result<PortalScope> {
-        session(app, token).await?;
-        let client = app.db.get().await.map_err(Error::from)?;
+    async fn activity(db: &Db, app: &App, token: &str) -> Result<PortalScope> {
+        session(db, app, token).await?;
+        let client = db.get().await.map_err(Error::from)?;
         PortalScope::seal(
             app.security
                 .sessions
@@ -229,14 +241,16 @@ impl live::Side for Portal {
         true
     }
     async fn chrome(
+        db: &mut Db,
         app: &App,
         context: &PortalScope,
         path: &str,
         _framed: bool,
         html: &str,
     ) -> Result<String> {
-        let (site, logo) = site_brand(app, context).await?;
+        let (site, logo) = site_brand(db, app, context).await?;
         layout(
+            db,
             app,
             context,
             &site,
@@ -264,14 +278,17 @@ pub async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let token = token(&headers)?;
-    let portal = session(&app, &token).await?;
-    if !portal_on(&app, &portal).await? {
+    let portal = session(db, &app, &token).await?;
+    if !portal_on(db, &app, &portal).await? {
         return Err(Error::NotFound.into());
     }
     let site = app.public_scope()?;
-    let policy = live::Policy::read(&app).await?;
+    let policy = live::Policy::read(db, &app).await?;
     let Some(slot) = app.live.admit(&token, portal.scope(), &policy) else {
         return Ok((StatusCode::TOO_MANY_REQUESTS, live::TOO_MANY_SOCKETS).into_response());
     };
@@ -302,6 +319,9 @@ pub async fn dispatch(
     query: HashMap<String, String>,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let credential = token(&headers).ok();
     let get = bound.route.method == Method::Get;
     // A write from another site is refused before any authorization
@@ -310,6 +330,7 @@ pub async fn dispatch(
         origin(&app, &headers)?;
     }
     let portal = match admit(
+        db,
         &app,
         bound.route.access,
         credential.as_deref(),
@@ -321,7 +342,7 @@ pub async fn dispatch(
         Ok(Admission::Admitted(portal)) => portal,
         Ok(Admission::StepUp(portal)) if get => {
             let credential = credential.as_deref().ok_or(Error::Unauthorized)?;
-            return Ok(step_up_page(&app, &bound, &path, &portal, credential, &uri).await?);
+            return Ok(step_up_page(db, &app, &bound, &path, &portal, credential, &uri).await?);
         }
         Ok(Admission::StepUp(_)) => return Err(Error::Forbidden.into()),
         Err(error) => return Err(error.into()),
@@ -339,24 +360,27 @@ pub async fn dispatch(
     ) {
         return Err(Error::Forbidden.into());
     }
-    let rendered = crate::render_fields(
-        &app,
-        Some(portal.scope()),
-        bound.page.0.render(PageRequest {
-            operation: bound.route.operation,
-            scope: Some(&portal),
-            path: &path,
-            query: &query,
-            body: &body,
-            framed: false,
-        }),
-    )
+    let rendered = crate::render_fields(db, Some(portal.scope()), async |db| {
+        bound
+            .page
+            .0
+            .render(PageRequest {
+                db,
+                operation: bound.route.operation,
+                scope: Some(&portal),
+                path: &path,
+                query: &query,
+                body: &body,
+                framed: false,
+            })
+            .await
+    })
     .await;
     let page = match rendered {
         // The page's own facade asked for step-up while rendering.
         Err(Error::StepUpRequired { .. }) if get => {
             let credential = credential.as_deref().ok_or(Error::Unauthorized)?;
-            return Ok(step_up_page(&app, &bound, &path, &portal, credential, &uri).await?);
+            return Ok(step_up_page(db, &app, &bound, &path, &portal, credential, &uri).await?);
         }
         page => page?,
     };
@@ -366,7 +390,7 @@ pub async fn dispatch(
         return Ok(response);
     }
     if let Some(credential) = &credential {
-        let client = app.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         app.security
             .sessions
             .activity_portal(&**client, credential)
@@ -377,9 +401,10 @@ pub async fn dispatch(
         .as_deref()
         .or_else(|| bound.page.0.title(bound.route.operation))
         .unwrap_or("Bilibi");
-    let (site, logo) = site_brand(&app, &portal).await?;
+    let (site, logo) = site_brand(db, &app, &portal).await?;
     let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
     let html = layout(
+        db,
         &app,
         &portal,
         &site,
@@ -411,21 +436,21 @@ pub async fn dispatch(
 /// The title of the customer's portal: its site's (Core Portal),
 /// or the tenant's name while the tenant has none.
 /// Whether the customer's portal site is on.
-async fn portal_on(app: &App, portal: &PortalScope) -> Result<bool> {
+async fn portal_on(db: &Db, app: &App, portal: &PortalScope) -> Result<bool> {
     let access: std::sync::Arc<bilibi_portal::PortalService> =
         app.services.get(bilibi_portal::SERVICE)?;
     Ok(access
-        .site_of(portal)
+        .site_of(db, portal)
         .await?
         .is_some_and(|site| site.enabled))
 }
 
 /// The portal's title (the tenant's name until its site names another) and
 /// its logo link, if it has one.
-async fn site_brand(app: &App, portal: &PortalScope) -> Result<(String, Option<String>)> {
+async fn site_brand(db: &Db, app: &App, portal: &PortalScope) -> Result<(String, Option<String>)> {
     let access: std::sync::Arc<bilibi_portal::PortalService> =
         app.services.get(bilibi_portal::SERVICE)?;
-    Ok(match access.site_of(portal).await? {
+    Ok(match access.site_of(db, portal).await? {
         Some(site) => (site.title, site.logo_url),
         None => (portal.scope().tenant_name.clone(), None),
     })
@@ -436,6 +461,7 @@ async fn site_brand(app: &App, portal: &PortalScope) -> Result<(String, Option<S
 /// customer's effective capabilities, which hold portal keys only) and the
 /// account's links, with the portal's logo when it has one.
 async fn layout(
+    db: &Db,
     app: &App,
     portal: &PortalScope,
     title: &str,
@@ -450,7 +476,7 @@ async fn layout(
     };
     let scope = portal.scope();
     let capabilities = {
-        let client = app.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         bilibi_authz::effective_capabilities(&**client, scope).await?
     };
     let tree = app
@@ -523,10 +549,13 @@ pub async fn sign_out(
     headers: HeaderMap,
     Form(form): Form<SignOut>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     if let Ok(credential) = token(&headers) {
-        match session(&app, &credential).await {
-            Ok(_) => match app.user.portal_logout(&credential, &form.csrf).await {
+        match session(db, &app, &credential).await {
+            Ok(_) => match app.user.portal_logout(db, &credential, &form.csrf).await {
                 Ok(()) | Err(Error::Unauthorized) => {}
                 Err(error) => return Err(error.into()),
             },
@@ -555,8 +584,12 @@ pub async fn download(
     path: HashMap<String, String>,
     query: HashMap<String, String>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let credential = token(&headers).ok();
     let portal = match admit(
+        db,
         &app,
         bound.download.access,
         credential.as_deref(),
@@ -576,13 +609,14 @@ pub async fn download(
         .service
         .0
         .serve(DownloadRequest {
+            db,
             operation: bound.download.operation,
             scope: &portal,
             path: &path,
             query: &query,
         })
         .await?;
-    let client = app.db.get().await.map_err(Error::from)?;
+    let client = db.get().await.map_err(Error::from)?;
     app.security
         .sessions
         .activity_portal(&**client, &credential)

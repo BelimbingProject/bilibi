@@ -3,6 +3,7 @@
 use crate::{arguments, store, Queue};
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
+use bilibi_database_pool::Pool;
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError, Services};
 use bilibi_tenancy::{Authentication, Scope};
 use serde_json::Value;
@@ -17,8 +18,17 @@ pub type HandlerFuture<'a> = Pin<Box<dyn Future<Output = Outcome> + Send + 'a>>;
 /// Owner services implement this bridge and contribute a matching HandlerBinding.
 /// A retry/cancel code must be lowercase [a-z][a-z0-9_]{0,63}; error payloads,
 /// panic messages, SQL and business args are never persisted in queue failures.
+///
+/// `db` is this attempt's unit of work (ADR 38): every read and transaction of
+/// the job runs on it, and the executor drops it when the attempt ends.
+/// Release it (`Db::release`) before a slow wait outside the database.
 pub trait Handler: Send + Sync {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a>;
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a>;
 }
 pub struct HandlerService(pub Arc<dyn Handler>);
 #[derive(Clone, Copy)]
@@ -267,7 +277,17 @@ impl Execution {
         };
         context.trace_id = self.trace.clone();
         let tx = self.boundary.begin(client, context).await?;
-        let alive = tx.sql().query_opt("SELECT id FROM base_queue_jobs WHERE id=$1 AND tenant_id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp() FOR UPDATE", &[&self.job_id,&self.tenant(),&self.token]).await?.is_some();
+        self.fence(tx.sql()).await?;
+        Ok(tx)
+    }
+
+    /// The fence [`Execution::begin`] takes, inside a transaction the owner
+    /// opened itself (a write in another tenant, with that tenant's own
+    /// context): the job's row stays locked until it ends, and the job's
+    /// identity and capability are proven again. `Error::Conflict` when the
+    /// claim was cancelled, expired or replaced: stop, telling nobody more.
+    pub async fn fence(&self, sql: &tokio_postgres::Transaction<'_>) -> Result<()> {
+        let alive = sql.query_opt("SELECT id FROM base_queue_jobs WHERE id=$1 AND tenant_id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp() FOR UPDATE", &[&self.job_id,&self.tenant(),&self.token]).await?.is_some();
         if !alive {
             return Err(Error::Conflict);
         }
@@ -276,7 +296,7 @@ impl Execution {
                 let scope = self
                     .authentication
                     .authenticate_job(
-                        tx.sql(),
+                        sql,
                         captured.tenant(),
                         captured.user(),
                         captured.current_company().map(|id| id.get()),
@@ -285,16 +305,15 @@ impl Execution {
                 if !same_actor(&scope, captured) {
                     return Err(Error::Unauthorized);
                 }
-                bilibi_authz::authorize_key(tx.sql(), &scope, self.capability).await?;
+                bilibi_authz::authorize_key(sql, &scope, self.capability).await?;
             }
             Identity::System(captured) => {
                 let scope =
-                    SystemScope::rehydrate(tx.sql(), captured.tenant(), captured.principal())
-                        .await?;
-                bilibi_authz::authorize_system(tx.sql(), &scope, self.capability).await?;
+                    SystemScope::rehydrate(sql, captured.tenant(), captured.principal()).await?;
+                bilibi_authz::authorize_system(sql, &scope, self.capability).await?;
             }
         }
-        Ok(tx)
+        Ok(())
     }
 
     pub async fn defer_until(
@@ -392,7 +411,8 @@ enum Loop {
     Endings,
 }
 pub struct Executor {
-    db: Db,
+    /// The host's pool: one unit per claim, attempt, heartbeat and ending.
+    pool: Pool,
     queue: Arc<Queue>,
     authentication: Arc<Authentication>,
     boundary: Arc<MutationBoundary>,
@@ -404,7 +424,7 @@ pub struct Executor {
 impl Executor {
     /// Call after Services::install: owners are upstream of Queue and bind their
     /// handler services during boot. Missing/foreign bindings fail before work.
-    pub fn from_services(services: &Services, config: Config) -> Result<Arc<Self>> {
+    pub fn from_services(services: &Services, pool: &Pool, config: Config) -> Result<Arc<Self>> {
         let queue = services.get::<Queue>("base/queue.store")?;
         let catalog: &Catalog = services.catalog()?;
         let mut handlers = BTreeMap::new();
@@ -476,7 +496,7 @@ impl Executor {
             );
         }
         Ok(Arc::new(Self {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
+            pool: pool.clone(),
             queue,
             authentication: services.get("base/tenancy.authentication")?,
             boundary: services.get("base/database.mutations")?,
@@ -549,7 +569,9 @@ impl Executor {
             }
             // Infrastructure errors do not expose SQL/args or terminate the whole
             // executor; abandoned claims are reconciled by DB lease recovery.
-            match store::claim(&self.db, self.config.lease_seconds).await {
+            // The claim's own unit, returned before the attempt opens its own.
+            let claimed = store::claim(&mut self.pool.open(), self.config.lease_seconds).await;
+            match claimed {
                 Ok(Some(claim)) => {
                     if self.execute(claim).await.is_ok() {
                         // More jobs may be waiting: claim the next at once. A
@@ -586,7 +608,10 @@ impl Executor {
                 return Ok(());
             }
             if !workers.is_empty() {
-                match store::due_endings(&self.db, &workers, ENDING_BATCH).await {
+                // Bound first: a unit in the scrutinee would live through
+                // the arms, beside the units they open.
+                let due = store::due_endings(&self.pool.open(), &workers, ENDING_BATCH).await;
+                match due {
                     Ok(due) => {
                         // A full batch may leave more waiting: take the next
                         // at once, but only when every job in it was told; a
@@ -617,7 +642,7 @@ impl Executor {
                                         Error,
                                         "error: queue ending hook failed"
                                     );
-                                    if store::ending_failed(&self.db, id).await.is_err() {
+                                    if store::ending_failed(&self.pool.open(), id).await.is_err() {
                                         bilibi_module_registry::server_log!(
                                             Error,
                                             "queue could not record an ending failure"
@@ -649,7 +674,8 @@ impl Executor {
     async fn tell(&self, id: i64, tenant: i64, worker_id: &str) -> Result<bool> {
         let bound = self.endings.get(worker_id).ok_or(Error::Invalid)?;
         let worker = self.queue.workers().get(worker_id)?;
-        let mut client = self.db.get().await?;
+        let mut db = self.pool.open();
+        let client = db.get_mut().await?;
         let system = SystemScope::rehydrate(&**client, tenant, Some(bound.principal)).await?;
         if system.principal() != Some(bound.principal) {
             return Err(Error::Unauthorized);
@@ -657,7 +683,7 @@ impl Executor {
         let scope = self.authentication.for_system(&**client, &system).await?;
         let mut tx = self
             .boundary
-            .begin(&mut client, scope.mutation_context("queue.job.ended"))
+            .begin(client, scope.mutation_context("queue.job.ended"))
             .await?;
         let Some(row) = tx.sql().query_opt("SELECT worker_module,state,failure_code,args FROM base_queue_jobs WHERE id=$1 AND tenant_id=$2 AND worker_id=$3 AND state IN ('cancelled','discarded') AND ending IS NULL FOR UPDATE SKIP LOCKED", &[&id,&tenant,&worker.id]).await? else {
             return tx.rollback().await.map(|()| false);
@@ -687,6 +713,7 @@ impl Executor {
     }
     async fn prepare(
         &self,
+        db: &Db,
         claim: &store::Claim,
     ) -> Result<(Execution, Arc<HandlerService>, Value)> {
         let row = &claim.row;
@@ -695,7 +722,7 @@ impl Executor {
             return Err(Error::Invalid);
         }
         let bound = self.handlers.get(worker.id).ok_or(Error::Invalid)?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let (identity, scope, capability) = match row.get::<_, &str>("actor_kind") {
             "user" => {
                 let scope = self
@@ -783,9 +810,15 @@ impl Executor {
         };
         let mut child = JoinSet::new();
         child.spawn(async move {
+            // The attempt's unit of work, opened in its own task and dropped
+            // with it: preparation and the owner's handler share it.
+            let mut db = executor.pool.open();
             let work: HandlerFuture<'_> = Box::pin(async {
-                match executor.prepare(&claim).await {
-                    Ok((execution, handler, args)) => handler.0.perform(&execution, args).await,
+                match executor.prepare(&db, &claim).await {
+                    Ok((execution, handler, args)) => {
+                        db.release();
+                        handler.0.perform(&mut db, &execution, args).await
+                    }
                     Err(Error::Unauthorized | Error::Forbidden) => Outcome::Cancel("actor_refused"),
                     Err(Error::Invalid | Error::NotFound) => Outcome::Cancel("worker_args_refused"),
                     Err(error) => {
@@ -824,9 +857,9 @@ impl Executor {
                     break Outcome::Retry("worker_timed_out")
                 },
                 _ = heartbeat.tick(), if beats.is_empty() => {
-                    let (db, token, seconds) = (self.db.clone(), token.clone(), self.config.lease_seconds);
+                    let (pool, token, seconds) = (self.pool.clone(), token.clone(), self.config.lease_seconds);
                     let asked = tokio::time::Instant::now();
-                    beats.spawn(async move { (asked, store::heartbeat(&db, id, &token, seconds).await) });
+                    beats.spawn(async move { (asked, store::heartbeat(&pool.open(), id, &token, seconds).await) });
                 }
                 Some(answer) = beats.join_next() => match answer {
                     Ok((asked, Ok(true))) => renewed_at = asked,
@@ -868,7 +901,7 @@ impl Executor {
                 )
             }
         };
-        store::finish(&self.db, id, &token, state, code).await?;
+        store::finish(&self.pool.open(), id, &token, state, code).await?;
         Ok(())
     }
 }

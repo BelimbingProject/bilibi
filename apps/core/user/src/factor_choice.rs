@@ -1,6 +1,7 @@
 //! Neutral 2FA choices around Core User's authenticator pages. Method-specific setup and prompts belong to their owner.
 use crate::{two_factor, two_factor_ui, UserService};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -10,6 +11,7 @@ use bilibi_ui::{
 use std::{collections::HashMap, sync::Arc};
 
 pub async fn state(
+    db: &Db,
     users: Arc<UserService>,
     scope: &Scope,
     query: &HashMap<String, String>,
@@ -41,9 +43,9 @@ pub async fn state(
         });
     if selected == Some(two_factor::METHOD.id) {
         return Ok(if confirm {
-            Box::new(two_factor_ui::ConfirmPage::new(choices.users, scope, query).await?)
+            Box::new(two_factor_ui::ConfirmPage::new(db, choices.users, scope, query).await?)
         } else {
-            Box::new(two_factor_ui::TwoFactorPage::new(choices.users, scope, query).await?)
+            Box::new(two_factor_ui::TwoFactorPage::new(db, choices.users, scope, query).await?)
         });
     }
     if selected.is_some_and(|id| !methods.iter().any(|m| m.method.id == id)) {

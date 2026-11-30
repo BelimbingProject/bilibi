@@ -1,10 +1,17 @@
 //! Manual mail walkthrough.
 //! Uses only example.test addresses and prints no credentials or tokens.
-use bilibi_mail::{render, Address, Attachment, Limits, ListUnsubscribe, Mailer, Message};
-use std::io::Write;
+use bilibi_mail::{render, Address, Attachment, Limits, ListUnsubscribe, Mailbox, Mailer, Message};
+use std::{io::Write, sync::Arc};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // A standalone mailer reads no settings, so this unit of work never
+    // connects; a mailer bound in the registry reads its limits through it.
+    let pool = bilibi_database_pool::pool(
+        &std::env::var("DATABASE_URL").unwrap_or_else(|_| "postgres://localhost/unused".into()),
+    )?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let also_smtp = args.iter().any(|arg| arg == "--also-smtp");
     let mailer = if also_smtp {
@@ -55,7 +62,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     message
         .extra_headers
         .push(("X-Case-ID".into(), "case-123".into()));
-    let rendered = mailer.render(&message).await?;
+    let rendered = mailer.render(db, &message).await?;
+    assert!(
+        !db.holds(),
+        "standalone rendering must not take a connection"
+    );
+    let proof_dir =
+        std::env::temp_dir().join(format!("bilibi-mail-proof-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&proof_dir)?;
+    let mailbox = Arc::new(Mailbox::new(proof_dir.clone(), 3));
+    let proof_mailer = Mailer::new(sender.clone(), mailbox.clone(), Limits::default());
+    let direct = proof_mailer.deliver(db, &message).await?;
+    assert_eq!(direct.message_id, rendered.message_id);
+    assert!(
+        !db.holds(),
+        "standalone delivery must not take a connection"
+    );
+    let workspace = proof_mailer.deliver_for(db, 1, &message).await?;
+    assert_eq!(workspace.message_id, rendered.message_id);
+    assert!(
+        !db.holds(),
+        "standalone workspace delivery must not take a connection"
+    );
+    let linked = proof_mailer
+        .deliver_linked_for(db, 1, &message, Some("https://example.test/"))
+        .await?;
+    assert_eq!(linked.message_id, rendered.message_id);
+    assert!(
+        !db.holds(),
+        "standalone linked delivery must not take a connection"
+    );
+    assert_eq!(mailbox.entries()?.len(), 3);
+    std::fs::remove_dir_all(proof_dir)?;
     println!(
         "transport: {}; dev mailbox: {}",
         mailer.describe(),
@@ -69,7 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = args.iter().find(|arg| !arg.starts_with("--")) {
         std::fs::write(path, &rendered.bytes)?;
     }
-    let sent = mailer.deliver_rendered(rendered.clone()).await?;
+    let sent = mailer.deliver_rendered(db, rendered.clone()).await?;
     println!(
         "sent id: {}; exact rendered bytes returned: {}",
         sent.message_id,
@@ -80,7 +118,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if smtp.dev_mailbox().is_some() {
             return Err("--also-smtp needs MAIL_HOST".into());
         }
-        let replay = smtp.deliver_rendered(rendered.clone()).await?;
+        let replay = smtp.deliver_rendered(db, rendered.clone()).await?;
         println!(
             "SMTP dev mailbox: {}; same Rendered bytes returned: {}",
             smtp.dev_mailbox().is_some(),

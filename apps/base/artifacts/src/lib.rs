@@ -18,7 +18,7 @@ pub use queued::{
 };
 pub use retention::{PurgeHold, Retention, RetentionEvent, RetentionStatus};
 
-use bilibi_database::{Change, Db, MutationBoundary, MutationTransaction};
+use bilibi_database::{Change, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::Service;
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::{Disclosure, Erasure};
@@ -26,7 +26,8 @@ use bilibi_queue::Queue;
 use bilibi_settings::Settings;
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 pub use render::{
-    HtmlFuture, HtmlOwner, InlineDocument, PdfPaper, Served, RENDER_HEADERS, RENDER_ROUTE,
+    HtmlFuture, HtmlOwner, InlineDocument, PdfPaper, PreparedInlineDocument, Served,
+    RENDER_HEADERS, RENDER_ROUTE,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -156,9 +157,21 @@ pub trait Owner: Send + Sync + 'static {
     fn read_requires_desk(&self) -> bool {
         true
     }
+    /// Lock owner records needed to prove access before locking an artifact.
+    /// The proof is repeated in each transaction that reads or publishes bytes.
+    fn lock_access<'a>(
+        &'a self,
+        _tx: &'a MutationTransaction<'_>,
+        _scope: &'a Scope,
+        _company: OrganisationId,
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Check the owner's current policy on the operation's own connection or
+    /// transaction. This client can also read settings and other owner data.
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -170,7 +183,7 @@ pub trait Owner: Send + Sync + 'static {
     /// query overrides it so a batch costs a few statements, not a few per file.
     fn authorize_all<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -211,18 +224,23 @@ pub trait Owner: Send + Sync + 'static {
     }
 }
 pub type RenderFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send + 'a>>;
+pub type PdfDataFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 /// Implement on an owner that generates PDFs. Base authorizes `Create` before
-/// calling `render_pdf`, which selects only the data the scope's actor may see
-/// from the caller's `data` and its own records, and returns complete PDF bytes
-/// (use `pdf::render` for text and tables). Never log document contents.
+/// calling `pdf_data` to select visible facts and `render_pdf` to produce bytes.
+/// Use `pdf::render` for text and tables. Never log document contents.
 pub trait PdfOwner: Owner {
-    fn render_pdf<'a>(
+    type PdfData: Send;
+    /// `client` is the caller's connection or transaction (ADR 38), for the
+    /// owner's own records.
+    fn pdf_data<'a>(
         &'a self,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         reference: &'a Reference,
         data: &'a Value,
-    ) -> RenderFuture<'a>;
+    ) -> PdfDataFuture<'a, Self::PdfData>;
+    fn render_pdf(&self, data: Self::PdfData) -> RenderFuture<'_>;
 }
 /// No storage location or raw database row escapes the facade.
 #[derive(Clone, Debug)]
@@ -322,7 +340,6 @@ pub struct Artifacts {
     authentication: Arc<Authentication>,
     tokens: render::Tokens,
     queue: Arc<Queue>,
-    db: Db,
 }
 impl Artifacts {
     pub fn for_owner<'a, O: Owner>(
@@ -528,20 +545,28 @@ impl<O: PdfOwner> Owned<'_, O> {
     /// a private `application/pdf` artifact. Same call rules as `put`.
     pub async fn generate_pdf(
         &self,
-        client: &mut Client,
+        db: &mut bilibi_database::Db,
         reference: Reference,
         data: &Value,
     ) -> Result<Metadata> {
         if !data.is_object() {
             return Err(Error::Invalid);
         }
-        self.authorize(&*client, Operation::Create, Some(&reference))
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.authorize(&**client, Operation::Create, Some(&reference))
             .await?;
-        let bytes = self
+        let facts = self
             .owner
-            .render_pdf(self.scope, self.company, &reference, data)
+            .pdf_data(&**client, self.scope, self.company, &reference, data)
             .await?;
-        self.store_pdf(client, reference, &bytes).await
+        db.release();
+        let bytes = self.owner.render_pdf(facts).await?;
+        self.store_pdf(
+            db.get_mut().await.map_err(bilibi_database::Error::from)?,
+            reference,
+            &bytes,
+        )
+        .await
     }
 }
 impl<O: Owner> Owned<'_, O> {
@@ -597,23 +622,58 @@ impl<O: Owner> Owned<'_, O> {
     /// unprotected copy. Passwords reach only the tool's private job file.
     pub async fn persist_pdf(
         &self,
-        client: &mut Client,
+        db: &mut bilibi_database::Db,
         reference: Reference,
         bytes: &[u8],
         options: &PdfOptions,
     ) -> Result<PdfArtifact> {
         options.validate()?;
         pdf::validate(bytes)?;
-        self.authorize(&*client, Operation::Create, Some(&reference))
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.authorize(&**client, Operation::Create, Some(&reference))
             .await?;
         let protected = match options.passwords() {
             None => None,
             Some((user, owner)) => {
-                let tool = self.store.protect_tool(&*client).await?;
+                let tool = self.store.protect_tool(client).await?;
+                db.release();
                 Some(protect::encrypt(&tool, bytes, user, owner).await?)
             }
         };
         let bytes = protected.as_deref().unwrap_or(bytes);
+        self.publish_pdf(
+            db.get_mut().await.map_err(bilibi_database::Error::from)?,
+            reference,
+            bytes,
+            options,
+        )
+        .await
+    }
+
+    pub async fn persist_unprotected_pdf(
+        &self,
+        client: &mut Client,
+        reference: Reference,
+        bytes: &[u8],
+        options: &PdfOptions,
+    ) -> Result<PdfArtifact> {
+        options.validate()?;
+        if options.passwords().is_some() {
+            return Err(Error::Invalid);
+        }
+        pdf::validate(bytes)?;
+        self.publish_pdf(client, reference, bytes, options).await
+    }
+
+    async fn publish_pdf(
+        &self,
+        client: &mut Client,
+        reference: Reference,
+        bytes: &[u8],
+        options: &PdfOptions,
+    ) -> Result<PdfArtifact> {
+        self.authorize(&*client, Operation::Create, Some(&reference))
+            .await?;
         let metadata = match (options.retention(), options.expiry()) {
             (Some(retention), _) => {
                 self.put_retained(client, reference, bytes, PDF, retention.clone())
@@ -637,21 +697,33 @@ impl<O: Owner> Owned<'_, O> {
     /// unchanged. Reads (and audits) the source, then writes like `persist_pdf`.
     pub async fn protect_with_password(
         &self,
-        client: &mut Client,
+        db: &mut bilibi_database::Db,
         source: &PdfArtifact,
         user: &Secret,
         owner: Option<&Secret>,
     ) -> Result<PdfArtifact> {
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let document = self.read(client, &source.document.id).await?;
         if document.metadata.content_type != PDF {
             return Err(Error::InvalidPdf);
         }
         let reference = document.metadata.reference.clone();
-        self.authorize(&*client, Operation::Create, Some(&reference))
+        self.authorize(&**client, Operation::Create, Some(&reference))
             .await?;
-        let tool = self.store.protect_tool(&*client).await?;
+        let tool = self.store.protect_tool(client).await?;
+        db.release();
         let encrypted = protect::encrypt(&tool, &document.bytes, user, owner).await?;
-        let metadata = self.put(client, reference, &encrypted, PDF).await?;
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+        let metadata = self
+            .store(
+                client,
+                reference,
+                &encrypted,
+                PDF,
+                (None, None),
+                Some(&document.metadata),
+            )
+            .await?;
         let produced_at = self.clock(&*client).await?;
         Ok(source.encrypted_copy(metadata, self.scope.user(), produced_at))
     }
@@ -912,7 +984,7 @@ impl<O: Owner> Owned<'_, O> {
         bytes: &[u8],
         content_type: &str,
     ) -> Result<Metadata> {
-        self.store(client, reference, bytes, content_type, None, None)
+        self.store(client, reference, bytes, content_type, (None, None), None)
             .await
     }
     /// Like `put`, for a document wanted only briefly (a prepared report
@@ -930,8 +1002,15 @@ impl<O: Owner> Owned<'_, O> {
         if days <= 0 {
             return Err(Error::Invalid);
         }
-        self.store(client, reference, bytes, content_type, None, Some(days))
-            .await
+        self.store(
+            client,
+            reference,
+            bytes,
+            content_type,
+            (None, Some(days)),
+            None,
+        )
+        .await
     }
     /// Like `put`, but the document is records-grade from publication: it has a
     /// retain-until (and optionally a legal hold) instead of an expiry. The
@@ -952,7 +1031,7 @@ impl<O: Owner> Owned<'_, O> {
             reference,
             bytes,
             content_type,
-            Some(retention),
+            (Some(retention), None),
             None,
         )
         .await
@@ -963,9 +1042,10 @@ impl<O: Owner> Owned<'_, O> {
         reference: Reference,
         bytes: &[u8],
         content_type: &str,
-        retention: Option<Retention>,
-        expiry_days: Option<i64>,
+        policy: (Option<Retention>, Option<i64>),
+        source: Option<&Metadata>,
     ) -> Result<Metadata> {
+        let (retention, expiry_days) = policy;
         if !bounded(&reference.subject, 255)
             || !bounded(&reference.kind, 100)
             || !bounded(content_type, 255)
@@ -975,6 +1055,9 @@ impl<O: Owner> Owned<'_, O> {
             return Err(Error::Invalid);
         }
         let mut tx = self.begin(client, "artifacts.reserve").await?;
+        self.owner
+            .lock_access(&tx, self.scope, self.company)
+            .await?;
         self.authorize(tx.sql(), Operation::Create, Some(&reference))
             .await?;
         if retention.is_some() {
@@ -1024,6 +1107,12 @@ impl<O: Owner> Owned<'_, O> {
         self.audit(&tx, &row, "artifacts.reserve").await?;
         tx.commit().await?;
         let mut tx = self.begin(client, "artifacts.publish").await?;
+        self.owner
+            .lock_access(&tx, self.scope, self.company)
+            .await?;
+        if let Some(source) = source {
+            self.check_copy_source(&tx, source).await?;
+        }
         let row = self.fetch(&tx, &id).await?;
         self.authorize(tx.sql(), Operation::Create, Some(&row.metadata.reference))
             .await?;
@@ -1033,6 +1122,9 @@ impl<O: Owner> Owned<'_, O> {
         // Keep this IO synchronous: cancellation must not leave an in-flight
         // writer running after the DB lock is dropped and recovery purges it.
         storage::io(|| storage::write(&row.root, &id, bytes))?;
+        if let Some(source) = source {
+            self.check_copy_source(&tx, source).await?;
+        }
         self.authorize(tx.sql(), Operation::Create, Some(&row.metadata.reference))
             .await?;
         let mut row = self.transition(&mut tx, &row, "ready").await?;
@@ -1044,6 +1136,28 @@ impl<O: Owner> Owned<'_, O> {
         self.audit(&tx, &row, "artifacts.publish").await?;
         tx.commit().await?;
         Ok(row.metadata)
+    }
+
+    async fn check_copy_source(
+        &self,
+        tx: &MutationTransaction<'_>,
+        expected: &Metadata,
+    ) -> Result<()> {
+        let row = self.fetch(tx, &expected.id).await?;
+        self.authorize(tx.sql(), Operation::Read, Some(&row.metadata.reference))
+            .await?;
+        if !row.ready || row.deleted || row.expired || row.purged {
+            return Err(Error::NotFound);
+        }
+        if row.metadata.sha256 != expected.sha256
+            || row.metadata.content_type != expected.content_type
+            || row.metadata.byte_size != expected.byte_size
+            || row.metadata.reference.subject != expected.reference.subject
+            || row.metadata.reference.kind != expected.reference.kind
+        {
+            return Err(Error::InvalidPdf);
+        }
+        Ok(())
     }
     /// Lock, reauthorize, verify byte count/digest, and commit read evidence
     /// before returning any bytes. Never cache this result for another caller.
@@ -1098,6 +1212,9 @@ impl<O: Owner> Owned<'_, O> {
                 .batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 .await?;
         }
+        self.owner
+            .lock_access(&tx, self.scope, self.company)
+            .await?;
         let row = self.fetch(&tx, id).await?;
         let refused = self
             .authorize(tx.sql(), Operation::Read, Some(&row.metadata.reference))
@@ -1269,8 +1386,7 @@ inventory::submit! {
         migrations:&[("base-artifacts-001",include_str!("../migrations/001-artifacts.sql")),("base-artifacts-002",include_str!("../migrations/002-retention.sql")),("base-artifacts-003-kept",include_str!("../migrations/003-kept.sql"))],
         services:&[Service {id:"base/artifacts.install-policy",factory:|_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(install::InstallPolicy))))},Service {id:"base/artifacts.store",factory:|services| Ok(Arc::new(Artifacts {
             boundary:services.get("base/database.mutations")?, settings:services.get("base/settings.store")?, authentication:services.get("base/tenancy.authentication")?,
-            queue:services.get("base/queue.store")?, db:services.get::<Db>("base/database.pool")?.as_ref().clone(),
-            tokens:render::Tokens::new().map_err(|error| bilibi_module_registry::RegistryError::Contribution(error.to_string()))?,
+            queue:services.get("base/queue.store")?, tokens:render::Tokens::new().map_err(|error| bilibi_module_registry::RegistryError::Contribution(error.to_string()))?,
         }))}],
     }
 }

@@ -16,6 +16,7 @@ use crate::{
 };
 use askama::Template;
 use bilibi_agent_api::{page::Call, Error as ContractError};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::{AffiliationId, PersonId};
 use bilibi_tenancy::Scope;
@@ -124,8 +125,8 @@ impl PersonPortalAccess {
     fn notice(&mut self, kind: NoticeKind, message: impl Into<String>) {
         self.notice = Some((kind, message.into()));
     }
-    async fn can_manage(&self, scope: &Scope) -> Result<bool> {
-        let client = self.pages.db.get().await?;
+    async fn can_manage(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         match bilibi_authz::authorize_key(&**client, scope, MANAGE).await {
             Ok(()) => Ok(true),
             Err(Error::Forbidden) => Ok(false),
@@ -135,6 +136,7 @@ impl PersonPortalAccess {
     /// The Person's current affiliations: `(id, company name, work email)`.
     async fn affiliations(
         &self,
+        db: &Db,
         scope: &Scope,
     ) -> Result<Option<Vec<(AffiliationId, String, Option<String>)>>> {
         let query = bilibi_affiliation::Search {
@@ -142,12 +144,12 @@ impl PersonPortalAccess {
             page_size: 100,
             ..bilibi_affiliation::Search::default()
         };
-        let page = match self.pages.affiliations.search(scope, &query).await {
+        let page = match self.pages.affiliations.search(db, scope, &query).await {
             Ok(page) => page,
             Err(Error::Forbidden) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let mut found = Vec::with_capacity(page.entries.len());
         for entry in page.entries {
             let organisation = entry.affiliation.organisation_id.get();
@@ -176,9 +178,9 @@ impl PersonPortalAccess {
             .or_else(|| person_email.map(str::to_owned))
             .unwrap_or_default()
     }
-    async fn invite_form(&self, scope: &Scope, draft: &Draft) -> Result<InviteForm> {
+    async fn invite_form(&self, db: &Db, scope: &Scope, draft: &Draft) -> Result<InviteForm> {
         let errors = |key: &str| draft.errors.get(key).cloned().unwrap_or_default();
-        let affiliations = self.affiliations(scope).await?;
+        let affiliations = self.affiliations(db, scope).await?;
         let affiliation = Field::in_form("invite", "affiliation_id")
             .id("portal-access-invite-affiliation")
             .label("Signs in under")
@@ -240,9 +242,9 @@ impl PersonPortalAccess {
                 .errors(errors("email")),
         })
     }
-    async fn rows(&self, scope: &Scope) -> Result<Vec<Row>> {
+    async fn rows(&self, db: &Db, scope: &Scope) -> Result<Vec<Row>> {
         let (invitations, accounts) = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             self.pages
                 .access
                 .person_access(&**client, scope, self.person)
@@ -277,23 +279,23 @@ impl PersonPortalAccess {
         }
         Ok(rows)
     }
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             bilibi_authz::authorize_key(&**client, scope, VIEW).await?;
         }
-        let person = self.pages.persons.read(scope, self.person).await?;
+        let person = self.pages.persons.read(db, scope, self.person).await?;
         let can_manage = person.retired_at.is_none()
             && person.kind == bilibi_person::PersonKind::Human
-            && self.can_manage(scope).await?;
+            && self.can_manage(db, scope).await?;
         if !can_manage {
             self.invite = None;
             self.revoke_invitation = None;
             self.revoke_access = None;
         }
-        let rows = self.rows(scope).await?;
+        let rows = self.rows(db, scope).await?;
         let companies = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             let mut names = HashMap::new();
             for id in rows.iter().filter_map(|row| row.organisation) {
                 if let std::collections::hash_map::Entry::Vacant(entry) = names.entry(id) {
@@ -442,7 +444,7 @@ impl PersonPortalAccess {
             None => Html::EMPTY,
         };
         let invite = match self.invite.clone() {
-            Some(draft) => Some(self.invite_form(scope, &draft).await?),
+            Some(draft) => Some(self.invite_form(db, scope, &draft).await?),
             None => None,
         };
         let dialog = if self.revoke_invitation.is_some() {
@@ -485,6 +487,7 @@ impl PersonPortalAccess {
     }
     async fn submit(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &'static str,
@@ -498,7 +501,7 @@ impl PersonPortalAccess {
             event,
             contract,
         };
-        match self.pages.contracts.submit(&call, input).await {
+        match self.pages.contracts.submit(db, &call, input).await {
             Ok(_) => Ok(Some(Ok(()))),
             Err(ContractError::InvalidInput(fields)) => Ok(Some(Err(fields))),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
@@ -510,18 +513,24 @@ impl PersonPortalAccess {
             Err(_) => Err(Error::Internal),
         }
     }
-    async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "clear_notice" => self.notice = None,
             "open_invite" => {
                 self.notice = None;
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.notice(NoticeKind::Error, DENIED);
                     return Ok(());
                 }
-                let person = self.pages.persons.read(scope, self.person).await?;
-                let affiliations = self.affiliations(scope).await?.unwrap_or_default();
+                let person = self.pages.persons.read(db, scope, self.person).await?;
+                let affiliations = self.affiliations(db, scope).await?.unwrap_or_default();
                 self.invite = Some(Draft {
                     affiliation: None,
                     name: person.name.clone(),
@@ -533,13 +542,13 @@ impl PersonPortalAccess {
             // invitation's company and name, and the address to correct.
             "invite_again" => {
                 self.notice = None;
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.notice(NoticeKind::Error, DENIED);
                     return Ok(());
                 }
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
                 let invitation = {
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     self.pages.access.invitation(&**client, scope, id).await?
                 };
                 if invitation.person != self.person {
@@ -577,8 +586,8 @@ impl PersonPortalAccess {
                 // Choosing another company moves the address to that
                 // company's work email, as the issue's default says.
                 if affiliation != draft.affiliation {
-                    let person = self.pages.persons.read(scope, self.person).await?;
-                    let found = self.affiliations(scope).await?.unwrap_or_default();
+                    let person = self.pages.persons.read(db, scope, self.person).await?;
+                    let found = self.affiliations(db, scope).await?.unwrap_or_default();
                     draft.email = self.default_email(person.email.as_deref(), &found, affiliation);
                 }
                 draft.affiliation = affiliation;
@@ -592,7 +601,7 @@ impl PersonPortalAccess {
                     input["affiliation_id"] = json!(affiliation.get());
                 }
                 match self
-                    .submit(scope, credential, "invite", INVITE, input)
+                    .submit(db, scope, credential, "invite", INVITE, input)
                     .await?
                 {
                     Some(Ok(())) => {
@@ -610,7 +619,7 @@ impl PersonPortalAccess {
                 }
             }
             "revoke" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.notice(NoticeKind::Error, DENIED);
                     return Ok(());
                 }
@@ -623,7 +632,7 @@ impl PersonPortalAccess {
                     return Ok(());
                 };
                 match self
-                    .submit(scope, credential, "confirm_revoke", REVOKE, json!({"id": id}))
+                    .submit(db, scope, credential, "confirm_revoke", REVOKE, json!({"id": id}))
                     .await
                 {
                     Ok(Some(Ok(()))) => self.notice(NoticeKind::Success, "Invitation revoked."),
@@ -636,13 +645,13 @@ impl PersonPortalAccess {
                 }
             }
             "resend" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.notice(NoticeKind::Error, DENIED);
                     return Ok(());
                 }
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
                 let invitation = {
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     self.pages.access.invitation(&**client, scope, id).await?
                 };
                 // Only this Person's own invitations are resent from here.
@@ -654,7 +663,7 @@ impl PersonPortalAccess {
                     input["affiliation_id"] = json!(affiliation.get());
                 }
                 match self
-                    .submit(scope, credential, "resend", INVITE, input)
+                    .submit(db, scope, credential, "resend", INVITE, input)
                     .await?
                 {
                     Some(Ok(())) => self.notice(
@@ -676,7 +685,7 @@ impl PersonPortalAccess {
                 }
             }
             "revoke_access" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.notice(NoticeKind::Error, DENIED);
                     return Ok(());
                 }
@@ -703,7 +712,7 @@ impl PersonPortalAccess {
                     )
                 };
                 match self
-                    .submit(scope, credential, event, contract, json!({"id": id}))
+                    .submit(db, scope, credential, event, contract, json!({"id": id}))
                     .await
                 {
                     Ok(Some(Ok(()))) => self.notice(NoticeKind::Success, done),
@@ -753,11 +762,11 @@ impl LiveState<Scope, Error> for PersonPortalAccess {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => return Err(Error::Invalid),
                 LiveInput::Event(value) => {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

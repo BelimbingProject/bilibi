@@ -11,6 +11,7 @@ use crate::{
     reset::normalize_email,
     UserService,
 };
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_security::Scope;
 use bilibi_settings::Target;
@@ -208,6 +209,7 @@ impl UserService {
     /// address is never an account-administration field.
     pub async fn update_account(
         &self,
+        db: &mut Db,
         scope: &Scope,
         user: i64,
         version: i64,
@@ -225,10 +227,10 @@ impl UserService {
                 value.trim().to_owned()
             }
         };
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("user.update"))
+            .begin(&mut *client, scope.mutation_context("user.update"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let account = self
@@ -267,17 +269,18 @@ impl UserService {
 
     pub async fn send_password_recovery(
         &self,
+        db: &mut Db,
         scope: &Scope,
         user: i64,
     ) -> std::result::Result<(), AccountError> {
         if scope.impersonator().is_some() {
             return Err(AccountError::Impersonating);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.recovery_requested"),
             )
             .await?;
@@ -289,9 +292,10 @@ impl UserService {
             return Err(AccountError::Access(Error::Invalid));
         }
         tx.rollback().await?;
-        drop(client);
+        db.release();
         self.reset_mail()
             .mail_with_reset_link(
+                db,
                 scope.tenant(),
                 user,
                 "Recover your sign-in",
@@ -307,6 +311,7 @@ impl UserService {
     /// tenant membership; customer administrators never delete a shared identity.
     pub async fn remove_membership(
         &self,
+        db: &mut Db,
         scope: &Scope,
         user: i64,
     ) -> std::result::Result<(), AccountError> {
@@ -316,10 +321,10 @@ impl UserService {
         if scope.user() == user {
             return Err(AccountError::OwnAccount);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("user.delete"))
+            .begin(&mut *client, scope.mutation_context("user.delete"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let account = self
@@ -370,6 +375,7 @@ impl UserService {
     /// authentication authority.
     pub async fn update_profile(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         name: &str,
@@ -389,14 +395,14 @@ impl UserService {
         }
         let email = email.expect("validated");
         let name = name.trim().to_owned();
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         if scope.csrf != csrf {
             return Err(Error::Forbidden.into());
         }
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("user.profile"))
+            .begin(&mut *client, scope.mutation_context("user.profile"))
             .await?;
         let user = scope.user();
         let account = read_account(tx.sql(), &scope, user, true)
@@ -563,15 +569,16 @@ impl UserService {
     /// inspects the bytes; the browser's filename and content type are hints.
     pub async fn save_profile_image(
         &self,
+        db: &mut Db,
         scope: &Scope,
         upload: bilibi_media::Upload,
     ) -> std::result::Result<(), bilibi_media::Error> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         let asset = self
             .media
             .put_public_raster_image(
-                &mut client,
+                &mut *client,
                 &scope,
                 "profile-images",
                 upload,
@@ -581,7 +588,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.profile-image.save"),
             )
             .await?;
@@ -602,14 +609,15 @@ impl UserService {
     /// retained for the same lifecycle reason as a replaced portal logo.
     pub async fn remove_profile_image(
         &self,
+        db: &mut Db,
         scope: &Scope,
     ) -> std::result::Result<(), bilibi_media::Error> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.profile-image.remove"),
             )
             .await?;
@@ -627,8 +635,8 @@ impl UserService {
 
     /// Where a fresh sign-in goes (Web's seam): the chosen landing page when
     /// the account still may open it, else `None` for the host's default.
-    pub async fn landing_route(&self, token: &str) -> Result<Option<String>> {
-        let client = self.db.get().await?;
+    pub async fn landing_route(&self, db: &Db, token: &str) -> Result<Option<String>> {
+        let client = db.get().await?;
         let scope = self.sessions.activity(&**client, token).await?;
         let choice = self.landing_choice(&**client, &scope).await?;
         if choice.is_empty() {

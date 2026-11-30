@@ -4,7 +4,7 @@
 //! handler; each line prints `ok` or `FAIL`, and any `FAIL` exits 1.
 use bilibi_address::{AddressInput, AddressService, Location, Update, WriteError, SERVICE};
 use bilibi_agent_api::{Definitions, Handler, OperationClient, DEFINITIONS};
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, ReadClient};
 use serde_json::{json, Value};
 use std::error::Error as Failure;
@@ -68,28 +68,29 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             "BILIBI_ADDRESS_PROOF=disposable and a fresh disposable DATABASE_URL required".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:45484")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:45484")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let client = db.get().await?;
     let manager = auth.authenticate(&**client, 1, 1, String::new()).await?;
-    drop(client);
+    db.release();
     let addresses = app.services.get::<AddressService>(SERVICE)?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let update = update_handler(&app)?;
-    let (admin, connection) =
-        tokio_postgres::connect(&std::env::var("DATABASE_URL")?, tokio_postgres::NoTls).await?;
-    tokio::spawn(connection);
+    // The walkthrough's own connection, outside the pool it drives.
+    let admin = bilibi_walkthrough_fixture::checking().await?;
 
     let mut failures = 0;
     let mut check = |ok: bool, what: &str| {
@@ -97,21 +98,26 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         failures += usize::from(!ok);
     };
 
-    let pool_size = db.status().max_size;
-    db.resize(1);
-    let held = db.get().await?;
+    let pool_size = pool.status().max_size;
+    // Another unit holds the only connection: a call that asked for one
+    // would be refused at once (ADR 38).
+    db.release();
+    pool.resize(1);
+    let other = pool.open();
+    let held = other.get().await?;
     let geo = addresses.geonames();
     let empty = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        let options = addresses.options(&Location::default()).await?;
+        let options = addresses.options(db, &Location::default()).await?;
         let long_postcode = "1".repeat(100);
         let no_country = AddressInput::default();
         let invalid = AddressInput {
             country_iso: Some("invalid".into()),
             ..AddressInput::default()
         };
-        let refused_create = addresses.create(&manager, &invalid).await;
+        let refused_create = addresses.create(db, &manager, &invalid).await;
         let refused_update = addresses
             .update(
+                db,
                 &manager,
                 bilibi_address::AddressId::new(1)?,
                 &Update {
@@ -126,22 +132,26 @@ async fn main() -> Result<(), Box<dyn Failure>> {
                 && options.admin1.is_empty()
                 && options.postcodes.is_empty()
                 && options.localities.is_empty()
-                && addresses.validate(&no_country).await.is_ok()
-                && geo.get_country(" ").await?.is_none()
-                && geo.get_admin1(" ").await?.is_none()
-                && geo.list_admin1("invalid").await?.is_empty()
-                && geo.admin1_options("", true).await?.is_empty()
-                && geo.search_postcodes("MY", &long_postcode).await?.is_empty()
+                && addresses.validate(db, &no_country).await.is_ok()
+                && geo.get_country(db, " ").await?.is_none()
+                && geo.get_admin1(db, " ").await?.is_none()
+                && geo.list_admin1(db, "invalid").await?.is_empty()
+                && geo.admin1_options(db, "", true).await?.is_empty()
                 && geo
-                    .search_city_names("MY", "", Some("SG.01"))
+                    .search_postcodes(db, "MY", &long_postcode)
                     .await?
                     .is_empty()
-                && geo.lookup_postcode("MY", " ").await?.is_empty(),
+                && geo
+                    .search_city_names(db, "MY", "", Some("SG.01"))
+                    .await?
+                    .is_empty()
+                && geo.lookup_postcode(db, "MY", " ").await?.is_empty(),
         )
     })
     .await;
-    drop(held);
-    db.resize(pool_size);
+    let _ = held;
+    drop(other);
+    pool.resize(pool_size);
     check(
         matches!(empty, Ok(Ok(true))),
         "empty lookups and malformed standalone writes need no pool slot",
@@ -149,6 +159,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
 
     let created = addresses
         .create(
+            db,
             &manager,
             &AddressInput {
                 label: Some("Front desk".into()),
@@ -168,7 +179,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             &[],
         )
         .await?;
-    let hidden = addresses.read(&manager, created.id).await?;
+    let hidden = addresses.read(db, &manager, created.id).await?;
     check(
         hidden.address.phone.is_none() && hidden.restricted.iter().any(|f| f == "phone"),
         &format!(
@@ -177,9 +188,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         ),
     );
     let relabel = json!({"address_id": created.id, "version": created.version, "address": {"label": "Reception", "line1": "1 Jalan Ampang"}});
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     let preview = update
         .preview(&Caller(&tx), &manager, &relabel)
@@ -201,26 +210,20 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             &[],
         )
         .await?;
-    let commit = |input: Value| {
-        let boundary = boundary.clone();
-        let manager = manager.clone();
-        let db = db.clone();
-        async move {
-            let mut client = db.get().await?;
-            let mut tx = boundary
-                .begin(&mut client, manager.mutation_context("address.phone.proof"))
-                .await?;
-            update
-                .commit(&mut tx, &manager, &input)
-                .await
-                .map_err(|e| format!("{e:?}"))?;
-            tx.commit().await?;
-            Ok::<_, Box<dyn Failure>>(())
-        }
+    let commit = async |db: &mut bilibi_database::Db, input: Value| {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(client, manager.mutation_context("address.phone.proof"))
+            .await?;
+        update
+            .commit(&mut tx, &manager, &input)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        tx.commit().await?;
+        Ok::<_, Box<dyn Failure>>(())
     };
-    drop(client);
-    commit(relabel).await?;
-    let after = addresses.read(&manager, created.id).await?;
+    commit(db, relabel).await?;
+    let after = addresses.read(db, &manager, created.id).await?;
     check(
         after.address.label.as_deref() == Some("Reception"),
         &format!(
@@ -237,14 +240,14 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     );
 
     // Visible now: a null phone keeps it too, and only "" clears it.
-    commit(json!({"address_id": created.id, "version": after.version, "address": {"label": "Reception", "line1": "1 Jalan Ampang", "phone": null}})).await?;
-    let after = addresses.read(&manager, created.id).await?;
+    commit(db, json!({"address_id": created.id, "version": after.version, "address": {"label": "Reception", "line1": "1 Jalan Ampang", "phone": null}})).await?;
+    let after = addresses.read(db, &manager, created.id).await?;
     check(
         after.address.phone.as_deref() == Some("+60 3 1234 5678"),
         &format!("a null phone keeps it ({:?})", after.address.phone),
     );
-    commit(json!({"address_id": created.id, "version": after.version, "address": {"label": "Reception", "phone": ""}})).await?;
-    let after = addresses.read(&manager, created.id).await?;
+    commit(db, json!({"address_id": created.id, "version": after.version, "address": {"label": "Reception", "phone": ""}})).await?;
+    let after = addresses.read(db, &manager, created.id).await?;
     check(
         after.address.phone.is_none(),
         &format!("an empty phone clears it ({:?})", after.address.phone),

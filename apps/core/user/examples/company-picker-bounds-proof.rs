@@ -9,6 +9,7 @@
 //! ```sh
 //! BILIBI_USER_DEMO=disposable cargo run -p bilibi-user --example company-picker-bounds-proof --locked
 //! ```
+use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
@@ -38,6 +39,7 @@ impl Checks {
     }
 }
 async fn mount(
+    db: &mut Db,
     pages: &Pages,
     scope: &Scope,
     operation: &'static str,
@@ -47,6 +49,7 @@ async fn mount(
     pages
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &path,
@@ -58,6 +61,7 @@ async fn mount(
         .ok_or(bilibi_database::Error::Internal)
 }
 async fn send(
+    db: &mut Db,
     state: &mut State,
     scope: &Scope,
     credential: &str,
@@ -69,6 +73,7 @@ async fn send(
     };
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential,
             input,
@@ -99,23 +104,23 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_USER_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_USER_DEMO=disposable for this walkthrough".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35575")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35575")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let login = app
         .user
-        .login("ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
         .await?;
     let token = login.token.as_str();
-    let admin = app.security.guard(token).await?;
+    let admin = app.security.guard(db, token).await?;
     let tenant = admin.tenant();
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let client: &tokio_postgres::Client = &client;
     client
         .execute(
@@ -138,6 +143,7 @@ async fn main() -> Result<(), Error> {
     println!("-- role create");
     let authz = app.services.get::<Pages>("base/authz.pages")?;
     let mut state = mount(
+        db,
         &authz,
         &admin,
         "role-create",
@@ -145,19 +151,20 @@ async fn main() -> Result<(), Error> {
         HashMap::new(),
     )
     .await?;
-    let html = send(&mut state, &admin, token, None).await?;
+    let html = send(db, &mut state, &admin, token, None).await?;
     checks.check(
         "role create names at most one page of companies",
         listed(&html) <= BOUND,
         listed(&html),
     );
-    let html = send(&mut state, &admin, token, Some(json!({"type": "role-change", "role[company_id_search]": last, "role[name]": "Bound owner", "role[code]": "bound_owner", "role[description]": ""}))).await;
+    let html = send(db, &mut state, &admin, token, Some(json!({"type": "role-change", "role[company_id_search]": last, "role[name]": "Bound owner", "role[code]": "bound_owner", "role[description]": ""}))).await;
     checks.check(
         "typing finds the last company",
         html.as_deref().is_ok_and(|html| named(html, last)),
         html.as_ref().map(|html| listed(html)),
     );
     let _ = send(
+        db,
         &mut state,
         &admin,
         token,
@@ -166,7 +173,7 @@ async fn main() -> Result<(), Error> {
         ),
     )
     .await;
-    let _ = send(&mut state, &admin, token, Some(json!({"type": "create-role", "role[company_id]": record, "role[name]": "Bound owner", "role[code]": "bound_owner", "role[description]": ""}))).await;
+    let _ = send(db, &mut state, &admin, token, Some(json!({"type": "create-role", "role[company_id]": record, "role[name]": "Bound owner", "role[code]": "bound_owner", "role[description]": ""}))).await;
     let owner: Option<i64> = client
         .query_opt(
             "SELECT company_id FROM roles WHERE tenant_id=$1 AND code='bound_owner'",
@@ -184,9 +191,10 @@ async fn main() -> Result<(), Error> {
     let users = app.services.get::<Pages>("core/user.pages")?;
     let mut path = HashMap::new();
     path.insert("id".to_owned(), "3".to_owned());
-    let mut state = mount(&users, &admin, "detail", path, HashMap::new()).await?;
-    let _ = send(&mut state, &admin, token, None).await?;
+    let mut state = mount(db, &users, &admin, "detail", path, HashMap::new()).await?;
+    let _ = send(db, &mut state, &admin, token, None).await?;
     let html = send(
+        db,
         &mut state,
         &admin,
         token,
@@ -199,6 +207,7 @@ async fn main() -> Result<(), Error> {
         listed(&html),
     );
     let html = send(
+        db,
         &mut state,
         &admin,
         token,
@@ -213,9 +222,18 @@ async fn main() -> Result<(), Error> {
 
     println!("-- privacy request");
     let privacy = app.services.get::<Pages>("base/privacy.pages")?;
-    let mut state = mount(&privacy, &admin, "requests", HashMap::new(), HashMap::new()).await?;
-    let _ = send(&mut state, &admin, token, None).await?;
+    let mut state = mount(
+        db,
+        &privacy,
+        &admin,
+        "requests",
+        HashMap::new(),
+        HashMap::new(),
+    )
+    .await?;
+    let _ = send(db, &mut state, &admin, token, None).await?;
     let html = send(
+        db,
         &mut state,
         &admin,
         token,
@@ -228,6 +246,7 @@ async fn main() -> Result<(), Error> {
         listed(&html),
     );
     let html = send(
+        db,
         &mut state,
         &admin,
         token,
@@ -242,14 +261,23 @@ async fn main() -> Result<(), Error> {
 
     println!("-- settings scope");
     let settings = app.services.get::<Pages>("base/settings_editor.pages")?;
-    let mut state = mount(&settings, &admin, "global", HashMap::new(), HashMap::new()).await?;
-    let html = send(&mut state, &admin, token, None).await?;
+    let mut state = mount(
+        db,
+        &settings,
+        &admin,
+        "global",
+        HashMap::new(),
+        HashMap::new(),
+    )
+    .await?;
+    let html = send(db, &mut state, &admin, token, None).await?;
     checks.check(
         "the settings scope offers at most one page of companies",
         offered(&html) <= BOUND,
         offered(&html),
     );
     let html = send(
+        db,
         &mut state,
         &admin,
         token,

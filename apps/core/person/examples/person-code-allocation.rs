@@ -4,7 +4,6 @@
 //! prints `ok` or `FAIL`; any `FAIL` exits 1. The existing contacts are
 //! inserted with plain SQL because only their codes matter here; every write
 //! path is proven by the other walkthroughs.
-use bilibi_database::pool;
 use bilibi_party::{default_code, CodeKind};
 use bilibi_person::{PersonInput, PersonKind, PersonService};
 use bilibi_tenancy::Authentication;
@@ -46,25 +45,26 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             "BILIBI_PERSON_PROOF=disposable and a fresh disposable DATABASE_URL required".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:45483")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:45483")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let client = db.get().await?;
     let manager = auth.authenticate(&**client, 1, 1, String::new()).await?;
-    drop(client);
+    db.release();
     let people = app.services.get::<PersonService>(bilibi_person::SERVICE)?;
 
-    let (setup, connection) =
-        tokio_postgres::connect(&std::env::var("DATABASE_URL")?, tokio_postgres::NoTls).await?;
-    tokio::spawn(connection);
+    // The walkthrough's own connection, outside the pool it drives.
+    let setup = bilibi_walkthrough_fixture::checking().await?;
     let mut names = Vec::new();
     let mut codes = Vec::new();
     for suffix in 1..=SHARED {
@@ -95,7 +95,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
 
     // One pooled connection, so the preview runs on the backend whose
     // statistics are flushed (when it next goes idle) and read below.
-    db.resize(1);
+    pool.resize(1);
     let client = db.get().await?;
     client
         .execute("SELECT pg_stat_force_next_flush()", &[])
@@ -107,7 +107,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     client
         .execute("SELECT pg_stat_force_next_flush()", &[])
         .await?;
-    drop(client);
+    db.release();
     let read = rows_read(&setup).await? - before;
     check(
         preview.code == "muhamm_20001",
@@ -122,7 +122,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     );
 
     let created = people
-        .create(&manager, &input(MUHAMMAD))
+        .create(db, &manager, &input(MUHAMMAD))
         .await
         .map_err(|e| format!("{e:?}"))?;
     check(
@@ -130,7 +130,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         &format!("the create stores that code ({})", created.code),
     );
     let created = people
-        .create(&manager, &input(MUHAMMAD))
+        .create(db, &manager, &input(MUHAMMAD))
         .await
         .map_err(|e| format!("{e:?}"))?;
     check(
@@ -141,7 +141,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         ),
     );
     let created = people
-        .create(&manager, &input("Kam Pui Yue"))
+        .create(db, &manager, &input("Kam Pui Yue"))
         .await
         .map_err(|e| format!("{e:?}"))?;
     check(
@@ -152,7 +152,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         ),
     );
     let created = people
-        .create(&manager, &input("Siti Aminah"))
+        .create(db, &manager, &input("Siti Aminah"))
         .await
         .map_err(|e| format!("{e:?}"))?;
     check(
@@ -163,7 +163,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         ),
     );
     let created = people
-        .create(&manager, &input("Siti Aminah"))
+        .create(db, &manager, &input("Siti Aminah"))
         .await
         .map_err(|e| format!("{e:?}"))?;
     check(

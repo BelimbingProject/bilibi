@@ -15,6 +15,7 @@
 //! a tenant already told is not told twice.
 use crate::{timetable::reach, WorkCalendars};
 use bilibi_authz::{authorize_system, SystemScope};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
 use jiff::civil::Date;
@@ -97,9 +98,14 @@ impl WorkCalendars {
     /// each, and answer how many could not be told. The job's tenant is the
     /// one keeping the set, so a job can only tell of a set its own tenant
     /// keeps.
-    async fn publish(&self, execution: &Execution, publication: &Publication) -> Result<usize> {
+    async fn publish(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        publication: &Publication,
+    ) -> Result<usize> {
         let keeper = execution.tenant();
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         // Across tenants on purpose: the ones whose calendars include this
         // installation-wide set.
         let tenants: Vec<i64> = client
@@ -115,21 +121,15 @@ impl WorkCalendars {
             return Ok(0);
         }
         let mut failed = 0;
-        let mut fenced = self
-            .db
-            .try_get_detached(
-                "Queue's fence keeps the job row locked on this connection while each tenant's \
-                 transaction commits on the other; one pair per Queue slot running this handler",
-            )
-            .await?;
         for tenant in tenants {
-            // Queue's fence: the job's row stays locked while this tenant's
-            // transaction commits, so a cancelled, expired or replaced claim
-            // tells nobody more. It writes nothing and rolls back on drop.
-            let _fence = execution.begin(&mut fenced, HANDLER).await?;
-            // One tenant failing keeps no other waiting: the retry tells it.
-            if self.tell(&mut client, tenant, publication).await.is_err() {
-                failed += 1;
+            // Queue's fence rides each tenant's own transaction on the job's
+            // one connection (ADR 38): the job's row stays locked while it
+            // commits, so a cancelled, expired or replaced claim tells nobody
+            // more. One tenant failing keeps no other waiting: the retry
+            // tells it.
+            match self.tell(client, execution, tenant, publication).await? {
+                Ok(()) => {}
+                Err(_) => failed += 1,
             }
         }
         Ok(failed)
@@ -139,29 +139,51 @@ impl WorkCalendars {
     /// set, as that tenant's own holiday write would. No calendar lock: an
     /// inclusion committed after the operator's change read its holidays and
     /// told itself, and `reach` reads the inclusions in one statement.
+    /// The outer `Err` is the job's own fence: its claim is gone and the
+    /// attempt stops. The inner one is this tenant's failure.
     async fn tell(
         &self,
         client: &mut tokio_postgres::Client,
+        execution: &Execution,
         tenant: i64,
         publication: &Publication,
-    ) -> Result<()> {
+    ) -> Result<Result<()>> {
         let system = match SystemScope::rehydrate(&*client, tenant, Some(PUBLISHER)).await {
             Ok(system) => system,
             // Suspended or deleted: nothing to tell.
-            Err(Error::Unauthorized) => return Ok(()),
-            Err(error) => return Err(error),
+            Err(Error::Unauthorized) => return Ok(Ok(())),
+            Err(error) => return Ok(Err(error)),
         };
         // Decided outside the transaction too, so a tenant's denial stays in
         // its decision log rather than rolling back with it.
         match authorize_system(&*client, &system, PUBLISH).await {
             Ok(()) => {}
-            Err(Error::Forbidden) => return Ok(()),
-            Err(error) => return Err(error),
+            Err(Error::Forbidden) => return Ok(Ok(())),
+            Err(error) => return Ok(Err(error)),
         }
         let mut context = system.mutation_context(HANDLER);
         context.trace_id = publication.trace.clone();
-        let mut tx = self.boundary.begin(client, context).await?;
-        authorize_system(tx.sql(), &system, PUBLISH).await?;
+        let mut tx = match self.boundary.begin(client, context).await {
+            Ok(tx) => tx,
+            Err(error) => return Ok(Err(error)),
+        };
+        execution.fence(tx.sql()).await?;
+        Ok(
+            match self.told(&mut tx, &system, tenant, publication).await {
+                Ok(()) => tx.commit().await,
+                Err(error) => Err(error),
+            },
+        )
+    }
+
+    async fn told(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        system: &SystemScope,
+        tenant: i64,
+        publication: &Publication,
+    ) -> Result<()> {
+        authorize_system(tx.sql(), system, PUBLISH).await?;
         let keyed = (Some(publication.first), Some(publication.last));
         for (calendar, to) in reach(
             tx.sql(),
@@ -176,14 +198,14 @@ impl WorkCalendars {
             // changes may move between attempts: `Conflict` is an earlier
             // attempt's event for this calendar, over the range it read then.
             match self
-                .record_changed(&mut tx, &calendar, Some(publication.first), Some(to), keyed)
+                .record_changed(tx, &calendar, Some(publication.first), Some(to), keyed)
                 .await
             {
                 Ok(()) | Err(Error::Conflict) => {}
                 Err(error) => return Err(error),
             }
         }
-        tx.commit().await
+        Ok(())
     }
 }
 
@@ -191,12 +213,17 @@ pub(crate) struct PublishJob {
     pub calendars: Arc<WorkCalendars>,
 }
 impl Handler for PublishJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(publication) = Publication::parse(&args) else {
                 return Outcome::Cancel("invalid_publication");
             };
-            match self.calendars.publish(execution, &publication).await {
+            match self.calendars.publish(db, execution, &publication).await {
                 Ok(0) => Outcome::Completed,
                 Ok(_) => Outcome::Retry("publish_incomplete"),
                 Err(_) => Outcome::Retry("publish_unavailable"),

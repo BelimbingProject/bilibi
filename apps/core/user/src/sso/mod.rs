@@ -1,6 +1,7 @@
 //! Optional enterprise sign-in around the admission lifecycle.
 //! Protocol implementations stay behind
 //! the provider-neutral registration seam documented in sso.md.
+use bilibi_database::Db;
 mod access;
 pub use access::ProviderAccess;
 pub(super) mod agent;
@@ -86,12 +87,13 @@ struct Flow {
 impl UserService {
     async fn audit_identity_refusal(
         &self,
+        db: &Db,
         tenant: i64,
         provider: i64,
         phase: &'static str,
         error: &Error,
     ) -> Result<()> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         // An unknown state has no proved tenant. Audit owns anonymous action
         // evidence; a business MutationBoundary correctly rejects tenant zero.
         let mut attribution = bilibi_audit::Attribution::system(Some("user.sso"))?;
@@ -115,22 +117,23 @@ impl UserService {
     ) -> bilibi_module_registry::Result<()> {
         self.identities.register(id, provider)
     }
-    pub async fn identity_label(&self, public: &str) -> Result<String> {
-        Ok(self.sso_connection(public, true).await?.config.label)
+    pub async fn identity_label(&self, db: &Db, public: &str) -> Result<String> {
+        Ok(self.sso_connection(db, public, true).await?.config.label)
     }
     pub async fn begin_external_sign_in(
         &self,
+        db: &mut Db,
         public: &str,
         purpose: IdentityPurpose,
         scope: Option<&Scope>,
         back: &str,
     ) -> Result<IdentityRedirect> {
         let result = self
-            .begin_external_identity(public, purpose, scope, back)
+            .begin_external_identity(db, public, purpose, scope, back)
             .await;
         if let Err(ref error) = result {
             let (tenant, provider) = if public.len() == 32 {
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 client
                     .query_opt(
                         "SELECT tenant_id,id FROM user_identity_providers WHERE public_id=$1",
@@ -142,20 +145,21 @@ impl UserService {
             } else {
                 (0, 0)
             };
-            self.audit_identity_refusal(tenant, provider, "start", error)
+            self.audit_identity_refusal(db, tenant, provider, "start", error)
                 .await?;
         }
         result
     }
     async fn begin_external_identity(
         &self,
+        db: &mut Db,
         public: &str,
         purpose: IdentityPurpose,
         scope: Option<&Scope>,
         back: &str,
     ) -> Result<IdentityRedirect> {
-        let c = self.sso_connection(public, true).await?;
-        let client = self.db.get().await?;
+        let c = self.sso_connection(db, public, true).await?;
+        let client = db.get().await?;
         let scope = if let Some(s) = scope {
             Some(self.authentication.reprove(&**client, s).await?)
         } else {
@@ -176,7 +180,7 @@ impl UserService {
         let (state, nonce, verifier, browser) = (random(), random(), random(), random());
         let redirect = format!("{}/login/sso/callback", self.origin);
         let provider = self.identities.get(&c.config.method)?;
-        drop(client);
+        db.release();
         let url = provider
             .start(c.request(
                 &redirect,
@@ -186,11 +190,11 @@ impl UserService {
                 purpose == IdentityPurpose::StepUp,
             ))
             .await?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope
                     .as_ref()
                     .map(|s| s.mutation_context("user.sso.started"))
@@ -235,24 +239,23 @@ impl UserService {
             browser_binding: browser,
         })
     }
-    async fn claim_external_flow(&self, state: &str, browser: &str) -> Result<Flow> {
+    async fn claim_external_flow(&self, db: &mut Db, state: &str, browser: &str) -> Result<Flow> {
         if state.len() != 64 || browser.len() != 64 {
             return Err(Error::Unauthorized);
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let state_hash = hash(state);
         let browser_hash = hash(browser);
         let r=client.query_opt("SELECT p.public_id,f.id,f.tenant_id FROM user_identity_flows f JOIN user_identity_providers p ON p.tenant_id=f.tenant_id AND p.id=f.provider_id WHERE f.state_hash=$1 AND f.browser_hash=$2",&[&state_hash,&browser_hash]).await?.ok_or(Error::Unauthorized)?;
         let public: String = r.get(0);
         let id: i64 = r.get(1);
         let tenant: i64 = r.get(2);
-        drop(client);
-        let c = self.sso_connection(&public, true).await?;
-        client = self.db.get().await?;
+        let c = self.sso_connection(db, &public, true).await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 Context::system(tenant, "user.sso", "user.sso.response_received"),
             )
             .await?;
@@ -277,28 +280,29 @@ impl UserService {
     }
     pub async fn finish_external_sign_in(
         &self,
+        db: &mut Db,
         state: &str,
         browser: &str,
         response: &str,
         scope: Option<&Scope>,
     ) -> Result<IdentityOutcome> {
-        let flow = match self.claim_external_flow(state, browser).await {
+        let flow = match self.claim_external_flow(db, state, browser).await {
             Ok(flow) => flow,
             Err(error) => {
-                self.audit_identity_refusal(0, 0, "callback_binding", &error)
+                self.audit_identity_refusal(db, 0, 0, "callback_binding", &error)
                     .await?;
                 return Err(error);
             }
         };
         let result = self
-            .finish_external_flow(&flow, state, response, scope)
+            .finish_external_flow(db, &flow, state, response, scope)
             .await;
         if result.is_err() {
-            let mut client = self.db.get().await?;
+            let client = db.get_mut().await?;
             let mut tx = self
                 .mutations
                 .begin(
-                    &mut client,
+                    &mut *client,
                     Context::system(flow.connection.tenant, "user.sso", "user.sso.refused"),
                 )
                 .await?;
@@ -311,6 +315,7 @@ impl UserService {
     }
     async fn finish_external_flow(
         &self,
+        db: &mut Db,
         f: &Flow,
         state: &str,
         response: &str,
@@ -318,6 +323,9 @@ impl UserService {
     ) -> Result<IdentityOutcome> {
         let c = &f.connection;
         let redirect = format!("{}/login/sso/callback", self.origin);
+        // The provider exchange is an outbound call: the unit's connection
+        // goes back to the pool meanwhile (ADR 38).
+        db.release();
         let identity = self
             .identities
             .get(&c.config.method)?
@@ -339,7 +347,7 @@ impl UserService {
         {
             return Err(Error::Unauthorized);
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let known=client.query_opt("SELECT user_id FROM user_external_identities WHERE tenant_id=$1 AND company_id=$2 AND provider_id=$3 AND issuer=$4 AND subject=$5",&[&c.tenant,&c.company,&c.id,&identity.issuer,&identity.subject]).await?.map(|r|r.get::<_,i64>(0));
         // Outcomes are attributed to the person they concern. Creating an account has no
         // such person yet, so it is attributed to this connection and needs no administrator.
@@ -353,7 +361,7 @@ impl UserService {
                 "user.sso.sign_in",
             ),
         };
-        let mut tx = self.mutations.begin(&mut client, context).await?;
+        let mut tx = self.mutations.begin(&mut *client, context).await?;
         let (tenant, provider, company, version) = (c.tenant, c.id, c.company, c.version);
         tx.sql().query_opt("SELECT id FROM user_identity_providers WHERE tenant_id=$1 AND id=$2 AND version=$3 AND enabled FOR SHARE",&[&tenant,&provider,&version]).await?.ok_or(Error::Unauthorized)?;
         tx.sql().query_opt("SELECT id FROM user_identity_flows WHERE tenant_id=$1 AND id=$2 AND state='processing' AND expires_at>clock_timestamp() FOR UPDATE",&[&tenant,&f.id]).await?.ok_or(Error::Unauthorized)?;
@@ -588,12 +596,15 @@ impl UserService {
                 .is_some_and(|v| c.config.mfa_acr.iter().any(|a| a == v));
         // Policy is read with no pooled connection held; admission is a second transaction.
         tx.commit().await?;
-        drop(client);
+        db.release();
         let pending = !mfa && self.step_up.required(&account, crate::SIGN_IN).await?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, Context::user(tenant, user, "user.sso.sign_in"))
+            .begin(
+                &mut *client,
+                Context::user(tenant, user, "user.sso.sign_in"),
+            )
             .await?;
         tx.sql().query_opt("SELECT id FROM user_identity_providers WHERE tenant_id=$1 AND id=$2 AND version=$3 AND enabled FOR SHARE",&[&tenant,&provider,&version]).await?.ok_or(Error::Unauthorized)?;
         tx.sql().query_opt("SELECT id FROM user_identity_flows WHERE tenant_id=$1 AND id=$2 AND state='processing' AND expires_at>clock_timestamp() FOR UPDATE",&[&tenant,&f.id]).await?.ok_or(Error::Unauthorized)?;
@@ -656,16 +667,17 @@ impl UserService {
     /// Explicit administrator link; an email address alone never binds a subject.
     pub async fn link_external_identity(
         &self,
+        db: &mut Db,
         scope: &Scope,
         public: &str,
         user: i64,
         issuer: &str,
         subject: &str,
     ) -> Result<()> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("user.sso.linked"))
+            .begin(&mut *client, scope.mutation_context("user.sso.linked"))
             .await?;
         self.link_external_identity_in(&mut tx, scope, public, user, issuer, subject)
             .await?;
@@ -725,14 +737,15 @@ impl UserService {
     }
     pub async fn unlink_external_identity(
         &self,
+        db: &mut Db,
         scope: &Scope,
         public: &str,
         user: i64,
     ) -> Result<()> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("user.sso.unlinked"))
+            .begin(&mut *client, scope.mutation_context("user.sso.unlinked"))
             .await?;
         self.unlink_external_identity_in(&mut tx, scope, public, user)
             .await?;
@@ -811,9 +824,14 @@ impl UserService {
 impl UserService {
     /// Local logout ends the provider session record with it; no later reader needs
     /// the stored logout hint once the Bilibi session is gone.
-    pub(crate) async fn forget_external_session(&self, scope: &Scope, token: &str) -> Result<()> {
+    pub(crate) async fn forget_external_session(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        token: &str,
+    ) -> Result<()> {
         let (tenant, user, session) = (scope.tenant(), scope.user(), hash(token));
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let held=client.query_opt("SELECT 1 FROM user_external_sessions WHERE tenant_id=$1 AND user_id=$2 AND session_hash=$3 LIMIT 1",&[&tenant,&user,&session]).await?.is_some();
         if !held {
             return Ok(());
@@ -821,7 +839,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.sso.session_ended"),
             )
             .await?;
@@ -832,27 +850,32 @@ impl UserService {
     /// end the local session even if discovery or the remote provider is unavailable.
     pub async fn external_logout_destination(
         &self,
+        db: &mut Db,
         scope: &Scope,
         token: &str,
     ) -> Result<Option<String>> {
-        let result = self.external_logout_destination_inner(scope, token).await;
+        let result = self
+            .external_logout_destination_inner(db, scope, token)
+            .await;
         if let Err(ref error) = result {
-            self.audit_identity_refusal(scope.tenant(), 0, "logout", error)
+            self.audit_identity_refusal(db, scope.tenant(), 0, "logout", error)
                 .await?;
         }
         result
     }
     async fn external_logout_destination_inner(
         &self,
+        db: &mut Db,
         scope: &Scope,
         token: &str,
     ) -> Result<Option<String>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.authentication.reprove(&**client, scope).await?;
         let row=client.query_opt("SELECT p.public_id,e.logout_hint FROM user_external_sessions e JOIN user_identity_providers p ON p.tenant_id=e.tenant_id AND p.id=e.provider_id WHERE e.tenant_id=$1 AND e.user_id=$2 AND e.session_hash=$3 ORDER BY e.id DESC LIMIT 1",&[&scope.tenant(),&scope.user(),&hash(token)]).await?;
         let Some(row) = row else { return Ok(None) };
-        drop(client);
-        let c = self.sso_connection(&row.get::<_, String>(0), false).await?;
+        let c = self
+            .sso_connection(db, &row.get::<_, String>(0), false)
+            .await?;
         if !c.config.provider_logout {
             return Ok(None);
         }
@@ -863,6 +886,7 @@ impl UserService {
                     .open_owned("core/user.sso.logout", scope.tenant(), scope.user(), &v)
             })
             .transpose()?;
+        db.release();
         self.identities
             .get(&c.config.method)?
             .logout(
@@ -874,10 +898,17 @@ impl UserService {
     }
     /// OIDC-authenticated delivery; never accepts an ordinary ID/access token.
     /// A single atomic replay claim and all revocations share one audit transaction.
-    pub async fn external_backchannel_logout(&self, public: &str, token: &str) -> Result<()> {
-        let result = self.external_backchannel_logout_inner(public, token).await;
+    pub async fn external_backchannel_logout(
+        &self,
+        db: &mut Db,
+        public: &str,
+        token: &str,
+    ) -> Result<()> {
+        let result = self
+            .external_backchannel_logout_inner(db, public, token)
+            .await;
         if let Err(ref error) = result {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             let row = client
                 .query_opt(
                     "SELECT tenant_id,id FROM user_identity_providers WHERE public_id=$1",
@@ -885,25 +916,31 @@ impl UserService {
                 )
                 .await?;
             let (tenant, provider) = row.map(|row| (row.get(0), row.get(1))).unwrap_or((0, 0));
-            drop(client);
-            self.audit_identity_refusal(tenant, provider, "backchannel", error)
+            db.release();
+            self.audit_identity_refusal(db, tenant, provider, "backchannel", error)
                 .await?;
         }
         result
     }
-    async fn external_backchannel_logout_inner(&self, public: &str, token: &str) -> Result<()> {
-        let c = self.sso_connection(public, false).await?;
+    async fn external_backchannel_logout_inner(
+        &self,
+        db: &mut Db,
+        public: &str,
+        token: &str,
+    ) -> Result<()> {
+        let c = self.sso_connection(db, public, false).await?;
+        db.release();
         let delivery = self
             .identities
             .get(&c.config.method)?
             .backchannel(&c.config.protocol, token)
             .await?;
         let (tenant, provider) = (c.tenant, c.id);
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, "user.sso", "user.sso.backchannel_logout"),
             )
             .await?;
@@ -925,9 +962,10 @@ impl UserService {
     }
     pub async fn external_identity_connections(
         &self,
+        db: &Db,
         scope: &Scope,
     ) -> Result<Vec<(String, String)>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.authentication.reprove(&**client, scope).await?;
         let Some(company) = scope.current_company().map(|id| id.get()) else {
             return Ok(Vec::new());

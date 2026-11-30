@@ -235,10 +235,6 @@ fn build(services: &bilibi_module_registry::Services) -> bilibi_module_registry:
     let events: Arc<bilibi_events::Events> = services.get(bilibi_events::SERVICE)?;
     let offers = catalog::Offers::build(&catalog, &registry, &jobs, &events)?;
     Ok(Watchers {
-        db: services
-            .get::<bilibi_database::Db>("base/database.pool")?
-            .as_ref()
-            .clone(),
         jobs,
         registry,
         mutations: services.get("base/database.mutations")?,
@@ -274,7 +270,6 @@ inventory::submit! {
             Service { id: SETTLED, factory: |_| Ok(Arc::new(EndingService(Arc::new(run::Settled)))) },
             Service { id: PAGES, factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
-                    db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                     watchers: services.get(SERVICE)?,
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     display: services.get("base/datetime.display")?,

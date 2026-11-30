@@ -1023,11 +1023,10 @@ inventory::submit! {
             bilibi_module_registry::Service { id: "base/session.expiry", factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(expiry::Expiry {
                 schedule: services.get("base/schedule.store")?,
                 sessions: services.get("base/session.sessions")?,
-                db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
+
                 boundary: services.get("base/database.mutations")?,
             })))) },
             bilibi_module_registry::Service { id: "base/session.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages::new(
-                services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                 services.get("base/session.sessions")?,
                 services.get("base/database.mutations")?,
                 services.get("base/principal_directory.directory")?,

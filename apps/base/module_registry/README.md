@@ -45,8 +45,9 @@ only while another module is mounted (Authz's `OPTIONAL_CAPABILITIES`).
 
 Service factories may resolve only their own module and declared direct
 module dependencies. `bootstrap.*` values are explicit host-supplied
-infrastructure: the database pool (`bootstrap.database`) and the program's
-`Composition` (`bootstrap.composition`, for Base Software). Base cannot depend upward on Core.
+infrastructure: the database's named separate connections
+(`bootstrap.independent`, `bootstrap.background`; never the pool, ADR 38) and
+the program's `Composition` (`bootstrap.composition`, for Base Software). Base cannot depend upward on Core.
 Base-owned provider boundaries can use `Ready` to reject unbound adapters after
 all factories finish; `apps/base/notifications/src/lib.rs` demonstrates this.
 User binds its adapter at boot, audits notifications inside the transaction, and emits

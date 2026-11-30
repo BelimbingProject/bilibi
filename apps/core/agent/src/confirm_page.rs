@@ -12,7 +12,7 @@ use crate::{
     OAuthError,
 };
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
@@ -70,20 +70,25 @@ impl ConfirmPage {
         })
     }
 
-    pub(crate) async fn view(&self, scope: &Scope) -> Result<String> {
-        let conf = match self.pages.access.load_confirmation(scope, &self.id).await {
+    pub(crate) async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let conf = match self
+            .pages
+            .access
+            .load_confirmation(db, scope, &self.id)
+            .await
+        {
             Ok(conf) => conf,
             Err(OAuthError::NotFound) => return Err(Error::NotFound),
             Err(OAuthError::AccessDenied) => return Err(Error::Forbidden),
             Err(OAuthError::Other(error)) => return Err(error),
             Err(_) => return Err(Error::Forbidden),
         };
-        self.render(scope, &conf).await
+        self.render(db, scope, &conf).await
     }
 
-    async fn render(&self, scope: &Scope, conf: &Confirmation) -> Result<String> {
+    async fn render(&self, db: &Db, scope: &Scope, conf: &Confirmation) -> Result<String> {
         let display = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             self.pages.display(&**client, scope).await?
         };
         let is_auto_save = conf.kind == "save_without_asking";
@@ -144,7 +149,7 @@ impl ConfirmPage {
             let methods: Vec<ProofMethod> = self
                 .pages
                 .access
-                .confirmation_enrolled_methods(scope, conf)
+                .confirmation_enrolled_methods(db, scope, conf)
                 .await?
                 .into_iter()
                 .map(|m| ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
@@ -239,7 +244,7 @@ impl LiveState<Scope, Error> for ConfirmPage {
                             match self
                                 .pages
                                 .access
-                                .submit_confirmation(request.scope, &self.id, &code)
+                                .submit_confirmation(request.db, request.scope, &self.id, &code)
                                 .await
                             {
                                 Ok(_) => {}
@@ -273,14 +278,14 @@ impl LiveState<Scope, Error> for ConfirmPage {
                             let _ = self
                                 .pages
                                 .access
-                                .cancel_confirmation(request.scope, &self.id)
+                                .cancel_confirmation(request.db, request.scope, &self.id)
                                 .await;
                         }
                     }
                 }
             }
             Ok(LiveBody {
-                html: self.view(request.scope).await?,
+                html: self.view(request.db, request.scope).await?,
                 ..LiveBody::default()
             })
         })

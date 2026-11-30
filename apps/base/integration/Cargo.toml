@@ -40,6 +40,7 @@ webpki-roots.workspace = true
 rustls-native-certs.workspace = true
 
 [dev-dependencies]
+bilibi-database-pool.workspace = true
 bilibi-web.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-base = { path = ".." }

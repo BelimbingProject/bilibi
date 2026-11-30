@@ -140,7 +140,6 @@ inventory::submit! {
         services: &[
             Service { id: SERVICE, factory: |services| {
                 let desk = delivery::Desk {
-                    db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get("base/database.mutations")?,
                     authentication: services.get("base/tenancy.authentication")?,
                     notifications: services.get("base/notifications.sink")?,
@@ -148,12 +147,12 @@ inventory::submit! {
                 delivery::bind(desk.clone())?;
                 let access = Arc::new(PortalService {
                     delivery: desk,
-                    db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get("base/database.mutations")?,
                     users: services.get("core/user.accounts")?,
                     grants: services.get("base/authz.grants")?,
                     authentication: services.get("base/tenancy.authentication")?,
                     mailer: services.get("base/mail.mailer")?,
+                    background: services.get(bilibi_database::BACKGROUND)?,
                     templates: services.get(bilibi_templates::SERVICE)?,
                     media: services.get(bilibi_media::SERVICE)?,
                     settings: services.get("base/settings.store")?,
@@ -164,7 +163,6 @@ inventory::submit! {
                 Ok(access)
             } },
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
-                db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                 access: services.get(SERVICE)?,
                 users: services.get("core/user.accounts")?,
                 persons: services.get(bilibi_person::SERVICE)?,
@@ -175,7 +173,6 @@ inventory::submit! {
                 locales: services.get("base/locale.locales")?,
             })))) },
             Service { id: PORTAL_PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<PortalScope, bilibi_database::Error>(Arc::new(portal::Pages {
-                db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                 access: services.get(SERVICE)?,
                 users: services.get("core/user.accounts")?,
             })))) },

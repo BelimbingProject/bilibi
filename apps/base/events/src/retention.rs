@@ -7,6 +7,7 @@
 //! operator reviews and enables it on the Schedule board.
 use crate::{privacy::KIND, Events, REPLAY};
 use bilibi_authz::{SystemAuthentication, SystemScope};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
@@ -242,11 +243,16 @@ pub(crate) struct Retention {
     pub schedule: Arc<Schedule>,
 }
 impl Handler for Retention {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
             let pruned = async {
-                let mut client = self.events.db.get().await?;
-                self.events.prune(&mut client, SystemTime::now()).await
+                let client = db.get_mut().await?;
+                self.events.prune(client, SystemTime::now()).await
             }
             .await;
             match pruned {

@@ -18,17 +18,53 @@
 //! visible through that transaction only, and a request or answer of another
 //! shape is refused.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, MutationBoundary, Result};
-use bilibi_module_registry::Services;
-use bilibi_ports::{PortError, Ports, SERVICE};
+use bilibi_database::{Error, MutationBoundary, Result};
+use bilibi_module_registry::{Contribution, Provenance, Services};
+use bilibi_ports::{
+    Port, PortClient, PortError, PortFuture, PortProvider, Ports, RecordFact, RecordFactValue,
+    PORTS, RECORD_FACTS, SERVICE,
+};
 use bilibi_tenancy::Authentication;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{fmt::Debug, sync::Arc};
+use std::fmt::Debug;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const ORDER_LINE: &str = "port_reference/orders.order_line";
+struct SlowFact;
+static FACTS_STARTED: std::sync::LazyLock<tokio::sync::Barrier> =
+    std::sync::LazyLock::new(|| tokio::sync::Barrier::new(2));
+impl PortProvider for SlowFact {
+    fn call<'a>(
+        &'a self,
+        client: PortClient<'a>,
+        scope: &'a bilibi_tenancy::Scope,
+        _request: serde_json::Value,
+    ) -> PortFuture<'a> {
+        Box::pin(async move {
+            if scope.tenant() != 1 {
+                return Err(Error::Forbidden);
+            }
+            FACTS_STARTED.wait().await;
+            bilibi_ports::on_client!(client, |client| client.query_one("SELECT 1", &[]).await)?;
+            bilibi_ports::answer(&RecordFactValue {
+                label: "Slow".into(),
+                value: "ready".into(),
+            })
+        })
+    }
+}
+static SLOW_FACT: SlowFact = SlowFact;
+const FACT_SOURCE: Provenance = Provenance {
+    module: "core/company",
+    source: file!(),
+    line: line!(),
+};
+inventory::submit! { Contribution::new(PORTS, "core/company.walkthrough_fact_one", FACT_SOURCE, &Port { provider: &SLOW_FACT }) }
+inventory::submit! { Contribution::new(PORTS, "core/company.walkthrough_fact_two", FACT_SOURCE, &Port { provider: &SLOW_FACT }) }
+inventory::submit! { Contribution::new(RECORD_FACTS, "core/company.walkthrough_fact_one", FACT_SOURCE, &RecordFact { record_kind: "walkthrough/facts", port: "core/company.walkthrough_fact_one" }) }
+inventory::submit! { Contribution::new(RECORD_FACTS, "core/company.walkthrough_fact_two", FACT_SOURCE, &RecordFact { record_kind: "walkthrough/facts", port: "core/company.walkthrough_fact_two" }) }
 
 /// This consumer's view of the documented request and answer; the answer
 /// carries more fields than it reads.
@@ -80,13 +116,23 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_web::verify_composition(db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -94,7 +140,7 @@ async fn main() -> Result<()> {
     services.install(&modules)?;
     services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let ports = services.get::<Ports>(SERVICE)?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
@@ -103,7 +149,7 @@ async fn main() -> Result<()> {
     println!("mounted ports: {:?}", ports.ids().collect::<Vec<_>>());
     println!("{ORDER_LINE} available: {}", ports.available(ORDER_LINE));
 
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let admin = authentication
         .authenticate(&**client, 1, 4, "ports".into())
         .await?;
@@ -111,11 +157,22 @@ async fn main() -> Result<()> {
         .authenticate(&**client, 1, 2, "ports".into())
         .await?;
 
+    let facts = ports
+        .record_facts(db, &admin, "walkthrough/facts", "1")
+        .await;
+    assert_eq!(
+        facts.len(),
+        2,
+        "both concurrent facts must finish within the shared deadline"
+    );
+    println!("PASS: both concurrent record facts finish within the shared deadline");
+    let client = db.get_mut().await?;
+
     if !ports.available(ORDER_LINE) {
         show(
             "admin reads line 1 of company 1",
             ports
-                .call::<_, Line>(&client, &admin, ORDER_LINE, &line(1, 1))
+                .call::<_, Line>(&**client, &admin, ORDER_LINE, &line(1, 1))
                 .await,
         );
         return Ok(());
@@ -134,26 +191,26 @@ async fn main() -> Result<()> {
     show(
         "admin reads line 1 of company 1",
         ports
-            .call::<_, Line>(&client, &admin, ORDER_LINE, &line(1, 1))
+            .call::<_, Line>(&**client, &admin, ORDER_LINE, &line(1, 1))
             .await,
     );
     show(
         "viewer reads line 1 of company 1",
         ports
-            .call::<_, Line>(&client, &viewer, ORDER_LINE, &line(1, 1))
+            .call::<_, Line>(&**client, &viewer, ORDER_LINE, &line(1, 1))
             .await,
     );
     show(
         "admin reads tenant 2's line 2",
         ports
-            .call::<_, Line>(&client, &admin, ORDER_LINE, &line(100, 2))
+            .call::<_, Line>(&**client, &admin, ORDER_LINE, &line(100, 2))
             .await,
     );
 
     // The caller's own write transaction: the provider reads through it.
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let tx = boundary
-        .begin(&mut client, admin.mutation_context("ports.reference"))
+        .begin(client, admin.mutation_context("ports.reference"))
         .await?;
     let pending: i64 = tx
         .sql()
@@ -170,31 +227,31 @@ async fn main() -> Result<()> {
             .call::<_, Line>(&tx, &admin, ORDER_LINE, &line(1, pending))
             .await,
     );
-    let elsewhere = db.get_detached("a single visibility observer must use another connection to prove the open transaction's line is not committed; walkthrough only").await?;
+    let elsewhere = bilibi_walkthrough_fixture::checking().await?;
     show(
         &format!("admin reads line {pending} on another connection"),
         ports
-            .call::<_, Line>(&elsewhere, &admin, ORDER_LINE, &line(1, pending))
+            .call::<_, Line>(&**elsewhere, &admin, ORDER_LINE, &line(1, pending))
             .await,
     );
     tx.rollback().await?;
     show(
         &format!("admin reads line {pending} after the rollback"),
         ports
-            .call::<_, Line>(&client, &admin, ORDER_LINE, &line(1, pending))
+            .call::<_, Line>(&**client, &admin, ORDER_LINE, &line(1, pending))
             .await,
     );
 
     show(
         "admin sends a request the provider does not accept",
         ports
-            .call_json(&client, &admin, ORDER_LINE, json!({"line_id": "one"}))
+            .call_json(&**client, &admin, ORDER_LINE, json!({"line_id": "one"}))
             .await,
     );
     show(
         "admin reads the answer as another shape",
         ports
-            .call::<_, Receipts>(&client, &admin, ORDER_LINE, &line(1, 1))
+            .call::<_, Receipts>(&**client, &admin, ORDER_LINE, &line(1, 1))
             .await,
     );
     Ok(())

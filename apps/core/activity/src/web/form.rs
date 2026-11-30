@@ -4,6 +4,7 @@
 use super::{refusal, reminder_choices, render, Clock, Pages, Refusal};
 use crate::{Draft, Guest, Kind, Priority, Reference, RECORD};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_records::{Hit, Resolved};
 use bilibi_tenancy::Scope;
@@ -190,6 +191,7 @@ impl Dialog {
     }
     /// The dialog filled from a draft (Close and create new's copy).
     pub async fn from_draft(
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         clock: &Clock,
@@ -198,7 +200,7 @@ impl Dialog {
         let related = match &draft.related {
             Some(reference) => pages
                 .records
-                .resolve(scope, std::slice::from_ref(reference))
+                .resolve(db, scope, std::slice::from_ref(reference))
                 .await?
                 .into_iter()
                 .next(),
@@ -234,7 +236,7 @@ impl Dialog {
         // A follow-up call is planned.
         put("status", "planned".into());
         if let Some(user) = draft.assignee.filter(|user| *user != scope.user()) {
-            let names = pages.names(scope, &[user]).await?;
+            let names = pages.names(db, scope, &[user]).await?;
             dialog.assignee = Some((user, names.get(&user).cloned().unwrap_or_default()));
         }
         dialog.shared = draft.shared;
@@ -264,6 +266,7 @@ impl Dialog {
     /// The dialog's own events; `false` for an event it does not own.
     pub async fn event(
         &mut self,
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -271,7 +274,7 @@ impl Dialog {
         value: &Value,
     ) -> Result<bool> {
         match name {
-            "activity_change" => self.read(pages, scope, value).await?,
+            "activity_change" => self.read(db, pages, scope, value).await?,
             "tag_search" => {
                 let query: String = value["query"]
                     .as_str()
@@ -280,7 +283,7 @@ impl Dialog {
                     .chars()
                     .take(100)
                     .collect();
-                let connection = pages.db.get().await?;
+                let connection = db.get().await?;
                 let client = &**connection;
                 self.tag_hits = pages
                     .picklists
@@ -343,6 +346,7 @@ impl Dialog {
                 match pages
                     .contracts
                     .submit(
+                        db,
                         &call,
                         serde_json::json!({"list": crate::TAGS, "code": code, "label": label}),
                     )
@@ -352,7 +356,7 @@ impl Dialog {
                         if !self.tags.contains(&code) && self.tags.len() < crate::model::MAX_TAGS {
                             self.tags.push(code.clone());
                         }
-                        let connection = pages.db.get().await?;
+                        let connection = db.get().await?;
                         self.tag_choices = pages
                             .picklists
                             .choices(&**connection, scope, crate::TAGS, None)
@@ -394,7 +398,7 @@ impl Dialog {
                     .ok_or(Error::Invalid)?;
                 self.related = pages
                     .records
-                    .resolve(scope, &[Reference::new(kind, id)])
+                    .resolve(db, scope, &[Reference::new(kind, id)])
                     .await?
                     .into_iter()
                     .next();
@@ -411,7 +415,13 @@ impl Dialog {
         }
         Ok(true)
     }
-    async fn read(&mut self, pages: &Pages, scope: &Scope, value: &Value) -> Result<()> {
+    async fn read(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+        value: &Value,
+    ) -> Result<()> {
         let form = params::form_values_checked(value, FORM, LIMIT).map_err(Error::refused)?;
         if let Some(kind) = form.get("kind").and_then(|kind| Kind::parse(kind)) {
             if kind != self.kind {
@@ -494,7 +504,7 @@ impl Dialog {
                     .filter(|key| *key != RECORD)
                     .take(bilibi_records::MAX_SEARCH_KINDS)
                     .collect();
-                pages.records.search(scope, &kinds, &self.query).await?
+                pages.records.search(db, scope, &kinds, &self.query).await?
             };
         }
         if self.submitted {
@@ -644,12 +654,13 @@ impl Dialog {
     /// Saves through the kind's contract. `Some` is the new activity's id.
     pub async fn submit(
         &mut self,
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
         value: &Value,
     ) -> Result<Option<i64>> {
-        self.read(pages, scope, value).await?;
+        self.read(db, pages, scope, value).await?;
         self.submitted = true;
         self.errors.clear();
         self.notice.clear();
@@ -658,7 +669,7 @@ impl Dialog {
         };
         let event = self.submit_event();
         let call = pages.call(scope, credential, event, self.contract());
-        match pages.contracts.submit(&call, input).await {
+        match pages.contracts.submit(db, &call, input).await {
             Ok(result) => {
                 self.created = result["result"]["occurrences"]
                     .as_array()

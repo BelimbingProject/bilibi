@@ -6,7 +6,7 @@
 //! both can coexist on `/settings/ai-connections` without duplicate IDs.
 use crate::{web::Pages, OAuthError};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -64,13 +64,14 @@ struct ModalView<'a> {
 /// Renders the shared 2FA + duration modal for turning on "Save without asking me".
 pub(crate) async fn render_modal(
     pages: &Pages,
+    db: &Db,
     scope: &Scope,
     prefix: &str,
     pending: &PendingAutoSave,
 ) -> Result<Html> {
     let methods: Vec<ProofMethod> = pages
         .access
-        .connection_enrolled_methods(scope, pending.id)
+        .connection_enrolled_methods(db, scope, pending.id)
         .await?
         .into_iter()
         .map(|m| ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
@@ -140,6 +141,7 @@ pub(crate) async fn render_modal(
 /// Validates duration + 2FA code and enables "Save without asking me" on `pending.id`.
 pub(crate) async fn confirm(
     pages: &Pages,
+    db: &mut Db,
     scope: &Scope,
     pending: &mut PendingAutoSave,
     duration: &str,
@@ -154,7 +156,7 @@ pub(crate) async fn confirm(
         DURATION_1H => Some(SystemTime::now() + Duration::from_secs(3600)),
         DURATION_TODAY => {
             let display = {
-                let client = pages.db.get().await?;
+                let client = db.get().await?;
                 pages.display(&**client, scope).await?
             };
             end_of_today(&display)
@@ -165,7 +167,7 @@ pub(crate) async fn confirm(
     let presenting = scope.clone().presenting_step_up(code);
     match pages
         .access
-        .set_save_without_asking(&presenting, pending.id, true, until)
+        .set_save_without_asking(db, &presenting, pending.id, true, until)
         .await
     {
         Ok(()) => Ok(ConfirmOutcome::Saved),
@@ -201,10 +203,10 @@ pub(crate) async fn confirm(
 }
 
 /// Turns "Save without asking me" off immediately (no 2FA required).
-pub(crate) async fn turn_off(pages: &Pages, scope: &Scope, id: i64) -> Result<bool> {
+pub(crate) async fn turn_off(pages: &Pages, db: &mut Db, scope: &Scope, id: i64) -> Result<bool> {
     match pages
         .access
-        .set_save_without_asking(scope, id, false, None)
+        .set_save_without_asking(db, scope, id, false, None)
         .await
     {
         Ok(()) => Ok(true),

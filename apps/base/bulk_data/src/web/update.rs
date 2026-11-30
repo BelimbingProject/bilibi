@@ -4,6 +4,7 @@
 use super::{banner, dismiss, render, view, when, Confirmation, Pages, INDEX};
 use crate::{Outcome, UpdateRun, UpdateState};
 use bilibi_agent_api::{page::Call, Error as ContractError};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -102,10 +103,10 @@ impl UpdatePage {
         })
     }
 
-    pub(super) async fn render(&mut self, scope: &Scope) -> Result<String> {
+    pub(super) async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let object = pages.db.get().await?;
-        let client: &tokio_postgres::Client = &object;
+        let object = db.get().await?;
+        let client: &tokio_postgres::Client = object;
         let run = pages.bulk.update(client, scope, self.id).await?;
         let may_stop = pages
             .bulk
@@ -125,7 +126,6 @@ impl UpdatePage {
                 size,
             )
             .await?;
-        drop(object);
         let label = pages.bulk.label(&run.record_type).to_owned();
         let mut parts = vec![render(Header {
             title: Html::text(&format!("Bulk update of {label}")),
@@ -224,7 +224,7 @@ impl UpdatePage {
                 working: "Stopping…",
                 confirm_event: "cancel_update",
                 cancel_event: "dismiss_confirm",
-                banner: banner(&pages, "bulk-update-cancel-instance").await?,
+                banner: banner(db, &pages, "bulk-update-cancel-instance").await?,
             })?);
         } else {
             self.confirm = false;
@@ -349,9 +349,9 @@ impl UpdatePage {
         Ok(html)
     }
 
-    async fn cancel(&mut self, scope: &Scope, credential: &str) -> Result<()> {
+    async fn cancel(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         let version = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             self.pages
                 .bulk
                 .update(&**client, scope, self.id)
@@ -368,7 +368,7 @@ impl UpdatePage {
         let input = json!({"update_id": self.id, "version": version});
         // A stop shows in the badge and the note above the results; only a
         // refusal needs words of its own.
-        self.flash = match self.pages.contracts.submit(&call, input).await {
+        self.flash = match self.pages.contracts.submit(db, &call, input).await {
             Ok(_) => return Ok(()),
             Err(ContractError::Backend(
                 error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
@@ -420,14 +420,15 @@ impl LiveState<Scope, Error> for UpdatePage {
                         "dismiss_confirm" => self.confirm = false,
                         "cancel_update" => {
                             self.confirm = false;
-                            self.cancel(request.scope, request.credential).await?;
+                            self.cancel(request.db, request.scope, request.credential)
+                                .await?;
                         }
                         "clear-flash" => dismiss(&mut self.flash, get("key")),
                         _ => return Err(Error::Invalid),
                     }
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),

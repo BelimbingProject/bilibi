@@ -156,7 +156,6 @@ impl Picked {
 }
 
 pub struct Core {
-    pub db: Db,
     pub settings: Arc<Settings>,
     pub boundary: Arc<MutationBoundary>,
     pub parties: Arc<PartyProofs>,
@@ -274,8 +273,8 @@ impl Editor {
             "Default (inherited)".to_owned()
         }
     }
-    async fn plan(&self, scope: &Scope) -> Result<Plan> {
-        let client = self.core.db.get().await?;
+    async fn plan(&self, db: &Db, scope: &Scope) -> Result<Plan> {
+        let client = db.get().await?;
         form::plan(&**client, &self.core.settings, scope, self.target()).await
     }
     /// The route capability, asked again (and logged) before any write; a
@@ -283,8 +282,8 @@ impl Editor {
     /// actor manage that company's settings, and may the company be written
     /// at all. An archived company is read-only and the page says so rather
     /// than blaming a permission.
-    async fn writable(&mut self, scope: &Scope) -> Result<bool> {
-        let client = self.core.db.get().await?;
+    async fn writable(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         match authorize_operator(&**client, scope, GLOBAL_MANAGE).await {
             Ok(_) => {}
             Err(Error::Forbidden) => {
@@ -337,12 +336,12 @@ impl Editor {
     /// `switch_scope`: the picked id is reproved as a manageable target now,
     /// and an archived company is refused rather than opened read-only, so
     /// the page never shows a scope it cannot write.
-    async fn switch(&mut self, scope: &Scope, id: &str) -> Result<()> {
+    async fn switch(&mut self, db: &Db, scope: &Scope, id: &str) -> Result<()> {
         let Some(id) = id.parse().ok().and_then(|id| OrganisationId::new(id).ok()) else {
             self.flash(StatusKind::Error, "Choose an available settings scope.");
             return Ok(());
         };
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         let company = match self
             .core
             .parties
@@ -364,7 +363,7 @@ impl Editor {
         Ok(())
     }
 
-    async fn apply_scope(&mut self, scope: &Scope) -> Result<()> {
+    async fn apply_scope(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let wanted = self
             .list
             .filters
@@ -376,7 +375,7 @@ impl Editor {
                 GLOBAL => self.pick(Picked::Global),
                 TENANT => self.pick(Picked::Tenant),
                 // A refused company keeps the scope already shown.
-                id => self.switch(scope, id).await?,
+                id => self.switch(db, scope, id).await?,
             }
         }
         self.list
@@ -385,7 +384,7 @@ impl Editor {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
         let get = |key: &str| payload.get(key).and_then(Value::as_str);
         let event = get("type").ok_or(Error::Invalid)?;
         if let Some(pending) = &self.pending_proof {
@@ -414,7 +413,7 @@ impl Editor {
                     self.company_query.clone_from(typed);
                 }
                 self.list.apply_filters(&posted);
-                self.apply_scope(scope).await?;
+                self.apply_scope(db, scope).await?;
             }
             "page" => self.list.put_page(get("page")),
             "grid" => {
@@ -431,7 +430,7 @@ impl Editor {
             "edit_setting" => {
                 self.draft = None;
                 self.uploads.clear(IMAGE_UPLOAD);
-                let plan = self.plan(scope).await?;
+                let plan = self.plan(db, scope).await?;
                 if let Some(field) = plan.field(get("key").unwrap_or_default()) {
                     self.editing = Some(field.key.into());
                     self.row_status = CommitStatus::None;
@@ -447,7 +446,7 @@ impl Editor {
             "save_settings" => {
                 self.row_status = CommitStatus::None;
                 let presented = scope.clone().presenting_step_up(code);
-                if let Err(error) = self.save(&presented, payload).await {
+                if let Err(error) = self.save(db, &presented, payload).await {
                     return self.proof_refused(error, payload);
                 }
                 if let Some((kind, message)) = &self.flash {
@@ -460,15 +459,15 @@ impl Editor {
                 }
             }
             "save_image_setting" => {
-                self.save_image(scope, get("key").unwrap_or_default())
+                self.save_image(db, scope, get("key").unwrap_or_default())
                     .await?
             }
             "remove_image_setting" => {
-                self.remove_image(scope, get("key").unwrap_or_default())
+                self.remove_image(db, scope, get("key").unwrap_or_default())
                     .await?
             }
             "request_restore" => {
-                let plan = self.plan(scope).await?;
+                let plan = self.plan(db, scope).await?;
                 let overridden: Vec<String> = plan
                     .fields
                     .iter()
@@ -485,27 +484,27 @@ impl Editor {
             "cancel_restore" => self.pending_restore = None,
             "restore_defaults" => {
                 let presented = scope.clone().presenting_step_up(code);
-                if let Err(error) = self.restore(&presented).await {
+                if let Err(error) = self.restore(db, &presented).await {
                     return self.proof_refused(error, payload);
                 }
             }
             "switch_scope" => match get("scope[company_id]") {
                 Some(GLOBAL) => self.pick(Picked::Global),
                 Some(TENANT) => self.pick(Picked::Tenant),
-                Some(id) => self.switch(scope, id).await?,
+                Some(id) => self.switch(db, scope, id).await?,
                 None => self.flash(StatusKind::Error, "Choose an available settings scope."),
             },
             "request_secret_reveal" => {
                 let key = get("key").unwrap_or_default();
-                let plan = self.plan(scope).await?;
-                let client = self.core.db.get().await?;
+                let plan = self.plan(db, scope).await?;
+                let client = db.get().await?;
                 let offered = plan.field(key).is_some_and(Field::revealable);
                 if offered
                     && reveal::available(&**client, &plan, &self.core.settings, scope).await?
                 {
-                    drop(client);
+                    db.release();
                     let presented = scope.clone().presenting_step_up(code);
-                    if let Err(error) = self.reveal(&presented, &plan, key).await {
+                    if let Err(error) = self.reveal(db, &presented, &plan, key).await {
                         return self.proof_refused(error, payload);
                     }
                 } else {
@@ -519,13 +518,13 @@ impl Editor {
         Ok(())
     }
 
-    async fn save_image(&mut self, scope: &Scope, key: &str) -> Result<()> {
+    async fn save_image(&mut self, db: &mut Db, scope: &Scope, key: &str) -> Result<()> {
         self.row_status = CommitStatus::None;
-        if !self.writable(scope).await? {
+        if !self.writable(db, scope).await? {
             return Ok(());
         }
-        let plan = self.plan(scope).await?;
-        let mut client = self.core.db.get().await?;
+        let plan = self.plan(db, scope).await?;
+        let client = db.get_mut().await?;
         let (Some(field), Some(&image)) = (plan.field(key), self.core.images.get(key)) else {
             return Ok(());
         };
@@ -536,7 +535,7 @@ impl Editor {
             return Ok(());
         };
         let asset =
-            match crate::image_panel::store(&self.core, &mut client, scope, image, file).await {
+            match crate::image_panel::store(&self.core, &mut *client, scope, image, file).await {
                 Ok(asset) => asset,
                 Err(message) => {
                     self.flash(StatusKind::Error, message);
@@ -549,7 +548,7 @@ impl Editor {
             .core
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context(format!("settings.{}.save", self.picked.audit_name())),
             )
             .await?;
@@ -573,12 +572,12 @@ impl Editor {
         Ok(())
     }
 
-    async fn remove_image(&mut self, scope: &Scope, key: &str) -> Result<()> {
+    async fn remove_image(&mut self, db: &mut Db, scope: &Scope, key: &str) -> Result<()> {
         self.row_status = CommitStatus::None;
-        if !self.writable(scope).await? {
+        if !self.writable(db, scope).await? {
             return Ok(());
         }
-        let plan = self.plan(scope).await?;
+        let plan = self.plan(db, scope).await?;
         let Some(field) = plan
             .field(key)
             .filter(|field| self.core.images.contains_key(field.key))
@@ -586,12 +585,12 @@ impl Editor {
             return Ok(());
         };
         let target = self.target();
-        let mut client = self.core.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .core
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context(format!("settings.{}.save", self.picked.audit_name())),
             )
             .await?;
@@ -615,13 +614,13 @@ impl Editor {
         Ok(())
     }
 
-    async fn save(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
-        if !self.writable(scope).await? {
+    async fn save(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
+        if !self.writable(db, scope).await? {
             return Ok(());
         }
         // Planned in full before anything is written, so a bad later field
         // cannot leave earlier ones committed by a save that reported failure.
-        let plan = self.plan(scope).await?;
+        let plan = self.plan(db, scope).await?;
         let mut steps = Vec::new();
         for field in &plan.fields {
             if self.editing.as_deref() != Some(field.key) {
@@ -672,11 +671,11 @@ impl Editor {
         if !steps.is_empty() {
             let target = self.target();
             let action = format!("settings.{}.save", self.picked.audit_name());
-            let mut client = self.core.db.get().await?;
+            let client = db.get_mut().await?;
             let mut tx = self
                 .core
                 .boundary
-                .begin(&mut client, scope.mutation_context(action))
+                .begin(&mut *client, scope.mutation_context(action))
                 .await?;
             for (field, step) in steps {
                 let result = match step {
@@ -714,8 +713,8 @@ impl Editor {
         Ok(())
     }
 
-    async fn restore(&mut self, scope: &Scope) -> Result<()> {
-        if !self.writable(scope).await? {
+    async fn restore(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        if !self.writable(db, scope).await? {
             self.pending_restore = None;
             return Ok(());
         }
@@ -724,7 +723,7 @@ impl Editor {
         };
         // Asked now, not read off the page: a save since the dialog opened may
         // already have cleared one, and a revoked field is no longer shown.
-        let plan = self.plan(scope).await?;
+        let plan = self.plan(db, scope).await?;
         let fields: Vec<&Field> = plan
             .fields
             .iter()
@@ -742,11 +741,11 @@ impl Editor {
         if !fields.is_empty() {
             let target = self.target();
             let action = format!("settings.{}.restore", self.picked.audit_name());
-            let mut client = self.core.db.get().await?;
+            let client = db.get_mut().await?;
             let mut tx = self
                 .core
                 .boundary
-                .begin(&mut client, scope.mutation_context(action))
+                .begin(&mut *client, scope.mutation_context(action))
                 .await?;
             for field in &fields {
                 if let Err(error) = self
@@ -847,8 +846,8 @@ impl Editor {
     }
 
     /// Shows one stored secret after Base Step-up.
-    async fn reveal(&mut self, scope: &Scope, plan: &Plan, key: &str) -> Result<()> {
-        let client = self.core.db.get().await?;
+    async fn reveal(&mut self, db: &Db, scope: &Scope, plan: &Plan, key: &str) -> Result<()> {
+        let client = db.get().await?;
         let reveal = Reveal {
             settings: &self.core.settings,
             step_up: &self.core.step_up,
@@ -928,15 +927,15 @@ impl Editor {
         Ok(render(gate)?.to_string())
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         if let Some(input) = &self.pending_proof {
             return self.render_proof(scope, input).await;
         }
         self.list
             .filters
             .insert("company".into(), self.picked.value());
-        let plan = self.plan(scope).await?;
-        let client = self.core.db.get().await?;
+        let plan = self.plan(db, scope).await?;
+        let client = db.get().await?;
         let can_reveal = reveal::available(&**client, &plan, &self.core.settings, scope).await?;
         let keyed = self.core.settings.encryption_available();
         // Below Global, restoring clears overrides so the values inherit.
@@ -1468,9 +1467,9 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut editor = Editor::new(self.0.clone(), request.query)?;
-            editor.apply_scope(scope).await?;
+            editor.apply_scope(request.db, scope).await?;
             Ok(PageBody {
-                html: editor.render(scope).await?,
+                html: editor.render(request.db, scope).await?,
                 live: true,
                 title: None,
             })
@@ -1486,7 +1485,7 @@ impl Page<Scope, Error> for Pages {
             }
             let mut editor = Editor::new(self.0.clone(), request.query)?;
             editor
-                .apply_scope(request.scope.ok_or(Error::Unauthorized)?)
+                .apply_scope(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(editor);
             Ok(Some(state))
@@ -1504,11 +1503,11 @@ impl LiveState<Scope, Error> for Editor {
                     self.pending_proof = None;
                     self.pending_restore = None;
                     self.list = list(values)?;
-                    self.apply_scope(request.scope).await?;
+                    self.apply_scope(request.db, request.scope).await?;
                 }
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             let notice = match &self.flash {
                 Some((_, message)) if self.flash != before => message.clone(),
                 _ => String::new(),

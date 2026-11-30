@@ -53,6 +53,12 @@ pub trait ReadClient: ProofClient {
         sql: &'a str,
         params: &'a [&'a (dyn ToSql + Sync)],
     ) -> ProofFuture<'a, Vec<Row>>;
+
+    /// The same connection, when directly available, for an existing read
+    /// API that needs a concrete client. SQL still joins an active transaction.
+    fn connection(&self) -> Option<&tokio_postgres::Client> {
+        None
+    }
 }
 impl<T: GenericClient + Sync> ReadClient for T {
     fn query<'a>(
@@ -61,6 +67,32 @@ impl<T: GenericClient + Sync> ReadClient for T {
         params: &'a [&'a (dyn ToSql + Sync)],
     ) -> ProofFuture<'a, Vec<Row>> {
         Box::pin(async move { Ok(GenericClient::query(self, sql, params).await?) })
+    }
+
+    fn connection(&self) -> Option<&tokio_postgres::Client> {
+        Some(GenericClient::client(self))
+    }
+}
+
+/// Read from the caller's unit of work. The first query acquires the
+/// connection, so input checks can still return without a checkout.
+pub struct UnitRead<'a>(pub &'a bilibi_database::Db);
+impl ProofClient for UnitRead<'_> {
+    fn query_opt<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [&'a (dyn ToSql + Sync)],
+    ) -> ProofFuture<'a, Option<Row>> {
+        Box::pin(async move { Ok(self.0.get().await?.query_opt(sql, params).await?) })
+    }
+}
+impl ReadClient for UnitRead<'_> {
+    fn query<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [&'a (dyn ToSql + Sync)],
+    ) -> ProofFuture<'a, Vec<Row>> {
+        Box::pin(async move { Ok(self.0.get().await?.query(sql, params).await?) })
     }
 }
 
@@ -1160,8 +1192,11 @@ pub trait OperatorAuthorizer: Send + Sync {
         key: &'a str,
     ) -> ProofFuture<'a, OperatorProof>;
 
+    /// [`OperatorAuthorizer::authorize_operator_in`] on the caller's
+    /// connection, outside a transaction.
     fn authorize_operator<'a>(
         &'a self,
+        client: &'a tokio_postgres::Client,
         scope: &'a Scope,
         key: &'a str,
     ) -> ProofFuture<'a, OperatorProof>;
@@ -1209,11 +1244,16 @@ impl Authorization {
             .authorize_operator_in(tx, scope, key)
             .await
     }
-    pub async fn authorize_operator(&self, scope: &Scope, key: &str) -> Result<OperatorProof> {
+    pub async fn authorize_operator(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        key: &str,
+    ) -> Result<OperatorProof> {
         self.authorizer
             .get()
             .ok_or(Error::Forbidden)?
-            .authorize_operator(scope, key)
+            .authorize_operator(client, scope, key)
             .await
     }
     /// Enforces `key` for `scope` on the caller's connection through the
@@ -1504,7 +1544,6 @@ inventory::submit! {
             bilibi_module_registry::Service { id: "base/tenancy.authorization", factory: |_| Ok(Arc::new(Authorization::default())) },
             bilibi_module_registry::Service { id: OVERSIGHT, factory: |services| Ok(Arc::new(Oversight::new(services.get("base/tenancy.authorization")?))) },
             bilibi_module_registry::Service { id: "base/tenancy.tenants", factory: |services| Ok(Arc::new(admin::Tenants::new(
-                services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                 services.get("base/tenancy.authorization")?,
             ))) },
         ],

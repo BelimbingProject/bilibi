@@ -7,7 +7,7 @@
 //! BILIBI_SEARCH_PUNCTUATION=disposable cargo run -p bilibi-company --example search-punctuation --locked
 //! ```
 use bilibi_agent_api::Registry;
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_search::Search;
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -24,12 +24,12 @@ fn prove(label: &str, passed: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 
 /// (name, code) of each company the walkthrough adds.
@@ -42,6 +42,7 @@ const COMPANIES: [(&str, &str); 5] = [
 ];
 
 async fn title_matching(
+    db: &mut Db,
     search: &Search,
     manager: &Scope,
     viewer: &Scope,
@@ -64,9 +65,9 @@ async fn title_matching(
          VALUES (1,2,'persons','email','mask') ON CONFLICT DO NOTHING;",
     ).await?;
     let page = search
-        .find(manager, "zephyr", Some("companies"), 1, 20)
+        .find(db, manager, "zephyr", Some("companies"), 1, 20)
         .await?;
-    let box_ = search.suggest(manager, "zephyr").await?;
+    let box_ = search.suggest(db, manager, "zephyr").await?;
     let expected = ["Zephyr", "Zephyr Dental", "Azephyron", "Zephir"];
     for result in [&page, &box_] {
         let titles: Vec<_> = result
@@ -85,26 +86,28 @@ async fn title_matching(
         page.total(Some("companies")) == 4,
     )?;
 
-    let find_person = |text: &'static str, scope: &'_ Scope| {
+    let find_person = async |db: &mut Db, text: &'static str, scope: &'_ Scope| {
         let scope = scope.clone();
-        async move {
-            let result = search.find(&scope, text, Some("persons"), 1, 20).await?;
+        {
+            let result = search
+                .find(db, &scope, text, Some("persons"), 1, 20)
+                .await?;
             Ok::<_, Failure>(result.hits.into_iter().find(|hit| hit.id == "3000020"))
         }
     };
     prove(
         "ordinary prefix finds a contact by email for an administrator",
-        find_person("searchsecret", manager).await?.is_some(),
+        find_person(db, "searchsecret", manager).await?.is_some(),
     )?;
     prove(
         "the viewer can find the contact by a close title",
-        find_person("river alen", viewer).await?.is_some(),
+        find_person(db, "river alen", viewer).await?.is_some(),
     )?;
     prove(
         "a masked email does not match the viewer's prefix or a close spelling",
-        find_person("searchsecret", viewer).await?.is_none()
-            && find_person("searchsecrt", viewer).await?.is_none()
-            && find_person("searchsecrt", manager).await?.is_none(),
+        find_person(db, "searchsecret", viewer).await?.is_none()
+            && find_person(db, "searchsecrt", viewer).await?.is_none()
+            && find_person(db, "searchsecrt", manager).await?.is_none(),
     )?;
 
     client
@@ -115,7 +118,7 @@ async fn title_matching(
         )
         .await?;
     let denied = search
-        .find(viewer, "zephyr", Some("companies"), 1, 20)
+        .find(db, viewer, "zephyr", Some("companies"), 1, 20)
         .await?;
     prove(
         "a direct record-page denial removes the hits and count on the next search",
@@ -131,19 +134,19 @@ async fn main() -> Result<(), Failure> {
             "set BILIBI_SEARCH_PUNCTUATION=disposable on a freshly migrated disposable DB".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:43231")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43231")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
-    let manager = login(&app, "admin@example.test").await?;
+    let manager = login(db, &app, "admin@example.test").await?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let search = app.services.get::<Search>(bilibi_search::SERVICE)?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     for (id, (name, code)) in (3_000_001i64..).zip(COMPANIES) {
         client
             .execute(
@@ -154,35 +157,31 @@ async fn main() -> Result<(), Failure> {
     }
 
     // The names core.company.list returns for `text`.
-    let list = |text: &'static str| {
-        let (registry, manager, db) = (registry.clone(), manager.clone(), db.clone());
-        async move {
-            let mut client = db
-                .get_detached("the walkthrough's own checking connection")
-                .await?;
-            let value = registry
-                .call(
-                    &mut **client,
-                    &manager,
-                    "core.company.list",
-                    &json!({"search": text, "page_size": 50}),
-                )
-                .await?;
-            let names: Vec<String> = value["result"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
-                .collect();
-            Ok::<_, Failure>(names)
-        }
+    let list = async |db: &mut Db, text: &'static str| {
+        let (registry, manager) = (registry.clone(), manager.clone());
+
+        let value = registry
+            .read(
+                db,
+                &manager,
+                "core.company.list",
+                &json!({"search": text, "page_size": 50}),
+            )
+            .await?;
+        let names: Vec<String> = value["result"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
+            .collect();
+        Ok::<_, Failure>(names)
     };
     // The company titles Base Search's results page and search box return.
-    let found = |text: &'static str| {
+    let found = async |db: &mut Db, text: &'static str| {
         let (search, manager) = (search.clone(), manager.clone());
-        async move {
-            let page = search.find(&manager, text, None, 1, 50).await?;
-            let suggested = search.suggest(&manager, text).await?;
+        {
+            let page = search.find(db, &manager, text, None, 1, 50).await?;
+            let suggested = search.suggest(db, &manager, text).await?;
             let titles = |hits: &[bilibi_search::Hit]| -> Vec<String> {
                 hits.iter()
                     .filter(|hit| hit.kind.id == "companies")
@@ -200,13 +199,13 @@ async fn main() -> Result<(), Failure> {
         ("abc-123", "abc-123"),
         ("ACME/WEST", "acme/west"),
     ] {
-        let listed = list(text).await?;
+        let listed = list(db, text).await?;
         println!("  core.company.list {text:?}: {listed:?}");
         prove(
             &format!("core.company.list finds {expected:?} by {text:?}"),
             listed.iter().any(|name| name == expected),
         )?;
-        let (page, box_) = found(text).await?;
+        let (page, box_) = found(db, text).await?;
         println!("  Base Search {text:?}: page {page:?}, box {box_:?}");
         prove(
             &format!("Base Search's page and box find {expected:?} by {text:?}"),
@@ -218,31 +217,34 @@ async fn main() -> Result<(), Failure> {
     // a query with an exclusion keeps its meaning.
     prove(
         "a word prefix still finds a name, in both",
-        list("plainw").await? == ["Plainword Holdings"]
-            && found("plainw").await?.0 == ["Plainword Holdings"],
+        list(db, "plainw").await? == ["Plainword Holdings"]
+            && found(db, "plainw").await?.0 == ["Plainword Holdings"],
     )?;
     prove(
         "the first part of a dotted name still finds it by prefix",
-        list("amazon")
+        list(db, "amazon")
             .await?
             .contains(&"Amazon.com Sdn Bhd".to_owned()),
     )?;
     prove(
         "every word must still match",
-        list("plainword nomatch").await?.is_empty()
-            && found("plainword nomatch").await?.0.is_empty(),
+        list(db, "plainword nomatch").await?.is_empty()
+            && found(db, "plainword nomatch").await?.0.is_empty(),
     )?;
-    let excluded = found("desk -purchase").await?.0;
-    let listed = list("desk -purchase").await?;
+    let excluded = found(db, "desk -purchase").await?.0;
+    let listed = list(db, "desk -purchase").await?;
     println!("  \"desk -purchase\": Base Search {excluded:?}, list {listed:?}");
     prove(
         "an excluded word still leaves its company out, in both",
         !excluded.contains(&"Purchase Desk".to_owned())
             && !listed.contains(&"Purchase Desk".to_owned())
-            && found("desk").await?.0.contains(&"Purchase Desk".to_owned()),
+            && found(db, "desk")
+                .await?
+                .0
+                .contains(&"Purchase Desk".to_owned()),
     )?;
-    let viewer = login(&app, "viewer@example.test").await?;
-    title_matching(&search, &manager, &viewer, &client).await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
+    title_matching(db, &search, &manager, &viewer, &client).await?;
     println!("search-punctuation: all checks passed");
     Ok(())
 }

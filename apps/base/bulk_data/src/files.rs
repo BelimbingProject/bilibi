@@ -14,6 +14,7 @@
 use crate::{BulkData, Pass, CREATE, EXPORTED, VIEW};
 use bilibi_artifacts::{Operation, Owner, Reference};
 use bilibi_authz::authorize_proof;
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::Erasure;
@@ -43,7 +44,7 @@ impl Owner for RunFiles {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -152,7 +153,10 @@ impl Download<Scope, Error> for FailedRows {
                 None | Some("run") => Pass::Run,
                 Some(_) => return Err(Error::NotFound),
             };
-            let (name, bytes) = self.0.failed_rows(request.scope, id, pass).await?;
+            let (name, bytes) = self
+                .0
+                .failed_rows(request.db, request.scope, id, pass)
+                .await?;
             Ok(FileBody::attachment(bytes, "text/csv", &name))
         })
     }
@@ -170,7 +174,7 @@ impl Download<Scope, Error> for ExportFile {
                 .get("id")
                 .and_then(|id| id.parse::<i64>().ok())
                 .ok_or(Error::NotFound)?;
-            let (name, bytes) = self.0.export_file(request.scope, id).await?;
+            let (name, bytes) = self.0.export_file(request.db, request.scope, id).await?;
             Ok(FileBody::attachment(bytes, "text/csv", &name))
         })
     }
@@ -235,22 +239,21 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_schedule::
 pub(crate) struct Sweep {
     pub schedule: Arc<bilibi_schedule::Schedule>,
     pub artifacts: Arc<bilibi_artifacts::Artifacts>,
-    pub db: bilibi_database::Db,
 }
 impl bilibi_queue::Handler for Sweep {
     fn perform<'a>(
         &'a self,
+        db: &'a mut Db,
         execution: &'a bilibi_queue::Execution,
         args: serde_json::Value,
     ) -> bilibi_queue::HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
             let swept = async {
-                let mut object = self
-                    .db
-                    .get()
+                let object = db
+                    .get_mut()
                     .await
                     .map_err(|_| bilibi_artifacts::Error::Invalid)?;
-                let client: &mut tokio_postgres::Client = &mut object;
+                let client: &mut tokio_postgres::Client = object;
                 self.artifacts.sweep_expired(client, &FILES).await
             }
             .await;

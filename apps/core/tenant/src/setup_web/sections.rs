@@ -94,18 +94,18 @@ impl SetupPage {
         render(table)
     }
 
-    pub(super) async fn owner_section(&mut self, setup: &Scope) -> Result<Html> {
+    pub(super) async fn owner_section(&mut self, db: &Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-owner";
         const ABOUT: &str = "Who holds this tenant's Tenant Owner role.";
         let role = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             self.roles(&**client, setup, OWNER_ROLE)
                 .await?
                 .into_iter()
                 .find(|role| role.code.as_deref() == Some(OWNER_ROLE))
         };
         let entries = match &role {
-            Some(role) => self.members(setup, vec![role.id], 1).await?.entries,
+            Some(role) => self.members(db, setup, vec![role.id], 1).await?.entries,
             None => Vec::new(),
         };
         let rows = entries
@@ -141,11 +141,13 @@ impl SetupPage {
         Self::section(ID, "Owner", count, ABOUT, Html::EMPTY, table)
     }
 
-    pub(super) async fn members_section(&mut self, setup: &Scope) -> Result<Html> {
+    pub(super) async fn members_section(&mut self, db: &Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-members";
         const ABOUT: &str =
             "Everyone with an account in this tenant, and invitations not yet accepted.";
-        let page = self.members(setup, Vec::new(), self.members.page).await?;
+        let page = self
+            .members(db, setup, Vec::new(), self.members.page)
+            .await?;
         let mut rows = Vec::with_capacity(page.entries.len());
         for entry in &page.entries {
             let actions = match entry.invitation {
@@ -194,11 +196,11 @@ impl SetupPage {
         )
     }
 
-    pub(super) async fn roles_section(&mut self, setup: &Scope) -> Result<Html> {
+    pub(super) async fn roles_section(&mut self, db: &Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-roles";
         const ABOUT: &str = "The roles members can hold here, and how many hold each.";
         let roles = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             bilibi_authz::authorize_key(&**client, setup, bilibi_authz::roles::LIST).await?;
             self.roles(&**client, setup, "").await?
         };
@@ -239,7 +241,7 @@ impl SetupPage {
         Self::section(ID, "Roles", count, ABOUT, Html::EMPTY, table)
     }
 
-    pub(super) async fn companies_section(&mut self, setup: &Scope) -> Result<Html> {
+    pub(super) async fn companies_section(&mut self, db: &mut Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-companies";
         const ABOUT: &str =
             "The companies of this tenant and their own facts. Click a value to change it.";
@@ -247,6 +249,7 @@ impl SetupPage {
             .pages
             .contracts
             .read(
+                db,
                 setup,
                 COMPANY_LIST,
                 &json!({"page":self.companies.page,"page_size":PAGE_SIZE}),
@@ -262,7 +265,7 @@ impl SetupPage {
             .collect();
         let mut companies = Vec::with_capacity(ids.len());
         {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             for id in ids {
                 match bilibi_company::detail(&**client, setup, id).await {
                     Ok((company, masked)) => companies.push((company, masked)),
@@ -348,14 +351,14 @@ impl SetupPage {
         )
     }
 
-    pub(super) async fn settings_section(&mut self, setup: &Scope) -> Result<Html> {
+    pub(super) async fn settings_section(&mut self, db: &mut Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-settings";
         const ABOUT: &str =
             "Settings this tenant's administrators manage. Click a value to change it.";
         let listed = self
             .pages
             .contracts
-            .read(setup, SETTINGS_LIST, &json!({}))
+            .read(db, setup, SETTINGS_LIST, &json!({}))
             .await
             .map_err(crate::web::contract_error)?;
         let mut rows = Vec::new();
@@ -423,7 +426,7 @@ impl SetupPage {
         Self::section(ID, "Settings", count, ABOUT, Html::EMPTY, table)
     }
 
-    pub(super) async fn invite_dialog(&self, setup: &Scope) -> Result<Html> {
+    pub(super) async fn invite_dialog(&self, db: &Db, setup: &Scope) -> Result<Html> {
         let Some(draft) = &self.inviting else {
             return Ok(Html::EMPTY);
         };
@@ -458,7 +461,7 @@ impl SetupPage {
         )?);
         {
             let roles = {
-                let client = self.pages.db.get().await?;
+                let client = db.get().await?;
                 self.staff_roles(&**client, setup).await?
             };
             body.push(&render(

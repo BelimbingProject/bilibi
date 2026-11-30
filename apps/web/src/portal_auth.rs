@@ -25,6 +25,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_portal::{AcceptError, PortalService, RegisterError, Site};
 use bilibi_ui::{
@@ -61,8 +62,8 @@ fn access(app: &App) -> Result<Arc<PortalService>, HttpError> {
 }
 /// The portal of the public site the request reached (its hostname names
 /// it), while the site is on.
-async fn site(app: &App) -> Result<Option<Site>, HttpError> {
-    Ok(access(app)?.portal_site(&app.public_scope()?).await?)
+async fn site(db: &Db, app: &App) -> Result<Option<Site>, HttpError> {
+    Ok(access(app)?.portal_site(db, &app.public_scope()?).await?)
 }
 /// The portal's paths. The hostname names the site, so no path carries its
 /// address.
@@ -131,9 +132,9 @@ fn cookie(name: &str, value: &str, max_age: u64) -> Result<HeaderValue, HttpErro
     .map_err(|_| Error::Internal.into())
 }
 /// The tenant of the portal session this browser holds, if one is live.
-async fn signed_in_tenant(app: &App, headers: &HeaderMap) -> Option<i64> {
+async fn signed_in_tenant(db: &Db, app: &App, headers: &HeaderMap) -> Option<i64> {
     let token = portal::token(headers).ok()?;
-    let portal = portal::session(app, &token).await.ok()?;
+    let portal = portal::session(db, app, &token).await.ok()?;
     Some(portal.scope().tenant())
 }
 fn email_field(form: &str, value: &str, errors: Vec<String>, autofocus: bool) -> Field {
@@ -229,10 +230,13 @@ pub async fn sign_in_page(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, HttpError> {
-    let Some(site) = site(&app).await? else {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let Some(site) = site(db, &app).await? else {
         return unknown_site();
     };
-    if signed_in_tenant(&app, &headers).await == Some(site.tenant) {
+    if signed_in_tenant(db, &app, &headers).await == Some(site.tenant) {
         return Ok(Redirect::to(portal::HOME).into_response());
     }
     let done = query.get("done").map(String::as_str);
@@ -269,8 +273,11 @@ pub async fn sign_in(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<SignInSubmission>,
 ) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
-    let Some(site) = site(&app).await? else {
+    let Some(site) = site(db, &app).await? else {
         return unknown_site();
     };
     let email = bounded(&submission.email);
@@ -304,7 +311,7 @@ pub async fn sign_in(
         peer.as_ref().map(|Extension(ConnectInfo(peer))| *peer),
         &headers,
     );
-    let per_minute = app.user.sign_in_per_sender().await?;
+    let per_minute = app.user.sign_in_per_sender(db).await?;
     if !app.api.admit_person("portal-sign-in", address, per_minute) {
         return refuse(
             SIGN_IN_THROTTLED,
@@ -315,7 +322,7 @@ pub async fn sign_in(
     }
     let session = match app
         .user
-        .portal_login(site.tenant, &email, &submission.password)
+        .portal_login(db, site.tenant, &email, &submission.password)
         .await
     {
         Ok(session) => session,
@@ -355,7 +362,7 @@ pub async fn sign_in(
             .append(header::SET_COOKIE, pending_cookie(&session.token, true)?);
         return Ok(response);
     }
-    admitted(&app, &headers, peer, &session).await
+    admitted(db, &app, &headers, peer, &session).await
 }
 
 fn pending_cookie(token: &str, set: bool) -> Result<HeaderValue, HttpError> {
@@ -414,6 +421,7 @@ fn challenge_card_response(
     Ok(response)
 }
 async fn challenge_card(
+    db: &mut Db,
     app: &App,
     site: &Site,
     token: &str,
@@ -421,7 +429,7 @@ async fn challenge_card(
     message: &str,
     error: &str,
 ) -> Result<Response, HttpError> {
-    let pending = match app.user.portal_pending_sign_in(token).await {
+    let pending = match app.user.portal_pending_sign_in(db, token).await {
         Ok(pending) => pending,
         Err(Error::Unauthorized) => return pending_ended(),
         Err(error) => return Err(error.into()),
@@ -453,13 +461,17 @@ pub async fn challenge_page(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, HttpError> {
-    let Some(site) = site(&app).await? else {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let Some(site) = site(db, &app).await? else {
         return unknown_site();
     };
     let Some(token) = pending_token(&headers) else {
         return pending_ended();
     };
     challenge_card(
+        db,
         &app,
         &site,
         &token,
@@ -488,8 +500,11 @@ pub async fn challenge(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ChallengeSubmission>,
 ) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
-    let Some(site) = site(&app).await? else {
+    let Some(site) = site(db, &app).await? else {
         return unknown_site();
     };
     let Some(token) = pending_token(&headers) else {
@@ -499,14 +514,14 @@ pub async fn challenge(
         match submission.action.as_str() {
             "cancel" => {
                 app.user
-                    .portal_cancel_sign_in(&token, &submission.csrf)
+                    .portal_cancel_sign_in(db, &token, &submission.csrf)
                     .await?;
                 pending_ended()
             }
             "start" => {
                 let challenge = app
                     .user
-                    .portal_start_sign_in_challenge(&token, &submission.csrf, &submission.method)
+                    .portal_start_sign_in_challenge(db, &token, &submission.csrf, &submission.method)
                     .await?;
                 let mut message = match challenge.availability {
                     bilibi_base::step_up::Availability::Ready => {
@@ -523,32 +538,32 @@ pub async fn challenge(
                 if let Some(seconds) = challenge.retry_after_seconds {
                     message.push_str(&format!(" Try again in {seconds} seconds."));
                 }
-                challenge_card(&app, &site, &token, &submission.method, &message, "").await
+                challenge_card(db, &app, &site, &token, &submission.method, &message, "").await
             }
             "request_reset" => {
-                let outcome=app.user.portal_request_sign_in_two_factor_reset(&token,&submission.csrf).await?;
+                let outcome=app.user.portal_request_sign_in_two_factor_reset(db, &token,&submission.csrf).await?;
                 let message=if outcome.created {
                     format!("Request sent to {}. You'll get an email when 2FA is reset.",outcome.recipient)
                 } else {
                     let at=jiff::Timestamp::try_from(outcome.requested_at).map_err(|_|Error::Internal)?;
                     format!("A request was already sent at {}. You'll get an email when 2FA is reset.",at.strftime("%Y-%m-%d %H:%M UTC"))
                 };
-                challenge_card(&app,&site,&token,&submission.method,&message,"").await
+                challenge_card(db, &app,&site,&token,&submission.method,&message,"").await
             }
             "verify" => match app
                 .user
-                .portal_complete_sign_in(&token, &submission.csrf, &submission.method, &submission.code)
+                .portal_complete_sign_in(db, &token, &submission.csrf, &submission.method, &submission.code)
                 .await?
             {
                 Some(session) => {
-                    let mut response = admitted(&app, &headers, peer, &session).await?;
+                    let mut response = admitted(db, &app, &headers, peer, &session).await?;
                     response
                         .headers_mut()
                         .append(header::SET_COOKIE, pending_cookie("", false)?);
                     Ok(response)
                 }
                 None => {
-                    challenge_card(
+                    challenge_card(db,
                         &app,
                         &site,
                         &token,
@@ -575,24 +590,25 @@ pub async fn challenge(
 /// cookie held before ends, the new one is described with its sender, and
 /// the cookies are set; the customer lands on the portal home.
 async fn admitted(
+    db: &mut Db,
     app: &App,
     headers: &HeaderMap,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     session: &bilibi_user::Login,
 ) -> Result<Response, HttpError> {
     let previous = match portal::token(headers) {
-        Ok(token) => portal::session(app, &token)
+        Ok(token) => portal::session(db, app, &token)
             .await
             .ok()
             .map(|portal| (token, portal)),
         Err(_) => None,
     };
-    let mut client = app.db.get().await.map_err(Error::from)?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     if let Some((previous, portal)) = previous {
         let scope = portal.scope();
         let mut tx = app
             .mutations
-            .begin(&mut client, scope.mutation_context("session.sign_out"))
+            .begin(client, scope.mutation_context("session.sign_out"))
             .await?;
         app.security
             .sessions
@@ -616,7 +632,7 @@ async fn admitted(
                 .and_then(|value| value.to_str().ok()),
         )
         .await?;
-    drop(client);
+    db.release();
     let mut response = Redirect::to(portal::HOME).into_response();
     let cookies = response.headers_mut();
     cookies.append(
@@ -667,7 +683,10 @@ fn forgot_card(
 }
 /// `GET /portal/forgot`.
 pub async fn forgot_page(State(app): State<App>) -> Result<Response, HttpError> {
-    let Some(site) = site(&app).await? else {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let Some(site) = site(db, &app).await? else {
         return unknown_site();
     };
     forgot_card(&site, "", Vec::new(), "", StatusCode::OK)
@@ -685,8 +704,11 @@ pub async fn forgot(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ForgotSubmission>,
 ) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
-    let Some(site) = site(&app).await? else {
+    let Some(site) = site(db, &app).await? else {
         return unknown_site();
     };
     let email = bounded(&submission.email);
@@ -694,7 +716,7 @@ pub async fn forgot(
     if !errors.is_empty() {
         return forgot_card(&site, &email, errors, "", StatusCode::UNPROCESSABLE_ENTITY);
     }
-    if !recovery_allowed(&app, &headers, peer.as_ref()).await? {
+    if !recovery_allowed(db, &app, &headers, peer.as_ref()).await? {
         return forgot_card(
             &site,
             &email,
@@ -706,6 +728,7 @@ pub async fn forgot(
     match app
         .user
         .request_portal_password_reset(
+            db,
             site.tenant,
             &app.public_origin(&headers).ok_or(Error::NotFound)?,
             &email,
@@ -777,13 +800,16 @@ pub async fn reset_page(
     Path(token): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, HttpError> {
-    let Some(site) = site(&app).await? else {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let Some(site) = site(db, &app).await? else {
         return unknown_site();
     };
     let email = bounded(query.get("email").map(String::as_str).unwrap_or(""));
     if !app
         .user
-        .portal_reset_link_valid(site.tenant, &email, &token)
+        .portal_reset_link_valid(db, site.tenant, &email, &token)
         .await?
     {
         return reset_unavailable(&site, &email, StatusCode::OK);
@@ -817,8 +843,11 @@ pub async fn reset(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ResetSubmission>,
 ) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
-    let Some(site) = site(&app).await? else {
+    let Some(site) = site(db, &app).await? else {
         return unknown_site();
     };
     let email = bounded(&submission.email);
@@ -836,7 +865,7 @@ pub async fn reset(
         && form.confirmation_errors.is_empty())
     {
         Some(StatusCode::UNPROCESSABLE_ENTITY)
-    } else if !recovery_allowed(&app, &headers, peer.as_ref()).await? {
+    } else if !recovery_allowed(db, &app, &headers, peer.as_ref()).await? {
         form.email_errors = vec![RECOVERY_THROTTLED.into()];
         Some(StatusCode::TOO_MANY_REQUESTS)
     } else {
@@ -845,7 +874,7 @@ pub async fn reset(
     if let Some(status) = redisplay {
         if !app
             .user
-            .portal_reset_link_valid(site.tenant, &email, &token)
+            .portal_reset_link_valid(db, site.tenant, &email, &token)
             .await?
         {
             return reset_unavailable(&site, &email, status);
@@ -854,7 +883,7 @@ pub async fn reset(
     }
     match app
         .user
-        .portal_reset_password(site.tenant, &email, &token, &submission.password)
+        .portal_reset_password(db, site.tenant, &email, &token, &submission.password)
         .await
     {
         Ok(()) => Ok(Redirect::to(&format!("{SIGN_IN}?done=reset")).into_response()),
@@ -968,11 +997,14 @@ pub async fn accept_page(
     State(app): State<App>,
     Path(token): Path<String>,
 ) -> Result<Response, HttpError> {
-    let Some(site) = site(&app).await? else {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let Some(site) = site(db, &app).await? else {
         return unknown_site();
     };
     let Some(invitation) = access(&app)?
-        .open_invitation(&app.public_scope()?, &token)
+        .open_invitation(db, &app.public_scope()?, &token)
         .await?
     else {
         return invitation_invalid(&site, false);
@@ -1008,12 +1040,18 @@ pub async fn accept(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<AcceptSubmission>,
 ) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
-    let Some(site) = site(&app).await? else {
+    let Some(site) = site(db, &app).await? else {
         return unknown_site();
     };
     let access = access(&app)?;
-    let Some(invitation) = access.open_invitation(&app.public_scope()?, &token).await? else {
+    let Some(invitation) = access
+        .open_invitation(db, &app.public_scope()?, &token)
+        .await?
+    else {
         return invitation_invalid(&site, false);
     };
     let name = submission.name.trim().chars().take(255).collect::<String>();
@@ -1035,7 +1073,13 @@ pub async fn accept(
         return accept_card(&site, form, StatusCode::UNPROCESSABLE_ENTITY);
     }
     match access
-        .accept(&app.public_scope()?, &token, &name, &submission.password)
+        .accept(
+            db,
+            &app.public_scope()?,
+            &token,
+            &name,
+            &submission.password,
+        )
         .await
     {
         Ok(()) => {
@@ -1045,15 +1089,15 @@ pub async fn accept(
             // still exists and the customer signs in on the next page.
             match app
                 .user
-                .portal_login(site.tenant, &invitation.email, &submission.password)
+                .portal_login(db, site.tenant, &invitation.email, &submission.password)
                 .await
             {
                 Ok(session) if !session.pending => {
-                    return admitted(&app, &headers, peer, &session).await;
+                    return admitted(db, &app, &headers, peer, &session).await;
                 }
                 Ok(session) => {
                     app.user
-                        .portal_cancel_sign_in(&session.token, &session.csrf)
+                        .portal_cancel_sign_in(db, &session.token, &session.csrf)
                         .await?;
                 }
                 Err(CredentialError::Other(error)) => return Err(error.into()),
@@ -1158,8 +1202,11 @@ fn register_card(
 /// `GET /portal/register`: 404 unless the portal is on and takes
 /// requests.
 pub async fn register_page(State(app): State<App>) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let Some(site) = access(&app)?
-        .registration_site(&app.public_scope()?)
+        .registration_site(db, &app.public_scope()?)
         .await?
     else {
         return unknown_site();
@@ -1197,9 +1244,12 @@ pub async fn register(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<RegisterSubmission>,
 ) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let access = access(&app)?;
-    let Some(site) = access.registration_site(&app.public_scope()?).await? else {
+    let Some(site) = access.registration_site(db, &app.public_scope()?).await? else {
         return unknown_site();
     };
     let (name, email, company) = (
@@ -1225,7 +1275,7 @@ pub async fn register(
         &headers,
     ));
     match access
-        .register(&app.public_scope()?, &name, &email, &company, &sender)
+        .register(db, &app.public_scope()?, &name, &email, &company, &sender)
         .await
     {
         Ok(()) => {
@@ -1301,12 +1351,15 @@ pub async fn verify_page(
     State(app): State<App>,
     Path(token): Path<String>,
 ) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let access = access(&app)?;
-    let Some(site) = access.registration_site(&app.public_scope()?).await? else {
+    let Some(site) = access.registration_site(db, &app.public_scope()?).await? else {
         return unknown_site();
     };
     let open = access
-        .verification_open(&app.public_scope()?, &token)
+        .verification_open(db, &app.public_scope()?, &token)
         .await?;
     verify_card(&site, open, false)
 }
@@ -1317,11 +1370,14 @@ pub async fn verify(
     headers: HeaderMap,
     Path(token): Path<String>,
 ) -> Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let access = access(&app)?;
-    let Some(site) = access.registration_site(&app.public_scope()?).await? else {
+    let Some(site) = access.registration_site(db, &app.public_scope()?).await? else {
         return unknown_site();
     };
-    let verified = access.verify(&app.public_scope()?, &token).await?;
+    let verified = access.verify(db, &app.public_scope()?, &token).await?;
     verify_card(&site, verified, verified)
 }

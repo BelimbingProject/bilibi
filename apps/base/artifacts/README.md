@@ -79,33 +79,29 @@ module-local PDF serializer, and store through `Owned::generate_pdf` or
 printing and signed render URLs are below (A4); AES-256 passwords and queued
 rendering are in the last sections (A5).
 
-Implement `PdfOwner` (an `Owner` extension) on the same trusted adapter. `generate_pdf`
-authorizes `Create` first, then calls `render_pdf(scope, company, reference,
-data)`. The owner selects what the document contains from its own records and
-the request `data`, formats dates and exact numbers into strings, and returns
-complete PDF bytes. `generate_pdf` validates them, then `put` stores them as
-`application/pdf` (reserve, publish, reauthorize, audit). Nothing is rendered
-for an unauthorized actor, and refused output stores nothing.
+Implement `PdfOwner` on the trusted adapter. `generate_pdf` authorizes `Create`, then calls `pdf_data` with the unit's read client to select the facts the actor may see. It releases the connection before calling `render_pdf` with those typed facts, then reacquires it to validate and store the PDF. Storage rechecks authority, so refused output stores nothing.
 
 ```rust,ignore
 impl PdfOwner for DocumentOwner {
-    fn render_pdf<'a>(&'a self, scope: &'a Scope, company: OrganisationId,
-        reference: &'a Reference, data: &'a Value) -> RenderFuture<'a> {
+    type PdfData = Document;
+
+    fn pdf_data<'a>(&'a self, client: &'a dyn ReadClient, scope: &'a Scope,
+        company: OrganisationId, reference: &'a Reference, data: &'a Value)
+        -> PdfDataFuture<'a, Self::PdfData> {
         Box::pin(async move {
-            pdf::render(&Document {
+            Ok(Document {
                 title: "Record summary".into(),
                 metadata: Metadata { author: Some("Document owner".into()), ..Default::default() },
-                blocks: vec![
-                    Block::Text("Facts selected by the owning module.".into()),
-                    Block::Table { headers: vec!["Record".into(), "Value".into()],
-                        rows: vec![vec!["A".into(), "12.50".into()]] },
-                    Block::PageBreak,
-                ],
+                blocks: vec![Block::Text("Facts selected by the owning module.".into())],
             })
         })
     }
+
+    fn render_pdf(&self, document: Self::PdfData) -> RenderFuture<'_> {
+        Box::pin(async move { pdf::render(&document) })
+    }
 }
-let metadata = documents.generate_pdf(&mut client, reference, &json!({})).await?;
+let metadata = documents.generate_pdf(db, reference, &json!({})).await?;
 ```
 
 Layout is fixed: A4, built-in Courier 10 pt, 85
@@ -236,13 +232,14 @@ Use `Owned::render_inline` / `render_view` (`src/render.rs`) to print an owner's
 HTML template, rather than a module-local browser, `wkhtmltopdf` call or your
 own render route. `Owned::store_pdf` remains the only way to store bytes you made
 elsewhere. Implement `HtmlOwner` (an `Owner` extension) on the trusted adapter:
-`render_html(scope, company, reference, data)` selects only the data the actor may
-see and returns a complete HTML document. Styles, images and fonts must be
+`render_html(client, scope, company, reference, data)` selects only the data the
+actor may see, reading its own records through `client` (the caller's
+connection, ADR 38), and returns a complete HTML document. Styles, images and fonts must be
 embedded (`data:` URLs). Never print user-supplied HTML or URLs, and never log it.
 
 ```rust,ignore
-let metadata = documents.render_inline(&mut client, reference, &json!({})).await?;
-let metadata = documents.render_view(&mut client, reference, &json!({})).await?;
+let metadata = documents.render_inline(db, reference, &json!({})).await?;
+let metadata = documents.render_view(db, reference, &json!({})).await?;
 ```
 
 For a business document from Base Templates, pass its compiled `InlineDocument` to `Owned::render_inline_document`. The owner authorizes the source snapshot before compilation. Artifacts checks `Create` before Chromium starts and rechecks authority at publication. The document carries a typed A4 or Letter choice into Chromium. The other rendering methods keep the installation's paper setting.
@@ -299,12 +296,12 @@ and each refusal. It writes `inline.pdf` and `view.pdf` for inspection.
 
 ## Password-protected PDFs (A5)
 
-Every PDF writer goes through `Owned::persist_pdf(client, reference, bytes,
+Every PDF writer goes through `Owned::persist_pdf(db, reference, bytes,
 &PdfOptions)`; `render_inline_with` / `render_view_with` (and the queued handler)
 call it, rather than `store_pdf` plus a module-local encryption step. It validates,
 authorizes `Create`, optionally encrypts, then stores through `put`, so a protected
 request never stores an unprotected copy: if protection is unavailable or fails
-nothing is written. `protect_with_password(client, &source, &user, owner)` stores an
+nothing is written. `protect_with_password(db, &source, &user, owner)` stores an
 encrypted copy of an existing artifact and leaves the source unchanged. Both return
 a `PdfArtifact` (artifact metadata plus template/data version, producer and
 production time; `to_map()` has no path or credential). A protected artifact's
@@ -319,8 +316,8 @@ An omitted owner password falls back to the user password.
 ```rust,ignore
 let options = PdfOptions::default().template_version("statement-v1").data_version("run-17")
     .password(Secret::new(password)?, None);
-let artifact = documents.render_inline_with(&mut client, reference, &data, &options).await?;
-let copy = documents.protect_with_password(&mut client, &artifact, &user, Some(&owner)).await?;
+let artifact = documents.render_inline_with(db, reference, &data, &options).await?;
+let copy = documents.protect_with_password(db, &artifact, &user, Some(&owner)).await?;
 ```
 
 Encryption runs `qpdf` (10.6 or newer; the walkthrough used 12.3.2) with a
@@ -369,11 +366,8 @@ refusal cancels the job; anything else retries up to 3 attempts and then discard
 Delivery is at least once, completion included: a failing callback retries the whole
 job and the retry stores another artifact (retention owns cleanup), so key the
 business effect on `request_id` and do callback writes inside `execution.begin(..)`,
-which fences them against an expired or cancelled lease. The worker releases
-its authorization connection before calling `pdf_request`. It checks out a
-connection for an `Inline` or `View` render, or after the owner's `Document`
-renderer returns bytes for persistence. The connection is released before
-`pdf_rendered`. `View` needs the Web host's `/pdf/render` route and
+which fences them against an expired or cancelled lease. Everything runs on
+the job's one unit of work (ADR 38): `pdf_request`, `render_html` and `pdf_data` get its connection as a read client for the owner's own records. Document rendering receives the prepared facts after the unit releases its connection; `pdf_rendered` gets the unit itself (`db`) for `execution.begin(..)`. `View` needs the Web host's `/pdf/render` route and
 `pdf.render_origin`, so a private host without HTTP renders `Inline` or `Document`.
 No Domain owner is wired yet: the production worker catalog stays empty.
 

@@ -15,7 +15,7 @@ use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
     ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_database::{Db, Error, MutationTransaction};
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -25,12 +25,11 @@ use std::{
 };
 
 struct Bound {
-    db: Db,
     fields: Arc<CustomFields>,
     dependencies: Vec<&'static crate::ReceiptDependency>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
-pub(crate) fn bind(db: Db, fields: Arc<CustomFields>) -> bilibi_module_registry::Result<()> {
+pub(crate) fn bind(fields: Arc<CustomFields>) -> bilibi_module_registry::Result<()> {
     let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
     let dependencies = catalog
         .entries::<crate::ReceiptDependency>(crate::RECEIPT_DEPENDENCIES)?
@@ -39,7 +38,6 @@ pub(crate) fn bind(db: Db, fields: Arc<CustomFields>) -> bilibi_module_registry:
         .collect::<Result<Vec<_>, _>>()?;
     BOUND
         .set(Bound {
-            db,
             fields,
             dependencies,
         })
@@ -310,8 +308,8 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 38).
             match client.transaction() {
                 Some(tx) => {
                     self.receipt_dependencies(tx.client(), scope, input, false)
@@ -319,10 +317,10 @@ impl WriteHandler for Write {
                     self.preview_on(tx, scope, input).await
                 }
                 None => {
-                    let pooled = bound()?.db.get().await.map_err(Error::from)?;
-                    self.receipt_dependencies(&pooled, scope, input, false)
+                    let pooled = client.sql_client().await?;
+                    self.receipt_dependencies(pooled, scope, input, false)
                         .await?;
-                    self.preview_on(&**pooled, scope, input).await
+                    self.preview_on(pooled, scope, input).await
                 }
             }
         })

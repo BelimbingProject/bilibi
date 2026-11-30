@@ -115,16 +115,24 @@ impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         "base/bulk_data"
     }
+    /// An export reads its run and the person's current access in one
+    /// snapshot, on the door's transaction.
+    fn requires_transaction(&self) -> bool {
+        matches!(self, Self::Export | Self::Exports)
+    }
+    fn isolation(&self) -> tokio_postgres::IsolationLevel {
+        tokio_postgres::IsolationLevel::RepeatableRead
+    }
     fn call<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        operation_client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let bulk = bulk()?;
-            let mut object = bulk.db.get().await.map_err(Error::from)?;
-            let client: &tokio_postgres::Client = &object;
+            // The door's own client (#925): the read never takes a connection.
+            let client: &tokio_postgres::Client = operation_client.sql_client().await?;
             Ok(match self {
                 Self::Types => {
                     let types = bulk.types(client, scope).await?;
@@ -207,9 +215,8 @@ impl ReadHandler for Read {
                     )))
                 }
                 Self::Export => {
-                    let run = bulk
-                        .export(&mut object, scope, id(input, "export_id")?)
-                        .await?;
+                    let tx = operation_client.transaction().ok_or(Error::Internal)?;
+                    let run = bulk.export_in(tx, scope, id(input, "export_id")?).await?;
                     let mut answer = json!(run);
                     answer["label"] = json!(bulk.label(&run.record_type));
                     if run.downloadable {
@@ -217,9 +224,10 @@ impl ReadHandler for Read {
                     }
                     Output::Data(Data::Json(answer))
                 }
-                Self::Exports => Output::Data(Data::Json(json!(
-                    bulk.exports(&mut object, scope, 50).await?
-                ))),
+                Self::Exports => {
+                    let tx = operation_client.transaction().ok_or(Error::Internal)?;
+                    Output::Data(Data::Json(json!(bulk.exports_in(tx, scope, 50).await?)))
+                }
                 Self::UpdateFields => {
                     let record_type = input["record_type"].as_str().ok_or(Error::Invalid)?;
                     let fields = bulk.update_fields(client, scope, record_type).await?;
@@ -388,13 +396,13 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 38).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = bulk()?.db.get().await.map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let pooled = client.sql_client().await?;
+                    self.preview_on(pooled, scope, input).await
                 }
             }
         })

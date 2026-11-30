@@ -29,6 +29,7 @@ use bilibi_base::{
     },
     integration::Target,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::{ClientIdentity, Scope, SelfReport};
 use serde_json::{json, Value};
@@ -48,6 +49,9 @@ fn single_or_absent(headers: &HeaderMap, name: &str, accept: impl Fn(&str) -> bo
 }
 
 async fn handle(State(app): State<App>, request: Request) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let headers = request.headers().clone();
     if !single_or_absent(&headers, "origin", |value| value == api::origin(&app)) {
         return api::reply(StatusCode::FORBIDDEN, json!({"error": "invalid_origin"}));
@@ -76,7 +80,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     if !(accept.contains("application/json") && accept.contains("text/event-stream")) {
         return StatusCode::NOT_ACCEPTABLE.into_response();
     }
-    match allowed(&app, api::peer_address(&request)).await {
+    match allowed(db, &app, api::peer_address(&request)).await {
         Ok(true) => {}
         Ok(false) => {
             return (
@@ -88,6 +92,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         Err(error) => return api::unavailable(&error).into_response(),
     }
     let mut trace = api::trace(&request);
+    db.release();
     let Ok(bytes) = axum::body::to_bytes(request.into_body(), api::API_BODY_LIMIT).await else {
         return api::error(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large").into_response();
     };
@@ -138,7 +143,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     let operation = protocol::operation(&message);
     let edge = &app.api;
     if protocol::public(&message) {
-        let outcome = protocol::dispatch(&edge.registry, &edge.plans, None, &message).await;
+        let outcome = protocol::dispatch(db, &edge.registry, &edge.plans, None, &message).await;
         let mut response = answer(&app, outcome, None, operation, &trace.reported, Vec::new());
         if let Some(exchange) = response.extensions_mut().get_mut::<Exchange>() {
             exchange.client_identity = initialize_client;
@@ -146,7 +151,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         return response;
     }
     let agent =
-        match api::authenticate(&app, &headers, &trace, Some(&api::mcp_resource(&app))).await {
+        match api::authenticate(db, &app, &headers, &trace, Some(&api::mcp_resource(&app))).await {
             Ok(agent) => agent,
             Err(refusal) => {
                 let mut response = refusal.into_response();
@@ -175,18 +180,17 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         trace: &trace,
     };
     let session = Session {
-        db: &app.db,
         scope: &scope,
         authority: &authority,
         step_up: &app.step_up,
         reviews: &edge.reviews,
     };
     let mut outcome =
-        protocol::dispatch(&edge.registry, &edge.plans, Some(session), &message).await;
+        protocol::dispatch(db, &edge.registry, &edge.plans, Some(session), &message).await;
     if operation == "mcp.search" {
-        outcome = page_hits(&app, &scope, &message, outcome).await;
+        outcome = page_hits(db, &app, &scope, &message, outcome).await;
     } else if operation == "mcp.commit" {
-        outcome = step_up_confirm_link(&app, &scope, &message, outcome).await;
+        outcome = step_up_confirm_link(db, &app, &scope, &message, outcome).await;
     }
     let targets = targets(&app, &message, &outcome);
     answer(
@@ -200,6 +204,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
 }
 
 async fn step_up_confirm_link(
+    db: &Db,
     app: &App,
     scope: &Scope,
     message: &Value,
@@ -213,7 +218,7 @@ async fn step_up_confirm_link(
                     .cloned()
                     .and_then(|list| serde_json::from_value(list).ok())
                     .unwrap_or_default();
-                api::attach_step_up_link(app, scope, &operations, content).await;
+                api::attach_step_up_link(db, app, scope, &operations, content).await;
                 reply["result"] = protocol::tool_result(content.clone(), true);
             }
         }
@@ -221,7 +226,13 @@ async fn step_up_confirm_link(
     outcome
 }
 
-async fn page_hits(app: &App, scope: &Scope, message: &Value, mut outcome: Outcome) -> Outcome {
+async fn page_hits(
+    db: &Db,
+    app: &App,
+    scope: &Scope,
+    message: &Value,
+    mut outcome: Outcome,
+) -> Outcome {
     if let Outcome::Reply(reply) = &mut outcome {
         if let (Some(query), Some(content)) = (
             message
@@ -230,7 +241,7 @@ async fn page_hits(app: &App, scope: &Scope, message: &Value, mut outcome: Outco
             reply.pointer_mut("/result/structuredContent"),
         ) {
             if content.get("result").is_some() {
-                match crate::page_search::hits(app, scope, query, 50).await {
+                match crate::page_search::hits(db, app, scope, query, 50).await {
                     Ok(pages) => {
                         content["pages"] = json!(pages);
                         reply["result"] = protocol::tool_result(content.clone(), false);
@@ -243,8 +254,8 @@ async fn page_hits(app: &App, scope: &Scope, message: &Value, mut outcome: Outco
     outcome
 }
 
-async fn allowed(app: &App, address: Option<std::net::IpAddr>) -> Result<bool, Error> {
-    let client = app.db.get().await?;
+async fn allowed(db: &Db, app: &App, address: Option<std::net::IpAddr>) -> Result<bool, Error> {
+    let client = db.get().await?;
     let limit = app
         .api
         .settings

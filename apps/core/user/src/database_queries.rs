@@ -200,18 +200,15 @@ pub struct QueryPage {
 }
 
 pub struct QueryService {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     authentication: Arc<Authentication>,
 }
 impl QueryService {
     pub(crate) fn new(
-        db: Db,
         mutations: Arc<MutationBoundary>,
         authentication: Arc<Authentication>,
     ) -> Self {
         Self {
-            db,
             mutations,
             authentication,
         }
@@ -226,8 +223,8 @@ impl QueryService {
         authorize_operator(client, actor, key).await?;
         Ok(())
     }
-    pub async fn list(&self, actor: &Scope, query: &ListQuery) -> Result<QueryPage> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list(&self, db: &mut Db, actor: &Scope, query: &ListQuery) -> Result<QueryPage> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.gate(&**client, actor, LIST).await?;
         if query.search.len() > 200 || query.page < 1 || !(1..=300).contains(&query.per_page) {
             return Err(Error::Invalid.into());
@@ -264,16 +261,24 @@ impl QueryService {
             last_page: (total / query.per_page + i64::from(total % query.per_page != 0)).max(1),
         })
     }
-    pub async fn get(&self, actor: &Scope, key: QueryKey<'_>) -> Result<SavedQuery> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get(&self, db: &Db, actor: &Scope, key: QueryKey<'_>) -> Result<SavedQuery> {
+        let client = db.get().await.map_err(Error::from)?;
         self.gate(&**client, actor, LIST).await?;
         fetch(&**client, actor, key, false).await
     }
-    pub async fn create(&self, actor: &Scope, input: &QueryInput) -> Result<SavedQuery> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn create(
+        &self,
+        db: &mut Db,
+        actor: &Scope,
+        input: &QueryInput,
+    ) -> Result<SavedQuery> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, actor.mutation_context("database_query.create"))
+            .begin(
+                &mut *client,
+                actor.mutation_context("database_query.create"),
+            )
             .await?;
         self.gate(tx.sql(), actor, EDIT).await?;
         input.validate()?;
@@ -284,15 +289,19 @@ impl QueryService {
     }
     pub async fn update(
         &self,
+        db: &mut Db,
         actor: &Scope,
         key: QueryKey<'_>,
         version: i64,
         input: &QueryInput,
     ) -> Result<SavedQuery> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, actor.mutation_context("database_query.update"))
+            .begin(
+                &mut *client,
+                actor.mutation_context("database_query.update"),
+            )
             .await?;
         self.gate(tx.sql(), actor, EDIT).await?;
         input.validate()?;
@@ -316,14 +325,18 @@ impl QueryService {
     }
     pub async fn delete(
         &self,
+        db: &mut Db,
         actor: &Scope,
         key: QueryKey<'_>,
         version: i64,
     ) -> Result<SavedQuery> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, actor.mutation_context("database_query.delete"))
+            .begin(
+                &mut *client,
+                actor.mutation_context("database_query.delete"),
+            )
             .await?;
         self.gate(tx.sql(), actor, EDIT).await?;
         owner_lock(tx.sql(), actor).await?;
@@ -347,12 +360,17 @@ impl QueryService {
         tx.commit().await?;
         Ok(old)
     }
-    pub async fn duplicate(&self, actor: &Scope, key: QueryKey<'_>) -> Result<SavedQuery> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn duplicate(
+        &self,
+        db: &mut Db,
+        actor: &Scope,
+        key: QueryKey<'_>,
+    ) -> Result<SavedQuery> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 actor.mutation_context("database_query.duplicate"),
             )
             .await?;
@@ -371,13 +389,14 @@ impl QueryService {
     /// Never audit parameter values or append result data to `RequestInfo`.
     pub async fn execute(
         &self,
+        db: &mut Db,
         actor: &Scope,
         request: ConsoleRequest<'_>,
         options: &ConsoleOptions,
         info: Option<&RequestInfo>,
     ) -> bilibi_database::Result<ConsoleAnswer> {
         let access = async {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             self.gate(&**client, actor, LIST).await
         }
         .await;
@@ -387,15 +406,14 @@ impl QueryService {
                 Error::Unauthorized => Outcome::Refused { guard: Guard::Actor, message: "The account is no longer active.".into() },
                 _ => Outcome::Failed { message: error.to_string() },
             };
-            let action_id =
-                console::record_outcome(&self.db, actor, &request, &outcome, info).await?;
+            let action_id = console::record_outcome(db, actor, &request, &outcome, info).await?;
             return Ok(ConsoleAnswer {
                 outcome,
                 result: None,
                 action_id,
             });
         }
-        console::execute_readonly_with_options(&self.db, actor, request, options, info).await
+        console::execute_readonly_with_options(db, actor, request, options, info).await
     }
 }
 async fn owner_lock(client: &impl GenericClient, actor: &Scope) -> Result<()> {

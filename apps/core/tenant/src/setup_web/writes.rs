@@ -5,11 +5,12 @@ use super::*;
 impl SetupPage {
     pub(super) async fn invite(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        if !self.may(scope, bilibi_tenancy::SETUP).await? {
+        if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
             self.inviting = None;
             self.flash(StatusKind::Error, MEMBERS_DENIED);
             return Ok(());
@@ -33,7 +34,7 @@ impl SetupPage {
             roles,
             ..InviteDraft::default()
         };
-        let setup = self.setup(scope).await?;
+        let setup = self.setup(db, scope).await?;
         let call = Call {
             scope: &setup,
             credential,
@@ -42,7 +43,7 @@ impl SetupPage {
             contract: INVITATION_CREATE,
         };
         let input = json!({"name": draft.name, "email": draft.email, "role_ids": draft.roles});
-        match self.pages.contracts.submit(&call, input).await {
+        match self.pages.contracts.submit(db, &call, input).await {
             Ok(_) => {
                 self.inviting = None;
                 self.flash(
@@ -89,6 +90,7 @@ impl SetupPage {
 
     pub(super) async fn save_company(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -102,14 +104,14 @@ impl SetupPage {
         let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
         let submitted = get("value").ok_or(Error::Invalid)?;
         let key = format!("company-{id}-{field}");
-        if !self.may(scope, bilibi_tenancy::SETUP).await? {
+        if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
             self.statuses
                 .put(key, CommitStatus::Error(COMPANIES_DENIED.into()));
             return Ok(());
         }
-        let setup = self.setup(scope).await?;
+        let setup = self.setup(db, scope).await?;
         let version = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             match bilibi_company::detail(&**client, &setup, id).await {
                 Ok((company, _)) => company.version,
                 Err(Error::NotFound) => {
@@ -150,6 +152,7 @@ impl SetupPage {
             .pages
             .contracts
             .submit(
+                db,
                 &call,
                 json!({"company_id":id,"version":version,"fields":{field:fact}}),
             )
@@ -180,6 +183,7 @@ impl SetupPage {
 
     pub(super) async fn save_setting(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -190,12 +194,12 @@ impl SetupPage {
             .ok_or(Error::Invalid)?;
         let submitted = get("value").ok_or(Error::Invalid)?;
         let dom = format!("setting-{}", key.replace(['.', '_'], "-"));
-        if !self.may(scope, bilibi_tenancy::SETUP).await? {
+        if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
             self.statuses
                 .put(dom, CommitStatus::Error(SETTINGS_DENIED.into()));
             return Ok(());
         }
-        let setup = self.setup(scope).await?;
+        let setup = self.setup(db, scope).await?;
         let call = Call {
             scope: &setup,
             credential,
@@ -206,7 +210,7 @@ impl SetupPage {
         let status = match self
             .pages
             .contracts
-            .submit(&call, json!({"key":key,"value":submitted}))
+            .submit(db, &call, json!({"key":key,"value":submitted}))
             .await
         {
             Ok(_) => CommitStatus::Saved,

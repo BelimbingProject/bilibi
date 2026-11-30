@@ -1,4 +1,5 @@
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::pool;
 use std::future::IntoFuture;
 use std::io::IsTerminal;
 use std::sync::Arc;
@@ -23,11 +24,18 @@ async fn serve() -> Result<()> {
         return Ok(());
     }
     let url = std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?;
-    let db = pool(&url)?;
-    bilibi_web::verify_composition(&db).await?;
+    let pool = pool(&url)?;
+    // A command is one unit of work (ADR 38); the server opens its own per
+    // request, event, job and tick from the pool.
+    let mut command = pool.open();
+    let db = &mut command;
+    bilibi_web::verify_composition(db).await?;
+    // Commands that take the pool open units of their own: this one's
+    // connection goes back first, so the task never holds two (ADR 38).
+    db.release();
     match std::env::args().nth(1).as_deref() {
         Some("migrate") => {
-            let migrated = bilibi_web::migrate(&db).await?;
+            let migrated = bilibi_web::migrate(db).await?;
             println!("Migrations applied: {}", migrated.applied.len());
             for version in &migrated.applied {
                 println!("  applied {version}");
@@ -44,10 +52,10 @@ async fn serve() -> Result<()> {
             }
         }
         Some("authz-reconcile") => {
-            let app = bilibi_web::App::new(db.clone(), "http://localhost")?;
+            let app = bilibi_web::App::new(&pool, "http://localhost")?;
             app.services
                 .get::<bilibi_base::authz::grants::Grants>("base/authz.grants")?
-                .reconcile()
+                .reconcile(db)
                 .await?;
             println!("Authorization system roles reconciled");
         }
@@ -58,10 +66,10 @@ async fn serve() -> Result<()> {
                 eprintln!("{message}\n{USAGE}");
                 Error::Invalid
             })?;
-            let app = bilibi_web::App::new(db.clone(), "http://localhost")?;
+            let app = bilibi_web::App::new(&pool, "http://localhost")?;
             let importer = app.services.get::<ReferenceImport>(IMPORT_SERVICE)?;
             println!("GeoNames cache: {}", options.cache_dir.display());
-            match importer.run(&options).await {
+            match importer.run(db, &options).await {
                 Ok(reports) => reports.iter().for_each(|report| println!("{report}")),
                 Err(error) => {
                     eprintln!("GeoNames import failed: {error}");
@@ -82,12 +90,12 @@ async fn serve() -> Result<()> {
                 return Err(Error::Invalid);
             };
             let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost".into());
-            let app = bilibi_web::App::new(db.clone(), &origin)?;
+            let app = bilibi_web::App::new(&pool, &origin)?;
             let public = app
                 .services
                 .get::<bilibi_base::public::Public>(bilibi_base::public::SERVICE)?;
             match public
-                .bind_hostname(&app.mutations, tenant, hostname, on)
+                .bind_hostname(db, &app.mutations, tenant, hostname, on)
                 .await?
             {
                 Ok(site) => println!(
@@ -110,31 +118,31 @@ async fn serve() -> Result<()> {
         }
         Some("create-owner") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
-            bilibi_web::create_owner(&db, &args).await?;
+            bilibi_web::create_owner(&pool, &args).await?;
         }
         Some("two-factor-reset") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
-            bilibi_web::two_factor_reset(&db, &args).await?;
+            bilibi_web::two_factor_reset(&pool, &args).await?;
         }
         Some("software-update") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
-            bilibi_web::software_update(&db, &args).await?;
+            bilibi_web::software_update(&pool, &args).await?;
         }
         Some("identity-recover") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
-            bilibi_web::recover_identity(&db, &args).await?;
+            bilibi_web::recover_identity(&pool, &args).await?;
         }
         Some("identity-delete") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
-            bilibi_web::delete_identity(&db, &args).await?;
+            bilibi_web::delete_identity(&pool, &args).await?;
         }
         Some("identity-retention") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
-            bilibi_web::retain_identities(&db, &args).await?;
+            bilibi_web::retain_identities(&pool, &args).await?;
         }
         Some(command @ ("tenant-provision" | "platform-provision")) => {
             let args: Vec<String> = std::env::args().skip(2).collect();
-            bilibi_web::provision(&db, command, &args).await?;
+            bilibi_web::provision(&pool, command, &args).await?;
         }
         Some("plugin-export") => {
             use bilibi_agent::{AgentPlugins, ExportError, PluginError, PLUGIN_SERVICE, USAGE};
@@ -148,10 +156,10 @@ async fn serve() -> Result<()> {
                 eprintln!("Set APP_ORIGIN to this installation's public HTTPS address first");
                 Error::Invalid
             })?;
-            let app = bilibi_web::App::new(db.clone(), &origin)?;
+            let app = bilibi_web::App::new(&pool, &origin)?;
             let plugins = app.services.get::<AgentPlugins>(PLUGIN_SERVICE)?;
             match plugins
-                .export(harness, std::path::Path::new(output))
+                .export(db, harness, std::path::Path::new(output))
                 .await
             {
                 Ok(name) => println!(
@@ -176,7 +184,7 @@ async fn serve() -> Result<()> {
                 }
             }
         }
-        Some("seed-production") => bilibi_web::seed::production(&db).await?,
+        Some("seed-production") => bilibi_web::seed::production(&pool).await?,
         Some("seed") => {
             let at_startup = match std::env::args().nth(2).as_deref() {
                 None => false,
@@ -186,7 +194,7 @@ async fn serve() -> Result<()> {
                     return Err(Error::Invalid);
                 }
             };
-            bilibi_web::seed::seed(&db, at_startup).await?;
+            bilibi_web::seed::seed(&pool, at_startup).await?;
         }
         Some("media-cleanup") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -203,9 +211,9 @@ async fn serve() -> Result<()> {
                 eprintln!("usage: bilibi-web media-cleanup --tenant ID [--hours POSITIVE_INTEGER]");
                 return Err(Error::Invalid);
             };
-            bilibi_web::media_cleanup(&db, tenant, hours).await?;
+            bilibi_web::media_cleanup(&pool, tenant, hours).await?;
         }
-        Some("media-reconcile") => bilibi_web::media_reconcile(&db).await?,
+        Some("media-reconcile") => bilibi_web::media_reconcile(&pool).await?,
         None | Some("run") => {
             let origin =
                 std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into());
@@ -235,11 +243,11 @@ async fn serve() -> Result<()> {
                 eprintln!("The public site must use a different hostname and bind address from the staff site");
                 return Err(Error::Invalid);
             }
-            let mut app = bilibi_web::App::new_server(db, &origin)?;
+            let mut app = bilibi_web::App::new_server(&pool, &origin)?;
             match app
                 .services
                 .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)?
-                .validate_composition()
+                .validate_composition(db)
                 .await
             {
                 Ok(()) => {}
@@ -249,7 +257,7 @@ async fn serve() -> Result<()> {
                 }
                 Err(error) => return Err(error),
             }
-            match app.secure_origin().await {
+            match app.secure_origin(db).await {
                 Ok(true) => {}
                 Ok(false) => {
                     eprintln!("APP_ORIGIN must use HTTPS. Only a Dev copy on this computer may use HTTP on a loopback address.");
@@ -265,7 +273,7 @@ async fn serve() -> Result<()> {
                 .map_err(|_| Error::Internal)?;
             let public = if let Some((public_origin, public_bind)) = &public_site {
                 let public = app.clone().at_public_site(public_origin);
-                match public.secure_origin().await {
+                match public.secure_origin(db).await {
                     Ok(true) => {}
                     Ok(false) => {
                         eprintln!("PUBLIC_ORIGIN must use HTTPS. Only a Dev copy on this computer may use HTTP on a loopback address.");
@@ -302,17 +310,22 @@ async fn serve() -> Result<()> {
                 }
             }
             app.listen_address = Some(listen_host(&bind).into());
+            // The start-up checks' unit ends before the server opens its own.
+            drop(command);
             let executor = bilibi_base::queue::Executor::from_services(
                 &app.services,
+                &pool,
                 bilibi_base::queue::Config::default(),
             )?;
             let scheduler = bilibi_base::schedule::Scheduler::from_services(
                 &app.services,
+                &pool,
                 bilibi_base::schedule::scheduler::Config::default(),
             )?;
             // Long-lived readers run beside the job slots, one owner per key.
             let residents = bilibi_base::residents::Supervisor::from_services(
                 &app.services,
+                &pool,
                 bilibi_base::residents::Config::default(),
             )?;
             // The outcomes the installer write land in the audit
@@ -320,12 +333,21 @@ async fn serve() -> Result<()> {
             let software: Arc<bilibi_base::software::Software> =
                 app.services.get(bilibi_base::software::SERVICE)?;
             let (stop, stopped) = tokio::sync::watch::channel(false);
-            let settling = tokio::spawn(software.clone().run_settling(stopped.clone()));
-            let updates = tokio::spawn(software.clone().run_update_checks(stopped.clone()));
+            // Each loop is a unit of work, released between its rounds.
+            let settling =
+                tokio::spawn(software.clone().run_settling(pool.open(), stopped.clone()));
+            let updates = tokio::spawn(
+                software
+                    .clone()
+                    .run_update_checks(pool.open(), stopped.clone()),
+            );
             // This program downloads a GitHub release, then hands the checked
             // folder to the installer.
-            let downloading = tokio::spawn(software.run_downloads(stopped.clone()));
-            let history = tokio::spawn(app.perf.clone().run(stopped.clone()));
+            let downloading = tokio::spawn(software.run_downloads(pool.open(), stopped.clone()));
+            let history = {
+                let (perf, pool, stopped) = (app.perf.clone(), pool.clone(), stopped.clone());
+                tokio::spawn(async move { perf.run(&pool, stopped).await })
+            };
             let worker = tokio::spawn(executor.run(stopped.clone()));
             let readers = tokio::spawn(residents.run(stopped.clone()));
             let ticker = tokio::spawn(scheduler.run(stopped));

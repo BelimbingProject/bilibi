@@ -8,6 +8,7 @@ use crate::{
     sample::{Kind, Process, Sample},
 };
 use bilibi_database::{Db, Error, Result};
+use bilibi_database_pool::Pool;
 use bilibi_settings::Settings;
 use std::{
     sync::{
@@ -119,12 +120,11 @@ pub struct Recorder {
     persisted: AtomicU64,
     running: AtomicBool,
     sequence: AtomicU64,
-    pub(crate) db: Db,
     pub(crate) settings: Arc<Settings>,
     config: Config,
 }
 impl Recorder {
-    pub fn new(db: Db, settings: Arc<Settings>, config: Config) -> Result<Self> {
+    pub fn new(settings: Arc<Settings>, config: Config) -> Result<Self> {
         let config = config.validate()?;
         let (sender, receiver) = mpsc::channel(config.max_pending);
         Ok(Self {
@@ -141,7 +141,6 @@ impl Recorder {
             persisted: AtomicU64::new(0),
             running: AtomicBool::new(false),
             sequence: AtomicU64::new(0),
-            db,
             settings,
             config,
         })
@@ -168,8 +167,9 @@ impl Recorder {
         }
     }
     /// Current facts about this process: what each runtime sample records.
-    pub async fn process(&self) -> Process {
-        runtime::snapshot(&self.db).await
+    pub async fn process(&self, db: &mut Db) -> Process {
+        db.release();
+        runtime::snapshot(db).await
     }
     /// Whether recording is currently on, as last read from settings.
     pub fn recording(&self) -> bool {
@@ -205,8 +205,9 @@ impl Recorder {
 
     /// Runs the writer and the background housekeeping (settings refresh and
     /// process sampling) until `shutdown` flips, then flushes what is queued.
-    /// Call once per process; a second call is refused.
-    pub async fn run(self: Arc<Self>, shutdown: watch::Receiver<bool>) -> Result<()> {
+    /// Call once per process; a second call is refused. Each write, refresh
+    /// and sample opens its own unit of work from the host's `pool` (ADR 38).
+    pub async fn run(self: Arc<Self>, pool: &Pool, shutdown: watch::Receiver<bool>) -> Result<()> {
         let receiver = self
             .receiver
             .lock()
@@ -216,12 +217,12 @@ impl Recorder {
         let diagnostics = self.diagnostics.take()?;
         self.running.store(true, Ordering::Relaxed);
         let mut tasks = JoinSet::new();
-        tasks.spawn(self.clone().write(receiver, shutdown.clone()));
+        tasks.spawn(self.clone().write(pool.clone(), receiver, shutdown.clone()));
         tasks.spawn(
             self.clone()
-                .write_diagnostics(diagnostics, shutdown.clone()),
+                .write_diagnostics(pool.clone(), diagnostics, shutdown.clone()),
         );
-        tasks.spawn(self.clone().housekeeping(shutdown));
+        tasks.spawn(self.clone().housekeeping(pool.clone(), shutdown));
         let mut failed = false;
         while let Some(result) = tasks.join_next().await {
             failed |= result.is_err();
@@ -236,6 +237,7 @@ impl Recorder {
 
     async fn write(
         self: Arc<Self>,
+        pool: Pool,
         mut receiver: mpsc::Receiver<Sample>,
         mut shutdown: watch::Receiver<bool>,
     ) {
@@ -251,7 +253,7 @@ impl Recorder {
                     if received == 0 {
                         break;
                     }
-                    self.flush(&mut buffer, &mut since_prune).await;
+                    self.flush(&pool, &mut buffer, &mut since_prune).await;
                 }
             }
         }
@@ -259,18 +261,19 @@ impl Recorder {
         while let Ok(sample) = receiver.try_recv() {
             buffer.push(sample);
             if buffer.len() >= self.config.batch {
-                self.flush(&mut buffer, &mut since_prune).await;
+                self.flush(&pool, &mut buffer, &mut since_prune).await;
             }
         }
-        self.flush(&mut buffer, &mut since_prune).await;
+        self.flush(&pool, &mut buffer, &mut since_prune).await;
     }
-    async fn flush(&self, buffer: &mut Vec<Sample>, since_prune: &mut usize) {
+    async fn flush(&self, pool: &Pool, buffer: &mut Vec<Sample>, since_prune: &mut usize) {
         if buffer.is_empty() {
             return;
         }
         let batch = std::mem::take(buffer);
         let count = batch.len() as u64;
-        match timeout(self.config.write_timeout, self.insert(&batch)).await {
+        let written = timeout(self.config.write_timeout, self.insert(&pool.open(), &batch)).await;
+        match written {
             Ok(Ok(())) => {
                 self.persisted.fetch_add(count, Ordering::Relaxed);
                 *since_prune += batch.len();
@@ -283,10 +286,10 @@ impl Recorder {
         }
         if *since_prune >= PRUNE_EVERY {
             *since_prune = 0;
-            let _ = timeout(PRUNE_TIMEOUT, self.prune()).await;
+            let _ = timeout(PRUNE_TIMEOUT, self.prune(&pool.open())).await;
         }
     }
-    async fn insert(&self, batch: &[Sample]) -> Result<()> {
+    async fn insert(&self, db: &Db, batch: &[Sample]) -> Result<()> {
         fn column<'a, T>(batch: &'a [Sample], read: impl Fn(&'a Sample) -> T) -> Vec<T> {
             batch.iter().map(read).collect()
         }
@@ -308,7 +311,7 @@ impl Recorder {
         let in_use = column(batch, |sample| sample.process.pool_in_use);
         let waiting = column(batch, |sample| sample.process.pool_waiting);
         let observed = column(batch, |sample| sample.observed_at);
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         client
             .execute(
                 "INSERT INTO base_perf_samples(kind,identity,outcome,duration_ms,db_duration_ms,db_count,response_size_class,memory_bytes,run_queue,alive_tasks,threads,open_fds,cpu_ms,pool_in_use,pool_waiting,observed_at) \
@@ -319,7 +322,7 @@ impl Recorder {
         Ok(())
     }
 
-    async fn housekeeping(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+    async fn housekeeping(self: Arc<Self>, pool: Pool, mut shutdown: watch::Receiver<bool>) {
         let mut policy = interval(self.config.policy_refresh);
         let mut process = interval(self.config.runtime_interval);
         for tick in [&mut policy, &mut process] {
@@ -332,7 +335,7 @@ impl Recorder {
             }
             tokio::select! {
                 _ = shutdown.changed() => {}
-                _ = policy.tick() => self.refresh_policy().await,
+                _ = policy.tick() => self.refresh_policy(&pool.open()).await,
                 change = changes.recv() => match change {
                     // Same-process edits apply at once; other processes are
                     // noticed by the tick above. A lagged receiver just reloads.
@@ -341,10 +344,10 @@ impl Recorder {
                         changes = self.settings.subscribe();
                         tokio::time::sleep(Duration::from_secs(1)).await;
                     }
-                    _ => self.refresh_policy().await,
+                    _ => self.refresh_policy(&pool.open()).await,
                 },
                 _ = process.tick() => {
-                    let facts = self.process().await;
+                    let facts = self.process(&mut pool.open()).await;
                     self.submit(Sample::runtime(facts));
                 }
             }
@@ -358,9 +361,9 @@ impl Recorder {
 
     /// A failed read keeps the previous policy: a database blip must not switch
     /// recording off, nor on.
-    async fn refresh_policy(&self) {
+    async fn refresh_policy(&self, db: &Db) {
         let read = async {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             let setting = |key| self.settings.get_global(&**client, key);
             Ok::<_, Error>((
                 setting(ENABLED).await?,
@@ -394,8 +397,8 @@ impl Recorder {
     /// Deletes history older than `perf.history.keep_days` and rows beyond
     /// `perf.history.max_rows`, newest kept. Idempotent, so concurrent pruning
     /// by several processes is safe. Returns the rows removed.
-    pub async fn prune(&self) -> Result<u64> {
-        let client = self.db.get().await?;
+    pub async fn prune(&self, db: &Db) -> Result<u64> {
+        let client = db.get().await?;
         let keep_days = self.settings.get_global(&**client, KEEP_DAYS).await?;
         let max_rows = self.settings.get_global(&**client, MAX_ROWS).await?;
         let (Some(keep_days), Some(max_rows)) = (

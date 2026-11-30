@@ -321,7 +321,6 @@ pub enum WriteError {
 /// The `core/activity` facade. Every call refreshes the scope and checks its
 /// capability; no call takes a tenant or an actor from input.
 pub struct Activities {
-    db: Db,
     authentication: Arc<Authentication>,
     records: Arc<Records>,
     directory: Arc<PrincipalDirectory>,
@@ -364,14 +363,23 @@ impl Activities {
 
     /// One activity the reader may see. `NotFound` when there is none in the
     /// tenant; `Forbidden` when it is not the reader's to see.
-    pub async fn get(&self, scope: &Scope, id: i64) -> Result<Activity> {
-        let client = self.db.get().await?;
-        let scope = self.fresh(&**client, scope).await?;
-        store::get(&**client, &scope, id).await
+    pub async fn get(&self, db: &Db, scope: &Scope, id: i64) -> Result<Activity> {
+        self.get_on(&**db.get().await?, scope, id).await
+    }
+    /// [`Activities::get`] on the caller's connection or transaction, for a
+    /// module that reads an activity inside its own write (ADR 38).
+    pub async fn get_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Activity> {
+        let scope = self.fresh(client, scope).await?;
+        store::get(client, &scope, id).await
     }
     /// The guests of an activity the reader may see.
-    pub async fn guests(&self, scope: &Scope, id: i64) -> Result<Vec<GuestRow>> {
-        let client = self.db.get().await?;
+    pub async fn guests(&self, db: &Db, scope: &Scope, id: i64) -> Result<Vec<GuestRow>> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         store::get(&**client, &scope, id).await?;
         store::guests(&**client, &scope, id).await
@@ -381,10 +389,11 @@ impl Activities {
     /// it. Account guests are told in the bell and have none.
     pub async fn guest_emails(
         &self,
+        db: &Db,
         scope: &Scope,
         guests: &[GuestRow],
     ) -> Result<std::collections::HashMap<i64, String>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         Ok(invitations::guest_emails(&**client, &scope, guests).await)
     }
@@ -394,35 +403,36 @@ impl Activities {
     /// only to a reader who may see it.
     pub async fn conflicts(
         &self,
+        db: &Db,
         scope: &Scope,
         starts_at: jiff::Timestamp,
         ends_at: jiff::Timestamp,
         users: &[i64],
         except: Option<i64>,
     ) -> Result<Vec<Conflict>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         store::conflicts(&**client, &scope, starts_at, ends_at, users, except).await
     }
     /// The unsaved copy of a closed activity Close and create new offers:
     /// its values, related record and guests, with the status reset.
-    pub async fn follow_up(&self, scope: &Scope, id: i64) -> Result<Draft> {
-        let client = self.db.get().await?;
+    pub async fn follow_up(&self, db: &Db, scope: &Scope, id: i64) -> Result<Draft> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         let activity = store::get(&**client, &scope, id).await?;
         store::follow_up(&**client, &scope, &activity).await
     }
     /// Whether the reader may create activities.
-    pub async fn may_create(&self, scope: &Scope) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub async fn may_create(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         store::may_create(&**client, scope).await
     }
     /// Whether the reader may change anyone's activities they can see
     /// (`core.activity.manage` with `core.activity.all.manage` reaching all
     /// of them), so a page with many rows asks once. With "my team's" reach
     /// each activity's own page decides.
-    pub async fn may_edit_all(&self, scope: &Scope) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub async fn may_edit_all(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         Ok(store::may_create(&**client, scope).await?
             && bilibi_authz::reach_proof(&**client, scope, MANAGE_ALL).await?
                 == Some(bilibi_authz::Reach::All))
@@ -432,6 +442,7 @@ impl Activities {
     /// company has no default work calendar.
     pub async fn work_days(
         &self,
+        db: &Db,
         scope: &Scope,
         first: jiff::civil::Date,
         last: jiff::civil::Date,
@@ -439,15 +450,23 @@ impl Activities {
         let Some(company) = scope.current_company().or(scope.actor().organisation()) else {
             return Ok(Vec::new());
         };
-        match self.calendars.default_for(scope, company).await? {
-            Some(code) => self.calendars.days(scope, &code, first, last).await,
+        match self.calendars.default_for(db, scope, company).await? {
+            Some(code) => self.calendars.days(db, scope, &code, first, last).await,
             None => Ok(Vec::new()),
         }
     }
     /// Whether the reader may change, close or delete `activity`.
-    pub async fn may_edit(&self, scope: &Scope, activity: &Activity) -> Result<bool> {
-        let client = self.db.get().await?;
-        store::may_edit(&**client, scope, activity).await
+    pub async fn may_edit(&self, db: &Db, scope: &Scope, activity: &Activity) -> Result<bool> {
+        self.may_edit_on(&**db.get().await?, scope, activity).await
+    }
+    /// [`Activities::may_edit`] on the caller's connection or transaction.
+    pub async fn may_edit_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        activity: &Activity,
+    ) -> Result<bool> {
+        store::may_edit(client, scope, activity).await
     }
 
     /// The checks a create makes, with no write, on the client a plan hands
@@ -748,8 +767,8 @@ impl Activities {
     /// Whether an email-address guest matches no Core person the reader may
     /// find, so the panel may offer to create one. `false` when the reader
     /// may not create people or look for a match.
-    pub async fn may_create_person_for(&self, scope: &Scope, email: &str) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub async fn may_create_person_for(&self, db: &Db, scope: &Scope, email: &str) -> Result<bool> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         let probe = bilibi_person::PersonInput {
             name: "Guest".into(),
@@ -775,8 +794,8 @@ impl Activities {
         Ok(matches!(found, Ok(m) if m.entries.is_empty() && m.complete()))
     }
     /// The reader's own reminder defaults ([`ReminderDefaults`]).
-    pub async fn reminder_defaults(&self, scope: &Scope) -> Result<ReminderDefaults> {
-        let client = self.db.get().await?;
+    pub async fn reminder_defaults(&self, db: &Db, scope: &Scope) -> Result<ReminderDefaults> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         reminder_defaults::may_read(&**client, &scope).await?;
         reminder_defaults::read(&self.settings, &**client, &scope).await
@@ -805,11 +824,16 @@ impl Activities {
     /// The repeating series `activity` is an occurrence of, with its rule
     /// and how many occurrences are still live. The caller read `activity`
     /// under the visibility rule.
-    pub async fn series(&self, scope: &Scope, activity: &Activity) -> Result<Option<Series>> {
+    pub async fn series(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        activity: &Activity,
+    ) -> Result<Option<Series>> {
         let Some(id) = activity.series_id else {
             return Ok(None);
         };
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         store::series(&**client, &scope, id).await.map(Some)
     }
@@ -957,7 +981,6 @@ inventory::submit! { Module {
         // One installation, one Records service; a second factory run gets the same.
         let _ = RECORDS.set(records.clone());
         let activities = Arc::new(Activities {
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             authentication: s.get("base/tenancy.authentication")?,
             records: records.clone(),
             directory: s.get("base/principal_directory.directory")?,
@@ -975,7 +998,6 @@ inventory::submit! { Module {
         follow_up::bind(activities.clone())?;
         s.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?
             .register_todos(Arc::new(reminders::Todos {
-                db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
                 authentication: s.get("base/tenancy.authentication")?,
                 records,
             }))?;
@@ -983,7 +1005,6 @@ inventory::submit! { Module {
     }}, Service { id: reminders::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(reminders::Sweep {
             schedule: s.get("base/schedule.store")?,
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             authentication: s.get("base/tenancy.authentication")?,
             notifications: s.get("base/notifications.sink")?,
             settings: s.get("base/settings.store")?,
@@ -996,7 +1017,6 @@ inventory::submit! { Module {
         }))))
     }}, Service { id: guest_reminders::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(guest_reminders::GuestReminderJob {
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             mailer: s.get("base/mail.mailer")?,
             templates: s.get(bilibi_templates::SERVICE)?,
             locales: s.get("base/locale.locales")?,
@@ -1006,7 +1026,6 @@ inventory::submit! { Module {
         }))))
     }}, Service { id: invitations::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(invitations::InviteJob {
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             mailer: s.get("base/mail.mailer")?,
             templates: s.get(bilibi_templates::SERVICE)?,
             locales: s.get("base/locale.locales")?,
@@ -1026,7 +1045,6 @@ inventory::submit! { Module {
             locales: s.get("base/locale.locales")?,
             step_up: s.get(bilibi_step_up::SERVICE)?,
             picklists: s.get(bilibi_picklists::SERVICE)?,
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
-        }))))
+            }))))
     }}],
 } }

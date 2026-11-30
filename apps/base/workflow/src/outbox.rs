@@ -4,6 +4,7 @@
 //! owner outbox here and use `event_key` as its remote idempotency key.
 use crate::{history::Fact, Engine, OwnerFuture, Transition};
 use bilibi_authz::SystemScope;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
 use serde::{Deserialize, Serialize};
@@ -81,12 +82,16 @@ pub(crate) async fn insert(
 impl Engine {
     /// Trusted worker/maintenance edge. Never expose this method as a browser
     /// command: it is system delivery, not acting as the transition's author.
-    pub async fn deliver_transition(&self, history_id: i64) -> Result<DeliveryOutcome> {
+    pub async fn deliver_transition(
+        &self,
+        db: &mut Db,
+        history_id: i64,
+    ) -> Result<DeliveryOutcome> {
         if history_id <= 0 {
             return Err(Error::Invalid);
         }
         let token = uuid::Uuid::new_v4().to_string();
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let exhausted = client.execute("UPDATE base_workflow_transition_outbox SET failed_at=clock_timestamp(),last_error=COALESCE(last_error,'delivery_lease_expired'),lease_token=NULL,lease_expires_at=NULL WHERE history_id=$1 AND delivered_at IS NULL AND failed_at IS NULL AND attempts>=$2 AND (lease_token IS NULL OR lease_expires_at<=clock_timestamp())", &[&history_id,&DELIVERY_ATTEMPTS]).await?;
         if exhausted > 0 {
             return Ok(DeliveryOutcome::Failed);
@@ -96,23 +101,16 @@ impl Engine {
             return Ok(DeliveryOutcome::Skipped);
         };
         let (id, attempt): (i64, i32) = (row.get(0), row.get(1));
-        drop(client);
-        // A task boundary catches a panicking listener without losing the
-        // batch. Dropping this future aborts the child and rolls back its SQL.
-        let mut tasks = tokio::task::JoinSet::new();
-        let engine = self.clone();
-        let delivery_token = token.clone();
-        tasks.spawn(async move {
-            engine
-                .dispatch_transition(id, &delivery_token, attempt)
-                .await
-        });
-        let outcome = tasks.join_next().await;
+        // Catches a panicking listener without losing the batch. Dropping
+        // this future drops the listener's work and rolls back its SQL.
+        let outcome = db
+            .isolated(async |db| self.dispatch_transition(db, id, &token, attempt).await)
+            .await;
         // All errors are bounded codes, never callback messages or secret SQL.
         // A cancelled parent retains its short lease for recovery.
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let (delivered, error) = match outcome {
-            Some(Ok(Ok(()))) => (true, None),
+            Some(Ok(())) => (true, None),
             _ => (false, Some("listener_or_binding_unavailable")),
         };
         let failed = !delivered && attempt >= DELIVERY_ATTEMPTS;
@@ -128,8 +126,8 @@ impl Engine {
             DeliveryOutcome::Deferred
         })
     }
-    async fn transition_terminal(&self, history_id: i64) -> Result<Option<bool>> {
-        let client = self.db.get().await?;
+    async fn transition_terminal(&self, db: &Db, history_id: i64) -> Result<Option<bool>> {
+        let client = db.get().await?;
         let row = client.query_opt("SELECT delivered_at IS NOT NULL,failed_at IS NOT NULL FROM base_workflow_transition_outbox WHERE history_id=$1", &[&history_id]).await?;
         Ok(match row {
             None => Some(true),
@@ -138,16 +136,20 @@ impl Engine {
             Some(_) => None,
         })
     }
-    pub async fn deliver_due_transitions(&self, limit: i64) -> Result<DeliverySummary> {
+    pub async fn deliver_due_transitions(
+        &self,
+        db: &mut Db,
+        limit: i64,
+    ) -> Result<DeliverySummary> {
         if !(1..=1000).contains(&limit) {
             return Err(Error::Invalid);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let rows = client.query("SELECT history_id FROM base_workflow_transition_outbox WHERE delivered_at IS NULL AND failed_at IS NULL AND available_at<=clock_timestamp() AND (lease_token IS NULL OR lease_expires_at<=clock_timestamp()) ORDER BY available_at,id LIMIT $1", &[&limit]).await?;
-        drop(client);
+        db.release();
         let mut summary = DeliverySummary::default();
         for row in rows {
-            match self.deliver_transition(row.get(0)).await? {
+            match self.deliver_transition(db, row.get(0)).await? {
                 DeliveryOutcome::Delivered => summary.delivered += 1,
                 DeliveryOutcome::Failed => summary.failed += 1,
                 DeliveryOutcome::Deferred => summary.deferred += 1,
@@ -156,8 +158,14 @@ impl Engine {
         }
         Ok(summary)
     }
-    async fn dispatch_transition(&self, id: i64, token: &str, attempt: i32) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn dispatch_transition(
+        &self,
+        db: &mut Db,
+        id: i64,
+        token: &str,
+        attempt: i32,
+    ) -> Result<()> {
+        let client = db.get().await?;
         // Identity is resolved through immutable history and its proven binding,
         // never tenant/subject claims from an event payload or queue arguments.
         let row = client.query_one("SELECT b.tenant_id,b.subject_type,b.subject_id,b.flow,b.owner,o.event_key,o.transition_snapshot,h.id,h.from_status,h.status,h.kind,h.subject_version,h.actor_type,h.actor_id,h.impersonator,h.comment,h.comment_tag,h.assignees,h.attachments,h.metadata,h.tat,h.transitioned_at::text FROM base_workflow_transition_outbox o JOIN base_workflow_status_history h ON h.id=o.history_id JOIN base_workflow_bindings b ON b.id=h.binding_id WHERE o.id=$1", &[&id]).await?;
@@ -197,19 +205,19 @@ impl Engine {
                 transitioned_at: row.get(21),
             },
         };
-        drop(client);
+        db.release();
         for listener in self
             .registry
             .listeners
             .values()
             .filter(|l| l.subjects.contains(&event.subject_type.as_str()))
         {
-            let mut client = self.db.get().await?;
+            let client = db.get_mut().await?;
             let scope = SystemScope::rehydrate(&**client, event.tenant, None).await?;
             let mut tx = self
                 .boundary
                 .begin(
-                    &mut client,
+                    &mut *client,
                     scope.mutation_context("workflow.listener.delivered"),
                 )
                 .await?;
@@ -234,7 +242,7 @@ impl Engine {
             tx.commit().await?;
         }
         // Also prove tenant liveness when there are no listeners.
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         SystemScope::rehydrate(&**client, event.tenant, None).await?;
         Ok(())
     }
@@ -243,14 +251,19 @@ pub(crate) struct Delivery {
     pub engine: Arc<Engine>,
 }
 impl Handler for Delivery {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(id) = args.get("history_id").and_then(Value::as_i64) else {
                 return Outcome::Cancel("invalid_transition_reference");
             };
             let checked = async {
-                let mut client = self.engine.db.get().await?;
-                let tx = execution.begin(&mut client, "workflow.delivery.attempted").await?;
+                let client = db.get_mut().await?;
+                let tx = execution.begin(client, "workflow.delivery.attempted").await?;
                 let owns = tx.sql().query_opt("SELECT o.id FROM base_workflow_transition_outbox o JOIN base_workflow_status_history h ON h.id=o.history_id JOIN base_workflow_bindings b ON b.id=h.binding_id WHERE h.id=$1 AND b.tenant_id=$2", &[&id,&execution.tenant()]).await?.is_some();
                 tx.rollback().await?;
                 if owns {Ok(())} else {Err(Error::NotFound)}
@@ -266,10 +279,11 @@ impl Handler for Delivery {
                 ) => return Outcome::Cancel("transition_scope_unavailable"),
                 Err(_) => return Outcome::Retry("transition_store_unavailable"),
             }
-            match self.engine.deliver_transition(id).await {
+            match self.engine.deliver_transition(db, id).await {
                 Ok(DeliveryOutcome::Delivered) => Outcome::Completed,
                 Ok(DeliveryOutcome::Failed) => Outcome::Cancel("transition_delivery_failed"),
-                Ok(DeliveryOutcome::Skipped) => match self.engine.transition_terminal(id).await {
+                Ok(DeliveryOutcome::Skipped) => match self.engine.transition_terminal(db, id).await
+                {
                     Ok(Some(true)) => Outcome::Completed,
                     Ok(Some(false)) => Outcome::Cancel("transition_delivery_failed"),
                     _ => Outcome::Retry("transition_delivery_deferred"),

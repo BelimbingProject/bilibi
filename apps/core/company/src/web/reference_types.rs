@@ -211,7 +211,6 @@ struct FormView<'a> {
 }
 
 pub(super) struct ReferenceTypes {
-    db: Db,
     company: Arc<crate::CompanyService>,
     spec: &'static Spec,
     columns: ListColumns,
@@ -257,9 +256,8 @@ fn category_options() -> Vec<Choice> {
 }
 
 impl ReferenceTypes {
-    pub fn new(db: Db, company: Arc<crate::CompanyService>, spec: &'static Spec) -> Result<Self> {
+    pub fn new(company: Arc<crate::CompanyService>, spec: &'static Spec) -> Result<Self> {
         Ok(Self {
-            db,
             company,
             spec,
             columns: ListColumns::mount(spec.dom_table, builtins(spec))
@@ -272,8 +270,8 @@ impl ReferenceTypes {
         })
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         bilibi_authz::authorize_operator(&**client, scope, crate::LIST).await?;
         self.rows = match self.spec.kind {
             Kind::LegalEntityType => {
@@ -299,8 +297,8 @@ impl ReferenceTypes {
         Ok(())
     }
 
-    async fn fetch(&self, id: i64) -> Result<Option<TypeRow>> {
-        let client = self.db.get().await?;
+    async fn fetch(&self, db: &Db, id: i64) -> Result<Option<TypeRow>> {
+        let client = db.get().await?;
         Ok(match self.spec.kind {
             Kind::LegalEntityType => reference_types::get_legal_entity_type(&**client, id)
                 .await?
@@ -332,11 +330,11 @@ impl ReferenceTypes {
             errors: Vec::new(),
         });
     }
-    async fn open_edit(&mut self, id: Option<&str>) -> Result<()> {
+    async fn open_edit(&mut self, db: &Db, id: Option<&str>) -> Result<()> {
         let Some(id) = params::positive_id(id) else {
             return Ok(());
         };
-        let Some(row) = self.fetch(id).await? else {
+        let Some(row) = self.fetch(db, id).await? else {
             self.flash.put(StatusKind::Error, self.spec.not_found);
             return Ok(());
         };
@@ -406,7 +404,12 @@ impl ReferenceTypes {
     }
 
     /// Returns whether the catalog must be read again.
-    async fn save(&mut self, scope: &Scope, posted: HashMap<String, String>) -> Result<bool> {
+    async fn save(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        posted: HashMap<String, String>,
+    ) -> Result<bool> {
         let category = self.spec.category();
         let spec = self.spec;
         let Some(draft) = &mut self.draft else {
@@ -419,7 +422,7 @@ impl ReferenceTypes {
                 let outcome = match spec.kind {
                     Kind::LegalEntityType => self
                         .company
-                        .create_legal_entity_type(scope, &new)
+                        .create_legal_entity_type(db, scope, &new)
                         .await
                         .map(|outcome| match outcome {
                             Outcome::Saved(_) => Outcome::Saved(()),
@@ -427,7 +430,7 @@ impl ReferenceTypes {
                         }),
                     Kind::DepartmentType => self
                         .company
-                        .create_department_type(scope, &new)
+                        .create_department_type(db, scope, &new)
                         .await
                         .map(|outcome| match outcome {
                             Outcome::Saved(_) => Outcome::Saved(()),
@@ -458,7 +461,7 @@ impl ReferenceTypes {
                 let outcome = match spec.kind {
                     Kind::LegalEntityType => self
                         .company
-                        .update_legal_entity_type(scope, id, &update)
+                        .update_legal_entity_type(db, scope, id, &update)
                         .await
                         .map(|outcome| match outcome {
                             Outcome::Saved(_) => Outcome::Saved(()),
@@ -466,7 +469,7 @@ impl ReferenceTypes {
                         }),
                     Kind::DepartmentType => self
                         .company
-                        .update_department_type(scope, id, &update)
+                        .update_department_type(db, scope, id, &update)
                         .await
                         .map(|outcome| match outcome {
                             Outcome::Saved(_) => Outcome::Saved(()),
@@ -512,19 +515,19 @@ impl ReferenceTypes {
         }
     }
 
-    async fn toggle(&mut self, scope: &Scope, id: Option<&str>) -> Result<()> {
+    async fn toggle(&mut self, db: &mut Db, scope: &Scope, id: Option<&str>) -> Result<()> {
         let Some(id) = params::positive_id(id) else {
             return Ok(());
         };
         let result = match self.spec.kind {
             Kind::LegalEntityType => self
                 .company
-                .toggle_legal_entity_type(scope, id)
+                .toggle_legal_entity_type(db, scope, id)
                 .await
                 .map(|_| ()),
             Kind::DepartmentType => self
                 .company
-                .toggle_department_type(scope, id)
+                .toggle_department_type(db, scope, id)
                 .await
                 .map(|_| ()),
         };
@@ -543,11 +546,11 @@ impl ReferenceTypes {
     /// Deleting confirms through the shared dialog: the request holds the
     /// type whose consequence the dialog states, and `delete` acts on that
     /// held type rather than on a client-supplied id.
-    async fn request_delete(&mut self, id: Option<&str>) -> Result<()> {
+    async fn request_delete(&mut self, db: &Db, id: Option<&str>) -> Result<()> {
         let Some(id) = params::positive_id(id) else {
             return Ok(());
         };
-        match self.fetch(id).await? {
+        match self.fetch(db, id).await? {
             Some(row) => {
                 self.flash.clear();
                 self.pending_delete = Some(row);
@@ -556,13 +559,17 @@ impl ReferenceTypes {
         }
         Ok(())
     }
-    async fn delete(&mut self, scope: &Scope) -> Result<()> {
+    async fn delete(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let Some(row) = self.pending_delete.take() else {
             return Ok(());
         };
         let result = match self.spec.kind {
-            Kind::LegalEntityType => self.company.delete_legal_entity_type(scope, row.id).await,
-            Kind::DepartmentType => self.company.delete_department_type(scope, row.id).await,
+            Kind::LegalEntityType => {
+                self.company
+                    .delete_legal_entity_type(db, scope, row.id)
+                    .await
+            }
+            Kind::DepartmentType => self.company.delete_department_type(db, scope, row.id).await,
         };
         match result {
             Ok(()) => self.flash.put(StatusKind::Success, self.spec.deleted),
@@ -647,16 +654,15 @@ impl ReferenceTypes {
         })
     }
 
-    pub async fn view(&mut self, scope: &Scope, requery: bool) -> Result<String> {
+    pub async fn view(&mut self, db: &Db, scope: &Scope, requery: bool) -> Result<String> {
         if requery {
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         }
         let spec = self.spec;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let can_create = allowed(&**client, scope, crate::CREATE).await?;
         let can_update = allowed(&**client, scope, crate::UPDATE).await?;
         let can_delete = allowed(&**client, scope, crate::DELETE).await?;
-        drop(client);
 
         let mut actions = render(&BackLink {
             id: spec.dom_back,
@@ -876,7 +882,7 @@ impl LiveState<Scope, Error> for ReferenceTypes {
                             requery = false;
                         }
                         Some("edit") => {
-                            self.open_edit(get("id")).await?;
+                            self.open_edit(request.db, get("id")).await?;
                             requery = false;
                         }
                         Some("close_modal") => {
@@ -897,6 +903,7 @@ impl LiveState<Scope, Error> for ReferenceTypes {
                         Some("save") => {
                             requery = self
                                 .save(
+                                    request.db,
                                     request.scope,
                                     params::form_values_checked(
                                         event,
@@ -907,16 +914,18 @@ impl LiveState<Scope, Error> for ReferenceTypes {
                                 )
                                 .await?;
                         }
-                        Some("toggle_active") => self.toggle(request.scope, get("id")).await?,
+                        Some("toggle_active") => {
+                            self.toggle(request.db, request.scope, get("id")).await?
+                        }
                         Some("request_delete") => {
-                            self.request_delete(get("id")).await?;
+                            self.request_delete(request.db, get("id")).await?;
                             requery = false;
                         }
                         Some("cancel_delete") => {
                             self.pending_delete = None;
                             requery = false;
                         }
-                        Some("delete") => self.delete(request.scope).await?,
+                        Some("delete") => self.delete(request.db, request.scope).await?,
                         Some("clear-flash") => {
                             self.flash.dismiss(get("key"));
                             requery = false;
@@ -925,7 +934,7 @@ impl LiveState<Scope, Error> for ReferenceTypes {
                     }
                 }
             }
-            let html = self.view(request.scope, requery).await?;
+            let html = self.view(request.db, request.scope, requery).await?;
             Ok(LiveBody {
                 html,
                 ..LiveBody::default()

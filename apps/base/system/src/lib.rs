@@ -35,7 +35,6 @@ pub const LOCALIZATION_MANAGE: &str = "admin.system.localization.manage";
 
 #[derive(Clone)]
 struct Pages {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     locales: Arc<Locales>,
     perf: Arc<Recorder>,
@@ -47,8 +46,8 @@ struct Pages {
     mailer: Arc<bilibi_mail::Mailer>,
 }
 impl Pages {
-    async fn authorize(&self, scope: &Scope, capability: &str) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn authorize(&self, db: &Db, scope: &Scope, capability: &str) -> Result<()> {
+        let client = db.get().await?;
         bilibi_authz::authorize_operator(&**client, scope, capability).await?;
         Ok(())
     }
@@ -133,10 +132,10 @@ impl Page<Scope, Error> for Pages {
         }
         self.title(operation).map(str::to_owned)
     }
-    fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+    fn render<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             if matches!(request.operation, "tables" | "table") {
-                let html = self.tables.render(&request).await?;
+                let html = self.tables.render(&mut request).await?;
                 let title = request.path.get("table").cloned();
                 return Ok(PageBody {
                     html: html.to_string(),
@@ -147,29 +146,32 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let html = match request.operation {
                 "instance" => {
-                    instance_editor::Editor::new(self.clone())
+                    instance_editor::Editor::new(request.db, self.clone())
                         .await?
-                        .body(scope)
+                        .body(request.db, scope)
                         .await?
                 }
                 "installation" => {
-                    installation_editor::Editor::new(self.clone())
+                    installation_editor::Editor::new(request.db, self.clone())
                         .await?
-                        .body(scope)
+                        .body(request.db, scope)
                         .await?
                 }
                 "info" => {
-                    self.authorize(scope, INFO_VIEW).await?;
-                    info::page(self, scope).await?
+                    self.authorize(request.db, scope, INFO_VIEW).await?;
+                    info::page(request.db, self, scope).await?
                 }
                 "localization" => {
-                    self.authorize(scope, LOCALIZATION_MANAGE).await?;
-                    localization::Editor::new(self.clone()).body(scope).await?
+                    self.authorize(request.db, scope, LOCALIZATION_MANAGE)
+                        .await?;
+                    localization::Editor::new(self.clone())
+                        .body(request.db, scope)
+                        .await?
                 }
                 "inspector" => {
-                    self.authorize(scope, MENU_VIEW).await?;
+                    self.authorize(request.db, scope, MENU_VIEW).await?;
                     inspector::Inspector::new(self.clone(), request.query)?
-                        .body(scope)
+                        .body(request.db, scope)
                         .await?
                 }
                 _ => return Err(Error::NotFound),
@@ -184,22 +186,27 @@ impl Page<Scope, Error> for Pages {
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             if matches!(request.operation, "tables" | "table") {
-                return Ok(Some(self.tables.mount(&request).await?));
+                return Ok(Some(self.tables.mount(request.db, &request).await?));
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
-                "instance" => Box::new(instance_editor::Editor::new(self.clone()).await?),
-                "installation" => Box::new(installation_editor::Editor::new(self.clone()).await?),
+                "instance" => {
+                    Box::new(instance_editor::Editor::new(request.db, self.clone()).await?)
+                }
+                "installation" => {
+                    Box::new(installation_editor::Editor::new(request.db, self.clone()).await?)
+                }
                 "localization" => {
-                    self.authorize(scope, LOCALIZATION_MANAGE).await?;
+                    self.authorize(request.db, scope, LOCALIZATION_MANAGE)
+                        .await?;
                     Box::new(localization::Editor::new(self.clone()))
                 }
                 "inspector" => {
-                    self.authorize(scope, MENU_VIEW).await?;
+                    self.authorize(request.db, scope, MENU_VIEW).await?;
                     Box::new(inspector::Inspector::new(self.clone(), request.query)?)
                 }
                 "info" => {
-                    self.authorize(scope, INFO_VIEW).await?;
+                    self.authorize(request.db, scope, INFO_VIEW).await?;
                     Box::new(info::Snapshot::new(self.clone()))
                 }
                 _ => return Err(Error::NotFound),
@@ -318,13 +325,12 @@ inventory::submit! {
         Service { id: "base/system.install-role", factory: |_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(instance::InstallRole)))) },
         Service { id: SERVICE, factory: |services| {
             let instances = Arc::new(Instances {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 settings: services.get("base/settings.store")?,
                 boundary: services.get("base/database.mutations")?,
                 step_up: services.get(bilibi_step_up::SERVICE)?,
                 composition: services.get("bootstrap.composition")?,
             });
-            instances.step_up.bind_enforcement(Arc::new(instance_editor::EnforcementPolicy { db: instances.db.clone(), settings: instances.settings.clone() }))?;
+            instances.step_up.bind_enforcement(Arc::new(instance_editor::EnforcementPolicy { settings: instances.settings.clone() }))?;
             Ok(instances)
         } },
         Service { id: "base/system.pages", factory: |services| {
@@ -333,7 +339,6 @@ inventory::submit! {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(Pages {
                 instances: services.get(SERVICE)?,
                 mailer: services.get(bilibi_mail::SERVICE)?,
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 boundary: services.get("base/database.mutations")?,
                 locales: services.get("base/locale.locales")?,
                 perf: services.get("base/perf.recorder")?,
@@ -341,7 +346,6 @@ inventory::submit! {
                 routes: Arc::new(catalog.entries::<Route>(ROUTES)?.iter().map(|e| e.get::<Route>()).collect::<bilibi_module_registry::Result<_>>()?),
                 modules: Arc::new({ let mut names: Vec<_> = modules.iter().map(|m| m.id).collect(); names.sort(); names }),
                 tables: database_tables::DatabaseTables::new(
-                    services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     &modules,
                 ),
             }))))

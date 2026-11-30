@@ -54,50 +54,80 @@ not panic or perform durable work: process failure can lose fan-out, and durable
 work belongs in a transactional Queue/outbox. Share the outer boundary rather
 than opening or committing an inner transaction.
 
-# The connection pool
+# Units of work
 
-**One pool per process, bounded in size and in waiting time: `pool(url)` builds it from the environment.**
+**The host opens one unit of work per request, live event, job attempt, tick or command and passes it down as `db`; module code never reaches the pool ([ADR 38](../../../docs/architecture/decisions/38-one-connection-per-unit-of-work.md), [src/unit.rs](src/unit.rs)).**
+
+`bilibi_database::Db` is the unit: at most one pooled connection, taken on first use and kept until the unit ends or releases it. It is not `Clone`, and nothing in it yields a second connection.
+
+| You need | Use |
+| --- | --- |
+| To read | Take `db: &Db` and call `db.get().await?`. Futures sharing `&Db` share its one connection. |
+| To refuse immediately when no pool slot is free | Call `db.try_get().await?`; creating or checking an available connection can still take time. |
+| A transaction | Take `db: &mut Db` and begin it on `db.get_mut().await?`. It borrows the unit exclusively, so nested work takes the transaction (`&mut MutationTransaction`, `&Transaction`), as the `_in` methods do. |
+| Part of the work to undo on its own | A savepoint of the caller's transaction, never a transaction of your own. |
+| A review that must run the owner’s write to calculate its answer | Use the plan’s preview savepoint. The same mutation code runs on the caller’s transaction, then the savepoint rolls back before the review returns. |
+| To wait on something slow outside the database (a model, an HTTP call, a scan, a long render) | `db.release()` first: the connection goes back to the pool and the next use takes one again. |
+| To run bounded child work concurrently | `db.parallel()` releases the parent connection, runs at most four child units, and returns completed results by the deadline. It closes a child's connection if its task is cancelled; clean completions return it to the pool. |
+| A connection that carries session state (a session lock, a session setting) | `db.mark_session_state()`: when the unit lets it go it is closed, never returned. |
+| To drop a connection whose transaction could not be rolled back | `db.discard()`. |
+| A connection that was closed (a guard that could not end its session lock closes it, as the server may) | Nothing: the next `db.get_mut()` takes another. |
+| To survive an owner's panic in a sweep over many owners | `db.isolated(async \|db\| ..)`, never a spawned task. |
+| A write that must commit even when the unit rolls back (an audited reveal, a spent code, a capture failure, an exchange) | `Independent` (service `bilibi_database::INDEPENDENT`): `independent.open("why")`, one short write, after the unit's own connection. |
+| Work nobody waits for (an alert mailed after a sign-in, a listener) | `Background` (service `bilibi_database::BACKGROUND`): `background.spawn("why", move \|db\| async move { .. })`, a fresh unit in a new task. |
+| To refresh a page when PostgreSQL reports a commit | Subscribe to a code-declared channel through `Notifications` (`bilibi_database::NOTIFICATIONS`). The host shares one listener per channel and passes subscribers a payload or a refresh hint. |
+
+- **Never** keep a `Db` in a field, clone one (it cannot be cloned), or hand one to a spawned task: the task is another unit, opened by a host.
+- When you add a use of `Independent`, `Background` or `Notifications`, explain why it needs separate database work under `## Exceptions` in the pull request (`scripts/exceptions.py`).
+- `bilibi_database` re-exports the connection types a module sees (`ClientWrapper`, `UnitTransaction`, `PoolError`), so no module depends on `deadpool-postgres`.
+
+## Who opens units
+
+**Only hosts depend on `bilibi-database-pool`, where `Pool` and `Pool::open` live; `scripts/db-hosts.py` fails the build otherwise.**
+
+| Unit of work | Opened by |
+| --- | --- |
+| A web request, a download, an agent call, a webhook | `bilibi-web`, per request (`PageRequest::db`, `DownloadRequest::db`) |
+| A live-page event or refresh | `bilibi-web`, per event (`LiveRequest::db`) |
+| A queued job attempt | `bilibi-queue`'s executor (`Handler::perform`'s `db`) |
+| A schedule tick, a resident reading, a performance or Software loop step | `bilibi-schedule`, `bilibi-residents`, `bilibi-perf`, and `bilibi-web` for the Software loops |
+| A command (`bilibi-web migrate`, `seed`, ...) or a walkthrough's `main` | The command; a walkthrough takes the pool crate as a dev-dependency |
+
+- Subscribe to a code-declared PostgreSQL channel through `Notifications` (`bilibi_database::NOTIFICATIONS`). The host opens one listener per channel outside the pool. The subscription yields notices and refresh hints. Read the records from your own unit with normal authorization.
+- A walkthrough that plays two people at once runs each in its own task with its own unit: `bilibi_walkthrough_fixture::race` and `Held` (another session's open transaction). Its own checks use `bilibi_walkthrough_fixture::checking()`, a connection outside the pool.
+- A runtime crate cannot depend on a walkthrough fixture. Fixtures can open connections to arrange data and check assertions outside the app's unit.
+- Clippy refuses `tokio_postgres::connect` outside the few named host sites (`clippy.toml`).
+
+## The run-time backstop
+
+**A task that holds a connection or is waiting for one is refused a second checkout through another unit. The refusal names both call sites.**
+
+- Why: once more callers than connections each hold one and ask for a second, every one of them waits out the pool and is refused (#406, #539). Types keep module code from doing it; the backstop catches a host that does.
+- A task holding an independent connection is refused a pooled one: the order is always the unit's own connection first, then the independent one, and only one independent at a time.
+- A Tokio task includes every branch of its `tokio::join!`. When `block_on` drives the future directly, the thread identifies the task.
+
+## The pool
+
+**One pool per process, bounded in size and in waiting time: `bilibi_database_pool::pool(url)` builds it from the environment.**
 
 | Limit | Environment | Default | Range |
 | --- | --- | --- | --- |
 | Connections the process may hold | `DATABASE_POOL_SIZE` | 16 | 1 to 1000 |
-| Seconds a caller waits for a free one | `DATABASE_POOL_WAIT_SECONDS` | 5 | 1 to 300 |
+| Seconds a unit waits for a free one | `DATABASE_POOL_WAIT_SECONDS` | 5 | 1 to 300 |
+| Connections of the independent pool | `DATABASE_INDEPENDENT_POOL_SIZE` | 4 | 1 to 100 |
 
-- Pages, live sockets, Queue slots, the Scheduler and the Software loops share this pool.
-- A caller that finds it empty for the whole wait gets `Error::Pool` (`Error::is_pool_exhausted`): a page answers 503, a job retries. Nothing waits for ever.
+- Pages, live sockets, Queue slots, the Scheduler and the Software loops share it, one connection per open unit at most.
+- A unit that finds it empty for the whole wait gets `Error::Pool` (`Error::is_pool_exhausted`): a page answers 503, a job retries. Nothing waits for ever.
 - These are environment values, not settings, because the pool exists before a setting can be read. A value outside its range refuses the start and names the variable.
-- System Info shows the size in use as Pool Size.
-- `pool_with(url, PoolLimits { size, wait })` is for a private host or a walkthrough that needs its own limits.
-- The timeout turns a lock-up into refusals; it does not make nested asks right. `Db::get` checks them: see the next section.
+- System Info shows the size in use as Pool Size. `pool_with(url, PoolLimits { size, wait, independent })` is for a private host or a walkthrough.
 
-Proof, on any reachable PostgreSQL database (it runs only `SELECT 1`):
+Proof, on any reachable PostgreSQL database (it runs only `SELECT 1` and `pg_backend_pid()`):
 
 ```sh
 cargo run -p bilibi-database --example pool-walkthrough
 ```
 
-It prints the refusal of a third caller on a two-connection pool after the wait, a returned connection serving the next caller, six tracked callers whose nested checkouts are refused immediately while both pool slots remain occupied, and the environment limits with their refusals. It also proves that a second checkout is refused with both call sites and that independent checkouts still work.
-
-## One connection per task
-
-**A task that holds a pooled connection must not ask the pool for another; `Db::get` checks it ([src/pool.rs](src/pool.rs)).**
-
-`bilibi_database::Db` wraps the pool; it is no longer an alias for `deadpool_postgres::Pool`. Checkouts return `bilibi_database::Connection`, which dereferences to the client. `get`, `status`, `timeouts` and `resize` retain their calling forms; replace `deadpool_postgres::Object::take(connection)` with `bilibi_database::Connection::take(connection)`.
-
-Why: once more callers than connections each hold one and ask for a second, every one of them waits out the pool and is refused (#406, #539).
-
-| You need | Use |
-| --- | --- |
-| A connection | `db.get().await?` |
-| To read while you already hold one | Pass the one you hold: `&(impl ProofClient + ?Sized)`, a `&Transaction`, or the `OperationClient` you were given |
-| To call a service that takes its own | Drop your connection first |
-| An independent checkout from either standalone or nested service work | `db.get_independent("why")`, which waits for a first tracked slot and refuses immediately for a second when the pool is full |
-| A single, named connection that must be separate while you hold a pool slot | `db.try_get_detached("why")`, which refuses immediately when the pool is full |
-| A single, named connection that must be separate and can safely wait for admission | `db.get_detached("why")`, with the reason the pool cannot be starved by it |
-| A connection that carries session state (a session lock, a session setting) | `Connection::take(db.get().await?)`: closed when dropped, never returned to the pool, and no longer counted |
-
-- **What counts as a task:** the Tokio task, or the thread for the future a `block_on` drives (a walkthrough's `main`). `tokio::join!` branches are one task. A spawned task starts with none.
-- **A second ask is refused immediately** with a pool error naming both call sites; it never waits for a pool slot.
+It shows an empty pool refusing the next unit after its wait, six callers on two connections each refused a second unit at once, one unit running reads, a transaction and joined reads on one backend, `release`, `discard` and session state closing connections, `isolated` catching a panic, the independent order, a background unit, and the environment limits with their refusals.
 
 # Schema ownership
 
@@ -172,4 +202,4 @@ ordering, concurrent seed serialization and exclusion of non-production contribu
 
 Use `MutationTransaction::coordinate` when an owner operation must call several existing audited `_in` methods before returning one result. Each nested owner still uses `mutate` or `record`; its changes are captured once. An error or cancelled continuation permanently prevents the outer commit, even if a caller catches the error after an earlier nested write succeeded. Workflow uses this seam to keep the final approval decision and its owner's business effect together.
 
-After a transaction is poisoned or a coordinated continuation fails, explicit rollback has 250 ms to complete. Commit on that transaction also takes the rollback path. If rollback cannot be confirmed, the boundary returns `Error::UnrecoveredTransaction`. The owner of the pooled connection must discard it with `Connection::take`.
+After a transaction is poisoned or a coordinated continuation fails, explicit rollback has 250 ms to complete. Commit on that transaction also takes the rollback path. If rollback cannot be confirmed, the boundary returns `Error::UnrecoveredTransaction`. The unit that held it must close the connection with `db.discard()`.

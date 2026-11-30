@@ -79,7 +79,6 @@ impl Store {
 
 #[derive(Clone)]
 pub struct Pages {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     lists: Arc<PickLists>,
     pub store: Arc<Store>,
@@ -89,7 +88,6 @@ pub fn service(
 ) -> bilibi_module_registry::Result<bilibi_module_registry::Value> {
     Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(
         Arc::new(Pages {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             boundary: services.get("base/database.mutations")?,
             lists: services.get(SERVICE)?,
             store: STORE.clone(),
@@ -141,7 +139,7 @@ impl Cases {
         })
     }
 
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "grid" => {
@@ -193,7 +191,7 @@ impl Cases {
                 self.draft.category = category;
                 self.draft.region = form.get("region").cloned().unwrap_or_default();
             }
-            "save_case" => self.save(scope).await?,
+            "save_case" => self.save(db, scope).await?,
             _ => return Err(Error::Invalid),
         }
         Ok(())
@@ -201,7 +199,7 @@ impl Cases {
 
     /// Checks each code that changed in the owner's transaction, as a Domain
     /// record's save does, then keeps the case.
-    async fn save(&mut self, scope: &Scope) -> Result<()> {
+    async fn save(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.errors.clear();
         let stored = self
             .pages
@@ -222,11 +220,11 @@ impl Cases {
         if !self.errors.is_empty() {
             return Ok(());
         }
-        let mut client = self.pages.db.get().await?;
+        let client = db.get_mut().await?;
         let tx = self
             .pages
             .boundary
-            .begin(&mut client, scope.mutation_context("reference.case.save"))
+            .begin(client, scope.mutation_context("reference.case.save"))
             .await?;
         let mut checks = Vec::new();
         if draft.category != stored.category {
@@ -271,11 +269,11 @@ impl Cases {
 
     /// How a stored code reads: its label in the reader's language, marked
     /// when retired.
-    async fn shown(&self, scope: &Scope, list: &str, code: &str) -> Result<Html> {
+    async fn shown(&self, db: &Db, scope: &Scope, list: &str, code: &str) -> Result<Html> {
         if code.is_empty() {
             return Ok(Html::text("—"));
         }
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         Ok(
             match self.pages.lists.label(&**client, scope, list, code).await? {
                 Some(label) if label.retired => {
@@ -294,12 +292,13 @@ impl Cases {
     /// is retired, so an existing case still shows what it holds.
     async fn options(
         &self,
+        db: &Db,
         scope: &Scope,
         list: &str,
         parent: Option<&str>,
         current: &str,
     ) -> Result<Vec<Choice>> {
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let mut choices = self
             .pages
             .lists
@@ -318,7 +317,7 @@ impl Cases {
         Ok(choices)
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let cases = self.pages.store.cases(scope.tenant());
         self.columns.load(&cases, |case| case.id.to_string());
         let mut rows = Vec::with_capacity(cases.len());
@@ -328,13 +327,14 @@ impl Cases {
                 .slot("case", Html::text(&format!("#{}", case.id)))
                 .slot(
                     "category",
-                    self.shown(scope, CATEGORY, &case.category).await?,
+                    self.shown(db, scope, CATEGORY, &case.category).await?,
                 )
                 .slot(
                     "subcategory",
-                    self.shown(scope, SUBCATEGORY, &case.subcategory).await?,
+                    self.shown(db, scope, SUBCATEGORY, &case.subcategory)
+                        .await?,
                 )
-                .slot("region", self.shown(scope, REGION, &case.region).await?);
+                .slot("region", self.shown(db, scope, REGION, &case.region).await?);
             let id = format!("reference-case-{key}-edit");
             row.actions = render(IconButton {
                 id: &id,
@@ -367,7 +367,9 @@ impl Cases {
                 .collect::<Vec<_>>()
         };
         let mut fields = Html::EMPTY;
-        let category = self.options(scope, CATEGORY, None, &draft.category).await?;
+        let category = self
+            .options(db, scope, CATEGORY, None, &draft.category)
+            .await?;
         fields.push(&render(
             bilibi_ui::Field::in_form("case", "category")
                 .id("reference-case-category")
@@ -382,6 +384,7 @@ impl Cases {
             Vec::new()
         } else {
             self.options(
+                db,
                 scope,
                 SUBCATEGORY,
                 Some(&draft.category),
@@ -401,7 +404,7 @@ impl Cases {
             sub = sub.hint("Choose a category first.").disabled();
         }
         fields.push(&render(sub)?);
-        let region = self.options(scope, REGION, None, &draft.region).await?;
+        let region = self.options(db, scope, REGION, None, &draft.region).await?;
         fields.push(&render(
             bilibi_ui::Field::in_form("case", "region")
                 .id("reference-case-region")
@@ -480,10 +483,10 @@ impl LiveState<Scope, Error> for Cases {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
-                self.event(request.scope, value).await?;
+                self.event(request.db, request.scope, value).await?;
             }
             Ok(LiveBody {
-                html: self.render(request.scope).await?,
+                html: self.render(request.db, request.scope).await?,
                 ..LiveBody::default()
             })
         })
@@ -501,7 +504,7 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             Ok(PageBody {
-                html: Cases::new(self.clone())?.render(scope).await?,
+                html: Cases::new(self.clone())?.render(request.db, scope).await?,
                 live: true,
                 title: None,
             })

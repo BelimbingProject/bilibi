@@ -14,7 +14,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use bilibi_database::{pool, Result as DbResult};
+use bilibi_database::Result as DbResult;
 use bilibi_integration::{
     Call, Direction, Filter, Incoming, Integration, Origin, Outcome, Outgoing, DELETE, LIST,
     SERVICE,
@@ -23,10 +23,7 @@ use bilibi_module_registry::Services;
 use bilibi_schedule::Schedule;
 use bilibi_tenancy::Authentication;
 use serde_json::json;
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::time::{Duration, SystemTime};
 
 fn show(label: &str, result: Result<impl std::fmt::Debug, impl std::fmt::Display>) {
     match result {
@@ -90,12 +87,23 @@ async fn main() -> DbResult<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(
+        &std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?,
+    )?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -104,9 +112,7 @@ async fn main() -> DbResult<()> {
     let integration = services.get::<Integration>(SERVICE)?;
     let schedule = services.get::<Schedule>("base/schedule.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = db.get_mut().await?;
 
     // Fixture: tenant 1 is the operator; user 4 is its grant_all admin. Tenant
     // 2's manager (user 5) may list only; tenant 1's viewer (user 2) nothing.
@@ -431,11 +437,11 @@ async fn main() -> DbResult<()> {
     if let Some(id) = &missing_id {
         show(
             "tenant 2 deletes tenant 1 row",
-            integration.delete(&mut client, &other, id).await,
+            integration.delete(client, &other, id).await,
         );
         show(
             "operator admin deletes",
-            integration.delete(&mut client, &admin, id).await,
+            integration.delete(client, &admin, id).await,
         );
         show(
             "deleted row",
@@ -464,13 +470,13 @@ async fn main() -> DbResult<()> {
         show(
             "prune 30 days",
             integration
-                .prune_payloads(&mut client, 30, SystemTime::now())
+                .prune_payloads(client, 30, SystemTime::now())
                 .await,
         );
         show(
             "prune again",
             integration
-                .prune_payloads(&mut client, 30, SystemTime::now())
+                .prune_payloads(client, 30, SystemTime::now())
                 .await,
         );
         show(
@@ -553,7 +559,7 @@ async fn main() -> DbResult<()> {
         plan.chars().take(160).collect(),
     );
     let pruned = integration
-        .prune_rows(&mut client, 180, SystemTime::now())
+        .prune_rows(client, 180, SystemTime::now())
         .await?;
     let left: i64 = client
         .query_one(
@@ -568,7 +574,7 @@ async fn main() -> DbResult<()> {
         format!("deleted {pruned}, left {left}"),
     );
     let again = integration
-        .prune_rows(&mut client, 180, SystemTime::now())
+        .prune_rows(client, 180, SystemTime::now())
         .await?;
     let page = integration.list(&**client, &admin, &bulk, 1, 25).await?;
     check(
@@ -581,9 +587,7 @@ async fn main() -> DbResult<()> {
     );
     show(
         "retention of 0 days is refused",
-        integration
-            .prune_rows(&mut client, 0, SystemTime::now())
-            .await,
+        integration.prune_rows(client, 0, SystemTime::now()).await,
     );
     let registered = schedule.definition("base/integration-payload-retention");
     println!(

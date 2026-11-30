@@ -248,23 +248,24 @@ pub use sign_in::{PendingSignIn, PORTAL_SIGN_IN, SIGN_IN};
 
 /// Global sign-in, continued through neutral admission policy.
 pub async fn login(
+    db: &mut Db,
     users: &UserService,
     email: &str,
     password: &str,
 ) -> std::result::Result<Login, CredentialError> {
     users
-        .begin_sign_in(identity::Audience::Staff, None, email, password)
+        .begin_sign_in(db, identity::Audience::Staff, None, email, password)
         .await
 }
 
 async fn logout(
-    db: &Db,
+    db: &mut Db,
     mutations: &bilibi_database::MutationBoundary,
     token: &str,
     csrf: &str,
     sessions: &Sessions,
 ) -> Result<()> {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let scope = guard(&**client, token, sessions).await?;
     if scope.csrf != csrf {
         return Err(Error::Forbidden);
@@ -273,7 +274,7 @@ async fn logout(
     // live page of this session is signed out and the account's
     // session-ended notice is recorded with the sign-out.
     let mut tx = mutations
-        .begin(&mut client, scope.mutation_context("session.sign_out"))
+        .begin(&mut *client, scope.mutation_context("session.sign_out"))
         .await?;
     sessions.delete(&mut tx, &scope, token).await?;
     tx.commit().await
@@ -281,7 +282,6 @@ async fn logout(
 
 pub struct UserService {
     pub sessions: std::sync::Arc<Sessions>,
-    pub db: Db,
     pub notifications: Notifications,
     pub(crate) notification_boundary: std::sync::Arc<bilibi_notifications::NotificationBoundary>,
     pub mutations: std::sync::Arc<MutationBoundary>,
@@ -289,6 +289,11 @@ pub struct UserService {
     pub(crate) persons: std::sync::Arc<bilibi_person::PersonService>,
     pub(crate) affiliations: std::sync::Arc<bilibi_affiliation::AffiliationService>,
     mailer: std::sync::Arc<bilibi_mail::Mailer>,
+    /// Mail sent after a write commits, on a unit of its own (ADR 38).
+    background: std::sync::Arc<bilibi_database::Background>,
+    /// 2FA proof and failure evidence, which must survive the caller's
+    /// rollback (ADR 38).
+    independent: std::sync::Arc<bilibi_database::Independent>,
     templates: std::sync::Arc<bilibi_templates::Templates>,
     settings: std::sync::Arc<bilibi_settings::Settings>,
     media: std::sync::Arc<bilibi_media::Media>,
@@ -309,11 +314,10 @@ inventory::submit! {
         id:"core/user",layer:bilibi_module_registry::Layer::Core,
         dependencies:&["base/authz_agent","base/integration","base/agent_api","base/labels","base/database","base/security","base/step_up","base/system","base/notifications","base/tenancy","base/session","base/events","base/principal_directory","base/mail","base/templates","base/media","base/settings","base/datetime","base/locale","base/ui","base/audit","base/authz","base/menu","base/grid","base/dashboard","base/party_ids","base/records","base/personal_data","base/privacy","core/company","core/person","core/affiliation"],migrations:&[MIGRATION,CREDENTIALS_MIGRATION,PINS_MIGRATION,NOTIFICATIONS_MIGRATION,database_queries::MIGRATION,database_queries::DROP_PROMPT,BOOTSTRAP_MIGRATION,IDENTITY_MIGRATION,ACCOUNTS_MIGRATION,IMPERSONATION_MIGRATION,BOOTSTRAP_AFFILIATION_MIGRATION,MOVED_PINS_MIGRATION,TWO_FACTOR_MIGRATION,TWO_FACTOR_RECOVERY_DROP,sign_in::MIGRATION,sso::MIGRATION,sso::RUNTIME_MIGRATION,CREDENTIAL_ATTEMPTS_MIGRATION,BARE_ICON_NAMES_MIGRATION,scim::MIGRATION,DATABASE_TABLE_PIN_ICONS_MIGRATION,ACCOUNT_KIND_MIGRATION,PIN_WORKSPACE_ADDRESSES,("core-user-024-desks",include_str!("../migrations/024-desks.sql")),("core-user-025-tenant-accounts",include_str!("../migrations/025-tenant-accounts.sql")),("core-user-026-provider-step-up-proof",include_str!("../migrations/026-provider-step-up-proof.sql")),ANONYMISED_MIGRATION,SIGN_IN_IDENTITIES_MIGRATION,ICON_RENAMES_MIGRATION,MEMBERSHIP_INVITATIONS_MIGRATION,TWO_FACTOR_IDENTITY_SEAL_MIGRATION,TENANT_OWNER_BOOTSTRAP_MIGRATION,("core-user-033-portable-identity-authority",include_str!("../migrations/033-portable-identity-authority.sql")),("core-user-034-identity-lifecycle",include_str!("../migrations/034-identity-lifecycle.sql")),("core-user-035-two-factor-reset-requests",include_str!("../migrations/035-two-factor-reset-requests.sql")),OWNERSHIP_TRANSFER_MIGRATION,("core-user-037-operator-chosen-owner",include_str!("../migrations/037-operator-chosen-owner.sql"))],
         services:&[bilibi_module_registry::Service {id:"core/user.database_queries",factory:|services| {
-            Ok(std::sync::Arc::new(database_queries::QueryService::new(services.get::<Db>("base/database.pool")?.as_ref().clone(), services.get("base/database.mutations")?, services.get("base/tenancy.authentication")?)))
+            Ok(std::sync::Arc::new(database_queries::QueryService::new( services.get("base/database.mutations")?, services.get("base/tenancy.authentication")?)))
         }},bilibi_module_registry::Service {id:"core/user.query-pages",factory:|services| {
             Ok(std::sync::Arc::new(bilibi_ui::page::PageService(std::sync::Arc::new(query_ui::Pages {
-                queries:services.get("core/user.database_queries")?, db:services.get::<Db>("base/database.pool")?.as_ref().clone(),
-                display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,
+                queries:services.get("core/user.database_queries")?, display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,
             }))))
         }},bilibi_module_registry::Service {id:"core/user.accounts",factory:|services| {
             let notifications = Notifications::default();
@@ -334,7 +338,7 @@ inventory::submit! {
                     Err(error) => Some(Err(error)),
                 })
                 .collect::<bilibi_module_registry::Result<Vec<_>>>()?;
-            let users = std::sync::Arc::new(UserService {staff_assignments,pin_routes,identities:sso::Registry::default(),sso_grants:services.get("base/authz.grants")?,sso_parties:services.get("base/tenancy.parties")?,sessions:services.get("base/session.sessions")?,mutations:services.get("base/database.mutations")?,authentication:services.get("base/tenancy.authentication")?,persons:services.get(bilibi_person::SERVICE)?,affiliations:services.get(bilibi_affiliation::SERVICE)?,db:services.get::<Db>("base/database.pool")?.as_ref().clone(),notification_boundary:services.get("base/notifications.sink")?,notifications,mailer:services.get("base/mail.mailer")?,templates:services.get(bilibi_templates::SERVICE)?,media:services.get(bilibi_media::SERVICE)?,settings:services.get("base/settings.store")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,signer:Signer::from_hex(std::env::var("BILIBI_USER_SIGNING_KEY").ok().as_deref()),origin:std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),step_up:services.get(bilibi_step_up::SERVICE)?});
+            let users = std::sync::Arc::new(UserService {staff_assignments,pin_routes,identities:sso::Registry::default(),sso_grants:services.get("base/authz.grants")?,sso_parties:services.get("base/tenancy.parties")?,sessions:services.get("base/session.sessions")?,mutations:services.get("base/database.mutations")?,authentication:services.get("base/tenancy.authentication")?,persons:services.get(bilibi_person::SERVICE)?,affiliations:services.get(bilibi_affiliation::SERVICE)?,notification_boundary:services.get("base/notifications.sink")?,notifications,mailer:services.get("base/mail.mailer")?,background:services.get(bilibi_database::BACKGROUND)?,independent:services.get(bilibi_database::INDEPENDENT)?,templates:services.get(bilibi_templates::SERVICE)?,media:services.get(bilibi_media::SERVICE)?,settings:services.get("base/settings.store")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,signer:Signer::from_hex(std::env::var("BILIBI_USER_SIGNING_KEY").ok().as_deref()),origin:std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),step_up:services.get(bilibi_step_up::SERVICE)?});
             users.register_identity_provider("oidc", std::sync::Arc::new(sso::oidc::Oidc(services.get("base/integration.exchanges")?)))?;
             users.step_up.register(sso::factor::METHOD, std::sync::Arc::new(sso::factor::Factor(users.clone())))?;
             let authenticator = std::sync::Arc::new(two_factor::Authenticator(users.clone()));
@@ -351,7 +355,7 @@ inventory::submit! {
         }},
         bilibi_module_registry::Service{id:"core/user.sso-pages",factory:|services|Ok(std::sync::Arc::new(bilibi_ui::page::PageService(std::sync::Arc::new(sso::web::Pages{users:services.get("core/user.accounts")?,contracts:services.get(bilibi_agent_api::page::SERVICE)?}))))},
         bilibi_module_registry::Service {id:"core/user.pages",factory:|services| {
-            Ok(std::sync::Arc::new(bilibi_ui::page::PageService(std::sync::Arc::new(web::Pages {users:services.get("core/user.accounts")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,db:services.get::<Db>("base/database.pool")?.as_ref().clone(),grants:services.get("base/authz.grants")?,contracts:services.get(bilibi_agent_api::page::SERVICE)?}))))
+            Ok(std::sync::Arc::new(bilibi_ui::page::PageService(std::sync::Arc::new(web::Pages {users:services.get("core/user.accounts")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,grants:services.get("base/authz.grants")?,contracts:services.get(bilibi_agent_api::page::SERVICE)?}))))
         }}, bilibi_module_registry::Service {id:account_ui::PROFILE_SERVICE,factory:|services| {
             Ok(services.get::<bilibi_ui::page::PageService<bilibi_security::Scope, Error>>("core/user.pages")?)
         }}, bilibi_module_registry::Service {id:administration::SERVICE,factory:administration::service}],
@@ -361,10 +365,11 @@ inventory::submit! {
 impl UserService {
     pub async fn login(
         &self,
+        db: &mut Db,
         email: &str,
         password: &str,
     ) -> std::result::Result<Login, CredentialError> {
-        self.begin_sign_in(identity::Audience::Staff, None, email, password)
+        self.begin_sign_in(db, identity::Audience::Staff, None, email, password)
             .await
     }
     /// Portable sign-in bound to a selected tenant membership. The target is
@@ -372,6 +377,7 @@ impl UserService {
     /// membership and unknown targets are indistinguishable from bad credentials.
     pub async fn login_to_tenant(
         &self,
+        db: &mut Db,
         tenant: i64,
         email: &str,
         password: &str,
@@ -379,7 +385,7 @@ impl UserService {
         if tenant <= 0 {
             return Err(CredentialError::Rejected);
         }
-        self.begin_sign_in(identity::Audience::Staff, Some(tenant), email, password)
+        self.begin_sign_in(db, identity::Audience::Staff, Some(tenant), email, password)
             .await
     }
     /// A customer's sign-in at the portal of `tenant`, which the caller
@@ -390,6 +396,7 @@ impl UserService {
     /// accounts. The host keeps the resulting session in the portal cookie.
     pub async fn portal_login(
         &self,
+        db: &mut Db,
         tenant: i64,
         email: &str,
         password: &str,
@@ -398,6 +405,7 @@ impl UserService {
             return Err(CredentialError::Rejected);
         }
         self.begin_sign_in(
+            db,
             identity::Audience::Customer { tenant },
             None,
             email,
@@ -408,33 +416,38 @@ impl UserService {
     /// A customer ends its own portal session (ADR 16): the portal's
     /// sign-out, through Session, so every other live page of the session is
     /// signed out too.
-    pub async fn portal_logout(&self, token: &str, csrf: &str) -> Result<()> {
-        let mut client = self.db.get().await?;
+    pub async fn portal_logout(&self, db: &mut Db, token: &str, csrf: &str) -> Result<()> {
+        let client = db.get_mut().await?;
         let scope = self.sessions.check_portal(&**client, token).await?;
         if scope.csrf != csrf {
             return Err(Error::Forbidden);
         }
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("session.sign_out"))
+            .begin(&mut *client, scope.mutation_context("session.sign_out"))
             .await?;
         self.sessions.delete(&mut tx, &scope, token).await?;
         tx.commit().await
     }
-    pub async fn logout(&self, token: &str, csrf: &str) -> Result<()> {
+    pub async fn logout(&self, db: &mut Db, token: &str, csrf: &str) -> Result<()> {
         let scope = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             guard(&**client, token, &self.sessions).await?
         };
         if scope.csrf != csrf {
             return Err(Error::Forbidden);
         }
-        self.forget_external_session(&scope, token).await?;
-        logout(&self.db, &self.mutations, token, csrf, &self.sessions).await
+        self.forget_external_session(db, &scope, token).await?;
+        logout(db, &self.mutations, token, csrf, &self.sessions).await
     }
-    pub async fn mark_read(&self, token: &str, id: i64) -> Result<notifications::Item> {
+    pub async fn mark_read(
+        &self,
+        db: &mut Db,
+        token: &str,
+        id: i64,
+    ) -> Result<notifications::Item> {
         notifications::mark_read(
-            &self.db,
+            db,
             token,
             id,
             &self.notifications,
@@ -443,9 +456,9 @@ impl UserService {
         )
         .await
     }
-    pub async fn mark_all_read(&self, token: &str) -> Result<u64> {
+    pub async fn mark_all_read(&self, db: &mut Db, token: &str) -> Result<u64> {
         notifications::mark_all_read(
-            &self.db,
+            db,
             token,
             &self.notifications,
             &self.mutations,

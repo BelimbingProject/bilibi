@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{Activity, Direction, GuestRow, Kind, Priority, Reference, Response, RECORD};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_records::{Hit, Resolved};
 use bilibi_tenancy::Scope;
@@ -158,9 +159,9 @@ pub(crate) struct Detail {
 }
 
 impl Detail {
-    pub async fn new(pages: Pages, scope: &Scope, id: i64, framed: bool) -> Result<Self> {
+    pub async fn new(db: &Db, pages: Pages, scope: &Scope, id: i64, framed: bool) -> Result<Self> {
         // The page opens only for an activity the reader may see.
-        pages.activities.get(scope, id).await?;
+        pages.activities.get(db, scope, id).await?;
         Ok(Self {
             pages,
             id,
@@ -185,6 +186,7 @@ impl Detail {
     /// ones, or to all of them.
     async fn update_series(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -196,7 +198,7 @@ impl Detail {
         for (key, value) in form {
             dialog.values.insert(key, value);
         }
-        let a = self.pages.activities.get(scope, self.id).await?;
+        let a = self.pages.activities.get(db, scope, self.id).await?;
         let patch = match dialog.patch(&a) {
             Ok(patch) => patch,
             Err(errors) => {
@@ -211,6 +213,7 @@ impl Detail {
         let input = json!({"id": self.id, "version": a.version, "apply": apply, "patch": patch});
         match self
             .submit(
+                db,
                 scope,
                 credential,
                 "update_series",
@@ -242,6 +245,7 @@ impl Detail {
     /// Delete on an occurrence: only it, it and the later ones, or all.
     async fn delete_series(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -256,6 +260,7 @@ impl Detail {
         let outcome = match apply {
             "following" | "all" => self
                 .submit(
+                    db,
                     scope,
                     credential,
                     "delete_series",
@@ -266,6 +271,7 @@ impl Detail {
                 .map(|result| result["result"]["deleted"].as_array().map_or(0, Vec::len)),
             _ => self
                 .submit(
+                    db,
                     scope,
                     credential,
                     "delete_series",
@@ -300,6 +306,7 @@ impl Detail {
     /// Adds a guest (`pick_guest`: a person; `add_guest_email`: an address).
     async fn add_guest(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -307,6 +314,7 @@ impl Detail {
     ) -> Result<()> {
         match self
             .submit(
+                db,
                 scope,
                 credential,
                 event,
@@ -328,6 +336,7 @@ impl Detail {
 
     async fn submit(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -335,7 +344,7 @@ impl Detail {
         input: Value,
     ) -> Result<std::result::Result<Value, Refusal>> {
         let call = self.pages.call(scope, credential, event, contract);
-        match self.pages.contracts.submit(&call, input).await {
+        match self.pages.contracts.submit(db, &call, input).await {
             Ok(value) => Ok(Ok(value)),
             Err(error) => Ok(Err(refusal(
                 error,
@@ -346,7 +355,13 @@ impl Detail {
     }
 
     /// One field's save: the patch for that field alone.
-    async fn save_field(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn save_field(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let field = value["field"].as_str().ok_or(Error::Invalid)?;
         if !FIELDS.iter().any(|(key, _)| *key == field)
             || value["id"].as_str() != Some(&self.id.to_string())
@@ -395,6 +410,7 @@ impl Detail {
         }
         let status = match self
             .submit(
+                db,
                 scope,
                 credential,
                 "save_field",
@@ -421,18 +437,20 @@ impl Detail {
     /// (`clear_related`).
     async fn save_related(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
         related: Option<Reference>,
     ) -> Result<()> {
-        let activity = self.pages.activities.get(scope, self.id).await?;
+        let activity = self.pages.activities.get(db, scope, self.id).await?;
         let related = related.map_or(
             json!({"kind": "", "id": ""}),
             |r| json!({"kind": r.kind, "id": r.id}),
         );
         let status = match self
             .submit(
+                db,
                 scope,
                 credential,
                 event,
@@ -462,6 +480,7 @@ impl Detail {
 
     async fn handle(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -469,7 +488,7 @@ impl Detail {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
             if dialog
-                .event(&self.pages, scope, credential, name, value)
+                .event(db, &self.pages, scope, credential, name, value)
                 .await?
             {
                 return Ok(None);
@@ -477,7 +496,7 @@ impl Detail {
         }
         match name {
             "browser_timezone" => self.zone.accept(value),
-            "save_field" => self.save_field(scope, credential, value).await?,
+            "save_field" => self.save_field(db, scope, credential, value).await?,
             "respond" => {
                 let form = params::form_values_checked(value, "answer", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
@@ -492,6 +511,7 @@ impl Detail {
                 let key = format!("response-{guest}");
                 let status = match self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "respond",
@@ -529,7 +549,7 @@ impl Detail {
                     } else {
                         self.pages
                             .records
-                            .search(scope, &["person"], &self.guest_query)
+                            .search(db, scope, &["person"], &self.guest_query)
                             .await?
                     };
                 }
@@ -540,7 +560,7 @@ impl Detail {
                     .and_then(|v| v.strip_prefix("person:"))
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
-                self.add_guest(scope, credential, name, json!({"person_id": person}))
+                self.add_guest(db, scope, credential, name, json!({"person_id": person}))
                     .await?;
             }
             "clear_guest" => {
@@ -558,7 +578,7 @@ impl Detail {
                     ));
                 } else {
                     self.guest_email = email.clone();
-                    self.add_guest(scope, credential, name, json!({"email": email.trim()}))
+                    self.add_guest(db, scope, credential, name, json!({"email": email.trim()}))
                         .await?;
                 }
             }
@@ -567,7 +587,7 @@ impl Detail {
                     .as_str()
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
-                let rows = self.pages.activities.guests(scope, self.id).await?;
+                let rows = self.pages.activities.guests(db, scope, self.id).await?;
                 let email = rows
                     .iter()
                     .find(|g| g.id == guest && g.user_id.is_none() && g.person.is_none())
@@ -591,6 +611,7 @@ impl Detail {
                 let input = json!({"id": self.id, "guest_id": dialog.guest, "name": dialog.name});
                 match self
                     .submit(
+                        db,
                         scope,
                         credential,
                         name,
@@ -621,6 +642,7 @@ impl Detail {
                     .ok_or(Error::Invalid)?;
                 match self
                     .submit(
+                        db,
                         scope,
                         credential,
                         name,
@@ -640,6 +662,7 @@ impl Detail {
                 }
                 match self
                     .submit(
+                        db,
                         scope,
                         credential,
                         name,
@@ -690,7 +713,7 @@ impl Detail {
                             .collect();
                         self.pages
                             .records
-                            .search(scope, &kinds, &self.query)
+                            .search(db, scope, &kinds, &self.query)
                             .await?
                     };
                 }
@@ -700,14 +723,14 @@ impl Detail {
                     .as_str()
                     .and_then(|v| v.split_once(':'))
                     .ok_or(Error::Invalid)?;
-                self.save_related(scope, credential, name, Some(Reference::new(kind, id)))
+                self.save_related(db, scope, credential, name, Some(Reference::new(kind, id)))
                     .await?;
             }
-            "clear_related" => self.save_related(scope, credential, name, None).await?,
+            "clear_related" => self.save_related(db, scope, credential, name, None).await?,
             "request_close" => self.confirm = Some(Confirm::Close),
             "request_close_and_new" => self.confirm = Some(Confirm::CloseAndNew),
             "request_delete" => {
-                let a = self.pages.activities.get(scope, self.id).await?;
+                let a = self.pages.activities.get(db, scope, self.id).await?;
                 if a.series_id.is_some() {
                     self.delete_dialog = Some((a.version, Vec::new()));
                 } else {
@@ -716,19 +739,19 @@ impl Detail {
             }
             "cancel_delete_series" => self.delete_dialog = None,
             "delete_series" => {
-                if let Some(body) = self.delete_series(scope, credential, value).await? {
+                if let Some(body) = self.delete_series(db, scope, credential, value).await? {
                     return Ok(Some(body));
                 }
             }
             "request_series_edit" => {
-                let a = self.pages.activities.get(scope, self.id).await?;
-                let clock = Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
+                let a = self.pages.activities.get(db, scope, self.id).await?;
+                let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
                 if a.series_id.is_some() {
                     self.series_form = Some(SeriesForm::new(&a, &clock));
                 }
             }
             "cancel_series" => self.series_form = None,
-            "update_series" => self.update_series(scope, credential, value).await?,
+            "update_series" => self.update_series(db, scope, credential, value).await?,
             "cancel_confirm" => self.confirm = None,
             "close" | "close_and_new" | "delete" => {
                 let wanted = match name {
@@ -739,7 +762,7 @@ impl Detail {
                 if self.confirm.take() != Some(wanted) {
                     return Ok(None);
                 }
-                let activity = self.pages.activities.get(scope, self.id).await?;
+                let activity = self.pages.activities.get(db, scope, self.id).await?;
                 let contract = if wanted == Confirm::Delete {
                     "core.activity.delete"
                 } else {
@@ -747,7 +770,7 @@ impl Detail {
                 };
                 let input = json!({"id": self.id, "version": activity.version});
                 match self
-                    .submit(scope, credential, name, contract, input)
+                    .submit(db, scope, credential, name, contract, input)
                     .await?
                 {
                     Ok(_) if wanted == Confirm::Delete => {
@@ -772,10 +795,12 @@ impl Detail {
                         ));
                         if wanted == Confirm::CloseAndNew {
                             let clock =
-                                Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
-                            let copy = self.pages.activities.follow_up(scope, self.id).await?;
-                            self.dialog =
-                                Some(Dialog::from_draft(&self.pages, scope, &clock, &copy).await?);
+                                Clock::new(db, &self.pages, scope, self.zone.zone.as_deref())
+                                    .await?;
+                            let copy = self.pages.activities.follow_up(db, scope, self.id).await?;
+                            self.dialog = Some(
+                                Dialog::from_draft(db, &self.pages, scope, &clock, &copy).await?,
+                            );
                         }
                     }
                     Err(Refusal::Fields(fields)) => {
@@ -795,7 +820,7 @@ impl Detail {
                 if dialog.submit_event() != name {
                     return Err(Error::Invalid);
                 }
-                if let Some(id) = dialog.submit(&pages, scope, credential, value).await? {
+                if let Some(id) = dialog.submit(db, &pages, scope, credential, value).await? {
                     let message = dialog.created_message();
                     self.dialog = None;
                     return Ok(Some(LiveBody {
@@ -909,6 +934,7 @@ impl Detail {
 
     async fn facts(
         &self,
+        db: &Db,
         scope: &Scope,
         words: &bilibi_grid::RecordWords,
         clock: &Clock,
@@ -918,10 +944,10 @@ impl Detail {
     ) -> Result<Html> {
         let names = self
             .pages
-            .names(scope, &[a.assignee_user_id, a.created_by])
+            .names(db, scope, &[a.assignee_user_id, a.created_by])
             .await?;
         let name = |id: i64| names.get(&id).cloned().unwrap_or_default();
-        let soon = self.pages.activities.imminent_window(scope).await?;
+        let soon = self.pages.activities.imminent_window(db, scope).await?;
         let mut items: Vec<(&str, String, Html)> = Vec::new();
         items.push((
             "Subject",
@@ -1156,7 +1182,7 @@ impl Detail {
         }
         if !a.tags.is_empty() {
             // The labels of the codes it holds, each marked when retired.
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             let mut listed = Html::EMPTY;
             for code in &a.tags {
                 let label = self
@@ -1222,6 +1248,7 @@ impl Detail {
 
     async fn related(
         &self,
+        db: &mut Db,
         scope: &Scope,
         words: &bilibi_grid::RecordWords,
         a: &Activity,
@@ -1232,7 +1259,7 @@ impl Detail {
             Some(r) => self
                 .pages
                 .records
-                .resolve(scope, std::slice::from_ref(r))
+                .resolve(db, scope, std::slice::from_ref(r))
                 .await?
                 .into_iter()
                 .next(),
@@ -1304,6 +1331,7 @@ impl Detail {
     /// assignee; an account guest answers for themselves.
     async fn guests(
         &self,
+        db: &mut Db,
         scope: &Scope,
         a: &Activity,
         guests: &[GuestRow],
@@ -1312,8 +1340,8 @@ impl Detail {
         editable: bool,
     ) -> Result<Html> {
         let users: Vec<i64> = guests.iter().filter_map(|g| g.user_id).collect();
-        let names = self.pages.names(scope, &users).await?;
-        let busy = self.availability(scope, a, guests).await?;
+        let names = self.pages.names(db, scope, &users).await?;
+        let busy = self.availability(db, scope, a, guests).await?;
         let people: Vec<Reference> = guests
             .iter()
             .filter_map(|g| {
@@ -1321,7 +1349,7 @@ impl Detail {
                     .map(|p| Reference::new("person", p.get().to_string()))
             })
             .collect();
-        let named = self.pages.records.resolve(scope, &people).await?;
+        let named = self.pages.records.resolve(db, scope, &people).await?;
         let mut named = named.iter();
         let options: Vec<(&str, &str)> = Response::ALL
             .iter()
@@ -1541,6 +1569,7 @@ impl Detail {
     /// closed, so no badge is drawn.
     async fn availability(
         &self,
+        db: &Db,
         scope: &Scope,
         a: &Activity,
         guests: &[GuestRow],
@@ -1558,7 +1587,7 @@ impl Detail {
         let conflicts = self
             .pages
             .activities
-            .conflicts(scope, starts, ends, &users, Some(a.id))
+            .conflicts(db, scope, starts, ends, &users, Some(a.id))
             .await?;
         let mut busy = HashMap::new();
         for c in conflicts {
@@ -1574,6 +1603,7 @@ impl Detail {
     /// an account guest who has not declined.
     async fn overlaps(
         &self,
+        db: &Db,
         scope: &Scope,
         clock: &Clock,
         a: &Activity,
@@ -1596,13 +1626,13 @@ impl Detail {
         let conflicts = self
             .pages
             .activities
-            .conflicts(scope, starts, ends, &users, Some(a.id))
+            .conflicts(db, scope, starts, ends, &users, Some(a.id))
             .await?;
         if conflicts.is_empty() {
             return Ok(Html::EMPTY);
         }
         let ids: Vec<i64> = conflicts.iter().map(|c| c.user).collect();
-        let names = self.pages.names(scope, &ids).await?;
+        let names = self.pages.names(db, scope, &ids).await?;
         let busy_time = |at: jiff::Timestamp| {
             let minute = at
                 .round(
@@ -1631,24 +1661,24 @@ impl Detail {
         })
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.pages.db.get().await?;
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "activities").await?;
-        drop(client);
+        db.release();
 
-        let clock = Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
-        let mut a = self.pages.activities.get(scope, self.id).await?;
+        let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
+        let mut a = self.pages.activities.get(db, scope, self.id).await?;
         // Its tags, one more read on this page's connection: `get` takes a
         // proof client, which cannot read a list of rows.
         {
-            let connection = self.pages.db.get().await?;
+            let connection = db.get().await?;
             a.tags = crate::store::tags(&**connection, scope.tenant(), &[a.id])
                 .await?
                 .remove(&a.id)
                 .unwrap_or_default();
         }
-        let editable = self.pages.activities.may_edit(scope, &a).await?;
-        let series = self.pages.activities.series(scope, &a).await?;
+        let editable = self.pages.activities.may_edit(db, scope, &a).await?;
+        let series = self.pages.activities.series(db, scope, &a).await?;
         let mut actions = Html::EMPTY;
         if editable && !a.is_closed() && a.kind.closing().is_some() {
             actions.push(&render(Button {
@@ -1659,7 +1689,7 @@ impl Detail {
                 body: Html::text("Close"),
                 ..Button::default()
             })?);
-            if self.pages.activities.may_create(scope).await? {
+            if self.pages.activities.may_create(db, scope).await? {
                 actions.push(&render(Button {
                     id: "activity-close-and-new",
                     button_type: "button",
@@ -1727,7 +1757,7 @@ impl Detail {
         })?;
         details.push(
             &self
-                .facts(scope, &words, &clock, &a, series.as_ref(), editable)
+                .facts(db, scope, &words, &clock, &a, series.as_ref(), editable)
                 .await?,
         );
         body.push(&render(Card {
@@ -1792,10 +1822,14 @@ impl Detail {
             body: text,
             ..Card::default()
         })?);
-        let guests = self.pages.activities.guests(scope, self.id).await?;
-        body.push(&self.overlaps(scope, &clock, &a, &guests).await?);
-        body.push(&self.related(scope, &words, &a, editable).await?);
-        let emails = self.pages.activities.guest_emails(scope, &guests).await?;
+        let guests = self.pages.activities.guests(db, scope, self.id).await?;
+        body.push(&self.overlaps(db, scope, &clock, &a, &guests).await?);
+        body.push(&self.related(db, scope, &words, &a, editable).await?);
+        let emails = self
+            .pages
+            .activities
+            .guest_emails(db, scope, &guests)
+            .await?;
         // An address guest nobody in People has: the panel offers to create them.
         let mut creatable = std::collections::HashSet::new();
         if editable {
@@ -1807,7 +1841,7 @@ impl Detail {
                     if self
                         .pages
                         .activities
-                        .may_create_person_for(scope, email)
+                        .may_create_person_for(db, scope, email)
                         .await?
                     {
                         creatable.insert(guest.id);
@@ -1817,7 +1851,15 @@ impl Detail {
         }
         body.push(
             &self
-                .guests(scope, &a, &guests, (&emails, &creatable), &clock, editable)
+                .guests(
+                    db,
+                    scope,
+                    &a,
+                    &guests,
+                    (&emails, &creatable),
+                    &clock,
+                    editable,
+                )
                 .await?,
         );
         if let Some(confirm) = self.confirm {
@@ -1915,13 +1957,13 @@ impl LiveState<Scope, Error> for Detail {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
                 if let Some(body) = self
-                    .handle(request.scope, request.credential, value)
+                    .handle(request.db, request.scope, request.credential, value)
                     .await?
                 {
                     return Ok(body);
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

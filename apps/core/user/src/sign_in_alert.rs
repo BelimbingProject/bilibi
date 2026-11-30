@@ -7,6 +7,7 @@
 //! no secret and no sign-out link that acts by itself; its link opens Your
 //! sessions, which needs a normal sign-in.
 use crate::UserService;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{Format, Precision};
 use bilibi_mail::{Address, Message};
@@ -21,18 +22,24 @@ impl UserService {
     /// `device`, at most once a day per device. Returns at once.
     pub fn alert_new_device(self: &Arc<Self>, token: &str, device: NewDevice) {
         let (users, token) = (self.clone(), token.to_owned());
-        tokio::spawn(async move {
-            if let Err(error) = users.send_new_device_alert(&token, &device).await {
-                bilibi_module_registry::server_log!(
-                    Warning,
-                    "mail: new-device sign-in email was not sent: {error}"
-                );
-            }
-        });
+        self.background
+            .spawn("the new-device sign-in email", move |mut db| async move {
+                if let Err(error) = users.send_new_device_alert(&mut db, &token, &device).await {
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "mail: new-device sign-in email was not sent: {error}"
+                    );
+                }
+            });
     }
 
-    async fn send_new_device_alert(&self, token: &str, device: &NewDevice) -> Result<()> {
-        let mut client = self.db.get().await?;
+    async fn send_new_device_alert(
+        &self,
+        db: &mut Db,
+        token: &str,
+        device: &NewDevice,
+    ) -> Result<()> {
+        let client = db.get_mut().await?;
         // The session just admitted proves the account; an ended one sends nothing.
         let scope = self.sessions.check(&**client, token).await?;
         let Some(row) = client
@@ -74,7 +81,7 @@ impl UserService {
         );
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context(ACTION))
+            .begin(&mut *client, scope.mutation_context(ACTION))
             .await?;
         let claimed = match self
             .sessions
@@ -90,10 +97,10 @@ impl UserService {
             return Ok(());
         }
         tx.commit().await?;
-        drop(client);
+        db.release();
         if let Err(error) = self
             .mailer
-            .deliver_linked_for(scope.tenant(), &message, Some(&link))
+            .deliver_linked_for(db, scope.tenant(), &message, Some(&link))
             .await
         {
             bilibi_module_registry::server_log!(

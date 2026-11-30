@@ -52,19 +52,13 @@ impl WriteHandler for Set {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 38).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = USERS
-                        .get()
-                        .ok_or(Error::Internal)?
-                        .db
-                        .get()
-                        .await
-                        .map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let unit = client.sql_client().await?;
+                    self.preview_on(unit, scope, input).await
                 }
             }
         })

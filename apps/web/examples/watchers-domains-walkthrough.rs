@@ -5,7 +5,7 @@
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_base::queue::{Config, Executor};
-use bilibi_database::{pool, Db, Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::{json, Value};
@@ -25,9 +25,16 @@ impl PlanAuthority for Held<'_> {
         })
     }
 }
-async fn write(plans: &Plans, scope: &Scope, key: &str, input: Value) -> Result<Value> {
+async fn write(
+    db: &mut Db,
+    plans: &Plans,
+    scope: &Scope,
+    key: &str,
+    input: Value,
+) -> Result<Value> {
     plans
         .commit(
+            db,
             scope,
             &Held(scope),
             &[PlannedOperation {
@@ -84,7 +91,6 @@ async fn wait_for_runs(
         if row.get::<_, i64>(0) == row.get::<_, i64>(1) {
             return Ok(());
         }
-        drop(client);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     check(
@@ -110,9 +116,9 @@ async fn source_events(db: &Db, event: &str, subject: &str, source: i64) -> Resu
         })
         .collect())
 }
-async fn commerce_order(plans: &Plans, admin: &Scope) -> Result<i64> {
+async fn commerce_order(db: &mut Db, plans: &Plans, admin: &Scope) -> Result<i64> {
     let line = json!({"description":"Watchers proof","quantity":"1","unit":"hour","unit_price":"10.00","tax_code":"ZERO","tax_rate":"0"});
-    let order = write(plans, admin, "commerce.sales.order.create", json!({"company_id":1,"customer_kind":"company","customer_code":"company_002","currency_code":"MYR","lines":[line.clone(),line]})).await?;
+    let order = write(db, plans, admin, "commerce.sales.order.create", json!({"company_id":1,"customer_kind":"company","customer_code":"company_002","currency_code":"MYR","lines":[line.clone(),line]})).await?;
     order["id"].as_i64().ok_or(Error::Invalid)
 }
 async fn commerce_event(
@@ -149,11 +155,13 @@ async fn commerce_event(
     Ok(id)
 }
 async fn run_until(
+    pool: &bilibi_database_pool::Pool,
     services: &Services,
     ready: impl std::future::Future<Output = Result<()>>,
 ) -> Result<()> {
     let executor = Executor::from_services(
         services,
+        pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -242,26 +250,40 @@ async fn walkthrough() -> Result<()> {
         "people" => ("people/claims.request_approved", "people.claims.request.follow_up", "people.claims.followup.view", "people.claims.followup.manage", "people.claims.request", "SELECT id,rule_revision,company_id FROM people_claim_submissions WHERE tenant_id=1 AND status='approved' ORDER BY id DESC LIMIT 1"),
         _ => return Err(Error::Invalid),
     };
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     if domain == "commerce" {
-        bilibi_walkthrough_fixture::install(&db).await?;
+        bilibi_walkthrough_fixture::install(db).await?;
     }
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
+    services.provide(
+        bilibi_database::NOTIFICATIONS,
+        Arc::new(pool.notifications()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
-    bilibi_database::seeds::run(&db, &modules, services.catalog()?, &services).await?;
+    bilibi_database::seeds::run(db, &modules, services.catalog()?, &services).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let client = db.get().await?;
     let mut admin = auth
         .authenticate(&**client, 1, 4, "watchers-domains".into())
         .await?;
-    drop(client);
+    db.release();
     let plans = services.get::<Plans>("base/agent_api.plans")?;
     // The fixture administrator starts without a Person or desk. Give this
     // real account a workplace through the owners, rather than bypass desk checks.
@@ -270,6 +292,7 @@ async fn walkthrough() -> Result<()> {
         person
     } else {
         let created = write(
+            db,
             &plans,
             &admin,
             "core.person.create",
@@ -279,22 +302,23 @@ async fn walkthrough() -> Result<()> {
         let person = bilibi_person::PersonId::new(created["id"].as_i64().ok_or(Error::Invalid)?)
             .map_err(|_| Error::Invalid)?;
         users
-            .link_person(&admin, 4, person)
+            .link_person(db, &admin, 4, person)
             .await
             .map_err(|_| Error::Invalid)?;
         person
     };
     if admin.current_company().is_none() {
-        users.set_desk(&admin, 1, person.get(), true).await?;
+        users.set_desk(db, &admin, 1, person.get(), true).await?;
     }
     let client = db.get().await?;
     admin = auth
         .authenticate(&**client, 1, 4, "watchers-domains".into())
         .await?;
-    drop(client);
+    db.release();
     // The proof uses real permission grants, event consent and the watchers principal.
     grants
         .set_system(
+            db,
             &admin,
             "domain-events",
             "events.delivery.deliver",
@@ -309,11 +333,11 @@ async fn walkthrough() -> Result<()> {
         "core.activity.system.create",
     ] {
         grants
-            .set_system(&admin, "watchers", key, Some(true))
+            .set_system(db, &admin, "watchers", key, Some(true))
             .await?;
     }
     let (source, company): (i64, i64) = match domain.as_str() {
-        "commerce" => (commerce_order(&plans, &admin).await?, 1),
+        "commerce" => (commerce_order(db, &plans, &admin).await?, 1),
         "people" => {
             let client = db.get().await?;
             let row = client.query_one(
@@ -324,8 +348,8 @@ async fn walkthrough() -> Result<()> {
             let staff = auth
                 .authenticate(&**client, 1, row.get(4), "watchers-domains".into())
                 .await?;
-            drop(client);
-            let claim = write(&plans, &staff, "people.claims.request.submit", json!({
+            db.release();
+            let claim = write(db, &plans, &staff, "people.claims.request.submit", json!({
                 "company_id":company,"claim_type_id":row.get::<_,i64>(1),"incurred_on":row.get::<_,String>(2),
                 "currency":row.get::<_,String>(3),"amount":"10.00","description":"Watchers proof"
             })).await?;
@@ -366,7 +390,7 @@ async fn walkthrough() -> Result<()> {
                 "examples":[{"facts":{"id":source},"expect":[call]}, {"facts":{},"expect":[]}]
             }}]);
         }
-        let watcher = write(&plans, &admin, "base.watchers.draft", draft).await?;
+        let watcher = write(db, &plans, &admin, "base.watchers.draft", draft).await?;
         if watcher_ids.is_empty() {
             let client = db.get().await?;
             check(
@@ -375,9 +399,10 @@ async fn walkthrough() -> Result<()> {
                     .allowed,
                 "the normal approver may manage activities",
             )?;
-            drop(client);
+            db.release();
             grants
                 .set_direct(
+                    db,
                     &admin,
                     admin.user(),
                     bilibi_activity::MANAGE,
@@ -397,9 +422,10 @@ async fn walkthrough() -> Result<()> {
                     .allowed,
                 "the direct deny removes human activity management",
             )?;
-            drop(client);
+            db.release();
             check(
                 write(
+                    db,
                     &plans,
                     &admin,
                     "base.watchers.approve",
@@ -420,11 +446,12 @@ async fn walkthrough() -> Result<()> {
                 .get(0);
             check(inactive, "refused approval leaves the draft inactive")?;
             grants
-                .set_direct(&admin, admin.user(), bilibi_activity::MANAGE, None)
+                .set_direct(db, &admin, admin.user(), bilibi_activity::MANAGE, None)
                 .await?;
         }
 
         write(
+            db,
             &plans,
             &admin,
             "base.watchers.approve",
@@ -433,6 +460,7 @@ async fn walkthrough() -> Result<()> {
         .await?;
         if watcher_ids.is_empty() {
             write(
+                db,
                 &plans,
                 &admin,
                 "base.watchers.switch",
@@ -441,6 +469,7 @@ async fn walkthrough() -> Result<()> {
             .await?;
             grants
                 .set_direct(
+                    db,
                     &admin,
                     admin.user(),
                     bilibi_activity::MANAGE,
@@ -449,6 +478,7 @@ async fn walkthrough() -> Result<()> {
                 .await?;
             check(
                 write(
+                    db,
                     &plans,
                     &admin,
                     "base.watchers.switch",
@@ -469,9 +499,10 @@ async fn walkthrough() -> Result<()> {
                 .get(0);
             check(disabled, "refused re-enabling leaves the watcher off")?;
             grants
-                .set_direct(&admin, admin.user(), bilibi_activity::MANAGE, None)
+                .set_direct(db, &admin, admin.user(), bilibi_activity::MANAGE, None)
                 .await?;
             write(
+                db,
                 &plans,
                 &admin,
                 "base.watchers.switch",
@@ -499,13 +530,14 @@ async fn walkthrough() -> Result<()> {
     let expected_events = match domain.as_str() {
         "commerce" => {
             write(
+                db,
                 &plans,
                 &admin,
                 "commerce.sales.order.transition",
                 json!({"company_id":company,"id":source,"revision":1,"status":"confirmed"}),
             )
             .await?;
-            vec![commerce_event(&db, event, company, source, "confirmed", 2).await?]
+            vec![commerce_event(db, event, company, source, "confirmed", 2).await?]
         }
         "people" => {
             let client = db.get().await?;
@@ -516,20 +548,18 @@ async fn walkthrough() -> Result<()> {
             let manager = auth
                 .authenticate(&**client, 1, row.get(0), "watchers-domains".into())
                 .await?;
-            drop(client);
-            write(
-                &plans,
+            db.release();
+            write(db, &plans,
                 &manager,
                 "people.claims.request.approve",
-                json!({"company_id":company,"request_id":source,"approved_amount":"10.00","decision_reason":"Watchers proof"}),
-            )
+                json!({"company_id":company,"request_id":source,"approved_amount":"10.00","decision_reason":"Watchers proof"}))
             .await?;
-            source_events(&db, event, trigger.subject, source).await?
+            source_events(db, event, trigger.subject, source).await?
         }
         _ => {
-            let previous = source_events(&db, event, trigger.subject, source).await?;
+            let previous = source_events(db, event, trigger.subject, source).await?;
             source_change("reapprove", source).await?;
-            source_events(&db, event, trigger.subject, source)
+            source_events(db, event, trigger.subject, source)
                 .await?
                 .into_iter()
                 .filter(|id| !previous.contains(id))
@@ -566,34 +596,36 @@ async fn walkthrough() -> Result<()> {
         .await?;
     let result: Result<()> = async {
         if domain == "supply_chain" {
-            let mut client = db.get().await?;
-            let held = client.transaction().await?;
-            held.query(
-                "SELECT id FROM base_queue_jobs WHERE tenant_id=1 AND worker_id='base/events-delivery' AND args->>'event_id'<>$1 FOR UPDATE",
-                &[&expected_events[0].to_string()],
-            ).await?;
-            run_until(&services, wait_for_runs(&db, &expected_events[..1], &watcher_ids, None)).await?;
-            let second = held.query_one(
+            // Another session holds every other part's delivery job.
+            let held = bilibi_walkthrough_fixture::Held::open(
+                &pool,
+                &format!(
+                    "SELECT id FROM base_queue_jobs WHERE tenant_id=1 AND worker_id='base/events-delivery' AND args->>'event_id'<>'{}' FOR UPDATE",
+                    expected_events[0]
+                ),
+            )
+            .await?;
+            run_until(&pool, &services, wait_for_runs(db, &expected_events[..1], &watcher_ids, None)).await?;
+            let second = db.get().await?.query_one(
                 "SELECT d.delivered_at IS NULL, NOT EXISTS(SELECT 1 FROM base_watcher_runs r WHERE r.tenant_id=1 AND r.event_id=d.event_id) FROM base_events_deliveries d WHERE d.event_id=$1 AND d.subscriber='base/watchers.triggers'",
                 &[&expected_events[1]],
             ).await?;
             check(second.get(0) && second.get(1), "the second source part has neither delivered nor evaluated")?;
-            check(task_count(&db, kind, source).await? == 2, "part one created exactly one task per independent watcher")?;
+            check(task_count(db, kind, source).await? == 2, "part one created exactly one task per independent watcher")?;
             source_change("amend-header", source).await?;
-            held.rollback().await?;
-            drop(client);
-            run_until(&services, wait_for_runs(&db, &expected_events, &watcher_ids, None)).await?;
-            snapshot_tasks(&db, &expected_events, &watcher_ids, 1, 2).await?;
-            check(task_count(&db, kind, source).await? == 2, "a header amendment between parts leaves exactly one task per watcher")?;
+            held.release().await?;
+            run_until(&pool, &services, wait_for_runs(db, &expected_events, &watcher_ids, None)).await?;
+            snapshot_tasks(db, &expected_events, &watcher_ids, 1, 2).await?;
+            check(task_count(db, kind, source).await? == 2, "a header amendment between parts leaves exactly one task per watcher")?;
         } else {
-            run_until(&services, wait_for_runs(&db, &expected_events, &watcher_ids, None)).await?;
+            run_until(&pool, &services, wait_for_runs(db, &expected_events, &watcher_ids, None)).await?;
         }
         let retry = db.get().await?.query_one(
             "SELECT EXISTS(SELECT 1 FROM base_queue_jobs WHERE tenant_id=1 AND worker_id='base/watchers-run' AND args->>'event_id'=$1 AND state='completed' AND attempt>=2), (SELECT last_value FROM watchers_followup_retry_probe)",
             &[&expected_events[0].to_string()],
         ).await?;
         check(retry.get::<_,bool>(0) && retry.get::<_,i64>(1)>=2, "the worker retried after the committed effect and completed successfully")?;
-        check(task_count(&db, kind, source).await? == 2, "each independent watcher created one task across all source parts")?;
+        check(task_count(db, kind, source).await? == 2, "each independent watcher created one task across all source parts")?;
         let client = db.get().await?;
         let rows = client.query("SELECT shared,created_by,assignee_user_id,id FROM core_activities WHERE tenant_id=1 AND related_kind=$1 AND related_id=$2 ORDER BY id", &[&kind,&source.to_string()]).await?;
         check(rows.iter().all(|row| !row.get::<_,bool>(0) && row.get::<_,i64>(1)==recipient && row.get::<_,i64>(2)==recipient), "both tasks are private and addressed to the configured recipient")?;
@@ -602,13 +634,13 @@ async fn walkthrough() -> Result<()> {
             let row = client.query_one("SELECT count(DISTINCT f.result->>'activity_id'),count(*) FROM base_watcher_effects f JOIN base_watcher_runs r ON r.tenant_id=f.tenant_id AND r.id=f.run_id WHERE f.tenant_id=1 AND r.watcher_id=$1 AND r.event_id=ANY($2) AND f.state='done'", &[watcher, &expected_events]).await?;
             check(row.get::<_,i64>(0)==1 && row.get::<_,i64>(1)==expected_events.len() as i64, "every part of one watcher returned the same task")?;
         }
-        drop(client);
+        db.release();
         let mut watcher_tasks = 2;
         if domain == "supply_chain" {
             source_change("reapprove", source).await?;
             source_change("reapprove", source).await?;
             let last_expected = *expected_events.last().ok_or(Error::Invalid)?;
-            let approvals: Vec<i64> = source_events(&db, event, trigger.subject, source).await?
+            let approvals: Vec<i64> = source_events(db, event, trigger.subject, source).await?
                 .into_iter().filter(|&id| id > last_expected).collect();
             let client = db.get().await?;
             let snapshots = client.query(
@@ -625,11 +657,11 @@ async fn walkthrough() -> Result<()> {
             ).await?.get(0);
             let evaluated: i64 = client.query_one("SELECT count(*) FROM base_watcher_runs WHERE tenant_id=1 AND event_id=ANY($1)", &[&approvals]).await?.get(0);
             check(undelivered==approvals.len() as i64 && evaluated==0, "both approval snapshots wait until after the latest approval")?;
-            drop(client);
-            run_until(&services, wait_for_runs(&db, &approvals, &watcher_ids, None)).await?;
-            snapshot_tasks(&db, &approvals, &watcher_ids, 2, 1).await?;
+            db.release();
+            run_until(&pool, &services, wait_for_runs(db, &approvals, &watcher_ids, None)).await?;
+            snapshot_tasks(db, &approvals, &watcher_ids, 2, 1).await?;
             watcher_tasks += 4;
-            check(task_count(&db, kind, source).await? == watcher_tasks, "two delayed approval snapshots create two new tasks per watcher at one live revision")?;
+            check(task_count(db, kind, source).await? == watcher_tasks, "two delayed approval snapshots create two new tasks per watcher at one live revision")?;
             // The companion helper may relink its fixture administrator to a
             // new Person. Resume human operations with the current actor proof.
             let client = db.get().await?;
@@ -637,32 +669,32 @@ async fn walkthrough() -> Result<()> {
                 .authenticate(&**client, 1, 4, "watchers-domains".into())
                 .await?;
         }
-        let replay = write(&plans, &admin, "base.events.replay", json!({"subscriber":"base/watchers.triggers","from_event":expected_events[0],"limit":1000})).await?;
+        let replay = write(db, &plans, &admin, "base.events.replay", json!({"subscriber":"base/watchers.triggers","from_event":expected_events[0],"limit":1000})).await?;
         check(replay["created"] == 0 && replay["pending"] == 0, "replay of delivered parts is a no-op, not duplicate execution")?;
-        check(task_count(&db, kind, source).await? == watcher_tasks, "no-op replay leaves task counts unchanged")?;
+        check(task_count(db, kind, source).await? == watcher_tasks, "no-op replay leaves task counts unchanged")?;
         let row = db.get().await?.query_one(source_query, &[]).await?;
         check(row.get::<_,i64>(0)==source, "manual checks still target the same live source")?;
         let revision: i64 = row.get(1);
         let valid = json!({"record_id":source,"expected_revision":revision,"assignee_user_id":recipient,"title":"Review the approved record"});
-        write(&plans, &admin, action, valid.clone()).await?;
-        check(task_count(&db, kind, source).await? == watcher_tasks + 1, "a manual request is independent of both watchers")?;
-        write(&plans, &admin, action, valid.clone()).await?;
-        check(task_count(&db, kind, source).await? == watcher_tasks + 2, "identical manual requests create independent tasks")?;
+        write(db, &plans, &admin, action, valid.clone()).await?;
+        check(task_count(db, kind, source).await? == watcher_tasks + 1, "a manual request is independent of both watchers")?;
+        write(db, &plans, &admin, action, valid.clone()).await?;
+        check(task_count(db, kind, source).await? == watcher_tasks + 2, "identical manual requests create independent tasks")?;
         let mut stale = valid.clone(); stale["expected_revision"] = json!(revision+1);
-        check(write(&plans,&admin,action,stale).await.is_err(), "a stale source revision is refused")?;
+        check(write(db, &plans,&admin,action,stale).await.is_err(), "a stale source revision is refused")?;
         let mut foreign = valid.clone(); foreign["assignee_user_id"] = json!(5);
-        check(write(&plans,&admin,action,foreign).await.is_err(), "another tenant's recipient is refused")?;
+        check(write(db, &plans,&admin,action,foreign).await.is_err(), "another tenant's recipient is refused")?;
         let client = db.get().await?;
         let viewer = auth.authenticate(&**client,1,2,"watchers-domains".into()).await?;
-        drop(client);
-        grants.set_direct(&admin, 2, "core.activity.view", Some(Direct::Allow(bilibi_authz::Reach::All))).await?;
+        db.release();
+        grants.set_direct(db, &admin, 2, "core.activity.view", Some(Direct::Allow(bilibi_authz::Reach::All))).await?;
         let activities = services.get::<bilibi_activity::Activities>(bilibi_activity::SERVICE)?;
-        check(activities.get(&viewer, task).await.is_err(), "an uninvolved viewer cannot read the private follow-up")?;
-        check(task_count(&db, kind, source).await? == watcher_tasks + 2, "refused writes left no extra task")?;
-        let version = activities.get(&admin, task).await.map_err(|_| Error::Invalid)?.version;
-        write(&plans, &admin, "core.activity.delete", json!({"id":task,"version":version})).await?;
-        write(&plans, &admin, action, valid).await?;
-        check(task_count(&db, kind, source).await? == watcher_tasks + 3, "deleting a watcher task does not suppress a later request")?;
+        check(activities.get(db, &viewer, task).await.is_err(), "an uninvolved viewer cannot read the private follow-up")?;
+        check(task_count(db, kind, source).await? == watcher_tasks + 2, "refused writes left no extra task")?;
+        let version = activities.get(db, &admin, task).await.map_err(|_| Error::Invalid)?.version;
+        write(db, &plans, &admin, "core.activity.delete", json!({"id":task,"version":version})).await?;
+        write(db, &plans, &admin, action, valid).await?;
+        check(task_count(db, kind, source).await? == watcher_tasks + 3, "deleting a watcher task does not suppress a later request")?;
         Ok(())
     }.await;
     db.get().await?.batch_execute(
@@ -671,25 +703,26 @@ async fn walkthrough() -> Result<()> {
     result?;
     if domain == "commerce" {
         grants
-            .set_system(&admin, "watchers", "commerce.sales.manage", Some(true))
+            .set_system(db, &admin, "watchers", "commerce.sales.manage", Some(true))
             .await?;
         grants
-            .set_system(&admin, "watchers", "commerce.sales.confirm", Some(true))
+            .set_system(db, &admin, "watchers", "commerce.sales.confirm", Some(true))
             .await?;
         let created = "commerce/sales.order_created";
-        let backlog = commerce_order(&plans, &admin).await?;
-        let backlog_event = commerce_event(&db, created, 1, backlog, "draft", 1).await?;
+        let backlog = commerce_order(db, &plans, &admin).await?;
+        let backlog_event = commerce_event(db, created, 1, backlog, "draft", 1).await?;
         write(
+            db,
             &plans,
             &admin,
             "commerce.sales.order.transition",
             json!({"company_id":1,"id":backlog,"revision":1,"status":"confirmed"}),
         )
         .await?;
-        commerce_event(&db, event, 1, backlog, "confirmed", 2).await?;
+        commerce_event(db, event, 1, backlog, "confirmed", 2).await?;
         // Trial real creation events before approving any creation watcher.
-        let trial_order = commerce_order(&plans, &admin).await?;
-        let trial_event = commerce_event(&db, created, 1, trial_order, "draft", 1).await?;
+        let trial_order = commerce_order(db, &plans, &admin).await?;
+        let trial_event = commerce_event(db, created, 1, trial_order, "draft", 1).await?;
         let before = db.get().await?.query_one(
             "SELECT (SELECT count(*) FROM base_watcher_effects WHERE tenant_id=1), COALESCE((SELECT row_to_json(b)::text FROM base_watcher_buckets b WHERE tenant_id=1),'none')", &[]).await?;
         let effects_before: i64 = before.get(0);
@@ -701,7 +734,7 @@ async fn walkthrough() -> Result<()> {
         let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
         let trial = registry
             .read(
-                &db,
+                db,
                 &admin,
                 "base.watchers.trial",
                 &json!({"draft":trial_draft.clone(),"days":30,"limit":100}),
@@ -744,11 +777,11 @@ async fn walkthrough() -> Result<()> {
             "base/authz.field_restrictions",
         )?;
         restrictions
-            .put(&admin, "commerce_rule_orders", "total", &[4])
+            .put(db, &admin, "commerce_rule_orders", "total", &[4])
             .await?;
         let restricted_trial = registry
             .read(
-                &db,
+                db,
                 &admin,
                 "base.watchers.trial",
                 &json!({"draft":trial_draft.clone()}),
@@ -773,7 +806,7 @@ async fn walkthrough() -> Result<()> {
         check(
             registry
                 .read(
-                    &db,
+                    db,
                     &admin,
                     "base.watchers.trial",
                     &json!({"draft":hidden_draft}),
@@ -783,11 +816,11 @@ async fn walkthrough() -> Result<()> {
             "a trial cannot read a field restricted from its reader",
         )?;
         restrictions
-            .remove(&admin, "commerce_rule_orders", "total")
+            .remove(db, &admin, "commerce_rule_orders", "total")
             .await?;
         let limited = registry
             .read(
-                &db,
+                db,
                 &admin,
                 "base.watchers.trial",
                 &json!({"draft":trial_draft.clone(),"limit":1}),
@@ -805,7 +838,7 @@ async fn walkthrough() -> Result<()> {
         check(
             registry
                 .read(
-                    &db,
+                    db,
                     &admin,
                     "base.watchers.trial",
                     &json!({"draft":trial_draft,"days":31}),
@@ -815,26 +848,27 @@ async fn walkthrough() -> Result<()> {
             "the tenant's trial window limit is enforced",
         )?;
         let definition = json!({"name":"Cancel newly created orders", "watch":created, "do":[{"operation":"commerce.sales.order.transition","input":{"status":"cancelled","reason":"Proof cancellation"}}], "examples":[], "explanation":"Cancel a new order in the disposable walkthrough."});
-        let watcher = write(&plans, &admin, "base.watchers.draft", definition).await?;
+        let watcher = write(db, &plans, &admin, "base.watchers.draft", definition).await?;
         write(
+            db,
             &plans,
             &admin,
             "base.watchers.approve",
             json!({"watcher_id":watcher["watcher_id"],"version":watcher["version"]}),
         )
         .await?;
-        let id = commerce_order(&plans, &admin).await?;
-        let creation_event = commerce_event(&db, created, 1, id, "draft", 1).await?;
+        let id = commerce_order(db, &plans, &admin).await?;
+        let creation_event = commerce_event(db, created, 1, id, "draft", 1).await?;
         let watcher_id = watcher["watcher_id"].as_i64().ok_or(Error::Invalid)?;
-        run_until(&services, async {
+        run_until(&pool, &services, async {
             wait_for_runs(
-                &db,
+                db,
                 &[backlog_event],
                 &[watcher_id],
                 Some("event_before_approval"),
             )
             .await?;
-            wait_for_runs(&db, &[creation_event], &[watcher_id], None).await?;
+            wait_for_runs(db, &[creation_event], &[watcher_id], None).await?;
             // The cancellation also emits a status event for the two earlier
             // watchers. Let its admission finish before stopping the executor;
             // otherwise its lease can block later FIFO admissions.
@@ -869,24 +903,27 @@ async fn walkthrough() -> Result<()> {
             row.get::<_, String>(0) == "cancelled" && row.get::<_, i64>(1) == 2,
             "the creation watcher cancelled the order once",
         )?;
-        commerce_event(&db, event, 1, id, "cancelled", 2).await?;
+        commerce_event(db, event, 1, id, "cancelled", 2).await?;
         write(
+            db,
             &plans,
             &admin,
             "base.watchers.switch",
             json!({"watcher_id":watcher_id,"enabled":false}),
         )
         .await?;
-        let while_off = commerce_order(&plans, &admin).await?;
-        let off_event = commerce_event(&db, created, 1, while_off, "draft", 1).await?;
+        let while_off = commerce_order(db, &plans, &admin).await?;
+        let off_event = commerce_event(db, created, 1, while_off, "draft", 1).await?;
         run_until(
+            &pool,
             &services,
-            wait_for_runs(&db, &[off_event], &[watcher_id], Some("watcher_off")),
+            wait_for_runs(db, &[off_event], &[watcher_id], Some("watcher_off")),
         )
         .await?;
-        let delayed = commerce_order(&plans, &admin).await?;
-        let delayed_event = commerce_event(&db, created, 1, delayed, "draft", 1).await?;
+        let delayed = commerce_order(db, &plans, &admin).await?;
+        let delayed_event = commerce_event(db, created, 1, delayed, "draft", 1).await?;
         write(
+            db,
             &plans,
             &admin,
             "base.watchers.switch",
@@ -894,9 +931,10 @@ async fn walkthrough() -> Result<()> {
         )
         .await?;
         run_until(
+            &pool,
             &services,
             wait_for_runs(
-                &db,
+                db,
                 &[delayed_event],
                 &[watcher_id],
                 Some("event_before_enabled"),
@@ -906,9 +944,9 @@ async fn walkthrough() -> Result<()> {
         // Hold only the Watchers job, so Events can enqueue a real run before
         // the off/on cycle. The disposable queue is released immediately after.
         db.get().await?.batch_execute("CREATE FUNCTION watcher_activation_hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.worker_id='base/watchers-run' THEN NEW.available_at=clock_timestamp()+interval '1 hour'; NEW.state='scheduled'; END IF; RETURN NEW; END $$; CREATE TRIGGER watcher_activation_hold BEFORE INSERT ON base_queue_jobs FOR EACH ROW EXECUTE FUNCTION watcher_activation_hold();").await?;
-        let queued = commerce_order(&plans, &admin).await?;
-        let queued_event = commerce_event(&db, created, 1, queued, "draft", 1).await?;
-        run_until(&services, async {
+        let queued = commerce_order(db, &plans, &admin).await?;
+        let queued_event = commerce_event(db, created, 1, queued, "draft", 1).await?;
+        run_until(&pool, &services, async {
             for _ in 0..300 {
                 let exists: bool = db.get().await?.query_one("SELECT EXISTS(SELECT 1 FROM base_watcher_runs r JOIN base_queue_jobs j ON j.tenant_id=r.tenant_id AND j.worker_id='base/watchers-run' AND j.args->>'run_id'=r.id::text WHERE r.tenant_id=1 AND r.watcher_id=$1 AND r.event_id=$2 AND r.state='queued' AND j.state='scheduled')", &[&watcher_id,&queued_event]).await?.get(0);
                 if exists { return Ok(()); }
@@ -917,6 +955,7 @@ async fn walkthrough() -> Result<()> {
             check(false, "the event queued its run before switching off")
         }).await?;
         write(
+            db,
             &plans,
             &admin,
             "base.watchers.switch",
@@ -924,6 +963,7 @@ async fn walkthrough() -> Result<()> {
         )
         .await?;
         write(
+            db,
             &plans,
             &admin,
             "base.watchers.switch",
@@ -933,22 +973,19 @@ async fn walkthrough() -> Result<()> {
         let client = db.get().await?;
         client.batch_execute("DROP TRIGGER watcher_activation_hold ON base_queue_jobs; DROP FUNCTION watcher_activation_hold();").await?;
         client.execute("UPDATE base_queue_jobs SET state='available',available_at=clock_timestamp() WHERE tenant_id=1 AND worker_id='base/watchers-run' AND args->>'event_id'=$1", &[&queued_event.to_string()]).await?;
-        drop(client);
+        db.release();
         run_until(
+            &pool,
             &services,
-            wait_for_runs(
-                &db,
-                &[queued_event],
-                &[watcher_id],
-                Some("stale_activation"),
-            ),
+            wait_for_runs(db, &[queued_event], &[watcher_id], Some("stale_activation")),
         )
         .await?;
-        let after_on = commerce_order(&plans, &admin).await?;
-        let after_event = commerce_event(&db, created, 1, after_on, "draft", 1).await?;
+        let after_on = commerce_order(db, &plans, &admin).await?;
+        let after_event = commerce_event(db, created, 1, after_on, "draft", 1).await?;
         run_until(
+            &pool,
             &services,
-            wait_for_runs(&db, &[after_event], &[watcher_id], None),
+            wait_for_runs(db, &[after_event], &[watcher_id], None),
         )
         .await?;
         let client = db.get().await?;
@@ -957,18 +994,15 @@ async fn walkthrough() -> Result<()> {
             row.get::<_, i64>(0) == 3 && row.get::<_, i64>(1) == 1,
             "off-period events are skipped and a new event acts after switching on",
         )?;
-        drop(client);
+        db.release();
         // Retained events whose subjects are no longer available exercise the
         // scan budget without revealing how many of those events exist.
         let events = services.get::<bilibi_base::events::Events>(bilibi_base::events::SERVICE)?;
         let boundary =
             services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = boundary
-            .begin(
-                &mut client,
-                admin.mutation_context("walkthrough.trial_budget"),
-            )
+            .begin(client, admin.mutation_context("walkthrough.trial_budget"))
             .await?;
         for n in 0..5000 {
             let key = format!("trial-budget:{n}");
@@ -978,12 +1012,12 @@ async fn walkthrough() -> Result<()> {
             }).await?;
         }
         tx.commit().await?;
-        drop(client);
+        db.release();
         let budget_draft = json!({"name":"Trial budget", "watch":created,
             "do":[{"operation":"commerce.sales.order.transition","input":{"status":"cancelled","reason":"Trial"}}], "examples":[]});
         let budget = registry
             .read(
-                &db,
+                db,
                 &admin,
                 "base.watchers.trial",
                 &json!({"draft":budget_draft}),

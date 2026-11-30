@@ -24,7 +24,7 @@ pub use partitions::{Partitions, REMOVE, RETENTION_DAYS, SERVICE as PARTITIONS_S
 mod present;
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, Error};
+use bilibi_database::Error;
 use bilibi_module_registry::{
     contributions::{Access, Embed, EmbedContext, Method, Route, EMBEDS, ROUTES},
     Contribution, Module, Provenance, Service,
@@ -163,7 +163,6 @@ inventory::submit! {
             } },
             Service { id: "base/audit_views.pages", factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(actions::Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     boundary: services.get("base/database.mutations")?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
@@ -171,7 +170,6 @@ inventory::submit! {
             } },
             Service { id: "base/audit_views.integrity", factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(integrity::Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     boundary: services.get("base/database.mutations")?,
                     queue: services.get(bilibi_queue::SERVICE)?,
                     display: services.get("base/datetime.display")?,
@@ -180,20 +178,17 @@ inventory::submit! {
             } },
             Service { id: "base/audit_views.verify_job", factory: |services| {
                 Ok(Arc::new(HandlerService(Arc::new(integrity::VerifyJob {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     queue: services.get(bilibi_queue::SERVICE)?,
                 }))))
             } },
             Service { id: "base/audit_views.mutations", factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(mutations::Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                 }))))
             } },
             Service { id: "base/audit_views.history", factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(history::Panels {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                     extensions: Arc::new(extensions::by_record()?),
@@ -201,7 +196,6 @@ inventory::submit! {
             } },
             Service { id: "base/audit_views.activity", factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(activity::Panels {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                 }))))

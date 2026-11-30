@@ -348,15 +348,14 @@ pub struct TenantPage {
 
 /// The registry service `base/tenancy.tenants`.
 pub struct Tenants {
-    db: Db,
     authorization: Arc<Authorization>,
 }
 impl Tenants {
-    pub fn new(db: Db, authorization: Arc<Authorization>) -> Self {
-        Self { db, authorization }
+    pub fn new(authorization: Arc<Authorization>) -> Self {
+        Self { authorization }
     }
-    pub async fn list(&self, proof: &OperatorProof) -> Result<Vec<TenantIdentity>> {
-        let client = self.db.get().await?;
+    pub async fn list(&self, db: &Db, proof: &OperatorProof) -> Result<Vec<TenantIdentity>> {
+        let client = db.get().await?;
         let proof = prove_operator(&**client, proof.scope()).await?;
         list_tenants(&**client, &proof).await
     }
@@ -370,6 +369,7 @@ impl Tenants {
     /// on later pages. `limit` is `1..=200`.
     pub async fn principal_page(
         &self,
+        db: &Db,
         scope: &Scope,
         after_id: i64,
         through_id: Option<i64>,
@@ -384,7 +384,7 @@ impl Tenants {
         {
             return Err(bilibi_database::Error::Invalid);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         require_operator_marker(&**client, scope.tenant()).await?;
         self.authorization
             .authorize_scope(&**client, scope, LIST)
@@ -410,8 +410,8 @@ impl Tenants {
             tenants: rows.iter().map(TenantIdentity::from_row).collect(),
         })
     }
-    pub async fn count(&self, proof: &OperatorProof) -> Result<u64> {
-        let client = self.db.get().await?;
+    pub async fn count(&self, db: &Db, proof: &OperatorProof) -> Result<u64> {
+        let client = db.get().await?;
         prove_operator(&**client, proof.scope()).await?;
         let count: i64 = client
             .query_one("SELECT count(*) FROM tenants WHERE deleted_at IS NULL", &[])
@@ -419,8 +419,13 @@ impl Tenants {
             .get(0);
         Ok(count.unsigned_abs())
     }
-    pub async fn fetch(&self, proof: &OperatorProof, id: i64) -> Result<Option<TenantIdentity>> {
-        let client = self.db.get().await?;
+    pub async fn fetch(
+        &self,
+        db: &Db,
+        proof: &OperatorProof,
+        id: i64,
+    ) -> Result<Option<TenantIdentity>> {
+        let client = db.get().await?;
         self.fetch_on(&**client, proof, id).await
     }
     pub async fn fetch_on(
@@ -581,12 +586,13 @@ impl Tenants {
     /// write: what the review shows before the person confirms.
     pub async fn preview_move(
         &self,
+        db: &Db,
         proof: &OperatorProof,
         id: i64,
         change: Move,
         reason: &str,
     ) -> Result<std::result::Result<MovePlan, MoveRefusal>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         self.preview_move_on(&**client, proof, id, change, reason)
             .await
     }

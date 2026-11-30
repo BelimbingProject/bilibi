@@ -1,8 +1,9 @@
 //! `availability` and `generate`: the switches, the provider, the deadline,
 //! the OpenAI-compatible request and the one interaction row. A call holds
-//! no pooled connection while the provider works: settings are read on a
-//! short connection that is released first, Integration records the
-//! exchange on its own, and the row is written on another afterwards.
+//! no connection while the provider works: settings are read on the
+//! caller's unit, which releases its connection before the request,
+//! Integration records the exchange on its own, and the row is written on
+//! the unit's next connection afterwards (ADR 38).
 use crate::{
     contributions::{
         AUTOMATION_ENABLED, COMPANY_ENABLED, ENABLED, PROVIDERS, PROVIDER_KEYS, TIMEOUT_MAX,
@@ -11,6 +12,7 @@ use crate::{
     providers::{self, Provider},
     store, Ai, Answer, Availability, Generated, Reason, Request,
 };
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_integration::{Call, Failure, Origin, Outgoing};
 use bilibi_module_registry::Module;
@@ -149,8 +151,8 @@ impl Ai {
         })
     }
 
-    /// One call. Never call it while holding a pooled connection or a
-    /// transaction: it takes short connections of its own.
+    /// One call, on the caller's unit of work. Never call it inside a
+    /// transaction: it releases the unit's connection while the model works.
     ///
     /// A switch that is off or a missing provider answers `Unavailable` at
     /// once, with no model call. Otherwise it sends one chat-completions
@@ -161,11 +163,16 @@ impl Ai {
     /// empty or oversized instruction or text, a malformed provider name, a
     /// zero deadline) or an infrastructure failure, including a row that
     /// could not be written.
-    pub async fn generate(&self, scope: &Scope, request: Request<'_>) -> Result<Answer> {
+    pub async fn generate(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        request: Request<'_>,
+    ) -> Result<Answer> {
         check(&request)?;
         let started = Instant::now();
         let (configured, key) = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             let configured = if scope.principal().is_some() && request.module != "base/watchers" {
                 Configured::Unavailable(Reason::Disabled)
             } else {
@@ -191,7 +198,7 @@ impl Ai {
             Configured::Ready { provider, timeout } => (provider, timeout),
             Configured::Unavailable(reason) => {
                 store::record(
-                    &self.db,
+                    db,
                     store::Record {
                         public_id: &id,
                         scope,
@@ -244,6 +251,9 @@ impl Ai {
             correlation_id: Some(id.clone()),
             ..Call::default()
         };
+        // The model may take its whole deadline: the unit's connection goes
+        // back to the pool meanwhile (ADR 38).
+        db.release();
         let sent = tokio::time::timeout(
             deadline + CUT_OFF_GRACE,
             self.integration.send(Origin::User(scope), &call, outgoing),
@@ -271,7 +281,7 @@ impl Ai {
             }
         };
         store::record(
-            &self.db,
+            db,
             store::Record {
                 public_id: &id,
                 scope,

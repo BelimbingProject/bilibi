@@ -110,7 +110,6 @@ bilibi_step_up::declare!(
 /// caller's audited transaction (an agent plan's commit, or a page through
 /// `PageContracts`).
 pub struct Software {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     step_up: Arc<StepUp>,
@@ -168,8 +167,8 @@ impl Software {
         )
     }
     /// Installed composition and exact asset, active or recent jobs, and Undo.
-    pub async fn status(&self, scope: &Scope) -> Result<Value> {
-        let client = self.db.get().await?;
+    pub async fn status(&self, db: &Db, scope: &Scope) -> Result<Value> {
+        let client = db.get().await?;
         authorize_operator(&**client, scope, VIEW).await?;
         let tenant = scope.tenant();
         let instance = Instance::resolve(&self.settings, &**client).await?;
@@ -237,9 +236,9 @@ impl Software {
 
     /// Discovery and local build instructions on every instance. Proposals
     /// highlight catalogue entries; they never create a server job.
-    pub async fn open(&self, scope: &Scope, input: &Value) -> Result<Value> {
-        let mut value = self.status(scope).await?;
-        let catalogue = self.catalogue(scope).await?;
+    pub async fn open(&self, db: &mut Db, scope: &Scope, input: &Value) -> Result<Value> {
+        let mut value = self.status(db, scope).await?;
+        let catalogue = self.catalogue(db, scope).await?;
         let proposed = &input["propose"];
         let wanted = |kind: &str| -> Vec<String> {
             proposed[kind]
@@ -274,8 +273,8 @@ impl Software {
     /// trail: each finished job becomes one audited change, from the job as
     /// queued to the job as the worker left it, attributed to that worker as
     /// a system principal. Returns how many were settled.
-    pub async fn settle(&self) -> Result<usize> {
-        let mut client = self.db.get().await?;
+    pub async fn settle(&self, db: &mut Db) -> Result<usize> {
+        let client = db.get_mut().await?;
         let pending = jobs::unsettled(&**client).await?;
         let mut settled = 0;
         for (tenant, job) in pending {
@@ -283,7 +282,7 @@ impl Software {
             let mut tx = self
                 .mutations
                 .begin(
-                    &mut client,
+                    &mut *client,
                     Context::system(tenant, &worker, ACTION_FINISHED),
                 )
                 .await?;
@@ -291,7 +290,7 @@ impl Software {
             tx.commit().await?;
             if recorded {
                 settled += 1;
-                if let Err(error) = self.announce(&mut client, tenant, &job, &worker).await {
+                if let Err(error) = self.announce(&mut *client, tenant, &job, &worker).await {
                     bilibi_module_registry::server_log!(Warning,
                         "warning: software job {} was recorded but its notification was not sent: {error:?}",
                         job.id
@@ -307,9 +306,9 @@ impl Software {
     /// one-active-job rule for ever. The installer marks its job alive every
     /// half minute (`apps/installer`); `settle` then records and announces the
     /// outcome like any other. Returns how many jobs were ended.
-    pub async fn end_silent(&self) -> Result<usize> {
-        let mut client = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut client;
+    pub async fn end_silent(&self, db: &mut Db) -> Result<usize> {
+        let client = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = client;
         let minutes = self
             .settings
             .get_global(&*client, INSTALLER_SILENCE_MINUTES)
@@ -385,11 +384,11 @@ impl Software {
         }
         tx.commit().await
     }
-    async fn reconcile_installer_activation(&self) -> Result<()> {
+    async fn reconcile_installer_activation(&self, db: &Db) -> Result<()> {
         let Some(paths) = &self.paths else {
             return Ok(());
         };
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         for job in jobs::ready_for_installer(&**client).await? {
             paths.wake_installer(job).map_err(Error::refused)?;
         }
@@ -399,33 +398,37 @@ impl Software {
     /// Runs beside the server for as long as it serves (`bilibi-web run`
     /// starts it like the queue executor): settles outcomes every few
     /// seconds, so a job the installer finished while this program was
-    /// restarting is recorded as soon as the new program is up.
+    /// restarting is recorded as soon as the new program is up. `db` is the
+    /// loop's unit of work (ADR 38), released between rounds.
     pub async fn run_settling(
         self: Arc<Self>,
+        mut db: Db,
         mut stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
+        let db = &mut db;
         loop {
             if *stop.borrow() {
                 return Ok(());
             }
-            if let Err(error) = self.reconcile_installer_activation().await {
+            if let Err(error) = self.reconcile_installer_activation(db).await {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "warning: ready installer jobs could not be signalled: {error:?}"
                 );
             }
-            if let Err(error) = self.end_silent().await {
+            if let Err(error) = self.end_silent(db).await {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "warning: silent software jobs were not ended this round: {error:?}"
                 );
             }
-            if let Err(error) = self.settle().await {
+            if let Err(error) = self.settle(db).await {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "warning: software outcomes were not settled this round: {error:?}"
                 );
             }
+            db.release();
             tokio::select! {
                 _ = stop.changed() => {}
                 _ = tokio::time::sleep(SETTLE_EVERY) => {}
@@ -438,8 +441,8 @@ impl Software {
     /// counted now. `count` is null when the job restores no backup or its
     /// backup time is unknown. A separate read, because the count changes
     /// with every write and is not part of what a confirmation is bound to.
-    pub async fn undo_loss(&self, scope: &Scope, job: i64) -> Result<Value> {
-        let client = self.db.get().await?;
+    pub async fn undo_loss(&self, db: &Db, scope: &Scope, job: i64) -> Result<Value> {
+        let client = db.get().await?;
         authorize_operator(&**client, scope, VIEW).await?;
         let tenant = scope.tenant();
         let Some(job) = jobs::get(&**client, tenant, job).await? else {
@@ -459,11 +462,15 @@ impl Software {
     }
 
     /// The published catalogue, or why it could not be read.
-    pub async fn catalogue(&self, scope: &Scope) -> Result<Value> {
-        let client = self.db.get().await?;
-        authorize_operator(&**client, scope, VIEW).await?;
-        let url = self.catalogue_url(&**client).await?;
-        drop(client);
+    pub async fn catalogue(&self, db: &mut Db, scope: &Scope) -> Result<Value> {
+        let url = {
+            let client = db.get().await?;
+            authorize_operator(&**client, scope, VIEW).await?;
+            self.catalogue_url(&**client).await?
+        };
+        // The catalogue is read over the network: no connection is held
+        // meanwhile (ADR 38).
+        db.release();
         let mut value = match self.catalogue.read(scope, &url).await {
             Ok(catalogue) => {
                 let mut value = discovery::catalogue(&catalogue, &self.composition);
@@ -1015,7 +1022,6 @@ inventory::submit! {
         // Declaration order is build order: the page service reads this one.
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             let software = Arc::new(Software {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 mutations: services.get("base/database.mutations")?,
                 settings: services.get("base/settings.store")?,
                 step_up: services.get(bilibi_step_up::SERVICE)?,
@@ -1031,10 +1037,8 @@ inventory::submit! {
             BOUND.set(software.clone()).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate software binding".into()))?;
             Ok(software)
         } }, bilibi_module_registry::Service { id: web::PAGES, factory: |services| {
-            let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                follow: Arc::new(follow::Follow::new(db.clone())),
-                db,
+                follow: Arc::new(follow::Follow::new(services.get(bilibi_database::BACKGROUND)?)),
                 settings: services.get("base/settings.store")?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 display: services.get("base/datetime.display")?,

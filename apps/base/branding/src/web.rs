@@ -15,6 +15,7 @@ use bilibi_agent_api::{
     page::{Call, PageContracts},
     Error as ContractError,
 };
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -106,7 +107,7 @@ impl Editor {
     /// One contract call for `event`: done, or the sentence that says why not.
     async fn submit(
         &mut self,
-        request: &LiveRequest<'_, Scope>,
+        request: &mut LiveRequest<'_, Scope>,
         event: &str,
         contract: &'static str,
         input: Value,
@@ -118,12 +119,12 @@ impl Editor {
             event,
             contract,
         };
-        outcome(self.pages.contracts.submit(&call, input).await)
+        outcome(self.pages.contracts.submit(request.db, &call, input).await)
     }
 
     /// Handles one event. `true` means a change was saved, so the page
     /// reloads to draw the brand around it.
-    async fn event(&mut self, request: &LiveRequest<'_, Scope>, value: &Value) -> Result<bool> {
+    async fn event(&mut self, request: &mut LiveRequest<'_, Scope>, value: &Value) -> Result<bool> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let event = get("type").ok_or(Error::Invalid)?;
         if event == "clear-flash" {
@@ -139,8 +140,8 @@ impl Editor {
         // Every other event changes the brand: check that first, with the
         // page's own words. The contract rechecks in its transaction.
         let allowed = {
-            let client = self.pages.branding.db.get().await?;
-            operations::may_manage(&client, request.scope).await?
+            let client = request.db.get().await?;
+            operations::may_manage(client, request.scope).await?
         };
         if !allowed {
             self.statuses.clear_saved();
@@ -186,7 +187,7 @@ impl Editor {
             "set_accent" => {
                 let accent = get("key").and_then(Accent::parse).ok_or(Error::Invalid)?;
                 let current = {
-                    let client = self.pages.branding.db.get().await?;
+                    let client = request.db.get().await?;
                     self.pages.branding.accent(&**client).await?
                 };
                 if accent == current {
@@ -222,9 +223,9 @@ impl Editor {
         })
     }
 
-    async fn render(&self) -> Result<String> {
+    async fn render(&self, db: &Db) -> Result<String> {
         let brand = {
-            let client = self.pages.branding.db.get().await?;
+            let client = db.get().await?;
             self.pages.branding.stored(&**client).await?
         };
 
@@ -303,11 +304,11 @@ impl Editor {
 }
 
 impl LiveState<Scope, Error> for Editor {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let before = self.flash.clone();
             if let LiveInput::Event(value) = request.input {
-                if self.event(&request, value).await? {
+                if self.event(&mut request, value).await? {
                     return Ok(LiveBody {
                         redirect: Some(INDEX.into()),
                         flash: Some((StatusKind::Success, SAVED.into())),
@@ -315,7 +316,7 @@ impl LiveState<Scope, Error> for Editor {
                     });
                 }
             }
-            let html = self.render().await?;
+            let html = self.render(request.db).await?;
             let notice = match &self.flash {
                 Some((_, message)) if self.flash != before => message.clone(),
                 _ => String::new(),
@@ -355,7 +356,7 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             Ok(PageBody {
-                html: Editor::new(self.clone()).render().await?,
+                html: Editor::new(self.clone()).render(request.db).await?,
                 live: true,
                 title: None,
             })

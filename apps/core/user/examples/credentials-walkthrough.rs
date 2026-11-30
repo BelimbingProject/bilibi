@@ -5,13 +5,13 @@
 //! stores the development instance role first: the dev mailbox sends nowhere
 //! else.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_mail::{parse, Mailbox, Mailer, ParseLimits, Parsed};
 use bilibi_module_registry::Services;
 use bilibi_session::Sessions;
 use bilibi_tenancy::ProofFuture;
 use bilibi_user::{CredentialError, UserService};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 fn outcome<T: std::fmt::Debug>(result: &std::result::Result<T, CredentialError>) -> String {
     match result {
@@ -85,13 +85,23 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -101,9 +111,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mailer = services.get::<Mailer>("base/mail.mailer")?;
     println!("transport: {}", mailer.describe());
     let mailbox = Mailbox::new(mailbox_dir(), 100);
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
 
     // Fixture account: Sam Staff, tenant 1. A rerun starts from the fixture password.
     let (email, seeded) = ("staff@example.test", "bilibi-dev");
@@ -119,18 +127,18 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     println!("\n== change password (signed in) ==");
     let first = users
-        .login(email, seeded)
+        .login(db, email, seeded)
         .await
         .map_err(|_| Error::Unauthorized)?;
     let second = users
-        .login(email, seeded)
+        .login(db, email, seeded)
         .await
         .map_err(|_| Error::Unauthorized)?;
     println!(
         "wrong current: {}",
         outcome(
             &users
-                .change_password(&first.token, &first.csrf, "not-it", "new-secret-1")
+                .change_password(db, &first.token, &first.csrf, "not-it", "new-secret-1")
                 .await
         )
     );
@@ -138,7 +146,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "too short:     {}",
         outcome(
             &users
-                .change_password(&first.token, &first.csrf, seeded, "short")
+                .change_password(db, &first.token, &first.csrf, seeded, "short")
                 .await
         )
     );
@@ -146,7 +154,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "bad csrf:      {}",
         outcome(
             &users
-                .change_password(&first.token, "forged", seeded, "new-secret-1")
+                .change_password(db, &first.token, "forged", seeded, "new-secret-1")
                 .await
         )
     );
@@ -154,44 +162,44 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "changed:       {}",
         outcome(
             &users
-                .change_password(&first.token, &first.csrf, seeded, "new-secret-1")
+                .change_password(db, &first.token, &first.csrf, seeded, "new-secret-1")
                 .await
         )
     );
-    let sessions = |token: String| {
-        let db = db.clone();
-        async move {
-            db.get()
-                .await
-                .ok()?
-                .query_one(
-                    "SELECT count(*) FROM sessions WHERE id=$1",
-                    &[&bilibi_session::session_id(&token)],
-                )
-                .await
-                .ok()
-                .map(|r| r.get::<_, i64>(0))
-        }
+    let sessions = async |db: &bilibi_database::Db, token: &str| {
+        db.get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM sessions WHERE id=$1",
+                &[&bilibi_session::session_id(token)],
+            )
+            .await
+            .map(|row| row.get::<_, i64>(0))
+            .map_err(bilibi_database::Error::from)
     };
     println!(
         "current session kept: {:?}; other session ended: {}",
-        sessions(first.token.clone()).await,
-        sessions(second.token.clone()).await == Some(0)
+        sessions(db, &first.token).await?,
+        sessions(db, &second.token).await? == 0
     );
     println!(
         "old password login: {}",
-        outcome(&users.login(email, seeded).await.map(|_| ()))
+        outcome(&users.login(db, email, seeded).await.map(|_| ()))
     );
     println!(
         "new password login: {}",
-        outcome(&users.login(email, "new-secret-1").await.map(|_| ()))
+        outcome(&users.login(db, email, "new-secret-1").await.map(|_| ()))
     );
 
     println!("\n== forgotten password ==");
     let before = count(&mailbox);
     println!(
         "unknown address: {}",
-        outcome(&users.request_password_reset("nobody@example.test").await)
+        outcome(
+            &users
+                .request_password_reset(db, "nobody@example.test")
+                .await
+        )
     );
     tokio::time::sleep(Duration::from_millis(500)).await;
     println!(
@@ -200,7 +208,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "known address:   {}",
-        outcome(&users.request_password_reset("  Staff@Example.test ").await)
+        outcome(
+            &users
+                .request_password_reset(db, "  Staff@Example.test ")
+                .await
+        )
     );
     let Some(message) = arrival(&mailbox, before).await else {
         println!("no mail arrived");
@@ -217,7 +229,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let after = count(&mailbox);
     println!(
         "second request within a minute: {}",
-        outcome(&users.request_password_reset(email).await)
+        outcome(&users.request_password_reset(db, email).await)
     );
     tokio::time::sleep(Duration::from_millis(500)).await;
     println!("throttled, no second mail: {}", count(&mailbox) == after);
@@ -236,7 +248,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "wrong token:      {}",
         outcome(
             &users
-                .reset_password(email, "A".repeat(43).as_str(), "reset-secret-2")
+                .reset_password(db, email, "A".repeat(43).as_str(), "reset-secret-2")
                 .await
         )
     );
@@ -244,33 +256,41 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "wrong email:      {}",
         outcome(
             &users
-                .reset_password("viewer@example.test", &token, "reset-secret-2")
+                .reset_password(db, "viewer@example.test", &token, "reset-secret-2")
                 .await
         )
     );
     println!(
         "weak password:    {}",
-        outcome(&users.reset_password(email, &token, "short").await)
+        outcome(&users.reset_password(db, email, &token, "short").await)
     );
     println!(
         "valid reset:      {}",
-        outcome(&users.reset_password(email, &token, "reset-secret-2").await)
+        outcome(
+            &users
+                .reset_password(db, email, &token, "reset-secret-2")
+                .await
+        )
     );
     println!(
         "token reuse:      {}",
-        outcome(&users.reset_password(email, &token, "reset-secret-3").await)
+        outcome(
+            &users
+                .reset_password(db, email, &token, "reset-secret-3")
+                .await
+        )
     );
     println!(
         "all sessions ended: {}",
-        sessions(first.token.clone()).await == Some(0)
+        sessions(db, &first.token).await? == 0
     );
     println!(
         "login with reset password: {}",
-        outcome(&users.login(email, "reset-secret-2").await.map(|_| ()))
+        outcome(&users.login(db, email, "reset-secret-2").await.map(|_| ()))
     );
     println!(
         "login with previous password: {}",
-        outcome(&users.login(email, "new-secret-1").await.map(|_| ()))
+        outcome(&users.login(db, email, "new-secret-1").await.map(|_| ()))
     );
 
     println!("\n== expiry, concurrency and storage bounds ==");
@@ -278,7 +298,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     client.execute("UPDATE password_reset_tokens SET created_at=now()-interval '2 minutes',expires_at=now()+interval '58 minutes'", &[]).await?;
     let before = count(&mailbox);
     users
-        .request_password_reset(email)
+        .request_password_reset(db, email)
         .await
         .map_err(|_| Error::Invalid)?;
     let fresh = link(&arrival(&mailbox, before).await.unwrap_or_default()).unwrap_or_default();
@@ -293,14 +313,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "expired token:  {}",
         outcome(
             &users
-                .reset_password(email, &fresh, "expired-secret-4")
+                .reset_password(db, email, &fresh, "expired-secret-4")
                 .await
         )
     );
-    assert!(!users.reset_link_valid(email, &fresh).await?);
+    assert!(!users.reset_link_valid(db, email, &fresh).await?);
     let before = count(&mailbox);
     users
-        .request_password_reset(email)
+        .request_password_reset(db, email)
         .await
         .map_err(|_| Error::Invalid)?;
     let racing = link(&arrival(&mailbox, before).await.unwrap_or_default()).unwrap_or_default();
@@ -318,20 +338,30 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     println!("the next request replaced the expired token: {}", rows == 0);
-    assert!(rows == 0 && users.reset_link_valid(email, &racing).await?);
+    assert!(rows == 0 && users.reset_link_valid(db, email, &racing).await?);
     let seconds: f64 = client.query_one("SELECT extract(epoch FROM expires_at-created_at)::float8 FROM password_reset_tokens WHERE identity_id=(SELECT identity_id FROM users WHERE tenant_id=1 AND id=3)", &[]).await?.get(0);
     assert_eq!(seconds, 3.0 * 24.0 * 60.0 * 60.0);
 
     let (a, b) = tokio::join!(
         tokio::spawn({
+            let mut db = pool.open();
             let users = users.clone();
             let racing = racing.clone();
-            async move { users.reset_password(email, &racing, "race-secret-5").await }
+            async move {
+                users
+                    .reset_password(&mut db, email, &racing, "race-secret-5")
+                    .await
+            }
         }),
         tokio::spawn({
+            let mut db = pool.open();
             let users = users.clone();
             let racing = racing.clone();
-            async move { users.reset_password(email, &racing, "race-secret-6").await }
+            async move {
+                users
+                    .reset_password(&mut db, email, &racing, "race-secret-6")
+                    .await
+            }
         })
     );
     let (a, b) = (
@@ -367,7 +397,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     println!("\n== email verification ==");
     let session = users
-        .login(email, "reset-secret-2")
+        .login(db, email, "reset-secret-2")
         .await
         .map_err(|_| Error::Unauthorized)?;
     let before = count(&mailbox);
@@ -375,7 +405,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "send link: {}",
         outcome(
             &users
-                .send_email_verification(&session.token, &session.csrf)
+                .send_email_verification(db, &session.token, &session.csrf)
                 .await
         )
     );
@@ -389,21 +419,21 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             tampered.push(if token.ends_with('0') { '1' } else { '0' });
             println!(
                 "tampered link:  {}",
-                outcome(&users.verify_email(&tampered).await)
+                outcome(&users.verify_email(db, &tampered).await)
             );
             println!(
                 "genuine link:   {}",
-                outcome(&users.verify_email(&token).await)
+                outcome(&users.verify_email(db, &token).await)
             );
             println!(
                 "clicked again:  {}",
-                outcome(&users.verify_email(&token).await)
+                outcome(&users.verify_email(db, &token).await)
             );
             println!(
                 "send when verified: {}",
                 outcome(
                     &users
-                        .send_email_verification(&session.token, &session.csrf)
+                        .send_email_verification(db, &session.token, &session.csrf)
                         .await
                 )
             );
@@ -413,7 +443,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     println!("\n== platform wording and workspace sender name ==");
     let admin = users
-        .login("admin@example.test", seeded)
+        .login(db, "admin@example.test", seeded)
         .await
         .map_err(|_| Error::Unauthorized)?;
     let sessions = services.get::<Sessions>("base/session.sessions")?;
@@ -424,6 +454,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     let result = plans
         .preview(
+            db,
             &browser,
             &[PlannedOperation {
                 key: "base.templates.template.publish".into(),
@@ -457,7 +488,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let before = count(&mailbox);
     println!(
         "reset requested: {}",
-        outcome(&users.request_password_reset(email).await)
+        outcome(&users.request_password_reset(db, email).await)
     );
     let message = arrival(&mailbox, before).await.ok_or(Error::Internal)?;
     show_mail("received", &message);

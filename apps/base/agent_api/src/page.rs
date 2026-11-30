@@ -244,7 +244,6 @@ pub fn inventory(catalog: &Catalog) -> bilibi_module_registry::Result<Vec<String
 
 /// The page caller: one facade for every page that invokes a contract.
 pub struct PageContracts {
-    db: Db,
     registry: Arc<Registry>,
     plans: Arc<Plans>,
     sessions: Arc<Sessions>,
@@ -264,7 +263,6 @@ pub struct Call<'a> {
 
 impl PageContracts {
     pub fn new(
-        db: Db,
         registry: Arc<Registry>,
         plans: Arc<Plans>,
         sessions: Arc<Sessions>,
@@ -273,7 +271,6 @@ impl PageContracts {
         let bindings = Bindings::from_catalog(catalog, &registry.operations)?;
         Ok(Self {
             bindings,
-            db,
             registry,
             plans,
             sessions,
@@ -323,21 +320,27 @@ impl PageContracts {
 
     /// A read contract, called directly: the same validation and logged
     /// capability decision as the agent doors.
-    pub async fn read(&self, scope: &Scope, key: &str, input: &Value) -> Result<Value> {
-        self.registry.read(&self.db, scope, key, input).await
+    pub async fn read(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        key: &str,
+        input: &Value,
+    ) -> Result<Value> {
+        self.registry.read(db, scope, key, input).await
     }
 
     /// A form the person has just reviewed on the page: the owner's preview
     /// and commit in one transaction (`Plans::submit`). Answers the result
     /// envelope, or the owner's refusal typed (`InvalidInput`, `Forbidden`,
     /// `Backend(Conflict)`, `Backend(StepUpRequired)` …).
-    pub async fn submit(&self, call: &Call<'_>, input: Value) -> Result<Value> {
+    pub async fn submit(&self, db: &mut Db, call: &Call<'_>, input: Value) -> Result<Value> {
         let op = self.declared(call, input)?;
         let session = self.session(call);
         let authority = self.authority(call, &session);
         let result = page_write::contract(
             call.contract,
-            self.plans.submit(call.scope, authority.as_ref(), &op),
+            self.plans.submit(db, call.scope, authority.as_ref(), &op),
         )
         .await;
         if matches!(
@@ -350,7 +353,12 @@ impl PageContracts {
     }
 
     /// Commit a form's repeated inputs as one atomic write of the same contract.
-    pub async fn submit_many(&self, call: &Call<'_>, inputs: Vec<Value>) -> Result<Value> {
+    pub async fn submit_many(
+        &self,
+        db: &mut Db,
+        call: &Call<'_>,
+        inputs: Vec<Value>,
+    ) -> Result<Value> {
         let operations = inputs
             .into_iter()
             .map(|input| self.declared(call, input))
@@ -360,7 +368,7 @@ impl PageContracts {
         let result = page_write::contract(
             call.contract,
             self.plans
-                .commit(call.scope, authority.as_ref(), &operations),
+                .commit(db, call.scope, authority.as_ref(), &operations),
         )
         .await;
         if matches!(
@@ -374,24 +382,28 @@ impl PageContracts {
 
     /// The review half of a confirmation: the owner's dry-run preview. The
     /// page keeps the input server-side and shows the review.
-    pub async fn preview(&self, call: &Call<'_>, input: Value) -> Result<Value> {
+    pub async fn preview(&self, db: &mut Db, call: &Call<'_>, input: Value) -> Result<Value> {
         let op = self.declared(call, input)?;
         let session = self.session(call);
         let authority = self.authority(call, &session);
         self.plans
-            .preview(authority.as_ref(), std::slice::from_ref(&op))
+            .preview(db, authority.as_ref(), std::slice::from_ref(&op))
             .await
     }
 
     /// Rechecks and commits a reviewed confirmation with the same input.
-    pub async fn commit(&self, call: &Call<'_>, input: Value) -> Result<Value> {
+    pub async fn commit(&self, db: &mut Db, call: &Call<'_>, input: Value) -> Result<Value> {
         let op = self.declared(call, input)?;
         let session = self.session(call);
         let authority = self.authority(call, &session);
         page_write::contract(
             call.contract,
-            self.plans
-                .commit(call.scope, authority.as_ref(), std::slice::from_ref(&op)),
+            self.plans.commit(
+                db,
+                call.scope,
+                authority.as_ref(),
+                std::slice::from_ref(&op),
+            ),
         )
         .await
     }

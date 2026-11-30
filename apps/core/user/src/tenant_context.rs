@@ -4,6 +4,7 @@
 //! workplaces inside one tenant (ADR 18).
 use crate::{Login, UserService, SIGN_IN};
 use bilibi_audit::{record_action, Attribution, RequestInfo};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error};
 use bilibi_security::Scope;
 use bilibi_tenancy::AccountKind;
@@ -79,6 +80,7 @@ impl UserService {
     /// holder has not enrolled, and impersonation, are refused.
     pub async fn choose_tenant(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         target: i64,
@@ -87,7 +89,7 @@ impl UserService {
         if target <= 0 {
             return Err(Error::Invalid.into());
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let (current, authority) = self
             .sessions
             .activity_with_authority(&**client, token)
@@ -154,7 +156,7 @@ impl UserService {
             let mut tx = self
                 .mutations
                 .begin(
-                    &mut client,
+                    &mut *client,
                     target_scope.mutation_context("user.tenant.entry_challenged"),
                 )
                 .await?;
@@ -187,7 +189,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 target_scope.mutation_context("user.tenant.switch"),
             )
             .await?;
@@ -242,8 +244,13 @@ impl UserService {
     /// Ends the session a browser held before a second-factor or company
     /// sign-in carried it into another membership of the same identity, and
     /// closes that session's live pages. Any other new session leaves it be.
-    pub async fn retire_replaced_session(&self, old: &str, new: &str) -> Result<(), Error> {
-        let mut client = self.db.get().await?;
+    pub async fn retire_replaced_session(
+        &self,
+        db: &mut Db,
+        old: &str,
+        new: &str,
+    ) -> Result<(), Error> {
+        let client = db.get_mut().await?;
         let Ok(current) = self.sessions.activity(&**client, old).await else {
             return Ok(());
         };
@@ -253,7 +260,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 current.mutation_context("user.tenant.session_replaced"),
             )
             .await?;

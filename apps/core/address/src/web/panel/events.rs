@@ -7,6 +7,7 @@ use bilibi_ui::CommitStatus;
 impl Panel {
     pub(super) async fn handle(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -20,16 +21,19 @@ impl Panel {
                 self.available = self
                     .pages
                     .addresses
-                    .available(scope, self.owner, &None)
+                    .available(db, scope, self.owner, &None)
                     .await?;
                 self.attach = Some(AttachDraft::default());
             }
             "close_attach_modal" => self.attach = None,
-            "attach_address" => self.attach(scope, credential, &fields("address")?).await?,
+            "attach_address" => {
+                self.attach(db, scope, credential, &fields("address")?)
+                    .await?
+            }
             "open_create_modal" if self.can_manage => {
                 self.notice = None;
                 if self.countries.is_empty() {
-                    self.countries = self.pages.countries().await?;
+                    self.countries = self.pages.countries(db).await?;
                 }
                 // The form starts in Malaysia; only where it is imported.
                 let mut location = Location::default();
@@ -38,7 +42,7 @@ impl Panel {
                 }
                 self.create = Some(CreateDraft {
                     input: AddressInput::default(),
-                    location: LocationDraft::new(&self.pages.addresses, location).await?,
+                    location: LocationDraft::new(db, &self.pages.addresses, location).await?,
                     kinds: Vec::new(),
                     primary: false,
                     priority: "0".into(),
@@ -48,11 +52,11 @@ impl Panel {
             "open_attach_modal" | "open_create_modal" => self.forbidden(),
             "close_create_modal" => self.create = None,
             "validate_create_address" => {
-                self.take_create(&fields("address")?).await?;
+                self.take_create(db, &fields("address")?).await?;
             }
             "save_create_address" => {
-                self.take_create(&fields("address")?).await?;
-                self.save_create(scope, credential).await?;
+                self.take_create(db, &fields("address")?).await?;
+                self.save_create(db, scope, credential).await?;
             }
             "edit_address_kinds" => {
                 if let Some(listed) = self.listed(value.get("id").and_then(Value::as_str)) {
@@ -68,6 +72,7 @@ impl Panel {
                     attachment.kinds = posted_kinds(&posted);
                     let saved = self
                         .write_attachment(
+                            db,
                             scope,
                             credential,
                             event,
@@ -91,6 +96,7 @@ impl Panel {
                     attachment.is_primary = !attachment.is_primary;
                     let saved = self
                         .write_attachment(
+                            db,
                             scope,
                             credential,
                             event,
@@ -115,6 +121,7 @@ impl Panel {
                             attachment.priority = p;
                             let saved = self
                                 .write_attachment(
+                                    db,
                                     scope,
                                     credential,
                                     event,
@@ -156,7 +163,7 @@ impl Panel {
             "request_detach" => match self.listed(value.get("id").and_then(Value::as_str)) {
                 Some(listed) => {
                     self.pending = Some(PendingDetach {
-                        attachment: match self.pages.preview(scope,credential,"request_detach",
+                        attachment: match self.pages.preview(db, scope,credential,"request_detach",
                             owner_contract(self.owner,"core.address.company.detach","core.address.person.detach"),
                             owner_input(self.owner,serde_json::json!({"attachment_id":listed.attachment.id,"version":listed.attachment.version}))).await? {
                                 Ok(())=>listed.attachment.id,
@@ -174,7 +181,7 @@ impl Panel {
                 if let Some(pending) = self.pending.take() {
                     match self
                         .pages
-                        .commit(scope,credential,"detach_address",owner_contract(self.owner,"core.address.company.detach","core.address.person.detach"),
+                        .commit(db, scope,credential,"detach_address",owner_contract(self.owner,"core.address.company.detach","core.address.person.detach"),
                             owner_input(self.owner,serde_json::json!({"attachment_id":pending.attachment,"version":pending.version})))
                         .await?
                     {
@@ -210,12 +217,13 @@ impl Panel {
             },
             _ => return Err(Error::Invalid),
         }
-        self.reload(scope).await
+        self.reload(db, scope).await
     }
 
     /// One attachment change; `true` when it was stored.
     async fn write_attachment(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -225,7 +233,7 @@ impl Panel {
     ) -> Result<bool> {
         match self
             .pages
-            .submit(scope,credential,event,owner_contract(self.owner,"core.address.company.update_attachment","core.address.person.update_attachment"),
+            .submit(db, scope,credential,event,owner_contract(self.owner,"core.address.company.update_attachment","core.address.person.update_attachment"),
                 owner_input(self.owner,serde_json::json!({"attachment_id":listed.attachment.id,"version":listed.attachment.version,"attachment":attachment})))
             .await?
         {
@@ -247,6 +255,7 @@ impl Panel {
     }
     async fn attach(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         fields: &HashMap<String, String>,
@@ -281,7 +290,7 @@ impl Panel {
         };
         match self
             .pages
-            .submit(
+            .submit(db,
                 scope,
                 credential,
                 "attach_address",
@@ -313,14 +322,14 @@ impl Panel {
         }
         Ok(())
     }
-    async fn take_create(&mut self, fields: &HashMap<String, String>) -> Result<()> {
+    async fn take_create(&mut self, db: &Db, fields: &HashMap<String, String>) -> Result<()> {
         let Some(draft) = &mut self.create else {
             return Ok(());
         };
         let get = |key: &str| fields.get(key).cloned();
         draft
             .location
-            .change(&self.pages.addresses, &LocationDraft::posted(fields))
+            .change(db, &self.pages.addresses, &LocationDraft::posted(fields))
             .await?;
         draft.input = AddressInput {
             label: get("label"),
@@ -345,7 +354,7 @@ impl Panel {
         }
         Ok(())
     }
-    async fn save_create(&mut self, scope: &Scope, credential: &str) -> Result<()> {
+    async fn save_create(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         let Some(draft) = &mut self.create else {
             return Ok(());
         };
@@ -361,6 +370,7 @@ impl Panel {
         match self
             .pages
             .submit(
+                db,
                 scope,
                 credential,
                 "save_create_address",

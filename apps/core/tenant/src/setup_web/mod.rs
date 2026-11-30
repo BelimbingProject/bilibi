@@ -88,7 +88,6 @@ const COMPANY_FIELDS: [(&str, &str); 4] = [
 /// The page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub contracts: Arc<PageContracts>,
     pub authentication: Arc<Authentication>,
     pub authorization: Arc<Authorization>,
@@ -204,11 +203,11 @@ impl SetupPage {
 
     /// Whether the operator holds `key` in the operator tenant, decided and
     /// logged by the bound authorizer.
-    async fn may(&self, scope: &Scope, key: &str) -> Result<bool> {
+    async fn may(&self, db: &Db, scope: &Scope, key: &str) -> Result<bool> {
         match self
             .pages
             .authorization
-            .authorize_operator(scope, key)
+            .authorize_operator(&**db.get().await?, scope, key)
             .await
         {
             Ok(_) => Ok(true),
@@ -217,10 +216,9 @@ impl SetupPage {
         }
     }
 
-    /// The tenant-setup scope for this request, sealed on a connection that
-    /// is released before any owner takes its own.
-    async fn setup(&self, scope: &Scope) -> Result<Scope> {
-        let client = self.pages.db.get().await?;
+    /// The tenant-setup scope, sealed on this request’s connection.
+    async fn setup(&self, db: &Db, scope: &Scope) -> Result<Scope> {
+        let client = db.get().await?;
         self.pages
             .authentication
             .for_tenant_setup(&**client, scope, self.tenant)
@@ -263,11 +261,12 @@ impl SetupPage {
 
     async fn members(
         &self,
+        db: &Db,
         setup: &Scope,
         role_ids: Vec<i64>,
         page: u64,
     ) -> Result<bilibi_user::Page> {
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let companies = self
             .pages
             .grants
@@ -323,11 +322,17 @@ impl SetupPage {
 
     /// The page when the tenant cannot be set up from here (the operator's
     /// own tenant, or a suspended one): why, and where to go instead.
-    async fn closed(&self, scope: &Scope, title: &str, reason: &str) -> Result<(String, String)> {
+    async fn closed(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        title: &str,
+        reason: &str,
+    ) -> Result<(String, String)> {
         let name = match self
             .pages
             .contracts
-            .read(scope, GET, &json!({"tenant_id":self.tenant}))
+            .read(db, scope, GET, &json!({"tenant_id":self.tenant}))
             .await
         {
             Ok(tenant) => tenant["result"]["name"]
@@ -352,12 +357,13 @@ impl SetupPage {
     }
 
     /// The whole page and the tenant's name for the document title.
-    async fn body(&mut self, scope: &Scope) -> Result<(String, String)> {
-        let setup = match self.setup(scope).await {
+    async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<(String, String)> {
+        let setup = match self.setup(db, scope).await {
             Ok(setup) => setup,
             Err(Error::Invalid) => {
                 return self
                     .closed(
+                        db,
                         scope,
                         "This is your own tenant.",
                         "Set it up from its own Users, Roles, Companies and Settings pages.",
@@ -367,6 +373,7 @@ impl SetupPage {
             Err(Error::Refused(_)) => {
                 return self
                     .closed(
+                        db,
                         scope,
                         "This tenant is suspended.",
                         "Reactivate it on the Tenants page before changing its setup.",
@@ -377,11 +384,11 @@ impl SetupPage {
         };
         let mut page = self.header(&setup.tenant_name, DESCRIPTION)?;
         let sections = [
-            self.owner_section(&setup).await?,
-            self.members_section(&setup).await?,
-            self.roles_section(&setup).await?,
-            self.companies_section(&setup).await?,
-            self.settings_section(&setup).await?,
+            self.owner_section(db, &setup).await?,
+            self.members_section(db, &setup).await?,
+            self.roles_section(db, &setup).await?,
+            self.companies_section(db, &setup).await?,
+            self.settings_section(db, &setup).await?,
         ];
         page.push(&render(LivePanelStack {
             parts: &sections,
@@ -394,13 +401,19 @@ impl SetupPage {
             body: page,
             ..bilibi_ui::Page::default()
         })?);
-        body.push(&self.invite_dialog(&setup).await?);
+        body.push(&self.invite_dialog(db, &setup).await?);
         body.push(&self.revoke_dialog()?);
         Ok((body.to_string(), setup.tenant_name.clone()))
     }
 
     /// One live event.
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         self.notice.clear();
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let event = get("type").ok_or(Error::Invalid)?;
@@ -424,24 +437,26 @@ impl SetupPage {
             "members_page" => self.members.put_page(get("page")),
             "companies_page" => self.companies.put_page(get("page")),
             "show_invite" => {
-                if !self.may(scope, bilibi_tenancy::SETUP).await? {
+                if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
                     self.flash(StatusKind::Error, MEMBERS_DENIED);
                     return Ok(());
                 }
-                self.open_invite(scope, get("role") == Some(OWNER_ROLE))
+                self.open_invite(db, scope, get("role") == Some(OWNER_ROLE))
                     .await?;
             }
             "cancel_invite" => self.inviting = None,
-            "invite" => self.invite(scope, credential, value).await?,
+            "invite" => self.invite(db, scope, credential, value).await?,
             "request_revoke" => {
                 let invitation = params::positive_id(get("id")).ok_or(Error::Invalid)?;
-                if !self.may(scope, bilibi_tenancy::SETUP).await? {
+                if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
                     self.flash(StatusKind::Error, MEMBERS_DENIED);
                     return Ok(());
                 }
                 // The name comes from the tenant's own list, never the event.
-                let setup = self.setup(scope).await?;
-                let page = self.members(&setup, Vec::new(), self.members.page).await?;
+                let setup = self.setup(db, scope).await?;
+                let page = self
+                    .members(db, &setup, Vec::new(), self.members.page)
+                    .await?;
                 match page
                     .entries
                     .into_iter()
@@ -461,7 +476,7 @@ impl SetupPage {
                 let Some(revoking) = self.revoking.take() else {
                     return Ok(());
                 };
-                let setup = self.setup(scope).await?;
+                let setup = self.setup(db, scope).await?;
                 let call = Call {
                     scope: &setup,
                     credential,
@@ -472,7 +487,7 @@ impl SetupPage {
                 match self
                     .pages
                     .contracts
-                    .submit(&call, json!({"invitation_id":revoking.invitation}))
+                    .submit(db, &call, json!({"invitation_id":revoking.invitation}))
                     .await
                 {
                     Ok(_) => self.flash(
@@ -494,17 +509,17 @@ impl SetupPage {
                     ),
                 }
             }
-            "save_company" => self.save_company(scope, credential, value).await?,
-            "save_setting" => self.save_setting(scope, credential, value).await?,
+            "save_company" => self.save_company(db, scope, credential, value).await?,
+            "save_setting" => self.save_setting(db, scope, credential, value).await?,
             "restore_setting" => {
                 let key = get("key")
                     .filter(|key| key.len() <= 255)
                     .ok_or(Error::Invalid)?;
-                if !self.may(scope, bilibi_tenancy::SETUP).await? {
+                if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
                     self.flash(StatusKind::Error, SETTINGS_DENIED);
                     return Ok(());
                 }
-                let setup = self.setup(scope).await?;
+                let setup = self.setup(db, scope).await?;
                 let call = Call {
                     scope: &setup,
                     credential,
@@ -512,7 +527,12 @@ impl SetupPage {
                     event: "restore_setting",
                     contract: SETTING_RESTORE,
                 };
-                match self.pages.contracts.submit(&call, json!({"key":key})).await {
+                match self
+                    .pages
+                    .contracts
+                    .submit(db, &call, json!({"key":key}))
+                    .await
+                {
                     Ok(_) => self.flash(
                         StatusKind::Success,
                         "The setting uses the inherited value again.",
@@ -533,14 +553,14 @@ impl SetupPage {
 
     /// Opens the Invite dialog, with the Tenant Owner role chosen for
     /// `owner`.
-    async fn open_invite(&mut self, scope: &Scope, owner: bool) -> Result<()> {
+    async fn open_invite(&mut self, db: &Db, scope: &Scope, owner: bool) -> Result<()> {
         let mut draft = InviteDraft {
             owner,
             ..InviteDraft::default()
         };
         if owner {
-            let setup = self.setup(scope).await?;
-            let client = self.pages.db.get().await?;
+            let setup = self.setup(db, scope).await?;
+            let client = db.get().await?;
             draft.roles = self
                 .roles(&**client, &setup, OWNER_ROLE)
                 .await?
@@ -558,14 +578,19 @@ impl SetupPage {
     /// setup capability: a dropped socket's remount and a step-up return
     /// rebuild the page from its address, and the form keeps the newer typed
     /// values (as Add Tenant does, #998).
-    async fn open_from(&mut self, scope: &Scope, query: &HashMap<String, String>) -> Result<()> {
+    async fn open_from(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<()> {
         let owner = match query.get(INVITE).map(String::as_str) {
             Some("1") => false,
             Some("owner") => true,
             _ => return Ok(()),
         };
-        if self.inviting.is_none() && self.may(scope, bilibi_tenancy::SETUP).await? {
-            self.open_invite(scope, owner).await?;
+        if self.inviting.is_none() && self.may(db, scope, bilibi_tenancy::SETUP).await? {
+            self.open_invite(db, scope, owner).await?;
         }
         Ok(())
     }
@@ -608,8 +633,8 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             let mut page = SetupPage::new(self, tenant_id(&request)?, request.query)?;
-            page.open_from(scope, request.query).await?;
-            let (html, name) = page.body(scope).await?;
+            page.open_from(request.db, scope, request.query).await?;
+            let (html, name) = page.body(request.db, scope).await?;
             Ok(PageBody {
                 html,
                 live: true,
@@ -624,7 +649,7 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             let mut page = SetupPage::new(self, tenant_id(&request)?, request.query)?;
-            page.open_from(scope, request.query).await?;
+            page.open_from(request.db, scope, request.query).await?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(page);
             Ok(Some(state))
         })
@@ -641,13 +666,14 @@ impl LiveState<Scope, Error> for SetupPage {
                         ListState::parse(values, MEMBERS.clone()).map_err(|_| Error::Internal)?;
                     self.companies =
                         ListState::parse(values, COMPANIES.clone()).map_err(|_| Error::Internal)?;
-                    self.open_from(request.scope, values).await?;
+                    self.open_from(request.db, request.scope, values).await?;
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let (html, _) = self.body(request.scope).await?;
+            let (html, _) = self.body(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.query(),

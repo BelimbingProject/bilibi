@@ -61,11 +61,12 @@ fn strip(args: &PanelArgs, diagnostics: Option<&Diagnostics>, allowed: bool) -> 
 }
 impl LiveState<Scope, Error> for HealthPanel {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             if !matches!(request.input, LiveInput::Refresh) {
                 return Err(Error::Invalid);
             }
-            let html = match self.pages.authorize(request.scope).await {
+            let html = match self.pages.authorize(db, request.scope).await {
                 Err(Error::Forbidden) => {
                     self.cache = PanelCache::default();
                     strip(&self.args, None, false)?
@@ -75,7 +76,7 @@ impl LiveState<Scope, Error> for HealthPanel {
                     if let Some(html) = self.cache.fresh(&self.args) {
                         html.to_owned()
                     } else {
-                        let diagnostics = self.pages.recorder.diagnostics().await;
+                        let diagnostics = self.pages.recorder.diagnostics(db).await;
                         self.cache
                             .store(strip(&self.args, Some(&diagnostics), true)?)
                     }

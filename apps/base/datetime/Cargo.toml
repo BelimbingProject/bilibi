@@ -21,5 +21,8 @@ serde_json.workspace = true
 bilibi-party-ids = { path = "../party_ids" }
 tokio-postgres.workspace = true
 
+[dev-dependencies]
+bilibi-database-pool.workspace = true
+
 [lints]
 workspace = true

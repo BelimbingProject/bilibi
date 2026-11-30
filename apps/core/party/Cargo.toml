@@ -12,5 +12,8 @@ serde_json.workspace = true
 bilibi-module-registry.workspace = true
 inventory.workspace = true
 
+[dev-dependencies]
+bilibi-database-pool.workspace = true
+
 [lints]
 workspace = true

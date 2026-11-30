@@ -1,4 +1,5 @@
 use crate::Software;
+use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, Result};
 use bilibi_notifications::Notice;
 use serde_json::{json, Value};
@@ -6,7 +7,9 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::watch, time};
 
 impl Software {
-    pub async fn run_update_checks(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
+    /// `db` is the loop's unit of work (ADR 38), released between checks.
+    pub async fn run_update_checks(self: Arc<Self>, mut db: Db, mut stop: watch::Receiver<bool>) {
+        let db = &mut db;
         let mut ticks = time::interval(Duration::from_secs(15 * 60));
         ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         while !*stop.borrow() {
@@ -15,21 +18,22 @@ impl Software {
                 _ = stop.changed() => return,
                 () = async {
                     ticks.tick().await;
-                    if let Err(error) = self.check_for_update().await {
+                    if let Err(error) = self.check_for_update(db).await {
                         bilibi_module_registry::server_log!(Warning,"warning: software update check failed: {error:?}");
                     }
+                    db.release();
                 } => {}
             }
         }
     }
 
-    async fn check_for_update(&self) -> Result<()> {
+    async fn check_for_update(&self, db: &mut Db) -> Result<()> {
         let Some(paths) = self.paths.as_ref() else {
             return Ok(());
         };
         let policy = super::release_proof::Policy::load(paths).map_err(Error::refused)?;
         let listing = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             self.github_listing(&**client, None, false, false, &policy)
                 .await?
         };
@@ -48,14 +52,14 @@ impl Software {
         }
         let tag = update["release"]["tag"].as_str().ok_or(Error::Internal)?;
         let repo = listing["repository_id"].as_i64().ok_or(Error::Internal)?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let Some(tenant) = bilibi_schedule::scheduler::operator_tenant(&**client).await? else {
             return Ok(());
         };
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, "software", "software.update.available"),
             )
             .await?;

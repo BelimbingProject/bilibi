@@ -8,7 +8,7 @@
 //! Never prints a token or a code.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::SystemScope;
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::json;
 use tokio_postgres::Transaction;
@@ -38,8 +38,14 @@ fn operation(key: &str, tenant: i64, reason: &str) -> [PlannedOperation; 1] {
         input: json!({"tenant_id":tenant,"reason":reason}),
     }]
 }
-async fn write(plans: &Plans, scope: &Scope, browser: &Browser<'_>, ops: &[PlannedOperation]) {
-    match plans.commit(scope, browser, ops).await {
+async fn write(
+    db: &mut Db,
+    plans: &Plans,
+    scope: &Scope,
+    browser: &Browser<'_>,
+    ops: &[PlannedOperation],
+) {
+    match plans.commit(db, scope, browser, ops).await {
         Ok(value) => println!("  committed: {value}"),
         Err(error) => println!("  refused: {error:?}"),
     }
@@ -92,16 +98,18 @@ async fn main() -> Result<(), Error> {
                 .into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     db.get()
         .await?
         .batch_execute(
             "DELETE FROM platform_operator; INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1)",
         )
         .await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35573")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35573")?;
     // This fixture enrols no authenticator, so the second-factor policy is
     // off here (README of base/step_up); the browser proof exercises it.
     app.services
@@ -110,95 +118,112 @@ async fn main() -> Result<(), Error> {
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
     // The operator (tenant 1) and a person of the tenant to suspend (tenant 2).
-    let admin_login = app.user.login("admin@example.test", password).await?;
-    let admin = app.security.guard(&admin_login.token).await?;
+    let admin_login = app.user.login(db, "admin@example.test", password).await?;
+    let admin = app.security.guard(db, &admin_login.token).await?;
     let browser = Browser {
         app: &app,
         token: &admin_login.token,
     };
     let member_login = app
         .user
-        .login("manager@other.example.test", password)
+        .login(db, "manager@other.example.test", password)
         .await?;
-    app.security.guard(&member_login.token).await?;
+    app.security.guard(db, &member_login.token).await?;
     const SUSPEND: &str = "core.tenant.tenant.suspend";
     const REACTIVATE: &str = "core.tenant.tenant.reactivate";
 
     println!("== 1. before: tenant 2 is active, its person is signed in");
-    show(&db, "state", 2).await?;
-    queue_edges(&app, &db, 2, 5).await;
+    show(db, "state", 2).await?;
+    queue_edges(&app, db, 2, 5).await;
 
     println!("== 2. the review says what suspending does (nothing is written)");
     println!(
         "  {}",
         plans
-            .preview(&browser, &operation(SUSPEND, 2, "Unpaid invoices"))
+            .preview(db, &browser, &operation(SUSPEND, 2, "Unpaid invoices"))
             .await?
     );
 
     println!("== 3. refusals: no reason, the operator's own tenant, an unknown tenant");
-    write(&plans, &admin, &browser, &operation(SUSPEND, 2, "   ")).await;
-    write(&plans, &admin, &browser, &operation(SUSPEND, 1, "Test")).await;
-    write(&plans, &admin, &browser, &operation(SUSPEND, 999, "Test")).await;
+    write(db, &plans, &admin, &browser, &operation(SUSPEND, 2, "   ")).await;
+    write(db, &plans, &admin, &browser, &operation(SUSPEND, 1, "Test")).await;
     write(
+        db,
+        &plans,
+        &admin,
+        &browser,
+        &operation(SUSPEND, 999, "Test"),
+    )
+    .await;
+    write(
+        db,
         &plans,
         &admin,
         &browser,
         &operation(REACTIVATE, 2, "Not suspended yet"),
     )
     .await;
-    show(&db, "state (unchanged)", 2).await?;
+    show(db, "state (unchanged)", 2).await?;
 
     println!("== 4. suspend tenant 2 with a reason");
     write(
+        db,
         &plans,
         &admin,
         &browser,
         &operation(SUSPEND, 2, "Unpaid invoices"),
     )
     .await;
-    show(&db, "state", 2).await?;
+    show(db, "state", 2).await?;
     println!(
         "  the signed-in person's session now: {:?}",
         app.security
-            .guard(&member_login.token)
+            .guard(db, &member_login.token)
             .await
             .map(|_| "still valid")
     );
     println!(
         "  signing in again: {:?}",
         app.user
-            .login("manager@other.example.test", password)
+            .login(db, "manager@other.example.test", password)
             .await
             .map(|_| "signed in")
     );
-    queue_edges(&app, &db, 2, 5).await;
-    write(&plans, &admin, &browser, &operation(SUSPEND, 2, "Again")).await;
+    queue_edges(&app, db, 2, 5).await;
+    write(
+        db,
+        &plans,
+        &admin,
+        &browser,
+        &operation(SUSPEND, 2, "Again"),
+    )
+    .await;
 
     println!("== 5. reactivate with a reason");
     write(
+        db,
         &plans,
         &admin,
         &browser,
         &operation(REACTIVATE, 2, "Invoices paid"),
     )
     .await;
-    show(&db, "state", 2).await?;
+    show(db, "state", 2).await?;
     println!(
         "  the old session stays ended: {:?}",
         app.security
-            .guard(&member_login.token)
+            .guard(db, &member_login.token)
             .await
             .map(|_| "valid")
     );
     println!(
         "  signing in again: {:?}",
         app.user
-            .login("manager@other.example.test", password)
+            .login(db, "manager@other.example.test", password)
             .await
             .map(|_| "signed in")
     );
-    queue_edges(&app, &db, 2, 5).await;
+    queue_edges(&app, db, 2, 5).await;
 
     println!("== 6. the audit trail: the status moves with their reasons, and each ended session");
     let client = db.get().await?;

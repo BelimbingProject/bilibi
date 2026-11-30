@@ -6,7 +6,8 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
-use bilibi_database::{pool, Error};
+use bilibi_database::Db;
+use bilibi_database::Error;
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_work_calendar::{changed_instants, TimeError, Timetable, WorkCalendars, SERVICE};
 use jiff::{civil::Date, SignedDuration, Timestamp};
@@ -32,6 +33,7 @@ impl PlanAuthority for Browser<'_> {
     }
 }
 async fn write(
+    db: &mut Db,
     plans: &Plans,
     browser: &Browser<'_>,
     scope: &Scope,
@@ -42,11 +44,11 @@ async fn write(
         key: key.into(),
         input,
     }];
-    let preview = plans.preview(browser, &operations).await?;
+    let preview = plans.preview(db, browser, &operations).await?;
     if preview["valid"] != json!(true) {
         return Err(format!("setup refused: {}", preview["results"]).into());
     }
-    plans.commit(scope, browser, &operations).await?;
+    plans.commit(db, scope, browser, &operations).await?;
     Ok(())
 }
 fn week(periods: &[&str], weekends: bool) -> Value {
@@ -112,22 +114,24 @@ async fn main() -> Result<(), Failure> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_web::migrate(&db).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_web::migrate(db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let calendars = app.services.get::<WorkCalendars>(SERVICE)?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let login = app
         .user
-        .login("ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    let scope = app.security.guard(&login.token).await?;
+    let scope = app.security.guard(db, &login.token).await?;
     let browser = Browser {
         app: &app,
         token: &login.token,
@@ -157,10 +161,11 @@ async fn main() -> Result<(), Failure> {
         ("arithmetic-week", "UTC", vec!["09:00-17:00"], false),
         ("arithmetic-shut", "UTC", vec!["09:00-17:00"], false),
     ] {
-        write(&plans, &browser, &scope, "core.work_calendar.create",
+        write(db, &plans, &browser, &scope, "core.work_calendar.create",
             json!({"code":code,"name":code,"timezone":timezone,"effective_from":"2025-01-01","week":week(&periods,weekends)})).await?;
     }
     write(
+        db,
         &plans,
         &browser,
         &scope,
@@ -168,9 +173,10 @@ async fn main() -> Result<(), Failure> {
         json!({"code":"arithmetic-holidays","name":"Arithmetic holidays"}),
     )
     .await?;
-    write(&plans, &browser, &scope, "core.work_calendar.holiday_set.holidays",
+    write(db, &plans, &browser, &scope, "core.work_calendar.holiday_set.holidays",
         json!({"code":"arithmetic-holidays","version":1,"add":[{"date":"2026-11-09","name":"Office holiday"}]})).await?;
     write(
+        db,
         &plans,
         &browser,
         &scope,
@@ -178,24 +184,22 @@ async fn main() -> Result<(), Failure> {
         json!({"code":"arithmetic-office","version":1,"holiday_set":"arithmetic-holidays"}),
     )
     .await?;
-    write(&plans, &browser, &scope, "core.work_calendar.exception.add",
+    write(db, &plans, &browser, &scope, "core.work_calendar.exception.add",
         json!({"code":"arithmetic-office","version":2,"starts_on":"2026-11-12","name":"Short day","type":"working","periods":["09:00-12:00"]})).await?;
     for (version, starts_on, ends_on) in [
         (1, "2025-02-01", "2025-12-31"),
         (2, "2026-01-01", "2026-02-05"),
     ] {
-        write(&plans, &browser, &scope, "core.work_calendar.exception.add",
+        write(db, &plans, &browser, &scope, "core.work_calendar.exception.add",
             json!({"code":"arithmetic-shut","version":version,"starts_on":starts_on,"ends_on":ends_on,"name":"Shut","type":"off"})).await?;
     }
-    write(&plans, &browser, &scope, "core.work_calendar.create",
+    write(db, &plans, &browser, &scope, "core.work_calendar.create",
         json!({"code":"arithmetic-closed","name":"Closed calendar","timezone":"UTC","week":{
             "monday":{"type":"off"},"tuesday":{"type":"off"},"wednesday":{"type":"off"},
             "thursday":{"type":"off"},"friday":{"type":"off"},"saturday":{"type":"off"},"sunday":{"type":"rest"}}})).await?;
 
     // Load through the caller's transaction, just as a consuming mutation does.
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     calendars.check(&*tx, &scope, "arithmetic-office").await?;
     let office = Timetable::load(
@@ -391,6 +395,7 @@ async fn main() -> Result<(), Failure> {
 
     let night = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-night",
             date("2026-11-01"),
@@ -427,6 +432,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let clipped = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-night",
             date("2026-11-06"),
@@ -440,6 +446,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let local = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-local",
             date("2026-11-01"),
@@ -453,10 +460,11 @@ async fn main() -> Result<(), Failure> {
         1,
         "2026-11-09T01:00:00+08:00",
     )?;
-    write(&plans, &browser, &scope, "core.work_calendar.rule.set",
+    write(db, &plans, &browser, &scope, "core.work_calendar.rule.set",
         json!({"code":"arithmetic-local","version":1,"effective_from":"2026-11-10","timezone":"UTC","week":week(&["09:00-17:00"],false)})).await?;
     let local = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-local",
             date("2026-11-01"),
@@ -497,6 +505,7 @@ async fn main() -> Result<(), Failure> {
 
     let dst = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-dst",
             date("2026-01-01"),
@@ -547,6 +556,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let closed = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-closed",
             date("2026-01-01"),
@@ -587,6 +597,7 @@ async fn main() -> Result<(), Failure> {
     let resumed = at("2026-01-05T09:00:00Z");
     let week_start = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-week",
             date("2024-01-01"),
@@ -615,6 +626,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let week = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-week",
             date("2024-12-01"),
@@ -633,6 +645,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let short = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-week",
             date("2025-06-01"),
@@ -646,6 +659,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let shut = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-shut",
             date("2025-01-01"),
@@ -674,6 +688,7 @@ async fn main() -> Result<(), Failure> {
     )?;
     let all = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-all",
             date("2025-11-05"),
@@ -773,12 +788,7 @@ async fn main() -> Result<(), Failure> {
         let mut input = input;
         input["code"] = json!("arithmetic-office");
         let answer = registry
-            .call(
-                &mut **client,
-                &scope,
-                "core.work_calendar.business_time",
-                &input,
-            )
+            .read(db, &scope, "core.work_calendar.business_time", &input)
             .await?;
         check(
             "agent contract matches facade",
@@ -794,15 +804,17 @@ async fn main() -> Result<(), Failure> {
     let other = app
         .user
         .login(
+            db,
             "manager@other.example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
-    let other = app.security.guard(&other.token).await?;
+    let other = app.security.guard(db, &other.token).await?;
     check(
         "calendar tenant isolation",
         calendars
             .timetable(
+                db,
                 &other,
                 "arithmetic-office",
                 date("2026-11-01"),
@@ -814,6 +826,7 @@ async fn main() -> Result<(), Failure> {
         Some(Error::NotFound.to_string()),
     )?;
     write(
+        db,
         &plans,
         &browser,
         &scope,
@@ -823,6 +836,7 @@ async fn main() -> Result<(), Failure> {
     .await?;
     let retired = calendars
         .timetable(
+            db,
             &scope,
             "arithmetic-office",
             date("2026-11-01"),
@@ -839,7 +853,7 @@ async fn main() -> Result<(), Failure> {
     check(
         "retired calendar refuses assignment",
         calendars
-            .check(&**client, &scope, "arithmetic-office")
+            .check(&**db.get_mut().await?, &scope, "arithmetic-office")
             .await
             .err()
             .map(|e| e.to_string()),
@@ -852,17 +866,17 @@ async fn main() -> Result<(), Failure> {
         ("arithmetic-east", "Pacific/Kiritimati", "00:00-24:00"),
         ("arithmetic-west", "Etc/GMT+12", "23:59-23:58"),
     ] {
-        write(&plans, &browser, &scope, "core.work_calendar.create",
+        write(db, &plans, &browser, &scope, "core.work_calendar.create",
             json!({"code":code,"name":code,"timezone":timezone,"effective_from":"2025-01-01","week":crate::week(&[period],true)})).await?;
         let (window_from, window_to) = (date("2026-11-01"), date("2026-11-30"));
         let before = calendars
-            .timetable(&scope, code, window_from, window_to)
+            .timetable(db, &scope, code, window_from, window_to)
             .await?;
         let day = date("2026-11-15");
-        write(&plans, &browser, &scope, "core.work_calendar.exception.add",
+        write(db, &plans, &browser, &scope, "core.work_calendar.exception.add",
             json!({"code":code,"version":1,"starts_on":day.to_string(),"name":"Closed","type":"off"})).await?;
         let after = calendars
-            .timetable(&scope, code, window_from, window_to)
+            .timetable(db, &scope, code, window_from, window_to)
             .await?;
         let (start, end) = changed_instants(Some(day), Some(day));
         let (start, end) = (start.ok_or("no start")?, end.ok_or("no end")?);

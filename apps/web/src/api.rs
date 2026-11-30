@@ -33,6 +33,7 @@ use bilibi_base::{
     settings::Settings,
     tenancy::{ClientIdentity, ProofFuture, Scope, SelfReport},
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use serde_json::{json, Map, Value};
 use std::{
@@ -235,7 +236,8 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
     let gate = &app.api.gate;
     let bearer = bearer(request.headers()).is_some();
     let sender = sender_key(peer_address(&request));
-    if let Err(error) = gate.open(&app).await {
+    // A unit of its own, ended before the request's (ADR 38).
+    if let Err(error) = gate.open(&app.pool.open(), &app).await {
         return unavailable(&error).into_response();
     }
     if !gate.admit(&sender, bearer) {
@@ -480,7 +482,10 @@ async fn protected_resource(State(app): State<App>) -> Response {
     )
 }
 async fn descriptor(State(app): State<App>) -> Response {
-    let instance = match app.instance().await {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let instance = match app.instance(db).await {
         Ok(instance) => instance,
         Err(error) => return unavailable(&error).into_response(),
     };
@@ -578,15 +583,20 @@ pub(crate) fn sender_key(address: Option<IpAddr>) -> String {
 
 /// Whether `address` may make another `kind` request this minute on a
 /// machine edge, under `agent_access.oauth_requests_per_minute`.
-pub(crate) async fn allowed(app: &App, kind: &str, address: Option<IpAddr>) -> Result<bool, Error> {
+pub(crate) async fn allowed(
+    db: &Db,
+    app: &App,
+    kind: &str,
+    address: Option<IpAddr>,
+) -> Result<bool, Error> {
     Ok(app
         .api
-        .admit_machine(kind, address, oauth_limit(app).await?))
+        .admit_machine(kind, address, oauth_limit(db, app).await?))
 }
 
 /// `agent_access.oauth_requests_per_minute`.
-pub(crate) async fn oauth_limit(app: &App) -> Result<u32, Error> {
-    let client = app.db.get().await?;
+pub(crate) async fn oauth_limit(db: &Db, app: &App) -> Result<u32, Error> {
+    let client = db.get().await?;
     app.api
         .settings
         .get_global(&**client, OAUTH_REQUESTS_PER_MINUTE)
@@ -625,11 +635,15 @@ fn rate_limited() -> Response {
 /// RFC 7591 registration is intentionally unauthenticated. The same direct
 /// sender attribution and operator-set limiter as the token edge apply.
 async fn register(State(app): State<App>, request: Request) -> Response {
-    match allowed(&app, "register", peer_address(&request)).await {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    match allowed(db, &app, "register", peer_address(&request)).await {
         Ok(true) => {}
         Ok(false) => return rate_limited(),
         Err(error) => return oauth(Err(error.into())),
     }
+    db.release();
     let Ok(Json(value)) = Json::<Value>::from_request(request, &app).await else {
         return oauth(Err(OAuthError::InvalidClientMetadata));
     };
@@ -639,7 +653,7 @@ async fn register(State(app): State<App>, request: Request) -> Response {
     let Ok(registration) = serde_json::from_value::<ClientRegistration>(value) else {
         return oauth(Err(OAuthError::InvalidClientMetadata));
     };
-    let result = app.api.access.register_client(&registration).await;
+    let result = app.api.access.register_client(db, &registration).await;
     let success = result.is_ok();
     let mut response = oauth(result);
     if success {
@@ -649,11 +663,15 @@ async fn register(State(app): State<App>, request: Request) -> Response {
 }
 
 async fn device(State(app): State<App>, request: Request) -> Response {
-    match allowed(&app, "device", peer_address(&request)).await {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    match allowed(db, &app, "device", peer_address(&request)).await {
         Ok(true) => {}
         Ok(false) => return rate_limited(),
         Err(error) => return oauth(Err(error.into())),
     }
+    db.release();
     let Some(fields) = params(request).await else {
         return oauth(Err(OAuthError::InvalidRequest));
     };
@@ -669,6 +687,7 @@ async fn device(State(app): State<App>, request: Request) -> Response {
         .api
         .access
         .start_device_for(
+            db,
             field("client_id"),
             stated("agent_id"),
             stated("resource"),
@@ -701,7 +720,10 @@ fn query_value(value: &str) -> String {
 }
 
 async fn token(State(app): State<App>, request: Request) -> Response {
-    match app.secure_origin().await {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    match app.secure_origin(db).await {
         Ok(true) => {}
         Ok(false) => {
             return reply(
@@ -712,11 +734,12 @@ async fn token(State(app): State<App>, request: Request) -> Response {
         Err(error) => return unavailable(&error).into_response(),
     }
     let client_identity = client_identity(request.headers(), false);
-    match allowed(&app, "token", peer_address(&request)).await {
+    match allowed(db, &app, "token", peer_address(&request)).await {
         Ok(true) => {}
         Ok(false) => return oauth(Err(OAuthError::SlowDown)),
         Err(error) => return oauth(Err(error.into())),
     }
+    db.release();
     let Some(fields) = params(request).await else {
         return oauth(Err(OAuthError::InvalidRequest));
     };
@@ -726,12 +749,13 @@ async fn token(State(app): State<App>, request: Request) -> Response {
         None => Err(OAuthError::InvalidRequest),
         Some(DEVICE_GRANT) => {
             access
-                .exchange(field("client_id"), field("device_code"))
+                .exchange(db, field("client_id"), field("device_code"))
                 .await
         }
         Some("refresh_token") => {
             access
                 .refresh(
+                    db,
                     field("client_id"),
                     field("refresh_token"),
                     fields.get("resource").map(String::as_str),
@@ -747,7 +771,7 @@ async fn token(State(app): State<App>, request: Request) -> Response {
                 resource: field("resource").into(),
             };
             access
-                .exchange_code_from(&exchange, &mcp_resource(&app), client_identity.as_ref())
+                .exchange_code_from(db, &exchange, &mcp_resource(&app), client_identity.as_ref())
                 .await
         }
         Some(_) => {
@@ -808,6 +832,7 @@ pub(crate) fn refused() -> Refusal {
 /// the token must have been issued for: none for `/api/v1`, the MCP resource for
 /// `/mcp`, so neither edge accepts the other's tokens.
 pub(crate) async fn authenticate(
+    db: &mut Db,
     app: &App,
     headers: &HeaderMap,
     trace: &Trace,
@@ -837,16 +862,15 @@ pub(crate) async fn authenticate(
             return Err(refused());
         }
         access
-            .authenticate_provider(public.to_str().map_err(|_| refused())?, token, resource)
+            .authenticate_provider(db, public.to_str().map_err(|_| refused())?, token, resource)
             .await
     } else {
-        access.authenticate(token, resource).await
+        access.authenticate(db, token, resource).await
     }
     .map_err(fail)?;
     let allowed = match claims.enabled_session.as_deref() {
         Some(session) => {
-            let client = app
-                .db
+            let client = db
                 .get()
                 .await
                 .map_err(|error| unavailable(&Error::from(error)))?;
@@ -871,11 +895,12 @@ pub(crate) async fn authenticate(
     }
     let report = trace.reported.report();
     let scope = access
-        .seal(&claims, &trace.id, report)
+        .seal(db, &claims, &trace.id, report)
         .await
         .map_err(fail)?;
     access
         .observe(
+            db,
             &claims,
             label(headers, AGENT_ID_HEADER).as_deref(),
             report,
@@ -951,6 +976,7 @@ impl PlanAuthority for Grant<'_> {
 /// instead of chat. Returns the refusal unchanged when step-up cannot be
 /// satisfied (impersonating/unavailable) or if creating the row fails.
 pub(crate) async fn attach_step_up_link(
+    db: &Db,
     app: &App,
     scope: &Scope,
     operations: &[PlannedOperation],
@@ -971,7 +997,7 @@ pub(crate) async fn attach_step_up_link(
     let Ok(created) = app
         .api
         .access
-        .create_step_up_confirmation(scope, operation, reason, operations)
+        .create_step_up_confirmation(db, scope, operation, reason, operations)
         .await
     else {
         return;
@@ -1067,8 +1093,11 @@ async fn body(request: Request<Body>) -> Result<Map<String, Value>, Refusal> {
 /// the transport, the grant and the AI switch before this ran, and it reads
 /// nothing, so its answer never depends on a capability.
 async fn hello(State(app): State<App>, uri: Uri, request: Request) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let trace = trace(&request);
-    let agent = match authenticate(&app, request.headers(), &trace, None).await {
+    let agent = match authenticate(db, &app, request.headers(), &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
@@ -1078,7 +1107,10 @@ async fn hello(State(app): State<App>, uri: Uri, request: Request) -> Response {
         if query.keys().any(|key| key != "message") {
             return Err(invalid_request());
         }
-        let instance = app.instance().await.map_err(|error| unavailable(&error))?;
+        let instance = app
+            .instance(db)
+            .await
+            .map_err(|error| unavailable(&error))?;
         bilibi_base::agent_api::hello(
             &instance,
             Some(&agent.scope),
@@ -1091,8 +1123,11 @@ async fn hello(State(app): State<App>, uri: Uri, request: Request) -> Response {
 }
 
 async fn search(State(app): State<App>, uri: Uri, request: Request) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let trace = trace(&request);
-    let agent = match authenticate(&app, request.headers(), &trace, None).await {
+    let agent = match authenticate(db, &app, request.headers(), &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
@@ -1118,7 +1153,7 @@ async fn search(State(app): State<App>, uri: Uri, request: Request) -> Response 
             Some("true") => true,
             Some(_) => return Err(invalid_request()),
         };
-        let client = app.db.get().await.map_err(|e| unavailable(&e.into()))?;
+        let client = db.get().await.map_err(|e| unavailable(&e.into()))?;
         let words = query.get("q").map(String::as_str).unwrap_or_default();
         let options = SearchOptions {
             kind,
@@ -1131,8 +1166,8 @@ async fn search(State(app): State<App>, uri: Uri, request: Request) -> Response 
             .search(&**client, &agent.scope, words, options)
             .await
             .map_err(api_error)?;
-        drop(client);
-        let pages = crate::page_search::hits(&app, &agent.scope, words, limit)
+        db.release();
+        let pages = crate::page_search::hits(db, &app, &agent.scope, words, limit)
             .await
             .map_err(|error| unavailable(&error))?;
         Ok(json!({"result": found, "pages": pages}))
@@ -1150,12 +1185,15 @@ pub(crate) fn trace(request: &Request) -> Trace {
 }
 
 async fn describe(State(app): State<App>, Path(key): Path<String>, request: Request) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let trace = trace(&request);
-    let agent = match authenticate(&app, request.headers(), &trace, None).await {
+    let agent = match authenticate(db, &app, request.headers(), &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
-    let result = match app.db.get().await {
+    let result = match db.get().await {
         Ok(client) => app
             .api
             .registry
@@ -1168,12 +1206,15 @@ async fn describe(State(app): State<App>, Path(key): Path<String>, request: Requ
 }
 
 async fn guide(State(app): State<App>, Path(key): Path<String>, request: Request) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let trace = trace(&request);
-    let agent = match authenticate(&app, request.headers(), &trace, None).await {
+    let agent = match authenticate(db, &app, request.headers(), &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
-    let result = match app.db.get().await {
+    let result = match db.get().await {
         Ok(client) => app
             .api
             .registry
@@ -1186,14 +1227,19 @@ async fn guide(State(app): State<App>, Path(key): Path<String>, request: Request
 }
 
 async fn call(State(app): State<App>, Path(key): Path<String>, request: Request) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let trace = trace(&request);
-    let agent = match authenticate(&app, request.headers(), &trace, None).await {
+    let headers = request.headers().clone();
+    let fields = body(request).await;
+    let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
     let result = async {
-        let mut fields = body(request).await?;
+        let mut fields = fields?;
         let input = match fields.remove("input") {
             Some(input @ Value::Object(_)) => input,
             _ => return Err(invalid_request()),
@@ -1202,12 +1248,12 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
             Some(tenant) => app
                 .api
                 .plans
-                .seal_tenant_setup(&agent.scope, tenant)
+                .seal_tenant_setup(db, &agent.scope, tenant)
                 .await
                 .map_err(api_error)?,
             None => agent.scope.clone(),
         };
-        let answer = app.api.registry.read(&app.db, &scope, &key, &input).await;
+        let answer = app.api.registry.read(db, &scope, &key, &input).await;
         if let Ok(answer) = &answer {
             targets.push(agent_targets::read(
                 &app.api.records,
@@ -1249,14 +1295,19 @@ fn operations(value: Value) -> Result<Vec<PlannedOperation>, Refusal> {
 }
 
 async fn plan(State(app): State<App>, request: Request) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let trace = trace(&request);
-    let agent = match authenticate(&app, request.headers(), &trace, None).await {
+    let headers = request.headers().clone();
+    let fields = body(request).await;
+    let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
     let result = async {
-        let mut fields = body(request).await?;
+        let mut fields = fields?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
         let tenant = setup_tenant(&mut fields)?;
         targets = planned_targets(&app, &operations, None);
@@ -1269,10 +1320,14 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
             Some(tenant) => {
                 app.api
                     .plans
-                    .preview(&app.api.plans.tenant_setup(&authority, tenant), &operations)
+                    .preview(
+                        db,
+                        &app.api.plans.tenant_setup(&authority, tenant),
+                        &operations,
+                    )
                     .await
             }
-            None => app.api.plans.preview(&authority, &operations).await,
+            None => app.api.plans.preview(db, &authority, &operations).await,
         }
         .map_err(api_error)
     }
@@ -1282,14 +1337,19 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
 }
 
 async fn commit(State(app): State<App>, request: Request) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let trace = trace(&request);
-    let agent = match authenticate(&app, request.headers(), &trace, None).await {
+    let headers = request.headers().clone();
+    let fields = body(request).await;
+    let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
     let result = async {
-        let mut fields = body(request).await?;
+        let mut fields = fields?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
         // The account holder's step-up code, sent after a `step_up_required`.
         let scope = match fields.remove("step_up_code") {
@@ -1314,12 +1374,12 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             trace: &agent.trace,
         };
         let committed = match tenant {
-            Some(tenant) => match app.api.plans.seal_tenant_setup(&scope, tenant).await {
+            Some(tenant) => match app.api.plans.seal_tenant_setup(db, &scope, tenant).await {
                 Ok(scope) => {
                     let authority = app.api.plans.tenant_setup(&authority, tenant);
                     app.api
                         .plans
-                        .commit_with_review(&scope, &authority, &operations, review)
+                        .commit_with_review(db, &scope, &authority, &operations, review)
                         .await
                 }
                 Err(error) => Err(error),
@@ -1327,7 +1387,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             None => {
                 app.api
                     .plans
-                    .commit_with_review(&scope, &authority, &operations, review)
+                    .commit_with_review(db, &scope, &authority, &operations, review)
                     .await
             }
         };
@@ -1341,7 +1401,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                 reason,
             })) => {
                 let mut body = bilibi_base::step_up::refusal(operation, reason);
-                attach_step_up_link(&app, &scope, &operations, &mut body).await;
+                attach_step_up_link(db, &app, &scope, &operations, &mut body).await;
                 Err(refusal(StatusCode::FORBIDDEN, body))
             }
             Err(error) => Err(api_error(error)),

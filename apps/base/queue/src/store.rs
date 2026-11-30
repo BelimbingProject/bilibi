@@ -156,8 +156,8 @@ pub(crate) struct Claim {
 /// poll would read every running or waiting job; with `now()` a poll reads
 /// only the expired leases and the due jobs (`base_queue_expired_leases`,
 /// `base_queue_claim`). The times written still come from the clock.
-pub(crate) async fn claim(db: &Db, lease_seconds: i32) -> Result<Option<Claim>> {
-    let mut client = db.get().await?;
+pub(crate) async fn claim(db: &mut Db, lease_seconds: i32) -> Result<Option<Claim>> {
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     tx.execute("WITH expired AS (SELECT id FROM base_queue_jobs WHERE state='executing' AND lease_expires_at<=now() ORDER BY lease_expires_at,id FOR UPDATE SKIP LOCKED LIMIT 100) UPDATE base_queue_jobs j SET state=CASE WHEN attempt>=max_attempts THEN 'discarded' ELSE 'retryable' END,available_at=clock_timestamp()+make_interval(secs=>LEAST(3600, power(2,LEAST(attempt,12))::integer)),discarded_at=CASE WHEN attempt>=max_attempts THEN clock_timestamp() ELSE NULL END,lease_token=NULL,lease_expires_at=NULL,failure_code='lease_expired',updated_at=clock_timestamp() FROM expired e WHERE j.id=e.id", &[]).await?;
     let token = uuid::Uuid::new_v4().to_string();

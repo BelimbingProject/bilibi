@@ -5,6 +5,7 @@ use bilibi_address::{
     CalendarDate, EffectiveDates, Location, OrganisationId, PartyId, Search, Update, WriteError,
     SERVICE,
 };
+use bilibi_database::Db;
 use bilibi_person::{PersonInput, PersonKind, PersonService};
 use std::fmt::Debug;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -48,40 +49,31 @@ async fn main() -> Result<(), Failure> {
     if std::env::var("BILIBI_ADDRESS_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_ADDRESS_DEMO=disposable for a migrated disposable DB with the Geonames sample imported".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:43110")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:43110")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let addresses = app.services.get::<AddressService>(SERVICE)?;
     let people = app.services.get::<PersonService>(bilibi_person::SERVICE)?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let login = |email| app.user.login(email, password);
-    let manager = app
-        .security
-        .guard(&login("manager@example.test").await?.token)
-        .await?;
-    let staff = app
-        .security
-        .guard(&login("staff@example.test").await?.token)
-        .await?;
-    let viewer = app
-        .security
-        .guard(&login("viewer@example.test").await?.token)
-        .await?;
-    let other = app
-        .security
-        .guard(&login("manager@other.example.test").await?.token)
-        .await?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let client: &tokio_postgres::Client = &client;
+    let signed_in = async |db: &mut Db, email| -> Result<bilibi_tenancy::Scope, Failure> {
+        let login = app.user.login(db, email, password).await?;
+        Ok(app.security.guard(db, &login.token).await?)
+    };
+    let manager = signed_in(db, "manager@example.test").await?;
+    let staff = signed_in(db, "staff@example.test").await?;
+    let viewer = signed_in(db, "viewer@example.test").await?;
+    let other = signed_in(db, "manager@other.example.test").await?;
+    let client = db.get().await?;
+    let _client: &tokio_postgres::Client = client;
     show(
         "Geonames sample present",
-        addresses.geonames().presence().await?,
+        addresses.geonames().presence(db).await?,
     );
 
     println!("\n== Normalization ==");
@@ -99,7 +91,10 @@ async fn main() -> Result<(), Failure> {
     };
     show(
         "normalized input",
-        addresses.validate(&messy).await.map(|v| v.input().clone()),
+        addresses
+            .validate(db, &messy)
+            .await
+            .map(|v| v.input().clone()),
     );
     for (label, input) in [
         (
@@ -133,7 +128,9 @@ async fn main() -> Result<(), Failure> {
             },
         ),
     ] {
-        outcome(label, &addresses.validate(&input).await, |_| String::new());
+        outcome(label, &addresses.validate(db, &input).await, |_| {
+            String::new()
+        });
     }
     show(
         "unknown input field refused",
@@ -147,15 +144,16 @@ async fn main() -> Result<(), Failure> {
     println!("\n== Location cascade (LocationSuggestion) ==");
     let start = place("", "", "", "");
     let (picked, auto) = addresses
-        .suggest(&place("my", "", "", ""), &start, Auto::default())
+        .suggest(db, &place("my", "", "", ""), &start, Auto::default())
         .await?;
     show("country chosen", (&picked, auto));
     let (filled, auto) = addresses
-        .suggest(&place("MY", "", "50000", ""), &picked, auto)
+        .suggest(db, &place("MY", "", "50000", ""), &picked, auto)
         .await?;
     show("postcode fills division + single locality", (&filled, auto));
     let (moved, auto2) = addresses
         .suggest(
+            db,
             &place("MY", &filled.admin1_code, "10000", &filled.locality),
             &filled,
             auto,
@@ -164,6 +162,7 @@ async fn main() -> Result<(), Failure> {
     show("new postcode replaces suggested values", (&moved, auto2));
     let (typed, auto3) = addresses
         .suggest(
+            db,
             &place("MY", &moved.admin1_code, "10000", "Tanjung Tokong"),
             &moved,
             auto2,
@@ -172,6 +171,7 @@ async fn main() -> Result<(), Failure> {
     show("typed locality is no longer a suggestion", (&typed, auto3));
     let (kept, _) = addresses
         .suggest(
+            db,
             &place("MY", &typed.admin1_code, "99999", "Tanjung Tokong"),
             &typed,
             auto3,
@@ -180,27 +180,28 @@ async fn main() -> Result<(), Failure> {
     show("unknown postcode keeps the typed locality", &kept);
     let (cleared, _) = addresses
         .suggest(
+            db,
             &place("SG", &kept.admin1_code, &kept.postcode, &kept.locality),
             &kept,
             Auto::default(),
         )
         .await?;
     show("country change clears dependents", &cleared);
-    let options = addresses.options(&place("MY", "", "4", "Sha")).await?;
+    let options = addresses.options(db, &place("MY", "", "4", "Sha")).await?;
     show("options: divisions", options.admin1.len());
     show("options: postcode completions", &options.postcodes);
     show("options: locality completions", &options.localities);
     show(
         "empty reference country answers nothing (type it yourself)",
         addresses
-            .options(&place("JP", "", "100", ""))
+            .options(db, &place("JP", "", "100", ""))
             .await?
             .postcodes,
     );
 
     println!("\n== Address CRUD ==");
     let mut changes = addresses.subscribe();
-    let created = addresses.create(&manager, &messy).await;
+    let created = addresses.create(db, &manager, &messy).await;
     outcome("manager create", &created, |a| {
         format!("#{} {:?}", a.id, a.address)
     });
@@ -208,11 +209,12 @@ async fn main() -> Result<(), Failure> {
     show("change published after commit", changes.try_recv());
     outcome(
         "viewer create",
-        &addresses.create(&viewer, &messy).await,
+        &addresses.create(db, &viewer, &messy).await,
         |a| a.id.to_string(),
     );
     let page = addresses
         .search(
+            db,
             &manager,
             &Search {
                 q: Some("jalan".into()),
@@ -231,6 +233,7 @@ async fn main() -> Result<(), Failure> {
         "page size 101 refused",
         addresses
             .search(
+                db,
                 &manager,
                 &Search {
                     page_size: 101,
@@ -248,7 +251,7 @@ async fn main() -> Result<(), Failure> {
         },
     };
     let staffed = addresses
-        .update(&staff, created.id, &edit(created.version, "K11 HQ"))
+        .update(db, &staff, created.id, &edit(created.version, "K11 HQ"))
         .await;
     outcome("staff update", &staffed, |a| {
         format!("v{} {:?}", a.version, a.address.label)
@@ -256,19 +259,19 @@ async fn main() -> Result<(), Failure> {
     outcome(
         "stale update",
         &addresses
-            .update(&manager, created.id, &edit(created.version, "Stale"))
+            .update(db, &manager, created.id, &edit(created.version, "Stale"))
             .await,
         |a| a.version.to_string(),
     );
     let current = staffed?;
     show(
         "other tenant read",
-        addresses.read(&other, created.id).await.map(|a| a.id),
+        addresses.read(db, &other, created.id).await.map(|a| a.id),
     );
 
     println!("\n== Field restriction (phone) ==");
-    client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'addresses','phone' FROM roles WHERE tenant_id=1 AND code='clerk' ON CONFLICT DO NOTHING", &[]).await?;
-    let hidden = addresses.read(&staff, created.id).await?;
+    db.get().await?.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'addresses','phone' FROM roles WHERE tenant_id=1 AND code='clerk' ON CONFLICT DO NOTHING", &[]).await?;
+    let hidden = addresses.read(db, &staff, created.id).await?;
     show(
         "staff sees phone",
         (&hidden.address.phone, &hidden.restricted),
@@ -281,16 +284,21 @@ async fn main() -> Result<(), Failure> {
             ..current.address.clone()
         },
     };
-    let relabelled = addresses.update(&staff, created.id, &relabel).await?;
+    let relabelled = addresses.update(db, &staff, created.id, &relabel).await?;
     show(
         "staff relabel",
         (&relabelled.address.label, relabelled.version),
     );
     show(
         "staff edit without the hidden phone keeps it",
-        addresses.read(&manager, created.id).await?.address.phone,
+        addresses
+            .read(db, &manager, created.id)
+            .await?
+            .address
+            .phone,
     );
-    client
+    db.get()
+        .await?
         .execute(
             "DELETE FROM field_restrictions WHERE tenant_id=1 AND table_id='addresses'",
             &[],
@@ -302,7 +310,7 @@ async fn main() -> Result<(), Failure> {
     let company2 = organisation(2)?;
     // The walkthrough fixture already marks tenant 1 the operator; keep the
     // explicit marker so a reused disposable database gets it too.
-    client
+    db.get().await?
         .execute(
             "INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING",
             &[],
@@ -310,10 +318,11 @@ async fn main() -> Result<(), Failure> {
         .await?;
     show(
         "locale bootstrap before any operator address",
-        addresses.platform_operator_bootstrap().await?,
+        addresses.platform_operator_bootstrap(db).await?,
     );
     let hq = addresses
         .create_and_attach(
+            db,
             &manager,
             operator_company,
             &AddressInput {
@@ -348,7 +357,7 @@ async fn main() -> Result<(), Failure> {
         )
     });
     let hq = hq?;
-    let facts = addresses.platform_operator_bootstrap().await?;
+    let facts = addresses.platform_operator_bootstrap(db).await?;
     show("platform-operator locale bootstrap facts", &facts);
     show(
         "inferred installation locale",
@@ -356,6 +365,7 @@ async fn main() -> Result<(), Failure> {
     );
     let branch = addresses
         .attach(
+            db,
             &manager,
             created.id,
             operator_company,
@@ -370,6 +380,7 @@ async fn main() -> Result<(), Failure> {
         "attach again to the same company",
         &addresses
             .attach(
+                db,
                 &manager,
                 created.id,
                 operator_company,
@@ -382,6 +393,7 @@ async fn main() -> Result<(), Failure> {
         "attach to another tenant's company",
         &addresses
             .attach(
+                db,
                 &manager,
                 created.id,
                 organisation(100)?,
@@ -393,15 +405,28 @@ async fn main() -> Result<(), Failure> {
     outcome(
         "viewer attach (needs company update)",
         &addresses
-            .attach(&viewer, created.id, company2, &AttachmentInput::default())
+            .attach(
+                db,
+                &viewer,
+                created.id,
+                company2,
+                &AttachmentInput::default(),
+            )
             .await,
         |a| a.id.to_string(),
     );
     let shared = addresses
-        .attach(&manager, created.id, company2, &AttachmentInput::default())
+        .attach(
+            db,
+            &manager,
+            created.id,
+            company2,
+            &AttachmentInput::default(),
+        )
         .await?;
     let person = people
         .create(
+            db,
             &manager,
             &PersonInput {
                 name: "K11 Siti Contact".into(),
@@ -413,6 +438,7 @@ async fn main() -> Result<(), Failure> {
         .await?;
     let person_link = addresses
         .attach(
+            db,
             &manager,
             created.id,
             PartyId::Person(person.id),
@@ -439,12 +465,12 @@ async fn main() -> Result<(), Failure> {
     };
     show(
         "operator company addresses, primary first",
-        summary(&addresses.attached(&manager, operator_company).await?),
+        summary(&addresses.attached(db, &manager, operator_company).await?),
     );
     show(
         "operator company primary address",
         addresses
-            .primary(&manager, operator_company)
+            .primary(db, &manager, operator_company)
             .await?
             .map(|a| a.address.display()),
     );
@@ -452,20 +478,20 @@ async fn main() -> Result<(), Failure> {
         "Person addresses",
         summary(
             &addresses
-                .attached(&manager, PartyId::Person(person.id))
+                .attached(db, &manager, PartyId::Person(person.id))
                 .await?,
         ),
     );
     show(
         "addresses available to company 2",
         addresses
-            .available(&manager, company2, &None)
+            .available(db, &manager, company2, &None)
             .await?
             .iter()
             .map(|a| a.display())
             .collect::<Vec<_>>(),
     );
-    let detail = addresses.detail(&manager, created.id).await?;
+    let detail = addresses.detail(db, &manager, created.id).await?;
     show(
         "detail location names",
         (&detail.country_name, &detail.admin1_name),
@@ -482,6 +508,7 @@ async fn main() -> Result<(), Failure> {
         "stale attachment edit",
         &addresses
             .update_attachment(
+                db,
                 &manager,
                 branch.id,
                 &AttachmentUpdate {
@@ -496,6 +523,7 @@ async fn main() -> Result<(), Failure> {
         "make branch primary",
         &addresses
             .update_attachment(
+                db,
                 &manager,
                 branch.id,
                 &AttachmentUpdate {
@@ -514,63 +542,67 @@ async fn main() -> Result<(), Failure> {
     show(
         "primary after change",
         addresses
-            .primary(&manager, operator_company)
+            .primary(db, &manager, operator_company)
             .await?
             .map(|a| a.address.display()),
     );
 
     println!("\n== Archived company ==");
-    client
+    db.get()
+        .await?
         .execute(
             "UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=2",
             &[],
         )
         .await?;
-    let current = addresses.read(&manager, created.id).await?;
+    let current = addresses.read(db, &manager, created.id).await?;
     outcome(
         "edit address an archived company uses",
         &addresses
-            .update(&manager, created.id, &edit(current.version, "Frozen"))
+            .update(db, &manager, created.id, &edit(current.version, "Frozen"))
             .await,
         |a| a.version.to_string(),
     );
     outcome(
         "detach from archived company",
-        &addresses.detach(&manager, shared.id, shared.version).await,
+        &addresses
+            .detach(db, &manager, shared.id, shared.version)
+            .await,
         |_| String::new(),
     );
     show(
         "archived company addresses stay readable",
-        summary(&addresses.attached(&manager, company2).await?),
+        summary(&addresses.attached(db, &manager, company2).await?),
     );
     show(
         "detail marks the archived owner read-only",
         addresses
-            .detail(&manager, created.id)
+            .detail(db, &manager, created.id)
             .await?
             .owners
             .iter()
             .map(|o| (o.name.clone(), o.read_only))
             .collect::<Vec<_>>(),
     );
-    client
+    db.get()
+        .await?
         .execute(
             "UPDATE companies SET status='active' WHERE tenant_id=1 AND id=2",
             &[],
         )
         .await?;
     println!("\n== Delete ==");
-    let current = addresses.read(&manager, created.id).await?;
+    let current = addresses.read(db, &manager, created.id).await?;
     outcome(
         "delete while attached",
         &addresses
-            .delete(&manager, created.id, current.version)
+            .delete(db, &manager, created.id, current.version)
             .await,
         |_| String::new(),
     );
-    for link in addresses.detail(&manager, created.id).await?.owners {
+    for link in addresses.detail(db, &manager, created.id).await?.owners {
         let detached = addresses
-            .detach(&manager, link.attachment.id, link.attachment.version)
+            .detach(db, &manager, link.attachment.id, link.attachment.version)
             .await;
         outcome(&format!("detach {}", link.name), &detached, |_| {
             String::new()
@@ -579,6 +611,7 @@ async fn main() -> Result<(), Failure> {
     println!("\n== Retired Person ==");
     let leaver = people
         .create(
+            db,
             &manager,
             &PersonInput {
                 name: "K11 Former Contact".into(),
@@ -590,17 +623,21 @@ async fn main() -> Result<(), Failure> {
         .await?;
     let leaver_link = addresses
         .attach(
+            db,
             &manager,
             hq.address.id,
             PartyId::Person(leaver.id),
             &AttachmentInput::default(),
         )
         .await?;
-    let retired = people.retire(&manager, leaver.id, leaver.version).await?;
+    let retired = people
+        .retire(db, &manager, leaver.id, leaver.version)
+        .await?;
     outcome(
         "attach to retired Person",
         &addresses
             .attach(
+                db,
                 &manager,
                 created.id,
                 PartyId::Person(retired.id),
@@ -612,7 +649,7 @@ async fn main() -> Result<(), Failure> {
     outcome(
         "detach from retired Person",
         &addresses
-            .detach(&manager, leaver_link.id, leaver_link.version)
+            .detach(db, &manager, leaver_link.id, leaver_link.version)
             .await,
         |_| String::new(),
     );
@@ -620,7 +657,7 @@ async fn main() -> Result<(), Failure> {
         "retired Person addresses stay readable",
         summary(
             &addresses
-                .attached(&manager, PartyId::Person(retired.id))
+                .attached(db, &manager, PartyId::Person(retired.id))
                 .await?,
         ),
     );
@@ -628,23 +665,26 @@ async fn main() -> Result<(), Failure> {
     println!("\n== Delete once unattached ==");
     outcome(
         "staff delete (no delete capability)",
-        &addresses.delete(&staff, created.id, current.version).await,
+        &addresses
+            .delete(db, &staff, created.id, current.version)
+            .await,
         |_| String::new(),
     );
     outcome(
         "manager delete once unattached",
         &addresses
-            .delete(&manager, created.id, current.version)
+            .delete(db, &manager, created.id, current.version)
             .await,
         |_| String::new(),
     );
     show(
         "deleted address read",
-        addresses.read(&manager, created.id).await.map(|a| a.id),
+        addresses.read(db, &manager, created.id).await.map(|a| a.id),
     );
     show(
         "deleted row retained (soft delete)",
-        client
+        db.get()
+            .await?
             .query_one(
                 "SELECT deleted_at IS NOT NULL FROM addresses WHERE id=$1",
                 &[&created.id.get()],
@@ -654,7 +694,7 @@ async fn main() -> Result<(), Failure> {
     );
     show(
         "audit rows (address mutations, attachment mutations, address actions)",
-        client
+        db.get().await?
             .query_one(
                 "SELECT (SELECT count(*) FROM base_audit_mutations WHERE auditable_type='address'), (SELECT count(*) FROM base_audit_mutations WHERE auditable_type='address_attachment'), (SELECT count(*) FROM base_audit_actions WHERE event LIKE 'address.%')",
                 &[],

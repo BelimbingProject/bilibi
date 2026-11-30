@@ -75,7 +75,6 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub ai: Arc<Ai>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
@@ -209,8 +208,13 @@ impl Index {
         })
     }
 
-    async fn open(&mut self, scope: &Scope, query: &HashMap<String, String>) -> Result<()> {
-        self.columns.from_params(scope, query).await
+    async fn open(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<()> {
+        self.columns.from_params(db, scope, query).await
     }
 
     fn query(&self) -> HashMap<String, String> {
@@ -283,9 +287,9 @@ impl Index {
         Ok(row)
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        self.columns.refresh_views(scope).await?;
-        let client = self.pages.db.get().await?;
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.refresh_views(db, scope).await?;
+        let client = db.get().await?;
         let display = self.pages.context(&**client, scope).await?;
         let filter = Filter {
             outcome: Outcome::parse(&self.list.filters["status"]),
@@ -310,11 +314,9 @@ impl Index {
             Err(Error::Forbidden) => false,
             Err(error) => return Err(error),
         };
-        // The column loader takes its own connection: release this one first.
-        drop(client);
         if self.reload {
             let keys: Vec<Value> = page.entries.iter().map(|row| json!(row.id)).collect();
-            self.columns.load(scope, &keys, &display).await?;
+            self.columns.load(db, scope, &keys, &display).await?;
             self.reload = false;
         }
         let form = self.list.filters_form();
@@ -372,7 +374,13 @@ impl Index {
         .map_err(|_| Error::Internal)
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let kind = value
             .get("type")
             .and_then(Value::as_str)
@@ -396,6 +404,7 @@ impl Index {
                 match self
                     .columns
                     .handle(
+                        db,
                         scope,
                         &PageColumns::event_values(value)?,
                         bilibi_grid::ViewCaller {
@@ -425,14 +434,15 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     self.list = parse(values)?;
-                    self.open(request.scope, values).await?;
+                    self.open(request.db, request.scope, values).await?;
                     self.reload = true;
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.query(),
@@ -443,8 +453,8 @@ impl LiveState<Scope, Error> for Index {
 }
 
 /// The record page: read-only metadata.
-async fn show(pages: &Pages, scope: &Scope, id: &str) -> Result<String> {
-    let client = pages.db.get().await?;
+async fn show(db: &Db, pages: &Pages, scope: &Scope, id: &str) -> Result<String> {
+    let client = db.get().await?;
     let interaction = pages.ai.interaction(&**client, scope, id).await?;
     let display = pages.context(&**client, scope).await?;
     ShowView {
@@ -495,10 +505,13 @@ impl Page<Scope, Error> for Pages {
             let (html, live) = match request.operation {
                 "interactions" => {
                     let mut index = Index::new(self.clone(), request.query)?;
-                    index.open(scope, request.query).await?;
-                    (index.render(scope).await?, true)
+                    index.open(request.db, scope, request.query).await?;
+                    (index.render(request.db, scope).await?, true)
                 }
-                "interaction" => (show(self, scope, &interaction_id(&request)?).await?, false),
+                "interaction" => (
+                    show(request.db, self, scope, &interaction_id(&request)?).await?,
+                    false,
+                ),
                 _ => return Err(Error::NotFound),
             };
             Ok(PageBody {
@@ -515,7 +528,7 @@ impl Page<Scope, Error> for Pages {
                 "interactions" => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
                     let mut index = Index::new(self.clone(), request.query)?;
-                    index.open(scope, request.query).await?;
+                    index.open(request.db, scope, request.query).await?;
                     let state: Box<dyn LiveState<Scope, Error>> = Box::new(index);
                     Ok(Some(state))
                 }

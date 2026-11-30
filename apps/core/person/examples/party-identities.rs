@@ -1,6 +1,6 @@
 //! Real owner-directory proof on an empty, migrated disposable database.
 //! Fixed Company and Person codes.
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_party_ids::{OrganisationId, PartyId, PersonId};
 use bilibi_person::{PersonInput, PersonKind, PersonService};
 use bilibi_tenancy::{Authentication, PartyProofs, PARTY_CODE_LOOKUP_LIMIT};
@@ -14,23 +14,23 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             "BILIBI_PARTY_PROOF=disposable and an empty disposable database are required".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:45482")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:45482")?;
     app.services
         .get::<bilibi_step_up::StepUp>(bilibi_step_up::SERVICE)?
         .set_enforced(false);
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let manager = auth.authenticate(&**client, 1, 1, String::new()).await?;
     let admin = auth.authenticate(&**client, 1, 4, String::new()).await?;
     let other = auth.authenticate(&**client, 2, 5, String::new()).await?;
@@ -38,6 +38,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     // Core kinds may legitimately share a code. The directory retains the kind.
     let person = people
         .create(
+            db,
             &manager,
             &PersonInput {
                 name: "Company 010".into(),
@@ -66,6 +67,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         && p.name == "Company 010"));
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             "admin.company.view",
@@ -74,6 +76,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         .await?;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             bilibi_person::VIEW,
@@ -148,9 +151,11 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         .await?
         .is_empty());
     grants
-        .set_direct(&admin, manager.user(), bilibi_person::VIEW, None)
+        .set_direct(db, &admin, manager.user(), bilibi_person::VIEW, None)
         .await?;
-    let retired = people.retire(&manager, person.id, person.version).await?;
+    let retired = people
+        .retire(db, &manager, person.id, person.version)
+        .await?;
     let identity = parties
         .party_identity(&**client, &manager, PartyId::Person(retired.id))
         .await?;

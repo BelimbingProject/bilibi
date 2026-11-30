@@ -1,6 +1,7 @@
 //! Optional owner contract for removing records a finished import created.
 use crate::{import, store, BulkData, Run, RunState, UndoOutcome, CREATE};
 use bilibi_agent_api::Error as ContractError;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Consumer, Entry, RegistryError};
 use bilibi_notifications::Notice;
@@ -80,12 +81,17 @@ pub(crate) struct Availability {
 pub(crate) struct UndoJob(pub Arc<BulkData>);
 
 impl Handler for UndoJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(run) = args["run"].as_i64().filter(|id| *id > 0) else {
                 return JobOutcome::Cancel("worker_args_refused");
             };
-            match self.0.work_undo(execution, run).await {
+            match self.0.work_undo(db, execution, run).await {
                 Ok(()) => JobOutcome::Completed,
                 Err(Error::Unauthorized | Error::Forbidden) => JobOutcome::Cancel("actor_refused"),
                 Err(Error::NotFound) => JobOutcome::Cancel("run_missing"),
@@ -279,14 +285,14 @@ impl BulkData {
         Ok(true)
     }
 
-    async fn work_undo(&self, execution: &Execution, run_id: i64) -> Result<()> {
+    async fn work_undo(&self, db: &mut Db, execution: &Execution, run_id: i64) -> Result<()> {
         let scope = execution
             .scope()
             .filter(|scope| scope.principal().is_none())
             .ok_or(Error::Forbidden)?
             .clone();
-        let mut object = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut object;
+        let object = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = object;
         let started = Instant::now();
         loop {
             let run = store::load(&*client, &scope, run_id, false).await?;

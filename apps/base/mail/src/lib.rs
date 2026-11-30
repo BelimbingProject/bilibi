@@ -20,7 +20,7 @@ mod report;
 mod sanitise;
 mod smtp;
 
-pub use branded::{BrandFuture, BrandSource, MailBrand};
+pub use branded::{BrandFuture, BrandSource, LogoFuture, MailBrand, PreparedBrand};
 pub use delivery::{
     reference, DeliveryReport, DeliveryReports, ObserveFuture, Observer, Outcome, OBSERVERS,
     REFERENCE_HEADER, REPORTS,
@@ -84,7 +84,7 @@ pub struct Mailer {
     sender: Address,
     transport: Arc<dyn Transport>,
     limits: Limits,
-    settings: Option<(Db, Arc<Settings>)>,
+    settings: Option<Arc<Settings>>,
     brand: OnceLock<Arc<dyn BrandSource>>,
 }
 impl Mailer {
@@ -113,11 +113,11 @@ impl Mailer {
     /// only on an installation whose stored role is development; elsewhere
     /// this is `Error::Config` naming `MAIL_HOST`. A standalone mailer (built
     /// with `new` or `from_env`, not the registered service) reads no role.
-    pub async fn ready(&self) -> Result<()> {
+    pub async fn ready(&self, db: &Db) -> Result<()> {
         if self.transport.dev_mailbox().is_none() {
             return Ok(());
         }
-        let Some((db, settings)) = &self.settings else {
+        let Some(settings) = &self.settings else {
             return Ok(());
         };
         let unavailable = || Error::Config("the instance role is unavailable".into());
@@ -138,17 +138,24 @@ impl Mailer {
     }
     /// Registered mailers read current installation settings on every render/send.
     /// Standalone mailers use the snapshot passed to `new`.
-    pub async fn limits(&self) -> Result<Limits> {
-        let Some((db, settings)) = &self.settings else {
+    pub async fn limits(&self, db: &Db) -> Result<Limits> {
+        if self.settings.is_none() {
             return Ok(self.limits);
-        };
+        }
         let client = db
             .get()
             .await
             .map_err(|_| Error::Config("mail limits unavailable".into()))?;
+        self.limits_on(client).await
+    }
+    /// [`Mailer::limits`] on the caller's connection or transaction.
+    pub async fn limits_on(&self, client: &tokio_postgres::Client) -> Result<Limits> {
+        let Some(settings) = &self.settings else {
+            return Ok(self.limits);
+        };
         let read = async |key| {
             settings
-                .get_global(&**client, key)
+                .get_global(client, key)
                 .await
                 .ok()
                 .and_then(|value| value.as_u64())
@@ -161,45 +168,76 @@ impl Mailer {
         })
     }
     /// Limits for `parse` from the current `mail.max_message_bytes`.
-    pub async fn parse_limits(&self) -> Result<ParseLimits> {
-        Ok(self.limits().await?.into())
+    pub async fn parse_limits(&self, db: &Db) -> Result<ParseLimits> {
+        Ok(self.limits(db).await?.into())
     }
-    pub async fn render(&self, message: &Message) -> Result<Rendered> {
-        self.render_message(message, &self.sender().await, None)
-            .await
+    pub async fn render(&self, db: &mut Db, message: &Message) -> Result<Rendered> {
+        if self.settings.is_none() {
+            return render(message, &self.sender, self.limits);
+        }
+        let (from, limits, brand) = {
+            let client = db
+                .get()
+                .await
+                .map_err(|_| Error::Config("mail settings unavailable".into()))?;
+            let from = self.sender(client).await;
+            let (limits, brand) = self.prepare_message(client, message).await?;
+            (from, limits, brand)
+        };
+        db.release();
+        Self::render_message(message, &from, limits, brand, None).await
+    }
+    /// [`Mailer::render`] on the caller's connection or transaction, so a
+    /// write can render the mail it will send without another connection.
+    pub async fn render_on(
+        &self,
+        client: &tokio_postgres::Client,
+        message: &Message,
+    ) -> Result<Rendered> {
+        let from = self.sender(client).await;
+        let (limits, brand) = self.prepare_message(client, message).await?;
+        Self::render_message(message, &from, limits, brand, None).await
+    }
+
+    async fn prepare_message(
+        &self,
+        client: &tokio_postgres::Client,
+        message: &Message,
+    ) -> Result<(Limits, Option<PreparedBrand>)> {
+        let limits = self.limits_on(client).await?;
+        if self.settings.is_none() || message.html.is_some() {
+            return Ok((limits, None));
+        }
+        let brand = match self.brand.get() {
+            Some(source) => source.current(client).await,
+            None => PreparedBrand::default(),
+        };
+        Ok((limits, Some(brand)))
     }
 
     async fn render_message(
-        &self,
         message: &Message,
         from: &Address,
+        limits: Limits,
+        brand: Option<PreparedBrand>,
         action: Option<&str>,
     ) -> Result<Rendered> {
-        let limits = self.limits().await?;
-        if self.settings.is_none() || message.html.is_some() {
-            return render(message, from, limits);
+        match brand {
+            Some(brand) => branded::render(message, from, limits, &brand.finish().await, action),
+            None => render(message, from, limits),
         }
-        let brand = match self.brand.get() {
-            Some(source) => source.current().await,
-            None => MailBrand::default(),
-        };
-        branded::render(message, from, limits, &brand, action)
     }
 
     /// The installation sender: the configured address under the adopter's
     /// display name when one is set, else under the configured name. A name
     /// that cannot be read or does not fit a header keeps the configured one,
     /// so branding never stops mail.
-    async fn sender(&self) -> Address {
-        let Some((db, settings)) = &self.settings else {
+    async fn sender(&self, client: &tokio_postgres::Client) -> Address {
+        let Some(settings) = &self.settings else {
             return self.sender.clone();
         };
         let name = async {
-            let client = db.get().await.ok()?;
-            let value = settings
-                .get_global(&**client, INSTALLATION_NAME)
-                .await
-                .ok()?;
+            let value = settings.get_global(client, INSTALLATION_NAME).await.ok()?;
             value.as_str().map(str::to_owned)
         };
         name.await
@@ -207,8 +245,12 @@ impl Mailer {
             .and_then(|name| Address::new(Some(&name), &self.sender.email).ok())
             .unwrap_or_else(|| self.sender.clone())
     }
-    pub async fn deliver(&self, message: &Message) -> Result<Sent> {
-        self.deliver_rendered(self.render(message).await?).await
+    /// Renders and sends `message`. The settings reads share the caller's
+    /// unit of work; its connection goes back to the pool before the relay
+    /// is called, which can take seconds (ADR 38).
+    pub async fn deliver(&self, db: &mut Db, message: &Message) -> Result<Sent> {
+        let rendered = self.render(db, message).await?;
+        self.deliver_rendered(db, rendered).await
     }
     /// Sends a workspace's own mail: when the message names no sender, From
     /// carries that workspace's `mail.sender_name` at the installation
@@ -216,8 +258,8 @@ impl Mailer {
     /// session. A blank name, and a standalone mailer, use the installation
     /// sender (the adopter's display name when one is set); a settings read
     /// failure refuses delivery, as for limits.
-    pub async fn deliver_for(&self, tenant: i64, message: &Message) -> Result<Sent> {
-        self.deliver_workspace(tenant, message, None).await
+    pub async fn deliver_for(&self, db: &mut Db, tenant: i64, message: &Message) -> Result<Sent> {
+        self.deliver_workspace(db, tenant, message, None).await
     }
 
     /// Like [Self::deliver_for], also allowing the HTML layout to turn one
@@ -225,44 +267,54 @@ impl Mailer {
     /// constructed by the owner. Prose and facts never become markup.
     pub async fn deliver_linked_for(
         &self,
+        db: &mut Db,
         tenant: i64,
         message: &Message,
         action: Option<&str>,
     ) -> Result<Sent> {
-        self.deliver_workspace(tenant, message, action).await
+        self.deliver_workspace(db, tenant, message, action).await
     }
 
     async fn deliver_workspace(
         &self,
+        db: &mut Db,
         tenant: i64,
         message: &Message,
         action: Option<&str>,
     ) -> Result<Sent> {
-        let Some((db, settings)) = &self.settings else {
-            return self.deliver(message).await;
+        let Some(settings) = &self.settings else {
+            return self.deliver(db, message).await;
         };
-        let from = if let Some(from) = &message.from {
-            from.clone()
-        } else if let Some(from) = self.tenant_sender(db, settings, tenant).await? {
-            from
-        } else {
-            self.sender().await
+        let (from, limits, brand) = {
+            let client = db
+                .get()
+                .await
+                .map_err(|_| Error::Config("mail settings unavailable".into()))?;
+            let from = if let Some(from) = &message.from {
+                from.clone()
+            } else if let Some(from) = self.tenant_sender(client, settings, tenant).await? {
+                from
+            } else {
+                self.sender(client).await
+            };
+            let (limits, brand) = self.prepare_message(client, message).await?;
+            (from, limits, brand)
         };
-        let rendered = self.render_message(message, &from, action).await?;
-        self.deliver_rendered(rendered).await
+        db.release();
+        let rendered = Self::render_message(message, &from, limits, brand, action).await?;
+        self.deliver_rendered(db, rendered).await
     }
 
     async fn tenant_sender(
         &self,
-        db: &Db,
+        client: &tokio_postgres::Client,
         settings: &Settings,
         tenant: i64,
     ) -> Result<Option<Address>> {
         let unavailable = || Error::Config("the mail sender name is unavailable".into());
         let name = {
-            let client = db.get().await.map_err(|_| unavailable())?;
             settings
-                .get_tenant(&**client, tenant, SENDER_NAME)
+                .get_tenant(client, tenant, SENDER_NAME)
                 .await
                 .ok()
                 .and_then(|value| value.as_str().map(str::to_owned))
@@ -274,15 +326,17 @@ impl Mailer {
     }
     /// Send a trusted renderer's output without rebuilding headers or MIME.
     /// Taking ownership returns the exact wire allocation in `Sent`.
-    pub async fn deliver_rendered(&self, rendered: Rendered) -> Result<Sent> {
-        let limits = self.limits().await?;
+    pub async fn deliver_rendered(&self, db: &mut Db, rendered: Rendered) -> Result<Sent> {
+        let limits = self.limits(db).await?;
         if rendered.bytes.len() > limits.max_message_bytes
             || rendered.envelope.recipients.len() > limits.max_recipients
         {
             return Err(Error::Invalid);
         }
         rendered.envelope.smtp()?;
-        self.ready().await?;
+        self.ready(db).await?;
+        // The relay can take seconds: no connection waits on it.
+        db.release();
         self.transport
             .send_raw(&rendered.envelope, &rendered.bytes)
             .await?;
@@ -351,7 +405,7 @@ inventory::submit! {
         dependencies: &["base/module_registry", "base/database", "base/settings", "base/ui"], migrations: &[],
         services: &[Service { id: REPORTS, factory: |_| Ok(Arc::new(DeliveryReports::from_inventory())) }, Service { id: SERVICE, factory: |services| {
             let mut mailer = Mailer::from_env().map_err(|error| bilibi_module_registry::RegistryError::Service(error.to_string()))?;
-            mailer.settings = Some((services.get::<Db>("base/database.pool")?.as_ref().clone(), services.get("base/settings.store")?));
+            mailer.settings = Some(services.get("base/settings.store")?);
             eprintln!("mail: {}", mailer.describe());
             Ok(Arc::new(mailer))
         }}],

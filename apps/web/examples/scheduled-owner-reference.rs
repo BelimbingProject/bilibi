@@ -91,20 +91,22 @@ inventory::submit! { Contribution::new(schedule::DEFINITIONS, LOCKED_KEY, proven
 inventory::submit! { Contribution::new(schedule::EXECUTION_PRINCIPALS, LOCKED_KEY, provenance!(), &ExecutionPrincipal { principal: PRINCIPAL }) }
 
 struct OwnerWorker {
-    db: Db,
     schedule: Arc<Schedule>,
     companies: Arc<CompanyService>,
     parties: Arc<PartyProofs>,
 }
 impl OwnerWorker {
-    async fn effect(&self, execution: &Execution, company_id: Option<i64>) -> Result<()> {
+    async fn effect(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        company_id: Option<i64>,
+    ) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?;
-        // Keep the real lease fence while the ordinary Company facade opens
-        // its own short transaction and checks its business permission.
-        let mut client = self.db.get().await?;
-        let fence = execution
-            .begin(&mut client, "scheduled-reference.fence")
-            .await?;
+        // The job's fenced transaction (ADR 38): the Company facade edits in
+        // it and checks its business permission there.
+        let client = db.get_mut().await?;
+        let fence = execution.begin(client, "scheduled-reference.fence").await?;
         let company = match company_id {
             Some(id) => id,
             None => self
@@ -118,7 +120,8 @@ impl OwnerWorker {
         let value = format!("Scheduled reference job {}", execution.job_id);
         if current.legal_name.as_deref() != Some(value.as_str()) {
             self.companies
-                .save_as(
+                .save_in(
+                    fence,
                     scope,
                     &Edit {
                         id: company,
@@ -132,6 +135,7 @@ impl OwnerWorker {
             // A replay of a committed effect is a no-op, but must still hold
             // the business permission. New effects always reach the facade.
             bilibi_authz::authorize_key(fence.sql(), scope, bilibi_company::UPDATE).await?;
+            fence.rollback().await?;
         }
         println!(
             "scheduled owner mutation tenant={} job={} user={} principal={}",
@@ -140,29 +144,43 @@ impl OwnerWorker {
             scope.user(),
             scope.principal().unwrap_or("person")
         );
-        fence.rollback().await
+        Ok(())
     }
 }
 impl Handler for OwnerWorker {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, move |args| async move {
-            match self
-                .effect(execution, args.get("company_id").and_then(Value::as_i64))
-                .await
-            {
-                Ok(()) => Outcome::Completed,
-                Err(Error::Forbidden | Error::Unauthorized) => Outcome::Cancel("owner_refused"),
-                Err(error) => Outcome::Retry(match error {
-                    Error::Invalid => "owner_invalid",
-                    Error::Conflict => "owner_conflict",
-                    Error::NotFound => "owner_missing",
-                    Error::Database(_) => "owner_database",
-                    Error::Pool(_) => "owner_pool",
-                    Error::Internal => "owner_internal",
-                    _ => "owner_unavailable",
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(
+            self.schedule
+                .run(db, execution, args, async move |db, args| {
+                    match self
+                        .effect(
+                            db,
+                            execution,
+                            args.get("company_id").and_then(Value::as_i64),
+                        )
+                        .await
+                    {
+                        Ok(()) => Outcome::Completed,
+                        Err(Error::Forbidden | Error::Unauthorized) => {
+                            Outcome::Cancel("owner_refused")
+                        }
+                        Err(error) => Outcome::Retry(match error {
+                            Error::Invalid => "owner_invalid",
+                            Error::Conflict => "owner_conflict",
+                            Error::NotFound => "owner_missing",
+                            Error::Database(_) => "owner_database",
+                            Error::Pool(_) => "owner_pool",
+                            Error::Internal => "owner_internal",
+                            _ => "owner_unavailable",
+                        }),
+                    }
                 }),
-            }
-        }))
+        )
     }
 }
 inventory::submit! { Module {
@@ -170,7 +188,6 @@ inventory::submit! { Module {
     dependencies: &["base/authz", "base/database", "base/queue", "base/schedule", "base/tenancy", "core/company"],
     migrations: &[], services: &[Service { id: HANDLER, factory: |services| {
         Ok(Arc::new(HandlerService(Arc::new(OwnerWorker {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             schedule: services.get("base/schedule.store")?,
             companies: services.get(bilibi_company::SERVICE)?,
             parties: services.get("base/tenancy.parties")?,
@@ -186,11 +203,14 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_DISPOSABLE_SCHEDULE_DEMO").as_deref() != Ok("yes") {
         return Err(Error::Invalid);
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_web::migrate(&db).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_web::migrate(db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let command = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
     if command != "serve" {
         let tenant: i64 = std::env::args()
@@ -206,28 +226,28 @@ async fn main() -> Result<()> {
         let grants = app
             .services
             .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-        grants.reconcile().await?;
+        grants.reconcile(db).await?;
         let client = db.get().await?;
         let admin = app
             .services
             .get::<Authentication>("base/tenancy.authentication")?
             .authenticate(&**client, tenant, user, String::new())
             .await?;
-        drop(client);
+        db.release();
         match command.as_str() {
-            "notifications" => notifications::prove(&app, &db, &admin).await?,
+            "notifications" => notifications::prove(&app, db, &admin).await?,
             "locked-owner" => {
                 let id: i64 = std::env::args()
                     .nth(3)
                     .ok_or(Error::Invalid)?
                     .parse()
                     .map_err(|_| Error::Invalid)?;
-                owner::locked(&app, &db, &admin, id).await?;
+                owner::locked(&app, db, &admin, id).await?;
             }
             "grant-fan-out" if tenant == 1 => {
                 for key in [schedule::EXECUTE, bilibi_tenancy::LIST] {
                     grants
-                        .set_system(&admin, schedule::PRINCIPAL, key, Some(true))
+                        .set_system(db, &admin, schedule::PRINCIPAL, key, Some(true))
                         .await?;
                 }
             }
@@ -242,13 +262,13 @@ async fn main() -> Result<()> {
                     bilibi_company::UPDATE,
                 ] {
                     grants
-                        .set_system(&admin, PRINCIPAL, key, Some(true))
+                        .set_system(db, &admin, PRINCIPAL, key, Some(true))
                         .await?;
                 }
                 if tenant == 1 {
                     for key in [schedule::EXECUTE, bilibi_tenancy::LIST] {
                         grants
-                            .set_system(&admin, schedule::PRINCIPAL, key, Some(true))
+                            .set_system(db, &admin, schedule::PRINCIPAL, key, Some(true))
                             .await?;
                     }
                 }
@@ -259,7 +279,7 @@ async fn main() -> Result<()> {
                     .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
                 let consent = registry
                     .read(
-                        &db,
+                        db,
                         &admin,
                         "base.authz_agent.automation_consent.list",
                         &json!({}),
@@ -276,7 +296,7 @@ async fn main() -> Result<()> {
                     .any(|item| item["key"] == KEY || item["key"] == LOCKED_KEY));
                 let installed = registry
                     .read(
-                        &db,
+                        db,
                         &admin,
                         "base.authz_agent.system_principal.list",
                         &json!({}),
@@ -304,17 +324,18 @@ async fn main() -> Result<()> {
             }
             "revoke-business" => {
                 grants
-                    .set_system(&admin, PRINCIPAL, bilibi_company::UPDATE, None)
+                    .set_system(db, &admin, PRINCIPAL, bilibi_company::UPDATE, None)
                     .await?
             }
             "deny-business" => {
                 grants
-                    .set_system(&admin, PRINCIPAL, bilibi_company::UPDATE, Some(false))
+                    .set_system(db, &admin, PRINCIPAL, bilibi_company::UPDATE, Some(false))
                     .await?
             }
             "revoke-consent" => {
                 grants
                     .set_system(
+                        db,
                         &admin,
                         PRINCIPAL,
                         if tenant == 1 {
@@ -333,7 +354,7 @@ async fn main() -> Result<()> {
                     .parse()
                     .map_err(|_| Error::Invalid)?;
                 let schedule = app.services.get::<Schedule>("base/schedule.store")?;
-                let mut client = db.get().await?;
+                let client = db.get_mut().await?;
                 let owned = schedule
                     .runs(&**client, &admin, Some(KEY), 100)
                     .await?
@@ -346,10 +367,7 @@ async fn main() -> Result<()> {
                     .services
                     .get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
                 let mut tx = boundary
-                    .begin(
-                        &mut client,
-                        admin.mutation_context("scheduled-reference.retry"),
-                    )
+                    .begin(client, admin.mutation_context("scheduled-reference.retry"))
                     .await?;
                 bilibi_authz::authorize_key(
                     tx.sql(),
@@ -367,7 +385,7 @@ async fn main() -> Result<()> {
             "invalid-grant" => {
                 assert!(matches!(
                     grants
-                        .set_system(&admin, PRINCIPAL, bilibi_company::DELETE, Some(true))
+                        .set_system(db, &admin, PRINCIPAL, bilibi_company::DELETE, Some(true))
                         .await,
                     Err(Error::Invalid)
                 ));
@@ -381,10 +399,17 @@ async fn main() -> Result<()> {
         tokio::net::TcpListener::bind(std::env::var("BIND_ADDR").map_err(|_| Error::Invalid)?)
             .await
             .map_err(|_| Error::Internal)?;
-    let executor =
-        bilibi_queue::Executor::from_services(&app.services, bilibi_queue::Config::default())?;
-    let scheduler =
-        schedule::Scheduler::from_services(&app.services, schedule::scheduler::Config::default())?;
+    let executor = bilibi_queue::Executor::from_services(
+        &app.services,
+        &pool,
+        bilibi_queue::Config::default(),
+    )?;
+    let scheduler = schedule::Scheduler::from_services(
+        &app.services,
+        &pool,
+        schedule::scheduler::Config::default(),
+    )?;
+    db.release();
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(executor.run(stopped.clone()));
     let ticker = tokio::spawn(scheduler.run(stopped));

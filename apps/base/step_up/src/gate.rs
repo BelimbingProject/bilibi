@@ -8,7 +8,7 @@ use crate::{
     policy::{self, Mode},
 };
 use bilibi_audit::{record_action, Attribution};
-use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_database::{Change, Db, Error, Independent, MutationTransaction, Result};
 use bilibi_module_registry::Catalog;
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Channel, ProofClient, ProofFuture, ReadClient, Scope};
@@ -232,13 +232,17 @@ pub struct Window {
 
 /// The installation owner supplies current enforcement policy. Missing binding fails closed.
 pub trait Enforcement: Send + Sync {
-    fn enforced(&self) -> ProofFuture<'_, bool>;
+    /// Read on Step-up's own connection (`client`), which it holds for the
+    /// call: a hook never takes a connection of its own (ADR 38).
+    fn enforced<'a>(&'a self, client: &'a tokio_postgres::Client) -> ProofFuture<'a, bool>;
 }
 
 type Registered = (Method, Arc<dyn Provider>);
 
 pub struct StepUp {
-    db: Db,
+    /// Step-up's own connections (ADR 38): what a check leaves behind must
+    /// stay when the caller's write rolls back.
+    independent: Arc<Independent>,
     settings: Arc<Settings>,
     operations: BTreeMap<&'static str, Declared>,
     providers: RwLock<BTreeMap<&'static str, Registered>>,
@@ -256,7 +260,7 @@ enum Outcome {
 
 impl StepUp {
     pub fn new(
-        db: Db,
+        independent: Arc<Independent>,
         settings: Arc<Settings>,
         catalog: &Catalog,
     ) -> bilibi_module_registry::Result<Self> {
@@ -272,7 +276,7 @@ impl StepUp {
             );
         }
         Ok(Self {
-            db,
+            independent,
             settings,
             operations,
             providers: RwLock::new(BTreeMap::new()),
@@ -411,20 +415,18 @@ impl StepUp {
     /// write, and what the check leaves behind (a spent code, an opened
     /// window, the audited outcome) must stay when that write rolls back, so
     /// none of it can ride the caller's transaction.
-    async fn connection(&self) -> Result<bilibi_database::Connection> {
-        Ok(self
-            .db
-            .get_independent(
-                "step-up is asked from inside the caller's write and keeps its evidence when \
-                 that write rolls back; each call returns the connection before the next",
-            )
-            .await?)
+    fn connection(&self) -> Db {
+        self.independent.open(
+            "step-up is asked from inside the caller's write and keeps its evidence when \
+             that write rolls back; each call returns the connection before the next",
+        )
     }
     /// Whether one provider holds an enrollment for the scope's account holder.
     /// The connection is released on return, so a caller may then ask the
     /// provider for destinations that read through its owner's facade.
     async fn provider_enrolled(&self, provider: &dyn Provider, scope: &Scope) -> Result<bool> {
-        let client = self.connection().await?;
+        let unit = self.connection();
+        let client = unit.try_get().await?;
         provider
             .enrolled(
                 &**client,
@@ -442,7 +444,8 @@ impl StepUp {
         let mut choices = Vec::new();
         for (method, provider) in self.providers()? {
             let available = {
-                let client = self.db.get().await?;
+                let unit = self.connection();
+                let client = unit.try_get().await?;
                 provider
                     .available(
                         &**client,
@@ -571,7 +574,11 @@ impl StepUp {
             return Ok(false);
         }
         match self.enforcement.get() {
-            Some(policy) => policy.enforced().await,
+            Some(policy) => {
+                let unit = self.connection();
+                let client = unit.try_get().await?;
+                policy.enforced(client).await
+            }
             None => Ok(true),
         }
     }
@@ -954,7 +961,8 @@ impl StepUp {
         connection: i64,
         fresh_operation: Option<&str>,
     ) -> Result<()> {
-        let client = self.connection().await?;
+        let unit = self.connection();
+        let client = unit.try_get().await?;
         client
             .execute(
                 "DELETE FROM base_step_up_agent_windows WHERE tenant_id=$1 AND checked_at<now()-interval '1 day'",
@@ -977,7 +985,8 @@ impl StepUp {
         operation: &str,
         consume: bool,
     ) -> Result<WindowState> {
-        let client = self.connection().await?;
+        let unit = self.connection();
+        let client = unit.try_get().await?;
         let matched = if consume {
             client
                 .execute(
@@ -1010,7 +1019,8 @@ impl StepUp {
         cap_seconds: i64,
         extend: bool,
     ) -> Result<WindowState> {
-        let client = self.connection().await?;
+        let unit = self.connection();
+        let client = unit.try_get().await?;
         let row = client
             .query_opt(
                 "SELECT checked_at>now()-make_interval(secs => $5::double precision), used_at>now()-make_interval(secs => $4::double precision) FROM base_step_up_agent_windows WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3",
@@ -1082,7 +1092,8 @@ impl StepUp {
                 fields.insert("on_behalf_of".into(), json!(scope.user()));
             }
         }
-        let client = self.connection().await?;
+        let unit = self.connection();
+        let client = unit.try_get().await?;
         record_action(
             &**client,
             &Attribution::from_scope(scope),
@@ -1101,7 +1112,8 @@ impl StepUp {
     }
 
     async fn stored(&self, scope: &Scope) -> Result<(Map<String, Value>, Map<String, Value>)> {
-        let client = self.connection().await?;
+        let unit = self.connection();
+        let client = unit.try_get().await?;
         self.stored_on(&**client, scope).await
     }
 
@@ -1149,7 +1161,8 @@ impl StepUp {
 
     /// The tenant's web window after the installation limits.
     pub async fn window(&self, scope: &Scope) -> Result<Window> {
-        let client = self.connection().await?;
+        let unit = self.connection();
+        let client = unit.try_get().await?;
         let int = |value: Value| value.as_i64().ok_or(Error::Internal);
         let tenant_window = int(self
             .settings

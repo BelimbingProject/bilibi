@@ -66,6 +66,9 @@ pub async fn enter(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Path(id): Path<String>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let credential = match token(&headers) {
         Ok(credential) => credential,
@@ -78,7 +81,7 @@ pub async fn enter(
     let info = request(peer, &headers, &format!("/admin/impersonate/{target}"));
     match app
         .user
-        .impersonate(&credential, csrf(&headers), target, &info)
+        .impersonate(db, &credential, csrf(&headers), target, &info)
         .await
     {
         Ok(_) => Ok(Redirect::to(DASHBOARD).into_response()),
@@ -99,6 +102,9 @@ pub async fn leave(
     headers: HeaderMap,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let credential = match token(&headers) {
         Ok(credential) => credential,
@@ -107,7 +113,7 @@ pub async fn leave(
     let info = request(peer, &headers, LEAVE);
     match app
         .user
-        .leave_impersonation(&credential, csrf(&headers), &info)
+        .leave_impersonation(db, &credential, csrf(&headers), &info)
         .await
     {
         Ok(Left::Restored | Left::NotImpersonating) => Ok(Redirect::to(DASHBOARD).into_response()),

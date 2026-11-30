@@ -17,7 +17,7 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
-use bilibi_database::{pool, Db};
+use bilibi_database::Db;
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
 use std::os::unix::fs::DirBuilderExt;
@@ -59,13 +59,12 @@ impl PlanAuthority for Browser<'_> {
 /// One signed-in person, calling operations as the pages and agents do.
 struct Person<'a> {
     app: &'a bilibi_web::App,
-    db: &'a Db,
     token: String,
     scope: Scope,
 }
 impl Person<'_> {
     /// A reviewed write: the preview, then (when it is valid) the commit.
-    async fn plan(&self, key: &str, input: Value) -> Result<Value, Failure> {
+    async fn plan(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, Failure> {
         let plans = self.app.services.get::<Plans>("base/agent_api.plans")?;
         let browser = Browser {
             app: self.app,
@@ -75,22 +74,24 @@ impl Person<'_> {
             key: key.into(),
             input,
         }];
-        let preview = plans.preview(&browser, &ops).await?;
+        let preview = plans.preview(db, &browser, &ops).await?;
         if preview["valid"] != true {
             return Ok(preview);
         }
-        Ok(plans.commit(&self.scope, &browser, &ops).await?)
+        Ok(plans.commit(db, &self.scope, &browser, &ops).await?)
     }
-    async fn read(&self, key: &str, input: Value) -> Result<Value, Failure> {
+    async fn read(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, Failure> {
         let registry = self
             .app
             .services
             .get::<Registry>("base/agent_api.registry")?;
-        Ok(registry.read(self.db, &self.scope, key, &input).await?["result"].clone())
+        Ok(registry.read(db, &self.scope, key, &input).await?["result"].clone())
     }
     /// The ids of the contacts a global search finds.
-    async fn found(&self, text: &str) -> Result<Vec<String>, Failure> {
-        let answer = self.read("base.search.records", json!({"q": text})).await?;
+    async fn found(&self, db: &mut Db, text: &str) -> Result<Vec<String>, Failure> {
+        let answer = self
+            .read(db, "base.search.records", json!({"q": text}))
+            .await?;
         Ok(answer["hits"]
             .as_array()
             .into_iter()
@@ -122,18 +123,20 @@ async fn main() -> Result<(), Failure> {
                 .into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN")?;
     let artifacts_root = std::env::var("BILIBI_CUSTOM_FIELDS_ROOT")?;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&artifacts_root)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     {
         let client = db.get().await?;
@@ -162,12 +165,11 @@ async fn main() -> Result<(), Failure> {
     ] {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        let scope = app.security.guard(&login.token).await?;
+        let scope = app.security.guard(db, &login.token).await?;
         people.push(Person {
             app: &app,
-            db: &db,
             token: login.token,
             scope,
         });
@@ -177,7 +179,7 @@ async fn main() -> Result<(), Failure> {
 
     println!("-- definitions");
     let kinds = admin
-        .read("base.custom_fields.record_types", json!({}))
+        .read(db, "base.custom_fields.record_types", json!({}))
         .await?;
     let list = kinds["pick_lists"][0]["key"]
         .as_str()
@@ -221,13 +223,13 @@ async fn main() -> Result<(), Failure> {
             .as_object_mut()
             .expect("object")
             .extend(extra.as_object().expect("object").clone());
-        let defined = admin.plan("base.custom_fields.define", input).await?;
+        let defined = admin.plan(db, "base.custom_fields.define", input).await?;
         if result(&defined)["key"] != key {
             println!("     {key}: {defined}");
         }
     }
     let wrong = admin
-        .plan(
+        .plan(db,
             "base.custom_fields.define",
             json!({"record_type": "person", "key": "bad_target", "label": "Bad", "kind": "reference", "target": "no_such_kind"}),
         )
@@ -240,6 +242,7 @@ async fn main() -> Result<(), Failure> {
     println!("-- values");
     let created = manager
         .plan(
+            db,
             "core.person.create",
             json!({"name": "Zara Quill", "kind": "human", "custom": [
                 {"key": "memo", "value": "Velvetine orchard"},
@@ -299,6 +302,7 @@ async fn main() -> Result<(), Failure> {
     ] {
         let refused = manager
             .plan(
+                db,
                 "core.person.create",
                 json!({"name": "Refused", "kind": "human", "custom": [pair]}),
             )
@@ -310,7 +314,7 @@ async fn main() -> Result<(), Failure> {
     }
 
     println!("-- company reference pages with one connection");
-    let defined = admin.plan("base.custom_fields.define", json!({
+    let defined = admin.plan(db, "base.custom_fields.define", json!({
         "record_type": "company", "key": "partner", "label": "Partner", "kind": "reference", "target": "company"
     })).await?;
     proof.check(
@@ -318,9 +322,9 @@ async fn main() -> Result<(), Failure> {
         result(&defined)["key"] == "partner",
     );
     let company = manager
-        .read("core.company.get", json!({"company_id": 1}))
+        .read(db, "core.company.get", json!({"company_id": 1}))
         .await?;
-    let held = manager.plan("core.company.update", json!({"company_id": 1, "version": company["version"], "fields": {"custom": [{"key": "partner", "value": "1"}]}})).await?;
+    let held = manager.plan(db, "core.company.update", json!({"company_id": 1, "version": company["version"], "fields": {"custom": [{"key": "partner", "value": "1"}]}})).await?;
     proof.check(
         "the company holds its reference",
         result(&held)["company_id"] == 1,
@@ -328,8 +332,8 @@ async fn main() -> Result<(), Failure> {
     let pages = app
         .services
         .get::<bilibi_ui::page::PageService<Scope, bilibi_database::Error>>("core/company.pages")?;
-    let capacity = db.status().max_size;
-    db.resize(1);
+    let capacity = pool.status().max_size;
+    pool.resize(1);
     for (operation, path, query) in [
         (
             "list",
@@ -345,6 +349,7 @@ async fn main() -> Result<(), Failure> {
         let shown = pages
             .0
             .render(bilibi_ui::page::PageRequest {
+                db,
                 operation,
                 scope: Some(&manager.scope),
                 path: &path,
@@ -369,6 +374,7 @@ async fn main() -> Result<(), Failure> {
     let mut draft = pages
         .0
         .mount(bilibi_ui::page::PageRequest {
+            db,
             operation: "create",
             scope: Some(&manager.scope),
             path: &empty,
@@ -381,6 +387,7 @@ async fn main() -> Result<(), Failure> {
     let search = json!({"type": "validate_company", "custom_reference_search[cf_partner]": "Company 001", "parent[parent_search]": "Company 002"});
     let searched = draft
         .update(bilibi_ui::page::LiveRequest {
+            db,
             scope: &manager.scope,
             credential: &manager.token,
             input: bilibi_ui::page::LiveInput::Event(&search),
@@ -388,6 +395,7 @@ async fn main() -> Result<(), Failure> {
         .await?;
     let refreshed = draft
         .update(bilibi_ui::page::LiveRequest {
+            db,
             scope: &manager.scope,
             credential: &manager.token,
             input: bilibi_ui::page::LiveInput::Refresh,
@@ -400,14 +408,14 @@ async fn main() -> Result<(), Failure> {
             searched.html.contains(&hit) && refreshed.html.contains(&hit),
         );
     }
-    db.resize(capacity);
+    pool.resize(capacity);
 
     println!("-- fixture definitions retained after a pick-list module is removed");
     db.get().await?.execute("INSERT INTO base_custom_fields(tenant_id,record_type,key,label,kind,picklist,position) VALUES (1,'person','orphan_choice','Retained choice','choice','walkthrough.unmounted_choices',80),(1,'person','orphan_choices','Retained choices','choices','walkthrough.unmounted_choices',81)", &[]).await?;
 
     println!("-- the record field follows the target's access");
     let hidden = staff
-        .plan(
+        .plan(db,
             "core.person.create",
             json!({"name": "Hidden Partner", "kind": "human", "custom": [{"key": "partner", "value": "1"}]}),
         )
@@ -417,11 +425,11 @@ async fn main() -> Result<(), Failure> {
         hidden["valid"] == false && refusals(&hidden)["cf_partner"].is_array(),
     );
     let read = staff
-        .read("core.person.get", json!({"person_id": zara_id}))
+        .read(db, "core.person.get", json!({"person_id": zara_id}))
         .await?;
     let version = read["version"].clone();
     let edited = staff
-        .plan(
+        .plan(db,
             "core.person.update",
             json!({"person_id": zara_id, "version": version, "identity": {"name": "Zara Quill", "kind": "human"}, "custom": [{"key": "memo", "value": "Velvetine orchard, east gate"}]}),
         )
@@ -433,6 +441,7 @@ async fn main() -> Result<(), Failure> {
     );
     let names = staff
         .read(
+            db,
             "base.records.resolve",
             json!({"references": [{"kind": "company", "id": "1"}]}),
         )
@@ -447,7 +456,7 @@ async fn main() -> Result<(), Failure> {
 
     println!("-- reports");
     let fields = manager
-        .read("base.reports.fields", json!({"record_type": "persons"}))
+        .read(db, "base.reports.fields", json!({"record_type": "persons"}))
         .await?;
     let specs = |fields: &Value| -> Vec<String> {
         fields["columns"]
@@ -472,7 +481,7 @@ async fn main() -> Result<(), Failure> {
     );
     let staff_offered = specs(
         &staff
-            .read("base.reports.fields", json!({"record_type": "persons"}))
+            .read(db, "base.reports.fields", json!({"record_type": "persons"}))
             .await?,
     );
     proof.check(
@@ -482,7 +491,7 @@ async fn main() -> Result<(), Failure> {
     );
     let other_offered = specs(
         &other
-            .read("base.reports.fields", json!({"record_type": "persons"}))
+            .read(db, "base.reports.fields", json!({"record_type": "persons"}))
             .await?,
     );
     proof.check(
@@ -490,7 +499,7 @@ async fn main() -> Result<(), Failure> {
         !other_offered.iter().any(|s| s.starts_with("cf_")),
     );
     let report = manager
-        .plan(
+        .plan(db,
             "base.reports.create",
             json!({"name": "Velvetine contacts", "record_type": "persons", "kind": "rows", "definition": {
                 "columns": ["name", "cf_memo", "cf_tags", "cf_partner"],
@@ -505,13 +514,13 @@ async fn main() -> Result<(), Failure> {
     let reports = app
         .services
         .get::<bilibi_base::reports::Reports>(bilibi_base::reports::SERVICE)?;
-    let access = reports.access(&manager.scope, report_id).await?;
+    let access = reports.access(db, &manager.scope, report_id).await?;
     proof.check(
         "reference report access is stable with unchanged permissions",
-        access == reports.access(&manager.scope, report_id).await?,
+        access == reports.access(db, &manager.scope, report_id).await?,
     );
     for agg in ["sum", "avg", "min", "max"] {
-        let refused = manager.plan("base.reports.create", json!({
+        let refused = manager.plan(db, "base.reports.create", json!({
             "name": "Refused reference measure", "record_type": "persons", "kind": "summary",
             "definition": {"measures": [{"column": "cf_partner", "agg": agg}]}
         })).await?;
@@ -521,7 +530,7 @@ async fn main() -> Result<(), Failure> {
         );
     }
     let run = manager
-        .read("base.reports.run", json!({"id": report_id}))
+        .read(db, "base.reports.run", json!({"id": report_id}))
         .await?;
     let rows = run["rows"].as_array().cloned().unwrap_or_default();
     let company: String = db
@@ -551,23 +560,24 @@ async fn main() -> Result<(), Failure> {
         println!("     {run}");
     }
     let staff_run = staff
-        .read("base.reports.run", json!({"id": report_id}))
+        .read(db, "base.reports.run", json!({"id": report_id}))
         .await;
     proof.check(
         "the report is the author's: another reader cannot run it unshared",
         staff_run.is_err(),
     );
     let owned = manager
-        .read("base.reports.get", json!({"id": report_id}))
+        .read(db, "base.reports.get", json!({"id": report_id}))
         .await?;
     manager
         .plan(
+            db,
             "base.reports.share",
             json!({"id": report_id, "version": owned["version"], "everyone": true}),
         )
         .await?;
     let unnamed = staff
-        .read("base.reports.run", json!({"id": report_id}))
+        .read(db, "base.reports.run", json!({"id": report_id}))
         .await?;
     proof.check(
         "staff keep the reference column without its name",
@@ -578,6 +588,7 @@ async fn main() -> Result<(), Failure> {
     );
     let prepared = manager
         .plan(
+            db,
             "base.reports.prepare_export",
             json!({"id": report_id, "format": "csv"}),
         )
@@ -587,13 +598,14 @@ async fn main() -> Result<(), Failure> {
         .ok_or_else(|| format!("no prepared export: {prepared}"))?;
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let workers = tokio::spawn(executor.run(stopped));
     let ready: Result<bool, Failure> = async {
         for _ in 0..60 {
-            let exports = reports.exports(&manager.scope, Some(report_id)).await?;
+            let exports = reports.exports(db, &manager.scope, Some(report_id)).await?;
             if let Some(found) = exports
                 .into_iter()
                 .find(|entry| entry.id == export && entry.state != "queued")
@@ -609,7 +621,7 @@ async fn main() -> Result<(), Failure> {
     workers.await??;
     proof.check(
         "a reference export is ready and downloadable before revocation",
-        ready? && reports.exported(&manager.scope, export).await.is_ok(),
+        ready? && reports.exported(db, &manager.scope, export).await.is_ok(),
     );
     {
         let client = db.get().await?;
@@ -618,19 +630,19 @@ async fn main() -> Result<(), Failure> {
     proof.check(
         "a prepared reference export is refused after view access is revoked while list remains",
         matches!(
-            reports.exported(&manager.scope, export).await,
+            reports.exported(db, &manager.scope, export).await,
             Err(bilibi_base::reports::ReportError::Refused(_))
         ),
     );
     let unnamed = manager
-        .read("base.reports.run", json!({"id": report_id}))
+        .read(db, "base.reports.run", json!({"id": report_id}))
         .await?;
     proof.check(
         "company list permission without view never names a report reference",
         unnamed["rows"][0][1][3] == "Restricted" && !unnamed["rows"].to_string().contains(&company),
     );
     let grouped = manager
-        .plan(
+        .plan(db,
             "base.reports.create",
             json!({"name": "Contacts by tags", "record_type": "persons", "kind": "summary", "definition": {
                 "groupings": [{"column": "cf_tags"}],
@@ -640,7 +652,7 @@ async fn main() -> Result<(), Failure> {
         .await?;
     let grouped_id = result(&grouped)["id"].as_i64().ok_or("no summary report")?;
     let summary = manager
-        .read("base.reports.run", json!({"id": grouped_id}))
+        .read(db, "base.reports.run", json!({"id": grouped_id}))
         .await?;
     proof.check(
         "a summary groups by a custom field and counts its one stored reference",
@@ -654,6 +666,7 @@ async fn main() -> Result<(), Failure> {
         for n in 0..count {
             let created = admin
                 .plan(
+                    db,
                     "core.person.create",
                     json!({
                         "name": format!("Chart partner {partner} {n}"), "kind": "human",
@@ -671,7 +684,7 @@ async fn main() -> Result<(), Failure> {
         .services
         .get::<bilibi_ui::page::PageService<Scope, bilibi_database::Error>>("base/reports.pages")?;
     for columns in [["cf_partner", "kind"], ["kind", "cf_partner"]] {
-        let grouped = manager.plan("base.reports.create", json!({
+        let grouped = manager.plan(db, "base.reports.create", json!({
             "name": "Restricted partner chart", "record_type": "persons", "kind": "summary",
             "definition": { "groupings": [{"column": columns[0]}, {"column": columns[1]}],
                 "filters": [{"column": "name", "test": "contains", "value": "Chart partner"}],
@@ -682,6 +695,7 @@ async fn main() -> Result<(), Failure> {
         let page = report_pages
             .0
             .render(bilibi_ui::page::PageRequest {
+                db,
                 operation: "show",
                 scope: Some(&manager.scope),
                 path: &path,
@@ -708,7 +722,7 @@ async fn main() -> Result<(), Failure> {
     proof.check(
         "a contact is found by a word of a custom text field",
         manager
-            .found("velvetine")
+            .found(db, "velvetine")
             .await?
             .contains(&zara_id.to_string()),
     );
@@ -719,33 +733,44 @@ async fn main() -> Result<(), Failure> {
     ] {
         proof.check(
             &format!("combined search: {query}"),
-            manager.found(query).await?.contains(&zara_id.to_string()) == expected,
+            manager
+                .found(db, query)
+                .await?
+                .contains(&zara_id.to_string())
+                == expected,
         );
     }
     proof.check(
         "a complete custom link matches PostgreSQL's plain-text alternative",
         manager
-            .found("https://example.test/orchard")
+            .found(db, "https://example.test/orchard")
             .await?
             .contains(&zara_id.to_string()),
     );
     proof.check(
         "another tenant does not find it",
-        other.found("velvetine").await?.is_empty(),
+        other.found(db, "velvetine").await?.is_empty(),
     );
     proof.check(
         "a pick-list code is not searchable text",
-        !manager.found(first).await?.contains(&zara_id.to_string()),
+        !manager
+            .found(db, first)
+            .await?
+            .contains(&zara_id.to_string()),
     );
     proof.check(
         "an active field's text is found before it is archived",
         manager
-            .found("quokkaberry")
+            .found(db, "quokkaberry")
             .await?
             .contains(&zara_id.to_string()),
     );
     let definition = admin
-        .read("base.custom_fields.list", json!({"record_type": "person"}))
+        .read(
+            db,
+            "base.custom_fields.list",
+            json!({"record_type": "person"}),
+        )
         .await?;
     let old_version = definition
         .as_array()
@@ -754,6 +779,7 @@ async fn main() -> Result<(), Failure> {
         .ok_or("no old_note")?;
     admin
         .plan(
+            db,
             "base.custom_fields.archive",
             json!({"record_type": "person", "key": "old_note", "version": old_version}),
         )
@@ -761,13 +787,13 @@ async fn main() -> Result<(), Failure> {
     proof.check(
         "an archived field's text no longer finds the record",
         !manager
-            .found("quokkaberry")
+            .found(db, "quokkaberry")
             .await?
             .contains(&zara_id.to_string()),
     );
     let after = specs(
         &manager
-            .read("base.reports.fields", json!({"record_type": "persons"}))
+            .read(db, "base.reports.fields", json!({"record_type": "persons"}))
             .await?,
     );
     proof.check(
@@ -778,15 +804,16 @@ async fn main() -> Result<(), Failure> {
     println!("-- a restricted field leaves the record's History (#730)");
     admin
         .plan(
+            db,
             "base.custom_fields.define",
             json!({"record_type": "company", "key": "segment", "label": "Segment", "kind": "text"}),
         )
         .await?;
     let company = admin
-        .read("core.company.get", json!({"company_id": 1}))
+        .read(db, "core.company.get", json!({"company_id": 1}))
         .await?;
     let saved = admin
-        .plan("core.company.update", json!({"company_id": 1, "version": company["version"], "fields": {"custom": [{"key": "segment", "value": "Enterprise-SECRET"}]}}))
+        .plan(db, "core.company.update", json!({"company_id": 1, "version": company["version"], "fields": {"custom": [{"key": "segment", "value": "Enterprise-SECRET"}]}}))
         .await?;
     proof.check(
         "the company's Segment holds Enterprise-SECRET",
@@ -798,11 +825,11 @@ async fn main() -> Result<(), Failure> {
         .get::<bilibi_ui::page::PageService<Scope, bilibi_database::Error>>(
             "base/audit_views.history",
         )?;
-    let trail = |reader: &Scope| {
+    let trail = async |db: &mut Db, reader: &Scope| {
         let history = history.clone();
         let reader = reader.clone();
         let token = admin.token.clone();
-        async move {
+        {
             let path = std::collections::HashMap::from([
                 ("panel".to_owned(), "company-record-history".to_owned()),
                 ("kinds".to_owned(), "company".to_owned()),
@@ -812,6 +839,7 @@ async fn main() -> Result<(), Failure> {
             let mut panel = history
                 .0
                 .mount(bilibi_ui::page::PageRequest {
+                    db,
                     operation: "record",
                     scope: Some(&reader),
                     path: &path,
@@ -823,6 +851,7 @@ async fn main() -> Result<(), Failure> {
                 .ok_or("the History embed did not mount")?;
             let shown = panel
                 .update(bilibi_ui::page::LiveRequest {
+                    db,
                     scope: &reader,
                     credential: &token,
                     input: bilibi_ui::page::LiveInput::Refresh,
@@ -831,7 +860,7 @@ async fn main() -> Result<(), Failure> {
             Ok::<String, Failure>(shown.html)
         }
     };
-    let before = trail(&admin.scope).await?;
+    let before = trail(db, &admin.scope).await?;
     proof.check(
         "unrestricted, History shows the Segment value",
         before.contains("Enterprise-SECRET"),
@@ -849,9 +878,9 @@ async fn main() -> Result<(), Failure> {
         .services
         .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?;
     restrictions
-        .put(&admin.scope, "companies", "cf_segment", &[role])
+        .put(db, &admin.scope, "companies", "cf_segment", &[role])
         .await?;
-    let after = trail(&admin.scope).await?;
+    let after = trail(db, &admin.scope).await?;
     proof.check(
         "restricted for the reader's role, History no longer shows the value",
         !after.contains("Enterprise-SECRET"),
@@ -865,11 +894,11 @@ async fn main() -> Result<(), Failure> {
         after.contains("partner"),
     );
     restrictions
-        .remove(&admin.scope, "companies", "cf_segment")
+        .remove(db, &admin.scope, "companies", "cf_segment")
         .await?;
     proof.check(
         "once the restriction is removed, History shows the value again",
-        trail(&admin.scope).await?.contains("Enterprise-SECRET"),
+        trail(db, &admin.scope).await?.contains("Enterprise-SECRET"),
     );
 
     if proof.failed.is_empty() {

@@ -34,14 +34,23 @@ impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         "base/records"
     }
+    /// Both read grants and rows in one snapshot on the door's transaction
+    /// (`Records::resolve_on`), never on a connection of their own.
+    fn requires_transaction(&self) -> bool {
+        true
+    }
+    fn isolation(&self) -> tokio_postgres::IsolationLevel {
+        tokio_postgres::IsolationLevel::RepeatableRead
+    }
     fn call<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let records = bound()?;
+            let tx = client.transaction().ok_or(Error::Internal)?;
             let value = match self {
                 Self::Resolve => {
                     let references: Vec<Reference> = input["references"]
@@ -61,7 +70,7 @@ impl ReadHandler for Read {
                             "must name at most 100 references",
                         ));
                     }
-                    let resolved = records.resolve(scope, &references).await?;
+                    let resolved = records.resolve_on(tx, scope, &references).await?;
                     json!({"references": resolved.iter().map(|r| json!({
                         "kind": r.reference.kind, "id": r.id, "stored_id": r.reference.id,
                         "label": r.label, "path": r.path,
@@ -81,7 +90,12 @@ impl ReadHandler for Read {
                         ));
                     }
                     let hits = records
-                        .search(scope, &kinds, input["text"].as_str().unwrap_or_default())
+                        .search_on(
+                            tx,
+                            scope,
+                            &kinds,
+                            input["text"].as_str().unwrap_or_default(),
+                        )
                         .await?;
                     json!({"hits": hits})
                 }

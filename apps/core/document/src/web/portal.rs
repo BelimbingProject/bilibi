@@ -12,6 +12,7 @@ use super::{render, size, Region};
 use crate::{
     Documents, PortalFilter, Reference, ScanStatus, SharedDocument, Sort, WriteError, PORTAL_INDEX,
 };
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::PortalScope;
 use bilibi_ui::{
@@ -164,6 +165,7 @@ impl Page<PortalScope, Error> for PortalPages {
             let mut state = self.state(&request)?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope: portal,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -232,10 +234,10 @@ impl List {
             page_size: i64::try_from(self.list.page_size).unwrap_or(25),
         }
     }
-    async fn view(&mut self, portal: &PortalScope) -> Result<String> {
+    async fn view(&mut self, db: &mut Db, portal: &PortalScope) -> Result<String> {
         let mut page = self
             .documents
-            .shared_with_me(portal, &self.filter())
+            .shared_with_me(db, portal, &self.filter())
             .await?;
         let total_pages = u64::try_from(page.total)
             .unwrap_or(0)
@@ -243,7 +245,7 @@ impl List {
         if self.list.clamp_to_last_page(total_pages, true) {
             page = self
                 .documents
-                .shared_with_me(portal, &self.filter())
+                .shared_with_me(db, portal, &self.filter())
                 .await?;
         }
         let rows = page
@@ -340,7 +342,7 @@ impl LiveState<PortalScope, Error> for List {
                 }
             }
             Ok(LiveBody {
-                html: self.view(request.scope).await?,
+                html: self.view(request.db, request.scope).await?,
                 query: self.list.to_params(),
                 ..LiveBody::default()
             })
@@ -381,11 +383,12 @@ impl Panel {
             columns: columns(&format!("{anchor}-table"), false)?,
         })
     }
-    async fn view(&self, portal: &PortalScope) -> Result<Html> {
+    async fn view(&self, db: &mut Db, portal: &PortalScope) -> Result<Html> {
         let anchor = &self.anchor;
         let page = self
             .documents
             .shared_with_me(
+                db,
                 portal,
                 &PortalFilter {
                     related: self.related.clone(),
@@ -469,7 +472,7 @@ impl LiveState<PortalScope, Error> for Panel {
                 self.columns.handle(&values);
             }
             Ok(LiveBody {
-                html: self.view(request.scope).await?.to_string(),
+                html: self.view(request.db, request.scope).await?.to_string(),
                 ..LiveBody::default()
             })
         })
@@ -489,7 +492,7 @@ impl Download<PortalScope, Error> for PortalFiles {
                 .and_then(|v| v.parse::<i64>().ok())
                 .filter(|v| *v > 0)
                 .ok_or(Error::NotFound)?;
-            match self.0.read_shared_file(request.scope, id).await {
+            match self.0.read_shared_file(request.db, request.scope, id).await {
                 Ok(file) => Ok(FileBody::attachment(
                     file.bytes,
                     &file.content_type,

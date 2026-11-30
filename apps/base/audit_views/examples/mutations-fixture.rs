@@ -22,11 +22,10 @@
 //! and `bilibi_authz`. Running it twice doubles the ledger (evidence is
 //! append-only); the grants are idempotent.
 use bilibi_audit::{list_mutations, subject_history, MutationQuery};
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Authentication;
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 struct Row {
     actor: (&'static str, i64),
@@ -285,9 +284,12 @@ async fn main() -> Result<()> {
         .nth(1)
         .map_or(Ok(1), |t| t.parse())
         .map_err(|_| Error::Invalid)?;
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let mut client = db.get().await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let client = db.get_mut().await?;
     let rows = ledger();
     let total = rows.len();
     for (n, r) in rows.into_iter().enumerate() {
@@ -327,7 +329,14 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -397,7 +406,7 @@ async fn main() -> Result<()> {
             },
         ),
     ] {
-        let page = list_mutations(&mut client, &scope, &query).await?;
+        let page = list_mutations(client, &scope, &query).await?;
         println!(
             "{label}: {} of {} mutations",
             page.entries.len(),

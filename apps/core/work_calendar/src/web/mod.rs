@@ -50,7 +50,6 @@ const FAILED: &str =
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub calendars: Arc<WorkCalendars>,
     pub settings: Arc<Settings>,
     pub geonames: Arc<Geonames>,
@@ -197,6 +196,7 @@ impl Pages {
     /// A form the person filled in: the contract's preview and commit at once.
     async fn submit(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -205,13 +205,14 @@ impl Pages {
     ) -> Result<Outcome> {
         outcome(
             self.contracts
-                .submit(&Self::call(scope, credential, event, contract), input)
+                .submit(db, &Self::call(scope, credential, event, contract), input)
                 .await,
         )
     }
     /// The dry-run half of a confirmation.
     async fn preview(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -220,7 +221,7 @@ impl Pages {
     ) -> Result<std::result::Result<(), Refusal>> {
         let value = match outcome(
             self.contracts
-                .preview(&Self::call(scope, credential, event, contract), input)
+                .preview(db, &Self::call(scope, credential, event, contract), input)
                 .await,
         )? {
             Ok(value) => value,
@@ -233,6 +234,7 @@ impl Pages {
     }
     async fn commit(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -241,26 +243,27 @@ impl Pages {
     ) -> Result<Outcome> {
         outcome(
             self.contracts
-                .commit(&Self::call(scope, credential, event, contract), input)
+                .commit(db, &Self::call(scope, credential, event, contract), input)
                 .await,
         )
     }
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        Ok(self.capabilities(scope).await?.contains(capability))
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        Ok(self.capabilities(db, scope).await?.contains(capability))
     }
     /// Everything the person may do now, for a view deciding several things.
     async fn capabilities(
         &self,
+        db: &Db,
         scope: &Scope,
     ) -> Result<std::collections::BTreeSet<&'static str>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         effective_capabilities(&**client, scope).await
     }
     /// The zone people here work in: the current company's
     /// `localization.timezone`, which a company without its own takes from
     /// the tenant. A new calendar starts in it.
-    async fn zone(&self, scope: &Scope) -> Result<String> {
-        let client = self.db.get().await?;
+    async fn zone(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let key = bilibi_datetime::TIMEZONE_KEY;
         let resolved = match scope.current_company() {
             Some(company) => match self
@@ -291,8 +294,8 @@ impl Pages {
             .to_owned())
     }
     /// Today in that zone: the default month, year and first date.
-    async fn today(&self, scope: &Scope) -> Result<Date> {
-        let zone = self.zone(scope).await?;
+    async fn today(&self, db: &Db, scope: &Scope) -> Result<Date> {
+        let zone = self.zone(db, scope).await?;
         Ok(crate::resolve::today(&zone, jiff::Timestamp::now()))
     }
     async fn state(
@@ -326,17 +329,30 @@ impl Page<Scope, Error> for Pages {
             _ => "Holiday Set",
         })
     }
-    fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+    fn render<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let pages = self.clone();
-            let request = &request;
+            let request = &mut request;
             match request.operation {
-                "calendars" => first(calendars::Calendars::new(pages, request)?, scope).await,
-                "calendar" => first(calendar::Record::new(pages, request)?, scope).await,
-                "month" => first(month::Month::new(pages, request)?, scope).await,
-                "holiday_sets" => first(holiday_sets::Sets::new(pages, request)?, scope).await,
-                "holiday_set" => first(holiday_set::Record::new(pages, request)?, scope).await,
+                "calendars" => {
+                    first(
+                        request.db,
+                        calendars::Calendars::new(pages, request)?,
+                        scope,
+                    )
+                    .await
+                }
+                "calendar" => {
+                    first(request.db, calendar::Record::new(pages, request)?, scope).await
+                }
+                "month" => first(request.db, month::Month::new(pages, request)?, scope).await,
+                "holiday_sets" => {
+                    first(request.db, holiday_sets::Sets::new(pages, request)?, scope).await
+                }
+                "holiday_set" => {
+                    first(request.db, holiday_set::Record::new(pages, request)?, scope).await
+                }
                 _ => Err(Error::NotFound),
             }
         })
@@ -355,11 +371,13 @@ trait Titled {
 }
 /// The first render: the state's first update, titled by its record.
 async fn first<S: LiveState<Scope, Error> + Titled>(
+    db: &mut Db,
     mut state: S,
     scope: &Scope,
 ) -> Result<PageBody> {
     let body = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Refresh,

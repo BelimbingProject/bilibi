@@ -7,6 +7,7 @@
 //! `ui.locale`); pins are rows of `user_pins` keyed by the current tenant and
 //! account IDs. Neither touches account membership.
 use crate::UserService;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_datetime::Mode;
 use bilibi_module_registry::{Contribution, Provenance};
@@ -114,8 +115,8 @@ pub async fn presentation(
 }
 
 impl UserService {
-    pub async fn presentation(&self, scope: &Scope) -> Result<Presentation> {
-        let client = self.db.get().await?;
+    pub async fn presentation(&self, db: &Db, scope: &Scope) -> Result<Presentation> {
+        let client = db.get().await?;
         presentation(self, &**client, scope).await
     }
 
@@ -125,12 +126,13 @@ impl UserService {
     /// guessed.
     pub async fn save_preference(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         kind: &str,
         value: &str,
     ) -> std::result::Result<(), PreferenceError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         if scope.csrf != csrf {
             return Err(Error::Forbidden.into());
@@ -143,7 +145,10 @@ impl UserService {
             "theme" if THEMES.contains(&value) => {
                 let mut tx = self
                     .mutations
-                    .begin_view_state(&mut client, scope.mutation_context("user.preference.theme"))
+                    .begin_view_state(
+                        &mut *client,
+                        scope.mutation_context("user.preference.theme"),
+                    )
                     .await?;
                 if value == "system" {
                     self.settings
@@ -160,7 +165,7 @@ impl UserService {
                 let mut tx = self
                     .mutations
                     .begin_view_state(
-                        &mut client,
+                        &mut *client,
                         scope.mutation_context("user.preference.timezone"),
                     )
                     .await?;
@@ -175,7 +180,7 @@ impl UserService {
                 let mut tx = self
                     .mutations
                     .begin_view_state(
-                        &mut client,
+                        &mut *client,
                         scope.mutation_context("user.preference.locale"),
                     )
                     .await?;
@@ -425,6 +430,7 @@ impl UserService {
     /// Toggle the signed-in account's pin and return the resulting list.
     pub async fn toggle_pin(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         label: &str,
@@ -432,12 +438,12 @@ impl UserService {
         icon: Option<&str>,
     ) -> std::result::Result<(bool, Vec<Pin>), PreferenceError> {
         let draft = PinDraft::clean(label, url, icon).map_err(|_| PreferenceError::Invalid)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         check_pin_session(&scope, csrf)?;
         let mut tx = self
             .mutations
-            .begin_view_state(&mut client, scope.mutation_context("user.pin.toggle"))
+            .begin_view_state(&mut *client, scope.mutation_context("user.pin.toggle"))
             .await?;
         lock_pins(&tx, &scope).await?;
         let before = list_pins(tx.sql(), &scope).await?;
@@ -461,6 +467,7 @@ impl UserService {
     /// Apply the account's requested order. Unlisted pins keep their relative order.
     pub async fn reorder_pins(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         ordered: &[i64],
@@ -468,12 +475,12 @@ impl UserService {
         if ordered.len() as i64 > MAX_PINS {
             return Err(PreferenceError::Invalid);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         check_pin_session(&scope, csrf)?;
         let mut tx = self
             .mutations
-            .begin_view_state(&mut client, scope.mutation_context("user.pin.reorder"))
+            .begin_view_state(&mut *client, scope.mutation_context("user.pin.reorder"))
             .await?;
         lock_pins(&tx, &scope).await?;
         let before = list_pins(tx.sql(), &scope).await?;

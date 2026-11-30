@@ -3,6 +3,7 @@
 //! the address, and Lift after a confirmation.
 use super::{event, lift, render, subject, LiftDraft, Pages};
 use crate::{Channel, Reason, State, Suppression, SuppressionFilter, MANAGE};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
 use bilibi_records::Reference;
@@ -103,7 +104,13 @@ impl Index {
         }
     }
 
-    async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "filters" => {
                 let filters = params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
@@ -133,7 +140,7 @@ impl Index {
                     .as_str()
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
-                if !self.pages.consent.may(scope, MANAGE).await? {
+                if !self.pages.consent.may(db, scope, MANAGE).await? {
                     self.flash = Some((
                         StatusKind::Error,
                         "You do not have permission to lift suppressions.".into(),
@@ -141,12 +148,20 @@ impl Index {
                     return Ok(());
                 }
                 let company = scope.current_company().ok_or(Error::Forbidden)?.get();
-                let suppression = self.pages.consent.suppression(scope, company, id).await?;
+                let suppression = self
+                    .pages
+                    .consent
+                    .suppression(db, scope, company, id)
+                    .await?;
                 let name = match suppression.contact.person {
                     Some(person) => self
                         .pages
                         .records
-                        .resolve(scope, &[Reference::new("person", person.get().to_string())])
+                        .resolve(
+                            db,
+                            scope,
+                            &[Reference::new("person", person.get().to_string())],
+                        )
                         .await?
                         .into_iter()
                         .next()
@@ -169,7 +184,7 @@ impl Index {
                 let Some(reason) = draft.ready() else {
                     return Ok(());
                 };
-                let outcome = lift(&self.pages, scope, credential, draft, &reason).await?;
+                let outcome = lift(db, &self.pages, scope, credential, draft, &reason).await?;
                 self.confirm = None;
                 self.flash = Some(match outcome {
                     Ok(message) => (StatusKind::Success, message),
@@ -240,20 +255,20 @@ impl Index {
         Ok(row)
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let display = self.pages.display(scope).await?;
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        let display = self.pages.display(db, scope).await?;
         let company = scope.current_company().ok_or(Error::Forbidden)?.get();
         let mut page = self
             .pages
             .consent
-            .suppressions(scope, company, &self.filter())
+            .suppressions(db, scope, company, &self.filter())
             .await?;
         let total_pages = (page.total.max(0) as u64).div_ceil(self.list.page_size);
         if self.list.clamp_to_last_page(total_pages, true) {
             page = self
                 .pages
                 .consent
-                .suppressions(scope, company, &self.filter())
+                .suppressions(db, scope, company, &self.filter())
                 .await?;
         }
         let people: Vec<Reference> = page
@@ -262,11 +277,11 @@ impl Index {
             .filter_map(|s| s.contact.person)
             .map(|p| Reference::new("person", p.get().to_string()))
             .collect();
-        let named = self.pages.records.resolve(scope, &people).await?;
+        let named = self.pages.records.resolve(db, scope, &people).await?;
         let mut named = named.iter();
         let users: Vec<i64> = page.entries.iter().filter_map(|s| s.lifted_by).collect();
-        let names = self.pages.names(scope, &users).await?;
-        let manage = self.pages.consent.may(scope, MANAGE).await?;
+        let names = self.pages.names(db, scope, &users).await?;
+        let manage = self.pages.consent.may(db, scope, MANAGE).await?;
         let _ = self.columns.load(&page.entries, |s| s.id.to_string());
         let mut rows = Vec::with_capacity(page.entries.len());
         for suppression in &page.entries {
@@ -411,11 +426,11 @@ impl LiveState<Scope, Error> for Index {
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(value) => {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?;
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

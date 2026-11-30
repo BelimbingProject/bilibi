@@ -6,7 +6,7 @@
 //! unoptimised build once overflowed the worker stack on that create and
 //! aborted the process. Only run against a disposable migrated PostgreSQL.
 use bilibi_base::session::session_id;
-use bilibi_database::{pool, Db, Error, Result};
+use bilibi_database::{Db, Error, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{future::IntoFuture, time::Duration};
@@ -47,7 +47,7 @@ async fn status(port: u16, host: &str, path: &str, token: &str) -> Result<u16> {
 }
 
 /// A session for the fixture's administrator (user 4, a grant-all role).
-async fn session(db: &Db) -> Result<String> {
+async fn session(db: &mut Db) -> Result<String> {
     bilibi_walkthrough_fixture::install(db).await?;
     let client = db.get().await?;
     let token = uuid::Uuid::new_v4().simple().to_string();
@@ -122,15 +122,18 @@ fn html(reply: &Value) -> &str {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_web::migrate(&db).await?;
-    let token = session(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_web::migrate(db).await?;
+    let token = session(db).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|_| Error::Internal)?;
     let port = listener.local_addr().map_err(|_| Error::Internal)?.port();
     let host = format!("staff.localhost:{port}");
-    let app = bilibi_web::App::new(db.clone(), &format!("http://{host}"))?;
+    let app = bilibi_web::App::new(&pool, &format!("http://{host}"))?;
     let server = tokio::spawn(
         axum::serve(
             listener,
@@ -140,6 +143,7 @@ async fn main() -> Result<()> {
         .into_future(),
     );
 
+    db.release();
     assert_eq!(
         status(port, &host, "/reports", &token).await?,
         200,
@@ -216,6 +220,7 @@ async fn main() -> Result<()> {
         "the saved report"
     );
     println!("ok    report {id} saved as a Companies list");
+    db.release();
 
     assert_eq!(
         status(port, &host, redirect, &token).await?,

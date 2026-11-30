@@ -71,12 +71,10 @@ fn mine(portal: &PortalScope) -> String {
     }
 }
 
-struct Reference {
-    db: Db,
-}
+struct Reference {}
 impl Reference {
-    async fn authorize(&self, portal: &PortalScope) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn authorize(&self, db: &Db, portal: &PortalScope) -> Result<()> {
+        let client = db.get().await?;
         authorize_portal(&**client, portal, VIEW).await
     }
 }
@@ -84,7 +82,7 @@ impl Page<PortalScope, Error> for Reference {
     fn render<'a>(&'a self, request: PageRequest<'a, PortalScope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let portal = request.scope.ok_or(Error::Unauthorized)?;
-            self.authorize(portal).await?;
+            self.authorize(request.db, portal).await?;
             let mut body = Html::render(&Header {
                 title: Html::text("Portal reference"),
                 subtitle: "Records of the signed-in customer only.",
@@ -113,7 +111,7 @@ impl Page<PortalScope, Error> for Reference {
 impl download::Download<PortalScope, Error> for Reference {
     fn serve<'a>(&'a self, request: DownloadRequest<'a, PortalScope>) -> DownloadFuture<'a, Error> {
         Box::pin(async move {
-            self.authorize(request.scope).await?;
+            self.authorize(request.db, request.scope).await?;
             println!("download: served a statement for {}", mine(request.scope));
             Ok(FileBody::attachment(
                 format!("Statement for {}\n", mine(request.scope)).into_bytes(),
@@ -124,18 +122,14 @@ impl download::Download<PortalScope, Error> for Reference {
     }
 }
 
-fn reference(
-    services: &bilibi_module_registry::Services,
-) -> bilibi_module_registry::Result<Arc<Reference>> {
-    Ok(Arc::new(Reference {
-        db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
-    }))
+fn reference() -> bilibi_module_registry::Result<Arc<Reference>> {
+    Ok(Arc::new(Reference {}))
 }
 inventory::submit! {
     Module {id: MODULE, layer: Layer::Extensions,
         dependencies: &["base/database", "base/authz", "base/ui", "base/tenancy"], migrations: &[], services: &[
-            Service { id: PAGES, factory: |services| Ok(Arc::new(PageService::<PortalScope, Error>(reference(services)?))) },
-            Service { id: FILES, factory: |services| Ok(Arc::new(DownloadService::<PortalScope, Error>(reference(services)?))) },
+            Service { id: PAGES, factory: |_| Ok(Arc::new(PageService::<PortalScope, Error>(reference()?))) },
+            Service { id: FILES, factory: |_| Ok(Arc::new(DownloadService::<PortalScope, Error>(reference()?))) },
         ],
     }
 }
@@ -410,12 +404,15 @@ async fn main() -> std::result::Result<std::process::ExitCode, Error> {
     if std::env::args().any(|arg| arg == "--refusals") {
         return Ok(refusals());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
     let bind = std::env::var("BIND_ADDR").map_err(|_| Error::Invalid)?;
     // Tenant 1's public site answers at the origin's hostname.
-    let app = bilibi_web::App::new(db, &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     if let Some(name) = url::Url::parse(&origin)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
@@ -423,7 +420,7 @@ async fn main() -> std::result::Result<std::process::ExitCode, Error> {
         if let Ok(Err(_)) | Err(_) = app
             .services
             .get::<bilibi_base::public::Public>(bilibi_base::public::SERVICE)?
-            .bind_hostname(&app.mutations, 1, &name, true)
+            .bind_hostname(db, &app.mutations, 1, &name, true)
             .await
         {
             eprintln!("{name} cannot name a public site; use an APP_ORIGIN with a hostname such as reference.localhost");
@@ -432,12 +429,13 @@ async fn main() -> std::result::Result<std::process::ExitCode, Error> {
     let app = app.at_public_site(&origin);
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|_| Error::Internal)?;
     println!("Portal reference listening at {origin}");
+    db.release();
     axum::serve(listener, bilibi_web::public_router(app))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

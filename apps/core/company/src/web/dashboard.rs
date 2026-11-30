@@ -134,14 +134,12 @@ fn only_refresh(input: &LiveInput<'_>) -> Result<()> {
 }
 
 pub(crate) struct Stats {
-    db: Db,
     args: PanelArgs,
     cache: Cache,
 }
 impl Stats {
-    pub fn new(db: Db, request: &PageRequest<'_, Scope>) -> Result<Self> {
+    pub fn new(request: &PageRequest<'_, Scope>) -> Result<Self> {
         Ok(Self {
-            db,
             args: PanelArgs::from_request(request)?,
             cache: Cache { read: None },
         })
@@ -153,7 +151,7 @@ impl LiveState<Scope, Error> for Stats {
             only_refresh(&request.input)?;
             let (read, linked, _) = self
                 .cache
-                .summary(&self.db, request.scope, &self.args, LIST, true)
+                .summary(request.db, request.scope, &self.args, LIST, true)
                 .await?;
             let strip = render(&StatStrip {
                 id: "stat-companies",
@@ -187,14 +185,12 @@ impl LiveState<Scope, Error> for Stats {
 }
 
 pub(crate) struct CurrentCompany {
-    db: Db,
     args: PanelArgs,
     cache: Cache,
 }
 impl CurrentCompany {
-    pub fn new(db: Db, request: &PageRequest<'_, Scope>) -> Result<Self> {
+    pub fn new(request: &PageRequest<'_, Scope>) -> Result<Self> {
         Ok(Self {
-            db,
             args: PanelArgs::from_request(request)?,
             cache: Cache { read: None },
         })
@@ -206,7 +202,7 @@ impl LiveState<Scope, Error> for CurrentCompany {
             only_refresh(&request.input)?;
             let (read, linked, words) = self
                 .cache
-                .summary(&self.db, request.scope, &self.args, VIEW, false)
+                .summary(request.db, request.scope, &self.args, VIEW, false)
                 .await?;
             let body = match &read.company {
                 None if read.total == 0 => render(

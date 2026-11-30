@@ -140,6 +140,10 @@ impl Installer {
     /// Two connections: one that listens for wake-ups, one that works. The
     /// listening client must be kept for the connection to deliver; dropping
     /// it ends that connection.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the installer is a host process of its own, outside the app's pool: it owns its connections (ADR 38)"
+    )]
     async fn connect(
         &self,
     ) -> Result<(Client, Client, mpsc::UnboundedReceiver<String>), tokio_postgres::Error> {
@@ -243,6 +247,10 @@ impl Installer {
     /// Marks the job alive every [`HEARTBEAT_EVERY`] until stopped. A write
     /// that fails (the database is restarting, or a restore has the job
     /// tables empty) is tried again with a fresh connection next time.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the installer is a host process of its own, outside the app's pool: it owns its connections (ADR 38)"
+    )]
     fn heartbeat(&self, tenant: i64, id: i64) -> tokio::task::JoinHandle<()> {
         let url = self.database_url.clone();
         tokio::spawn(async move {

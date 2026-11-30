@@ -2,15 +2,15 @@
 //! only; prints real outcomes and durable state for inspection. No assertions
 //! or test harness. Run once, then again with `report` from a fresh process.
 use bilibi_artifacts::{Artifacts, Operation, Owner, Reference, Retention};
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_module_registry::Services;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
-use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::json;
 use std::{
     os::unix::fs::PermissionsExt,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::{Duration, SystemTime},
 };
 use tokio_postgres::Client;
@@ -26,7 +26,7 @@ impl Owner for Records {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -105,12 +105,21 @@ async fn main() -> Result<()> {
     let root = std::env::var("BILIBI_ARTIFACTS_DEMO_ROOT")?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -118,11 +127,11 @@ async fn main() -> Result<()> {
     services.install(&modules)?;
     let store = services.get::<Artifacts>("base/artifacts.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     if std::env::args().nth(1).as_deref() == Some("report") {
         println!("== separate-process report: durable ledger and retention events");
-        ledger(&client, &root).await?;
-        return events(&client).await;
+        ledger(client, &root).await?;
+        return events(client).await;
     }
     let actor = authentication
         .authenticate(&**client, 1, 1, "walkthrough".into())
@@ -144,7 +153,7 @@ async fn main() -> Result<()> {
     ] {
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 actor.mutation_context("artifacts.walkthrough.configure"),
             )
             .await?;
@@ -158,7 +167,7 @@ async fn main() -> Result<()> {
     println!("== records-grade creation: retain-until instead of expiry");
     let statutory = docs
         .put_retained(
-            &mut client,
+            client,
             reference("statement"),
             b"bank statement",
             "application/pdf",
@@ -173,7 +182,7 @@ async fn main() -> Result<()> {
     // Short enough to watch pass at the end of the walkthrough.
     let short = docs
         .put_retained(
-            &mut client,
+            client,
             reference("short"),
             b"short retention",
             "text/plain",
@@ -185,24 +194,19 @@ async fn main() -> Result<()> {
         short.id, short.retain_until
     );
     let ordinary = docs
-        .put(
-            &mut client,
-            reference("ordinary"),
-            b"ordinary",
-            "text/plain",
-        )
+        .put(client, reference("ordinary"), b"ordinary", "text/plain")
         .await?;
     println!("ordinary document {ordinary:?}");
     show(
         "read records-grade",
-        docs.read(&mut client, &statutory.id)
+        docs.read(client, &statutory.id)
             .await
             .map(|d| d.bytes.len()),
     );
     show(
         "retain-until in the past",
         docs.put_retained(
-            &mut client,
+            client,
             reference("bad"),
             b"x",
             "text/plain",
@@ -213,7 +217,7 @@ async fn main() -> Result<()> {
     show(
         "reason longer than 255 characters",
         docs.put_retained(
-            &mut client,
+            client,
             reference("bad"),
             b"x",
             "text/plain",
@@ -228,7 +232,7 @@ async fn main() -> Result<()> {
     show(
         "owner withholds Retain at creation",
         docs.put_retained(
-            &mut client,
+            client,
             reference("bad"),
             b"x",
             "text/plain",
@@ -239,7 +243,7 @@ async fn main() -> Result<()> {
     show(
         "owner withholds Retain on an existing document",
         docs.retain(
-            &mut client,
+            client,
             &ordinary.id,
             SystemTime::now() + hour,
             Some("no grant"),
@@ -251,30 +255,30 @@ async fn main() -> Result<()> {
     println!("== deletion and hold refusals");
     show(
         "delete before retain-until",
-        docs.delete(&mut client, &statutory.id).await,
+        docs.delete(client, &statutory.id).await,
     );
     show(
         "hold on an ordinary document",
-        docs.place_hold(&mut client, &ordinary.id, None).await,
+        docs.place_hold(client, &ordinary.id, None).await,
     );
     show(
         "place hold",
-        docs.place_hold(&mut client, &statutory.id, Some("case 12"))
+        docs.place_hold(client, &statutory.id, Some("case 12"))
             .await
             .map(|m| m.legal_hold_at.is_some()),
     );
     show(
         "place hold again",
-        docs.place_hold(&mut client, &statutory.id, None).await,
+        docs.place_hold(client, &statutory.id, None).await,
     );
     show(
         "delete under hold",
-        docs.delete(&mut client, &statutory.id).await,
+        docs.delete(client, &statutory.id).await,
     );
     client.batch_execute("CREATE FUNCTION walkthrough_hold_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.hold_released' THEN RAISE EXCEPTION 'fixture audit outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_hold_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_hold_fail();").await?;
     show(
         "release hold with unavailable audit log",
-        docs.release_hold(&mut client, &statutory.id, None).await,
+        docs.release_hold(client, &statutory.id, None).await,
     );
     client.batch_execute("DROP TRIGGER walkthrough_hold_fail ON base_audit_actions; DROP FUNCTION walkthrough_hold_fail();").await?;
     println!(
@@ -289,28 +293,23 @@ async fn main() -> Result<()> {
     );
     show(
         "release hold",
-        docs.release_hold(&mut client, &statutory.id, Some("case closed"))
+        docs.release_hold(client, &statutory.id, Some("case closed"))
             .await
             .map(|m| m.legal_hold_at.is_none()),
     );
     show(
         "release hold again",
-        docs.release_hold(&mut client, &statutory.id, None).await,
+        docs.release_hold(client, &statutory.id, None).await,
     );
     show(
         "retain-until moved earlier",
-        docs.retain(
-            &mut client,
-            &statutory.id,
-            SystemTime::now() + hour / 2,
-            None,
-        )
-        .await,
+        docs.retain(client, &statutory.id, SystemTime::now() + hour / 2, None)
+            .await,
     );
     show(
         "retain-until extended",
         docs.retain(
-            &mut client,
+            client,
             &statutory.id,
             SystemTime::now() + hour * 2,
             Some("contract renewed"),
@@ -321,7 +320,7 @@ async fn main() -> Result<()> {
     show(
         "ordinary document becomes records-grade",
         docs.retain(
-            &mut client,
+            client,
             &ordinary.id,
             SystemTime::now() + hour,
             Some("moved to legal"),
@@ -333,19 +332,19 @@ async fn main() -> Result<()> {
     println!("== database guards behind the facade (raw SQL, no facade)");
     let sid = &statutory.id;
     raw(
-        &client,
+        client,
         "shorten retain-until",
         &format!("UPDATE base_artifacts SET retain_until=retain_until-interval '30 minutes' WHERE public_id='{sid}'"),
     )
     .await;
     raw(
-        &client,
+        client,
         "clear retain-until",
         &format!("UPDATE base_artifacts SET retain_until=NULL,expires_at=now()+interval '1 day' WHERE public_id='{sid}'"),
     )
     .await;
     raw(
-        &client,
+        client,
         "add an expiry beside retain-until",
         &format!(
             "UPDATE base_artifacts SET expires_at=now()+interval '1 day' WHERE public_id='{sid}'"
@@ -353,22 +352,22 @@ async fn main() -> Result<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "tombstone a retained row",
         &format!("UPDATE base_artifacts SET deleted_at=now() WHERE public_id='{sid}'"),
     )
     .await;
     raw(
-        &client,
+        client,
         "delete a retained row",
         &format!("DELETE FROM base_artifacts WHERE public_id='{sid}'"),
     )
     .await;
     let plain = docs
-        .put(&mut client, reference("plain"), b"plain", "text/plain")
+        .put(client, reference("plain"), b"plain", "text/plain")
         .await?;
     raw(
-        &client,
+        client,
         "hold on an ordinary row",
         &format!(
             "UPDATE base_artifacts SET legal_hold_at=now() WHERE public_id='{}'",
@@ -377,19 +376,19 @@ async fn main() -> Result<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "rewrite a retention event",
         "UPDATE base_artifact_retention_events SET reason='edited'",
     )
     .await;
     raw(
-        &client,
+        client,
         "delete a retention event",
         "DELETE FROM base_artifact_retention_events",
     )
     .await;
     raw(
-        &client,
+        client,
         "truncate the retention events",
         "TRUNCATE base_artifact_retention_events",
     )
@@ -402,7 +401,7 @@ async fn main() -> Result<()> {
     println!("supplied recorded_at 2001-01-01; the database stamped {stamped} (rolled back)");
 
     println!("== retention history for the statutory document");
-    for event in docs.retention_history(&client, &statutory.id).await? {
+    for event in docs.retention_history(client, &statutory.id).await? {
         println!("  {event:?}");
     }
 
@@ -412,7 +411,7 @@ async fn main() -> Result<()> {
     show(
         "retained upload with unavailable publication audit",
         docs.put_retained(
-            &mut client,
+            client,
             reference("failed"),
             b"failed retained upload",
             "text/plain",
@@ -423,56 +422,44 @@ async fn main() -> Result<()> {
     client.batch_execute("DROP TRIGGER walkthrough_publish_fail ON base_audit_actions; DROP FUNCTION walkthrough_publish_fail(); DROP TRIGGER walkthrough_artifact_age ON base_artifacts; DROP FUNCTION walkthrough_artifact_age();").await?;
     show(
         "recovery tombstones the unretained reservation",
-        docs.recover(&mut client, 100).await,
+        docs.recover(client, 100).await,
     );
 
     println!("== retention-driven purge: expiry never reaches records-grade documents");
     let expired = docs
         .put(
-            &mut client,
+            client,
             reference("expired"),
             b"expired ordinary",
             "text/plain",
         )
         .await?;
     let stuck = [
-        docs.put(
-            &mut client,
-            reference("stuck-1"),
-            b"stuck one",
-            "text/plain",
-        )
-        .await?,
-        docs.put(
-            &mut client,
-            reference("stuck-2"),
-            b"stuck two",
-            "text/plain",
-        )
-        .await?,
+        docs.put(client, reference("stuck-1"), b"stuck one", "text/plain")
+            .await?,
+        docs.put(client, reference("stuck-2"), b"stuck two", "text/plain")
+            .await?,
     ];
     // Fixture clock: only ordinary documents carry an expiry to move.
     client.execute("UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE public_id=$1", &[&expired.id]).await?;
     show(
         "read an expired ordinary document",
-        docs.read(&mut client, &expired.id)
-            .await
-            .map(|d| d.bytes.len()),
+        docs.read(client, &expired.id).await.map(|d| d.bytes.len()),
     );
     show(
         "purge_expired reaches only the expired ordinary document",
-        docs.purge_expired(&mut client)
+        docs.purge_expired(client)
             .await
             .map(|r| (r.purged.len(), r.failed.len())),
     );
-    ledger(&client, &root).await?;
+    ledger(client, &root).await?;
 
     println!("== purge failure, retry pacing, operator hold and recovery");
     client.execute("UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE public_id=ANY($1)", &[&stuck.iter().map(|m| m.id.clone()).collect::<Vec<_>>()]).await?;
     chmod(&root, 0o500)?;
     macro_rules! round {
         ($label:expr) => {{
-            let report = docs.purge_expired(&mut client).await?;
+            let report = docs.purge_expired(client).await?;
             println!(
                 "{}: purged={} failed={:?}",
                 $label,
@@ -493,9 +480,9 @@ async fn main() -> Result<()> {
     round!("round 4, storage restored: held documents are not selected");
     show(
         "recover skips held documents",
-        docs.recover(&mut client, 100).await.map(|r| r.purged.len()),
+        docs.recover(client, 100).await.map(|r| r.purged.len()),
     );
-    for hold in docs.list_purge_holds(&client).await? {
+    for hold in docs.list_purge_holds(client).await? {
         println!(
             "held {} attempts={} last_error={:?} held_at={}",
             &hold.metadata.id[..8],
@@ -506,34 +493,32 @@ async fn main() -> Result<()> {
     }
     show(
         "retry_purge releases the hold and purges",
-        docs.retry_purge(&mut client, &stuck[0].id).await,
+        docs.retry_purge(client, &stuck[0].id).await,
     );
     show(
         "resolve_purge while the file still exists",
-        docs.resolve_purge(&mut client, &stuck[1].id).await,
+        docs.resolve_purge(client, &stuck[1].id).await,
     );
     std::fs::remove_file(std::path::Path::new(&root).join(&stuck[1].id))?;
     show(
         "resolve_purge after out-of-band removal",
-        docs.resolve_purge(&mut client, &stuck[1].id).await,
+        docs.resolve_purge(client, &stuck[1].id).await,
     );
     show(
         "resolve_purge again",
-        docs.resolve_purge(&mut client, &stuck[1].id).await,
+        docs.resolve_purge(client, &stuck[1].id).await,
     );
     *owner.denied.lock().map_err(|_| "poisoned")? = vec![Operation::Purge];
     show(
         "purge maintenance without owner authority",
-        docs.purge_expired(&mut client)
-            .await
-            .map(|r| r.purged.len()),
+        docs.purge_expired(client).await.map(|r| r.purged.len()),
     );
     owner.denied.lock().map_err(|_| "poisoned")?.clear();
 
     println!("== retain-until passes: an explicit permitted delete, never maintenance");
     show(
         "delete short-lived retention early",
-        docs.delete(&mut client, &short.id).await,
+        docs.delete(client, &short.id).await,
     );
     loop {
         let reached: bool = client
@@ -550,27 +535,25 @@ async fn main() -> Result<()> {
     }
     show(
         "read after retain-until",
-        docs.read(&mut client, &short.id)
-            .await
-            .map(|d| d.bytes.len()),
+        docs.read(client, &short.id).await.map(|d| d.bytes.len()),
     );
     show(
         "purge_expired after retain-until selects nothing",
-        docs.purge_expired(&mut client)
+        docs.purge_expired(client)
             .await
             .map(|r| (r.purged.len(), r.failed.len())),
     );
     show(
         "explicit delete after retain-until",
-        docs.delete(&mut client, &short.id).await,
+        docs.delete(client, &short.id).await,
     );
     show(
         "history of the deleted document",
-        docs.retention_history(&client, &short.id)
+        docs.retention_history(client, &short.id)
             .await
             .map(|h| h.len()),
     );
     println!("== final durable state; run again with `report` from a fresh process");
-    ledger(&client, &root).await?;
-    events(&client).await
+    ledger(client, &root).await?;
+    events(client).await
 }

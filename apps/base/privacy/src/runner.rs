@@ -128,7 +128,12 @@ pub(crate) struct StoreJob {
     pub(crate) privacy: Arc<Privacy>,
 }
 impl Handler for StoreJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> JobFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> JobFuture<'a> {
         Box::pin(async move {
             let (Some(id), Some(store)) = (
                 args.get("request_id").and_then(Value::as_i64),
@@ -140,14 +145,14 @@ impl Handler for StoreJob {
                 return Outcome::Cancel("needs_approver");
             };
             // Boxed: a store's erase and an export nest deep futures.
-            match Box::pin(answer(&self.privacy, execution, scope, id, store)).await {
+            match Box::pin(answer(db, &self.privacy, execution, scope, id, store)).await {
                 Ok(()) => Outcome::Completed,
-                Err(Error::NotFound) if !request_exists(&self.privacy, scope, id).await => {
+                Err(Error::NotFound) if !request_exists(db, scope, id).await => {
                     Outcome::Cancel("request_unavailable")
                 }
                 Err(error) => {
                     // Shown on the request as late; the queue retries.
-                    let _ = failed(&self.privacy, execution, scope, id, store, code(&error)).await;
+                    let _ = failed(db, execution, scope, id, store, code(&error)).await;
                     Outcome::Retry("store_failed")
                 }
             }
@@ -159,8 +164,8 @@ impl Handler for StoreJob {
 /// a job: a `NotFound` from a store or a file is a failure, recorded and
 /// retried, so the request shows as late. A check that cannot run counts as
 /// present.
-async fn request_exists(privacy: &Privacy, scope: &Scope, id: i64) -> bool {
-    let Ok(client) = privacy.db.get().await else {
+async fn request_exists(db: &Db, scope: &Scope, id: i64) -> bool {
+    let Ok(client) = db.get().await else {
         return true;
     };
     !matches!(
@@ -176,16 +181,16 @@ async fn request_exists(privacy: &Privacy, scope: &Scope, id: i64) -> bool {
 
 /// Records one failed attempt on the store row, in its own transaction.
 async fn failed(
-    privacy: &Privacy,
+    db: &mut Db,
     execution: &Execution,
     scope: &Scope,
     id: i64,
     store: &str,
     code: &'static str,
 ) -> Result<()> {
-    let mut client = privacy.db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = execution
-        .begin(&mut client, "privacy.request.store_failed")
+        .begin(client, "privacy.request.store_failed")
         .await?;
     let tenant = scope.tenant();
     let store = store.to_owned();
@@ -267,13 +272,14 @@ pub(crate) async fn clear_evidence(
 }
 
 async fn answer(
+    db: &mut Db,
     privacy: &Privacy,
     execution: &Execution,
     scope: &Scope,
     id: i64,
     store: &str,
 ) -> Result<()> {
-    let mut client = privacy.db.get().await?;
+    let client = db.get_mut().await?;
     let mut request = requests::load(&**client, scope.tenant(), id, false).await?;
     if request.status != "running" {
         return Ok(());
@@ -282,8 +288,8 @@ async fn answer(
     let Some((key, data)) = privacy.stores.get(store) else {
         // The store's module is no longer mounted (#561): it cannot answer,
         // and waiting for it would strand the request.
-        drop(client);
-        return unmounted(privacy, execution, scope, id, store).await;
+        db.release();
+        return unmounted(db, privacy, execution, scope, id, store).await;
     };
     let subject = requests::subject_for(&request, key);
     let state = client
@@ -296,7 +302,7 @@ async fn answer(
     let (state, finished): (String, bool) = (state.get(0), state.get(1));
     // Counted before the store acts, while every match is still there.
     let left = if state == "pending" {
-        unconfirmed(&mut client, scope, data.handler, &subject).await?
+        unconfirmed(client, scope, data.handler, &subject).await?
     } else {
         0
     };
@@ -316,13 +322,8 @@ async fn answer(
             let grant = privacy
                 .issuer
                 .disclosure(scope.tenant(), id, request.person);
-            let exported = data
-                .handler
-                .export(&client, scope, &subject, &grant)
-                .await?;
-            let mut tx = execution
-                .begin(&mut client, "privacy.request.export")
-                .await?;
+            let exported = data.handler.export(client, scope, &subject, &grant).await?;
+            let mut tx = execution.begin(client, "privacy.request.export").await?;
             requests::person_guard(tx.sql(), scope.tenant(), request.person, false).await?;
             if requests::erasure_generation(tx.sql(), scope.tenant(), request.person).await?
                 != (generation, false)
@@ -377,9 +378,9 @@ async fn answer(
                 privacy
                     .issuer
                     .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
-            let minimum = privacy.evidence_minimum(&client, scope).await?;
+            let minimum = privacy.evidence_minimum(client, scope).await?;
             if state == "pending" {
-                let (holds, mut hold_guard) = Holds::acquire(&mut client, scope, &grant).await?;
+                let (holds, mut hold_guard) = Holds::acquire(client, scope, &grant).await?;
                 let client = hold_guard.client();
                 let mut tx = execution.begin(client, "privacy.request.erase").await?;
                 let locked = tx
@@ -412,7 +413,7 @@ async fn answer(
             } else if finished {
                 return Ok(());
             }
-            let (holds, mut hold_guard) = Holds::acquire(&mut client, scope, &grant).await?;
+            let (holds, mut hold_guard) = Holds::acquire(client, scope, &grant).await?;
             let guarded = hold_guard.client();
             let progress = Steps {
                 execution,
@@ -427,7 +428,7 @@ async fn answer(
                 .await?;
             hold_guard.release().await?;
             let mut tx = execution
-                .begin(&mut client, "privacy.request.erase_finished")
+                .begin(client, "privacy.request.erase_finished")
                 .await?;
             let answer = stored_answer(&tx, scope, id, key).await?;
             record_answer(&mut tx, scope, id, key, &answer, true).await?;
@@ -458,15 +459,16 @@ async fn unconfirmed(
 /// Answers a store whose module is no longer mounted as `unmounted`, in its
 /// own transaction, then finishes the request if it was the last.
 async fn unmounted(
+    db: &mut Db,
     privacy: &Privacy,
     execution: &Execution,
     scope: &Scope,
     id: i64,
     store: &str,
 ) -> Result<()> {
-    let mut client = privacy.db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = execution
-        .begin(&mut client, "privacy.request.store_unmounted")
+        .begin(client, "privacy.request.store_unmounted")
         .await?;
     let tenant = scope.tenant();
     let Some(row) = tx
@@ -664,7 +666,12 @@ pub(crate) struct FinishJob {
     pub(crate) privacy: Arc<Privacy>,
 }
 impl Handler for FinishJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> JobFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> JobFuture<'a> {
         Box::pin(async move {
             let Some(id) = args.get("request_id").and_then(Value::as_i64) else {
                 return Outcome::Cancel("invalid_request_reference");
@@ -673,18 +680,18 @@ impl Handler for FinishJob {
                 return Outcome::Cancel("needs_approver");
             };
             // Boxed: the certificate's A4 render nests deep futures.
-            match Box::pin(finish(&self.privacy, execution, scope, id)).await {
+            match Box::pin(finish(db, &self.privacy, execution, scope, id)).await {
                 Ok(Finish::Done) => Outcome::Completed,
                 // Another finish holds the request, or its stores read again:
                 // not a failure, so nothing is recorded and it is not late.
                 Ok(Finish::Busy) => Outcome::Retry("finish_busy"),
-                Err(Error::NotFound) if !request_exists(&self.privacy, scope, id).await => {
+                Err(Error::NotFound) if !request_exists(db, scope, id).await => {
                     Outcome::Cancel("request_unavailable")
                 }
                 Err(error) => {
                     // Shown on the request; the queue retries.
                     let code = finish_code(&error);
-                    let _ = finish_failed(&self.privacy, execution, scope, id, code).await;
+                    let _ = finish_failed(db, execution, scope, id, code).await;
                     Outcome::Retry(code)
                 }
             }
@@ -710,15 +717,15 @@ fn finish_code(error: &Error) -> &'static str {
 
 /// Records one failed finish attempt on the request, in its own transaction.
 async fn finish_failed(
-    privacy: &Privacy,
+    db: &mut Db,
     execution: &Execution,
     scope: &Scope,
     id: i64,
     code: &'static str,
 ) -> Result<()> {
-    let mut client = privacy.db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = execution
-        .begin(&mut client, "privacy.request.finish_failed")
+        .begin(client, "privacy.request.finish_failed")
         .await?;
     let tenant = scope.tenant();
     tx.mutate(move |sql| {
@@ -745,50 +752,52 @@ async fn finish_failed(
     tx.commit().await
 }
 
-/// Holds the request's finish guard on the working connection; dropping it
-/// without `release` closes the connection, which ends the guard.
-struct FinishGuard(Option<bilibi_database::Connection>, i32);
-impl FinishGuard {
-    async fn take(db: &Db, id: i64) -> Result<Self> {
+/// Holds the request's finish guard, a session lock on the job's own
+/// connection. Dropping it without `release` closes that connection, which
+/// ends the guard; the unit then takes a fresh one (ADR 38).
+struct FinishGuard<'a>(&'a mut Db, i32, bool);
+impl<'a> FinishGuard<'a> {
+    async fn take(db: &'a mut Db, id: i64) -> Result<Self> {
         let key = (id % i64::from(i32::MAX)) as i32;
-        let mut guard = Self(Some(db.get().await?), key);
-        let taken: bool = guard
-            .client()?
+        db.mark_session_state();
+        let taken: bool = db
+            .get_mut()
+            .await?
             .query_one("SELECT pg_try_advisory_lock($1,$2)", &[&FINISH_GUARD, &key])
             .await?
             .get(0);
         if !taken {
-            drop(guard.0.take());
+            db.discard();
             return Err(Error::Conflict);
         }
-        Ok(guard)
+        Ok(Self(db, key, false))
     }
 
-    fn client(&mut self) -> Result<&mut tokio_postgres::Client> {
-        self.0
-            .as_mut()
-            .map(|client| &mut ***client)
-            .ok_or(Error::Internal)
+    async fn client(&mut self) -> Result<&mut tokio_postgres::Client> {
+        Ok(&mut **self.0.get_mut().await?)
     }
 
     async fn release(mut self) -> Result<()> {
         let key = self.1;
         let released: bool = self
-            .client()?
+            .client()
+            .await?
             .query_one("SELECT pg_advisory_unlock($1,$2)", &[&FINISH_GUARD, &key])
             .await?
             .get(0);
         if !released {
             return Err(Error::Internal);
         }
-        drop(self.0.take());
+        self.2 = true;
+        // Unlocked; the connection still closes, as a marked one does.
+        self.0.discard();
         Ok(())
     }
 }
-impl Drop for FinishGuard {
+impl Drop for FinishGuard<'_> {
     fn drop(&mut self) {
-        if let Some(client) = self.0.take() {
-            drop(bilibi_database::Connection::take(client));
+        if !self.2 {
+            self.0.discard();
         }
     }
 }
@@ -801,18 +810,19 @@ enum Finish {
 }
 
 async fn finish(
+    db: &mut Db,
     privacy: &Privacy,
     execution: &Execution,
     scope: &Scope,
     id: i64,
 ) -> Result<Finish> {
-    let mut guard = match FinishGuard::take(&privacy.db, id).await {
+    let mut guard = match FinishGuard::take(db, id).await {
         Ok(guard) => guard,
         Err(Error::Conflict) => return Ok(Finish::Busy),
         Err(error) => return Err(error),
     };
-    let client = guard.client()?;
-    let request = privacy.request(&*client, scope, id).await?;
+    let client = guard.client().await?;
+    let mut request = privacy.request(&*client, scope, id).await?;
     if request.status != "running" {
         guard.release().await?;
         return Ok(Finish::Done);
@@ -822,6 +832,50 @@ async fn finish(
         return Ok(Finish::Busy);
     }
     requests::eligible(privacy, &*client, scope, request.company).await?;
+    let mut prepared_certificate = None;
+    let mut expected_hold = None;
+    if request.kind == RequestKind::Erasure
+        && request.certificate_artifact.is_none()
+        && documents::unfiled_certificate(privacy, &*client, scope, &request)
+            .await?
+            .is_none()
+    {
+        let grant =
+            privacy
+                .issuer
+                .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
+        let (holds, mut hold) = Holds::acquire(client, scope, &grant).await?;
+        let client = hold.client();
+        let person_hold = holds.person_hold(&*client, &grant).await?;
+        let snapshot = serde_json::to_value(&request).map_err(|_| Error::Internal)?;
+        let (prepared, reference, _, facts) =
+            documents::prepare_certificate(privacy, client, scope, &request).await?;
+        hold.release().await?;
+        guard.release().await?;
+        let bytes = bilibi_artifacts::Artifacts::print_prepared(prepared)
+            .await
+            .map_err(documents::render_error)?;
+        guard = match FinishGuard::take(db, id).await {
+            Ok(guard) => guard,
+            Err(Error::Conflict) => return Ok(Finish::Busy),
+            Err(error) => return Err(error),
+        };
+        let client = guard.client().await?;
+        let fresh = privacy.request(&*client, scope, id).await?;
+        if fresh.status != "running" {
+            guard.release().await?;
+            return Ok(Finish::Done);
+        }
+        if serde_json::to_value(&fresh).map_err(|_| Error::Internal)? != snapshot {
+            guard.release().await?;
+            return Ok(Finish::Busy);
+        }
+        requests::eligible(privacy, &*client, scope, fresh.company).await?;
+        request = fresh;
+        expected_hold = Some(person_hold);
+        prepared_certificate = Some((bytes, reference, facts));
+    }
+    let client = guard.client().await?;
     let access = request.kind != RequestKind::Erasure;
     if access && !current_export(&*client, scope, &request).await? {
         // An erasure of the person was approved since the stores read: read again.
@@ -833,21 +887,39 @@ async fn finish(
     // requests recorded; the owed cleanup forgets them once it is released.
     // The guard stays until the completion commits.
     let mut hold_guard = None;
-    let (client, forget) = if access {
-        (client, false)
+    let (client, forget, certificate_options) = if access {
+        (client, false, None)
     } else {
         let grant =
             privacy
                 .issuer
                 .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
-        let (holds, guard) = Holds::acquire(client, scope, &grant).await?;
-        let guard = hold_guard.insert(guard);
-        let client = guard.client();
-        let forget = holds.person_hold(&*client, &grant).await?.is_none();
+        let (holds, mut hold) = Holds::acquire(client, scope, &grant).await?;
+        let current_hold = holds.person_hold(&*hold.client(), &grant).await?;
+        if expected_hold.is_some_and(|expected| expected != current_hold) {
+            hold.release().await?;
+            drop(hold_guard);
+            guard.release().await?;
+            return Ok(Finish::Busy);
+        }
+        let mut certificate_options = None;
+        if let Some((_, _, facts)) = &prepared_certificate {
+            let (_, _, options, current) =
+                documents::prepare_certificate(privacy, hold.client(), scope, &request).await?;
+            if &current != facts {
+                hold.release().await?;
+                drop(hold_guard);
+                guard.release().await?;
+                return Ok(Finish::Busy);
+            }
+            certificate_options = Some(options);
+        }
+        let client = hold_guard.insert(hold).client();
+        let forget = current_hold.is_none();
         if forget {
             documents::delete_exports(privacy, client, scope, &grant, request.person).await?;
         }
-        (client, forget)
+        (client, forget, certificate_options)
     };
     // An earlier attempt may have stored its document and failed before
     // filing it (#562): its export goes before another is built, so no copy
@@ -867,7 +939,15 @@ async fn finish(
                 match documents::unfiled_certificate(privacy, &*client, scope, &request).await? {
                     Some(id) => id,
                     None => {
-                        Box::pin(documents::certificate(privacy, client, scope, &request)).await?
+                        let (Some((bytes, reference, _)), Some(options)) =
+                            (prepared_certificate, certificate_options)
+                        else {
+                            return Ok(Finish::Busy);
+                        };
+                        Box::pin(documents::store_certificate(
+                            privacy, client, scope, &request, reference, options, &bytes,
+                        ))
+                        .await?
                     }
                 }
             }

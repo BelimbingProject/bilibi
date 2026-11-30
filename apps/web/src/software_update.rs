@@ -72,7 +72,10 @@ impl PlanAuthority for TerminalAuthority {
     }
 }
 
-pub async fn software_update(db: &Db, args: &[String]) -> Result<()> {
+pub async fn software_update(pool: &bilibi_database_pool::Pool, args: &[String]) -> Result<()> {
+    // This command's unit of work (ADR 38).
+    let mut unit = pool.open();
+    let db = &mut unit;
     let Some(options) = parse(args) else {
         eprintln!("{USAGE}");
         return Err(Error::Invalid);
@@ -84,8 +87,8 @@ pub async fn software_update(db: &Db, args: &[String]) -> Result<()> {
         return Err(Error::Invalid);
     }
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
-    let app = crate::App::new(db.clone(), &origin)?;
-    let owner = app.user.installation_owner().await?.ok_or_else(|| {
+    let app = crate::App::new(pool, &origin)?;
+    let owner = app.user.installation_owner(db).await?.ok_or_else(|| {
         eprintln!(
             "This instance has no installation owner. Run create-owner and finish its claim first."
         );
@@ -105,7 +108,7 @@ pub async fn software_update(db: &Db, args: &[String]) -> Result<()> {
         eprintln!("The installation owner account is not active.");
         Error::Unauthorized
     })?;
-    drop(client);
+    db.release();
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
 
@@ -117,11 +120,11 @@ pub async fn software_update(db: &Db, args: &[String]) -> Result<()> {
     } else {
         PlannedOperation {
             key: "base.software.install".into(),
-            input: release_input(&app, &scope, options.to.as_deref()).await?,
+            input: release_input(db, &app, &scope, options.to.as_deref()).await?,
         }
     };
     let preview = plans
-        .preview(&authority, std::slice::from_ref(&operation))
+        .preview(db, &authority, std::slice::from_ref(&operation))
         .await
         .map_err(report_contract)?;
     if preview["valid"] != true || preview["results"][0]["valid"] != true {
@@ -138,10 +141,11 @@ pub async fn software_update(db: &Db, args: &[String]) -> Result<()> {
     }
     print_review(&preview["instance"], facts);
 
+    db.release();
     let code = prompt_code()?;
     let presented = scope.clone().presenting_step_up(&code);
     let committed = plans
-        .commit(&presented, &authority, &[operation])
+        .commit(db, &presented, &authority, &[operation])
         .await
         .map_err(report_contract)?;
     drop(code);
@@ -156,10 +160,15 @@ pub async fn software_update(db: &Db, args: &[String]) -> Result<()> {
     follow(&registry, db, &scope, job).await
 }
 
-async fn release_input(app: &crate::App, scope: &Scope, wanted: Option<&str>) -> Result<Value> {
+async fn release_input(
+    db: &Db,
+    app: &crate::App,
+    scope: &Scope,
+    wanted: Option<&str>,
+) -> Result<Value> {
     use bilibi_base::software::{Software, SERVICE};
     let software = app.services.get::<Software>(SERVICE)?;
-    let (listing, asset) = software.terminal_update(scope, wanted).await?;
+    let (listing, asset) = software.terminal_update(db, scope, wanted).await?;
     let repository = listing["repository"].as_str().ok_or(Error::Internal)?;
     println!("Available releases from pinned Release trust ({repository}):");
     for row in listing["releases"].as_array().into_iter().flatten() {
@@ -265,7 +274,7 @@ fn prompt_code() -> Result<String> {
     Ok(code)
 }
 
-async fn follow(registry: &Registry, db: &Db, scope: &Scope, job_id: i64) -> Result<()> {
+async fn follow(registry: &Registry, db: &mut Db, scope: &Scope, job_id: i64) -> Result<()> {
     let mut seen = std::collections::BTreeMap::<String, String>::new();
     loop {
         let reply = match registry
@@ -275,6 +284,7 @@ async fn follow(registry: &Registry, db: &Db, scope: &Scope, job_id: i64) -> Res
             Ok(reply) => reply,
             Err(error) => {
                 eprintln!("Waiting for the database after the switch: {error}");
+                db.discard();
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -300,7 +310,10 @@ async fn follow(registry: &Registry, db: &Db, scope: &Scope, job_id: i64) -> Res
             }
         }
         match job["state"].as_str().unwrap_or("") {
-            "queued" | "running" => tokio::time::sleep(Duration::from_secs(1)).await,
+            "queued" | "running" => {
+                db.release();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
             "done" => {
                 println!(
                     "Done: {}",

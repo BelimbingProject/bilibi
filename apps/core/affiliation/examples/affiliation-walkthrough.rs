@@ -4,7 +4,7 @@ use bilibi_affiliation::{
     identity, AffiliationInput, AffiliationService, CalendarDate, EffectiveDates, OrganisationId,
     PersonId, Search, Update, SERVICE,
 };
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_person::{PersonInput, PersonKind, PersonService};
 use serde_json::json;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -31,12 +31,14 @@ async fn main() -> Result<(), Failure> {
     if std::env::var("BILIBI_AFFILIATION_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_AFFILIATION_DEMO=disposable for a migrated disposable DB".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35578")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35578")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let affiliations = app.services.get::<AffiliationService>(SERVICE)?;
     let people = app.services.get::<PersonService>(bilibi_person::SERVICE)?;
@@ -44,31 +46,33 @@ async fn main() -> Result<(), Failure> {
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let manager_login = app.user.login("manager@example.test", password).await?;
-    let viewer_login = app.user.login("viewer@example.test", password).await?;
+    let manager_login = app.user.login(db, "manager@example.test", password).await?;
+    let viewer_login = app.user.login(db, "viewer@example.test", password).await?;
     // Two staff accounts: Sam has no desk, so reaches no company; Kim's desk
     // is at Company 002, where the affiliation they edit below lives.
-    let deskless_login = app.user.login("staff@example.test", password).await?;
-    let staff_login = app.user.login("contractor@example.test", password).await?;
+    let deskless_login = app.user.login(db, "staff@example.test", password).await?;
+    let staff_login = app
+        .user
+        .login(db, "contractor@example.test", password)
+        .await?;
     let other_login = app
         .user
-        .login("manager@other.example.test", password)
+        .login(db, "manager@other.example.test", password)
         .await?;
-    let manager = app.security.guard(&manager_login.token).await?;
-    let viewer = app.security.guard(&viewer_login.token).await?;
-    let staff = app.security.guard(&staff_login.token).await?;
-    let deskless = app.security.guard(&deskless_login.token).await?;
-    let other = app.security.guard(&other_login.token).await?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let client: &tokio_postgres::Client = &client;
+    let manager = app.security.guard(db, &manager_login.token).await?;
+    let viewer = app.security.guard(db, &viewer_login.token).await?;
+    let staff = app.security.guard(db, &staff_login.token).await?;
+    let deskless = app.security.guard(db, &deskless_login.token).await?;
+    let other = app.security.guard(db, &other_login.token).await?;
+    let client = db.get().await?;
+    let client: &tokio_postgres::Client = client;
     let before: i64 = client
         .query_one("SELECT count(*) FROM users", &[])
         .await?
         .get(0);
     let person = people
         .create(
+            db,
             &manager,
             &PersonInput {
                 name: "K18 Amina Contact".into(),
@@ -80,6 +84,7 @@ async fn main() -> Result<(), Failure> {
         .await?;
     let foreign_person = people
         .create(
+            db,
             &other,
             &PersonInput {
                 name: "K18 Other Tenant".into(),
@@ -91,13 +96,13 @@ async fn main() -> Result<(), Failure> {
         .await?;
     let mut changes = affiliations.subscribe();
     let own = affiliations
-        .create(&manager, &input(person.id, 1, "  Engineer  ")?)
+        .create(db, &manager, &input(person.id, 1, "  Engineer  ")?)
         .await?;
     let external = affiliations
-        .create(&manager, &input(person.id, 2, "Advisor")?)
+        .create(db, &manager, &input(person.id, 2, "Advisor")?)
         .await?;
     let second = affiliations
-        .create(&manager, &input(person.id, 2, "Director")?)
+        .create(db, &manager, &input(person.id, 2, "Director")?)
         .await?;
     show("normalized own-company work contacts", &own);
     show(
@@ -107,12 +112,13 @@ async fn main() -> Result<(), Failure> {
     show("committed affiliation change", changes.try_recv());
     show(
         "Person personal contact stays separate",
-        people.read(&manager, person.id).await?,
+        people.read(db, &manager, person.id).await?,
     );
     show(
         "all Person affiliations",
         affiliations
             .search(
+                db,
                 &manager,
                 &Search {
                     person_id: Some(person.id),
@@ -125,6 +131,7 @@ async fn main() -> Result<(), Failure> {
         "Organisation panel affiliations",
         affiliations
             .search(
+                db,
                 &manager,
                 &Search {
                     organisation_id: Some(OrganisationId::new(2)?),
@@ -140,7 +147,9 @@ async fn main() -> Result<(), Failure> {
             .iter()
             .any(|m| m.id.starts_with("people/")),
     );
-    let after: i64 = client
+    let after: i64 = db
+        .get()
+        .await?
         .query_one("SELECT count(*) FROM users", &[])
         .await?
         .get(0);
@@ -161,6 +170,7 @@ async fn main() -> Result<(), Failure> {
         "invalid work email",
         affiliations
             .create(
+                db,
                 &manager,
                 &AffiliationInput {
                     work_email: Some("bad@@mail".into()),
@@ -172,29 +182,30 @@ async fn main() -> Result<(), Failure> {
     show(
         "viewer cannot create",
         affiliations
-            .create(&viewer, &input(person.id, 2, "Denied")?)
+            .create(db, &viewer, &input(person.id, 2, "Denied")?)
             .await,
     );
-    show("cross-tenant read", affiliations.read(&other, own.id).await);
+    show(
+        "cross-tenant read",
+        affiliations.read(db, &other, own.id).await,
+    );
     show(
         "cross-tenant Person link",
         affiliations
-            .create(&manager, &input(foreign_person.id, 1, "Denied")?)
+            .create(db, &manager, &input(foreign_person.id, 1, "Denied")?)
             .await,
     );
     show(
         "cross-tenant Organisation link",
         affiliations
-            .create(&manager, &input(person.id, 100, "Denied")?)
+            .create(db, &manager, &input(person.id, 100, "Denied")?)
             .await,
     );
 
-    let mut connection = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let connection = db.get_mut().await?;
     let tx = boundary
         .begin(
-            &mut connection,
+            connection,
             manager.mutation_context("affiliation.proof.specimen"),
         )
         .await?;
@@ -237,7 +248,8 @@ async fn main() -> Result<(), Failure> {
             .lock_for_employment_at(&tx, &manager, external.id, OrganisationId::new(100)?)
             .await,
     );
-    client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,$1,'admin.company.tenant-wide.manage',false)", &[&manager.user()]).await?;
+    // The deny is written in the proof's own transaction, which rolls back.
+    tx.sql().execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,$1,'admin.company.tenant-wide.manage',false)", &[&manager.user()]).await?;
     show(
         "sibling company outside the actor's reach denied",
         affiliations
@@ -250,31 +262,39 @@ async fn main() -> Result<(), Failure> {
             .lock_for_employment_at(&tx, &manager, own.id, OrganisationId::new(1)?)
             .await,
     );
-    client.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=$1 AND capability='admin.company.tenant-wide.manage'", &[&manager.user()]).await?;
-    let mut contender = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let mut blocked = boundary
-        .begin(
-            &mut contender,
-            manager.mutation_context("affiliation.transfer.specimen"),
-        )
-        .await?;
-    blocked
-        .sql()
-        .batch_execute("SET LOCAL lock_timeout='150ms'")
-        .await?;
+    tx.sql().execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=$1 AND capability='admin.company.tenant-wide.manage'", &[&manager.user()]).await?;
+    // A concurrent transfer is another request: its own unit of work in its
+    // own task, while the proof's transaction holds its locks (ADR 38).
+    let contended = {
+        let (boundary, manager, mut other) = (boundary.clone(), manager.clone(), pool.open());
+        tokio::spawn(async move {
+            let mut blocked = boundary
+                .begin(
+                    other.get_mut().await?,
+                    manager.mutation_context("affiliation.transfer.specimen"),
+                )
+                .await?;
+            blocked
+                .sql()
+                .batch_execute("SET LOCAL lock_timeout='150ms'")
+                .await?;
+            let assigned = bilibi_company::assign(&mut blocked, manager.tenant(), 2, true).await;
+            blocked.rollback().await?;
+            Ok::<_, bilibi_database::Error>(assigned)
+        })
+        .await
+        .map_err(|_| bilibi_database::Error::Internal)??
+    };
     show(
         "proof fences concurrent primary-company transfer",
-        bilibi_company::assign(&mut blocked, manager.tenant(), 2, true).await,
+        contended,
     );
-    blocked.rollback().await?;
     tx.rollback().await?;
     // A temporary assignment transfer demonstrates that the proof never caches
     // an own-company integer. Rollback leaves the fixture primary untouched.
     let tx = boundary
         .begin(
-            &mut connection,
+            db.get_mut().await?,
             manager.mutation_context("affiliation.primary.specimen"),
         )
         .await?;
@@ -306,16 +326,34 @@ async fn main() -> Result<(), Failure> {
         version: second.version,
         affiliation: input(person.id, 2, "Concurrent Advisor")?,
     };
-    let (one, two) = tokio::join!(
-        affiliations.update(&manager, second.id, &first_edit),
-        affiliations.update(&manager, second.id, &second_edit)
-    );
+    // Two people's edits, each its own unit of work in its own task.
+    let (one, two) = bilibi_walkthrough_fixture::race(
+        &pool,
+        {
+            let (affiliations, manager, id) = (affiliations.clone(), manager.clone(), second.id);
+            move |mut db| async move {
+                affiliations
+                    .update(&mut db, &manager, id, &first_edit)
+                    .await
+            }
+        },
+        {
+            let (affiliations, manager, id) = (affiliations.clone(), manager.clone(), second.id);
+            move |mut db| async move {
+                affiliations
+                    .update(&mut db, &manager, id, &second_edit)
+                    .await
+            }
+        },
+    )
+    .await?;
     show("concurrent edits with one version", (&one, &two));
-    let current = affiliations.read(&manager, second.id).await?;
+    let current = affiliations.read(db, &manager, second.id).await?;
     show(
         "cannot move stable identity",
         affiliations
             .update(
+                db,
                 &manager,
                 second.id,
                 &Update {
@@ -325,15 +363,16 @@ async fn main() -> Result<(), Failure> {
             )
             .await,
     );
-    client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'person_affiliations',f FROM roles CROSS JOIN unnest(ARRAY['work_email','work_phone']) f WHERE tenant_id=1 AND code IN ('viewer','clerk') ON CONFLICT DO NOTHING", &[]).await?;
+    db.get().await?.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'person_affiliations',f FROM roles CROSS JOIN unnest(ARRAY['work_email','work_phone']) f WHERE tenant_id=1 AND code IN ('viewer','clerk') ON CONFLICT DO NOTHING", &[]).await?;
     show(
         "viewer contacts redacted",
-        affiliations.read(&viewer, second.id).await?,
+        affiliations.read(db, &viewer, second.id).await?,
     );
     show(
         "list contacts redacted",
         affiliations
             .search(
+                db,
                 &viewer,
                 &Search {
                     person_id: Some(person.id),
@@ -342,9 +381,13 @@ async fn main() -> Result<(), Failure> {
             )
             .await?,
     );
-    let withheld =
-        bilibi_authz::fields::withheld_by_record_type(client, &viewer, &["affiliation"]).await?;
-    let mut audit_values: serde_json::Value = client.query_one("SELECT new_values FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='affiliation' AND auditable_id=$1 ORDER BY id DESC LIMIT 1", &[&second.id.get().to_string()]).await?.get(0);
+    let withheld = bilibi_authz::fields::withheld_by_record_type(
+        &**db.get().await?,
+        &viewer,
+        &["affiliation"],
+    )
+    .await?;
+    let mut audit_values: serde_json::Value = db.get().await?.query_one("SELECT new_values FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='affiliation' AND auditable_id=$1 ORDER BY id DESC LIMIT 1", &[&second.id.get().to_string()]).await?.get(0);
     if let Some(fields) = withheld.get("affiliation") {
         bilibi_authz::fields::mask(&mut audit_values, fields);
     }
@@ -356,6 +399,7 @@ async fn main() -> Result<(), Failure> {
         "staff cannot overwrite masked contacts",
         affiliations
             .update(
+                db,
                 &staff,
                 second.id,
                 &Update {
@@ -371,6 +415,7 @@ async fn main() -> Result<(), Failure> {
     // company refuses it.
     let unreached = affiliations
         .update(
+            db,
             &deskless,
             second.id,
             &Update {
@@ -386,6 +431,7 @@ async fn main() -> Result<(), Failure> {
     show("staff without a desk at the company cannot edit", unreached);
     let visible = affiliations
         .update(
+            db,
             &staff,
             second.id,
             &Update {
@@ -404,19 +450,19 @@ async fn main() -> Result<(), Failure> {
     );
     show(
         "manager still sees work contacts",
-        affiliations.read(&manager, second.id).await?,
+        affiliations.read(db, &manager, second.id).await?,
     );
-    client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,$1,'admin.affiliation.view',false)", &[&manager.user()]).await?;
+    db.get().await?.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,$1,'admin.affiliation.view',false)", &[&manager.user()]).await?;
     show(
         "live capability revocation with same Scope",
-        affiliations.read(&manager, second.id).await,
+        affiliations.read(db, &manager, second.id).await,
     );
-    client.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=$1 AND capability='admin.affiliation.view'", &[&manager.user()]).await?;
+    db.get().await?.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=$1 AND capability='admin.affiliation.view'", &[&manager.user()]).await?;
 
     while changes.try_recv().is_ok() {}
     let mut tx = boundary
         .begin(
-            &mut connection,
+            db.get_mut().await?,
             manager.mutation_context("affiliation.rollback.specimen"),
         )
         .await?;
@@ -425,14 +471,15 @@ async fn main() -> Result<(), Failure> {
     tx.rollback().await?;
     show(
         "rolled-back affiliation absent",
-        affiliations.read(&manager, rolled_back.id).await,
+        affiliations.read(db, &manager, rolled_back.id).await,
     );
     show("rollback publishes no event", changes.try_recv());
-    client.batch_execute("CREATE FUNCTION k18_refuse_action() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='affiliation.update' THEN RAISE EXCEPTION 'K18 deliberate audit refusal'; END IF; RETURN NEW; END $$; CREATE TRIGGER k18_refuse_action BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION k18_refuse_action()").await?;
+    db.get().await?.batch_execute("CREATE FUNCTION k18_refuse_action() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='affiliation.update' THEN RAISE EXCEPTION 'K18 deliberate audit refusal'; END IF; RETURN NEW; END $$; CREATE TRIGGER k18_refuse_action BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION k18_refuse_action()").await?;
     show(
         "audit failure rejects affiliation edit",
         affiliations
             .update(
+                db,
                 &manager,
                 second.id,
                 &Update {
@@ -442,21 +489,28 @@ async fn main() -> Result<(), Failure> {
             )
             .await,
     );
-    client.batch_execute("DROP TRIGGER k18_refuse_action ON base_audit_actions; DROP FUNCTION k18_refuse_action()").await?;
+    db.get().await?.batch_execute("DROP TRIGGER k18_refuse_action ON base_audit_actions; DROP FUNCTION k18_refuse_action()").await?;
     show(
         "title/version after audit rollback",
-        affiliations.read(&manager, second.id).await?,
+        affiliations.read(db, &manager, second.id).await?,
     );
     show("audit rollback publishes no event", changes.try_recv());
 
     let ended = affiliations
-        .end(&manager, external.id, external.version, date("2026-09-30")?)
+        .end(
+            db,
+            &manager,
+            external.id,
+            external.version,
+            date("2026-09-30")?,
+        )
         .await?;
     show("end retains external history", &ended);
     show(
         "date-filtered Organisation panel",
         affiliations
             .search(
+                db,
                 &manager,
                 &Search {
                     organisation_id: Some(OrganisationId::new(2)?),
@@ -466,15 +520,17 @@ async fn main() -> Result<(), Failure> {
             )
             .await?,
     );
-    let unlinked = affiliations.unlink(&manager, own.id, own.version).await?;
+    let unlinked = affiliations
+        .unlink(db, &manager, own.id, own.version)
+        .await?;
     show("unlink retains own affiliation id/history", &unlinked);
     show(
         "unlinked record remains readable",
-        affiliations.read(&manager, own.id).await?,
+        affiliations.read(db, &manager, own.id).await?,
     );
     let tx = boundary
         .begin(
-            &mut connection,
+            db.get_mut().await?,
             manager.mutation_context("affiliation.unlinked.specimen"),
         )
         .await?;
@@ -495,6 +551,7 @@ async fn main() -> Result<(), Failure> {
         "unlinked edit denied",
         affiliations
             .update(
+                db,
                 &manager,
                 own.id,
                 &Update {
@@ -508,6 +565,7 @@ async fn main() -> Result<(), Failure> {
         "explicit history includes unlink",
         affiliations
             .search(
+                db,
                 &manager,
                 &Search {
                     person_id: Some(person.id),
@@ -518,7 +576,8 @@ async fn main() -> Result<(), Failure> {
             .await?,
     );
 
-    client
+    db.get()
+        .await?
         .execute(
             "UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=2",
             &[],
@@ -527,13 +586,14 @@ async fn main() -> Result<(), Failure> {
     show(
         "archived company create denied",
         affiliations
-            .create(&manager, &input(person.id, 2, "Denied")?)
+            .create(db, &manager, &input(person.id, 2, "Denied")?)
             .await,
     );
     show(
         "archived company edit denied",
         affiliations
             .update(
+                db,
                 &manager,
                 second.id,
                 &Update {
@@ -545,7 +605,7 @@ async fn main() -> Result<(), Failure> {
     );
     let tx = boundary
         .begin(
-            &mut connection,
+            db.get_mut().await?,
             manager.mutation_context("affiliation.archived.specimen"),
         )
         .await?;
@@ -564,25 +624,28 @@ async fn main() -> Result<(), Failure> {
     tx.rollback().await?;
     show(
         "archived company history still readable",
-        affiliations.read(&manager, second.id).await?,
+        affiliations.read(db, &manager, second.id).await?,
     );
-    client
+    db.get()
+        .await?
         .execute(
             "UPDATE companies SET status='active' WHERE tenant_id=1 AND id=2",
             &[],
         )
         .await?;
-    let retired = people.retire(&manager, person.id, person.version).await?;
+    let retired = people
+        .retire(db, &manager, person.id, person.version)
+        .await?;
     show("Person retirement retained", retired.id);
     show(
         "retired Person create denied",
         affiliations
-            .create(&manager, &input(person.id, 2, "Denied")?)
+            .create(db, &manager, &input(person.id, 2, "Denied")?)
             .await,
     );
     let tx = boundary
         .begin(
-            &mut connection,
+            db.get_mut().await?,
             manager.mutation_context("affiliation.retired.specimen"),
         )
         .await?;
@@ -603,6 +666,7 @@ async fn main() -> Result<(), Failure> {
         "retired Person affiliations/history remain",
         affiliations
             .search(
+                db,
                 &manager,
                 &Search {
                     person_id: Some(person.id),
@@ -612,6 +676,6 @@ async fn main() -> Result<(), Failure> {
             )
             .await?,
     );
-    show("audit rows", client.query_one("SELECT (SELECT count(*) FROM base_audit_mutations WHERE auditable_type='affiliation'), (SELECT count(*) FROM base_audit_actions WHERE event LIKE 'affiliation.%')", &[]).await.map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1))));
+    show("audit rows", db.get().await?.query_one("SELECT (SELECT count(*) FROM base_audit_mutations WHERE auditable_type='affiliation'), (SELECT count(*) FROM base_audit_actions WHERE event LIKE 'affiliation.%')", &[]).await.map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1))));
     Ok(())
 }

@@ -171,13 +171,11 @@ bilibi_menu::contribute!(
 
 /// The page service (`core/company.relationship_pages`).
 pub struct RelationshipPages {
-    pub db: Db,
     pub company: Arc<CompanyService>,
     pub records: Arc<Records>,
     pub contracts: Arc<PageContracts>,
 }
 struct Shared {
-    db: Db,
     company: Arc<CompanyService>,
     records: Arc<Records>,
     contracts: Arc<PageContracts>,
@@ -188,6 +186,7 @@ impl Shared {
     /// any other refusal comes back in the facade's shape for the flash.
     async fn write(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &'static str,
@@ -201,7 +200,7 @@ impl Shared {
             event,
             contract,
         };
-        match self.contracts.submit(&call, input).await {
+        match self.contracts.submit(db, &call, input).await {
             Ok(_) => Ok(Ok(())),
             Err(ContractError::Backend(
                 error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
@@ -267,7 +266,6 @@ fn days(input: &mut Value, dates: &EffectiveDates) {
 impl RelationshipPages {
     fn shared(&self) -> Arc<Shared> {
         Arc::new(Shared {
-            db: self.db.clone(),
             company: self.company.clone(),
             records: self.records.clone(),
             contracts: self.contracts.clone(),
@@ -367,6 +365,7 @@ impl page::Page<Scope, Error> for RelationshipPages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -380,7 +379,7 @@ impl page::Page<Scope, Error> for RelationshipPages {
                         .get("id")
                         .and_then(|v| v.parse().ok())
                         .ok_or(Error::Invalid)?;
-                    let client = self.db.get().await?;
+                    let client = request.db.get().await?;
                     organisation::identity(&**client, scope, id)
                         .await?
                         .map(|company| format!("{} — Relationships", company.display_name))
@@ -702,15 +701,14 @@ fn role_row(role: &RelationshipRole, mode: RowMode, can_update: bool) -> Result<
     Ok(row)
 }
 impl RolesPage {
-    async fn draw(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.shared.db.get().await?;
+    async fn draw(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         let can_create = allowed(&**client, scope, CREATE).await?;
         let can_update = allowed(&**client, scope, UPDATE).await?;
-        drop(client);
         let roles = self
             .shared
             .company
-            .relationship_roles(scope, self.include_retired)
+            .relationship_roles(db, scope, self.include_retired)
             .await?;
         let mut html = self.flash.render()?;
         let mut actions = render(&BackLink {
@@ -872,7 +870,13 @@ impl RolesPage {
             ..Modal::default()
         })
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let kind = get(value, "type");
         if kind != "grid" {
             self.flash.clear();
@@ -883,7 +887,7 @@ impl RolesPage {
             }
             "toggle_retired" => self.include_retired = !self.include_retired,
             "new" => {
-                let client = self.shared.db.get().await?;
+                let client = db.get().await?;
                 if !allowed(&**client, scope, CREATE).await? {
                     return access(Error::Forbidden, &mut self.flash);
                 }
@@ -894,15 +898,15 @@ impl RolesPage {
                 });
             }
             "edit" => {
-                let client = self.shared.db.get().await?;
+                let client = db.get().await?;
                 if !allowed(&**client, scope, UPDATE).await? {
                     return access(Error::Forbidden, &mut self.flash);
                 }
-                drop(client);
+                db.release();
                 match self
                     .shared
                     .company
-                    .relationship_role(scope, role_id(value)?)
+                    .relationship_role(db, scope, role_id(value)?)
                     .await
                 {
                     Ok(role) => {
@@ -928,7 +932,7 @@ impl RolesPage {
                         let input = json!({"role_id": role.id.get(), "version": role.version, "name": text("name"), "inverse_name": text("inverse_name")});
                         match self
                             .shared
-                            .write(scope, credential, "save_role", "core.company.relationship_role.update", input)
+                            .write(db, scope, credential, "save_role", "core.company.relationship_role.update", input)
                             .await?
                         {
                             Ok(()) => {
@@ -952,6 +956,7 @@ impl RolesPage {
                         match self
                             .shared
                             .write(
+                                db,
                                 scope,
                                 credential,
                                 "save_role",
@@ -972,15 +977,15 @@ impl RolesPage {
                 }
             }
             "request_retire" => {
-                let client = self.shared.db.get().await?;
+                let client = db.get().await?;
                 if !allowed(&**client, scope, UPDATE).await? {
                     return access(Error::Forbidden, &mut self.flash);
                 }
-                drop(client);
+                db.release();
                 match self
                     .shared
                     .company
-                    .relationship_role(scope, role_id(value)?)
+                    .relationship_role(db, scope, role_id(value)?)
                     .await
                 {
                     Ok(role) if role.retired() => self
@@ -1000,6 +1005,7 @@ impl RolesPage {
                 match self
                     .shared
                     .write(
+                        db,
                         scope,
                         credential,
                         "retire",
@@ -1039,9 +1045,10 @@ impl LiveState<Scope, Error> for RolesPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
-                self.event(request.scope, request.credential, value).await?;
+                self.event(request.db, request.scope, request.credential, value)
+                    .await?;
             }
-            self.draw(request.scope).await
+            self.draw(request.db, request.scope).await
         })
     }
 }
@@ -1302,20 +1309,21 @@ struct LinksPage {
     flash: Flash,
 }
 impl LinksPage {
-    async fn roles(&self, scope: &Scope) -> Result<Vec<Choice>> {
+    async fn roles(&self, db: &Db, scope: &Scope) -> Result<Vec<Choice>> {
         Ok(self
             .shared
             .company
-            .relationship_roles(scope, false)
+            .relationship_roles(db, scope, false)
             .await?
             .into_iter()
             .map(|role| Choice::new(role.name, role.id.get().to_string()))
             .collect())
     }
-    async fn links(&self, scope: &Scope) -> Result<Links> {
+    async fn links(&self, db: &Db, scope: &Scope) -> Result<Links> {
         self.shared
             .company
             .company_relationships(
+                db,
                 scope,
                 self.company,
                 self.history,
@@ -1324,17 +1332,16 @@ impl LinksPage {
             )
             .await
     }
-    async fn draw(&mut self, scope: &Scope, workspace: bool) -> Result<LiveBody> {
-        let client = self.shared.db.get().await?;
+    async fn draw(&mut self, db: &Db, scope: &Scope, workspace: bool) -> Result<LiveBody> {
+        let client = db.get().await?;
         let company = organisation::identity(&**client, scope, self.company.get())
             .await?
             .ok_or(Error::NotFound)?;
         let writable = writable(&**client, scope, self.company.get()).await?;
         let can_update = writable == Writable::Yes;
-        drop(client);
         // A search the owner refuses (too long, or too many linked people to
         // search by name) shows why in place of the rows.
-        let (mut links, refusal) = match self.links(scope).await {
+        let (mut links, refusal) = match self.links(db, scope).await {
             Ok(links) => (links, None),
             Err(Error::Refused(message)) => (
                 Links {
@@ -1349,7 +1356,7 @@ impl LinksPage {
             .list
             .clamp_to_last_page((links.total as u64).div_ceil(self.list.page_size), true)
         {
-            links = self.links(scope).await?;
+            links = self.links(db, scope).await?;
         }
         let entries = &links.entries;
         let title = format!("{} — Relationships", company.display_name);
@@ -1611,11 +1618,11 @@ impl LinksPage {
             }
         })
     }
-    async fn find(&self, scope: &Scope, id: RelationshipId) -> Result<Option<Entry>> {
+    async fn find(&self, db: &Db, scope: &Scope, id: RelationshipId) -> Result<Option<Entry>> {
         match self
             .shared
             .company
-            .company_relationship(scope, self.company, id)
+            .company_relationship(db, scope, self.company, id)
             .await
         {
             Ok(entry) => Ok(Some(entry).filter(|entry| !entry.relationship.unlinked())),
@@ -1623,7 +1630,13 @@ impl LinksPage {
             Err(error) => Err(error),
         }
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let kind = get(value, "type");
         if !matches!(kind, "grid" | "validate") {
             self.flash.clear();
@@ -1640,7 +1653,7 @@ impl LinksPage {
                 self.list.put_page(None);
             }
             "new" => {
-                let client = self.shared.db.get().await?;
+                let client = db.get().await?;
                 if !self.guard(&**client, scope).await? {
                     return Ok(());
                 }
@@ -1649,8 +1662,8 @@ impl LinksPage {
                     .query_one("SELECT CURRENT_DATE::text", &[])
                     .await?
                     .get(0);
-                drop(client);
-                let roles = self.roles(scope).await?;
+                db.release();
+                let roles = self.roles(db, scope).await?;
                 self.modal = Some(LinkModal {
                     editing: None,
                     ending: false,
@@ -1666,7 +1679,7 @@ impl LinksPage {
                 });
             }
             "edit" | "end" => {
-                let client = self.shared.db.get().await?;
+                let client = db.get().await?;
                 if !self.guard(&**client, scope).await? {
                     return Ok(());
                 }
@@ -1680,8 +1693,8 @@ impl LinksPage {
                 } else {
                     None
                 };
-                drop(client);
-                match self.find(scope, link_id(value)?).await? {
+                db.release();
+                match self.find(db, scope, link_id(value)?).await? {
                     Some(entry) => {
                         let dates = &entry.relationship.dates;
                         let mut values = HashMap::from([
@@ -1738,7 +1751,7 @@ impl LinksPage {
                             let mut hits = self
                                 .shared
                                 .records
-                                .search(scope, &[kind], &modal.query)
+                                .search(db, scope, &[kind], &modal.query)
                                 .await?;
                             // A company cannot relate to itself.
                             hits.retain(|hit| !(hit.kind == "company" && hit.id == own));
@@ -1759,7 +1772,7 @@ impl LinksPage {
                 modal.chosen = self
                     .shared
                     .records
-                    .resolve(scope, &[Reference::new(kind, id)])
+                    .resolve(db, scope, &[Reference::new(kind, id)])
                     .await?
                     .into_iter()
                     .next()
@@ -1774,11 +1787,11 @@ impl LinksPage {
                 }
             }
             "save_relationship" => {
-                let client = self.shared.db.get().await?;
+                let client = db.get().await?;
                 if !self.guard(&**client, scope).await? {
                     return Ok(());
                 }
-                drop(client);
+                db.release();
                 let Some(modal) = self.modal.as_mut() else {
                     return Ok(());
                 };
@@ -1801,6 +1814,7 @@ impl LinksPage {
                     match self
                         .shared
                         .write(
+                            db,
                             scope,
                             credential,
                             "save_relationship",
@@ -1831,6 +1845,7 @@ impl LinksPage {
                         match self
                             .shared
                             .write(
+                                db,
                                 scope,
                                 credential,
                                 "save_relationship",
@@ -1884,6 +1899,7 @@ impl LinksPage {
                         match self
                             .shared
                             .write(
+                                db,
                                 scope,
                                 credential,
                                 "save_relationship",
@@ -1902,12 +1918,12 @@ impl LinksPage {
                 }
             }
             "request_unlink" => {
-                let client = self.shared.db.get().await?;
+                let client = db.get().await?;
                 if !self.guard(&**client, scope).await? {
                     return Ok(());
                 }
-                drop(client);
-                match self.find(scope, link_id(value)?).await? {
+                db.release();
+                match self.find(db, scope, link_id(value)?).await? {
                     Some(entry) => self.pending_unlink = Some(entry),
                     None => self.flash.error("Relationship not found."),
                 }
@@ -1917,15 +1933,16 @@ impl LinksPage {
                 let Some(entry) = self.pending_unlink.take() else {
                     return Ok(());
                 };
-                let client = self.shared.db.get().await?;
+                let client = db.get().await?;
                 if !self.guard(&**client, scope).await? {
                     return Ok(());
                 }
-                drop(client);
+                db.release();
                 let input = json!({"relationship_id": entry.relationship.id.get(), "version": entry.relationship.version});
                 match self
                     .shared
                     .write(
+                        db,
                         scope,
                         credential,
                         "unlink",
@@ -2011,7 +2028,8 @@ impl LiveState<Scope, Error> for LinksPage {
         Box::pin(async move {
             match request.input {
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
                 LiveInput::Params(values) => {
                     self.list =
@@ -2019,7 +2037,7 @@ impl LiveState<Scope, Error> for LinksPage {
                 }
                 LiveInput::Refresh => {}
             }
-            self.draw(request.scope, false).await
+            self.draw(request.db, request.scope, false).await
         })
     }
 }
@@ -2035,29 +2053,29 @@ struct Panel {
     list: ListState,
 }
 impl Panel {
-    async fn links(&self, scope: &Scope) -> Result<crate::RelationshipLinks> {
+    async fn links(&self, db: &Db, scope: &Scope) -> Result<crate::RelationshipLinks> {
         match self.party {
             PartyId::Organisation(company) => {
                 self.shared
                     .company
-                    .company_relationships(scope, company, false, "", window(&self.list))
+                    .company_relationships(db, scope, company, false, "", window(&self.list))
                     .await
             }
             PartyId::Person(person) => {
                 self.shared
                     .company
-                    .person_relationships(scope, person, false, "", window(&self.list))
+                    .person_relationships(db, scope, person, false, "", window(&self.list))
                     .await
             }
         }
     }
-    async fn draw(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let mut links = self.links(scope).await?;
+    async fn draw(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let mut links = self.links(db, scope).await?;
         if self
             .list
             .clamp_to_last_page((links.total as u64).div_ceil(self.list.page_size), true)
         {
-            links = self.links(scope).await?;
+            links = self.links(db, scope).await?;
         }
         let entries = &links.entries;
         let heading = format!("{}-heading", self.id);
@@ -2139,7 +2157,7 @@ impl LiveState<Scope, Error> for Panel {
                     self.columns.handle(&values_of(value)?);
                 }
             }
-            self.draw(request.scope).await
+            self.draw(request.db, request.scope).await
         })
     }
 }

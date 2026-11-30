@@ -21,6 +21,7 @@ tokio.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
+bilibi-database-pool.workspace = true
 axum.workspace = true
 bilibi-agent = { path = "../core/agent" }
 bilibi-base.workspace = true

@@ -3,6 +3,7 @@
 //! Signing needs `BILIBI_USER_SIGNING_KEY` (64 hex characters), kept apart from
 //! the Settings and Media keys; without it verification is unavailable.
 use crate::{CredentialError, UserService};
+use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error};
 use bilibi_mail::{Address, Message};
 use hmac::{Hmac, KeyInit, Mac};
@@ -79,10 +80,11 @@ impl UserService {
     /// Emails the signed-in account a verification link for its current address.
     pub async fn send_email_verification(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
     ) -> Result<(), CredentialError> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         if scope.csrf != csrf {
             return Err(Error::Forbidden.into());
@@ -100,7 +102,7 @@ impl UserService {
         if verified {
             return Err(CredentialError::AlreadyVerified);
         }
-        let issued = time_now(&client).await?;
+        let issued = time_now(client).await?;
         let link = format!(
             "{}/verify-email/{}",
             self.origin,
@@ -114,9 +116,9 @@ impl UserService {
             wording["subject"].clone(),
             crate::wording::around_link(&wording, &link),
         );
-        drop(client);
+        db.release();
         self.mailer
-            .deliver_linked_for(tenant, &message, Some(&link))
+            .deliver_linked_for(db, tenant, &message, Some(&link))
             .await
             .map(|_| ())
             .map_err(|error| {
@@ -129,7 +131,11 @@ impl UserService {
     }
 
     /// The link proves control of the mailbox, so no sign-in is required.
-    pub async fn verify_email(&self, link: &str) -> Result<Verification, CredentialError> {
+    pub async fn verify_email(
+        &self,
+        db: &mut Db,
+        link: &str,
+    ) -> Result<Verification, CredentialError> {
         let invalid = || CredentialError::InvalidOrExpiredToken;
         let parts: Vec<_> = link.split('.').collect();
         let [version, tenant, user, issued, tag] = parts[..] else {
@@ -144,7 +150,7 @@ impl UserService {
         if version != "v1" || tenant <= 0 || user <= 0 {
             return Err(invalid());
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let row = client
             .query_opt(
                 "SELECT i.email,i.email_verified_at IS NOT NULL,extract(epoch from now())::bigint FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.status='active' AND i.deleted_at IS NULL JOIN tenants t ON t.id=u.tenant_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.status='active' AND u.deleted_at IS NULL AND t.deleted_at IS NULL AND t.status='active'",
@@ -168,7 +174,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::user(tenant, user, "user.verify_email"),
             )
             .await?;

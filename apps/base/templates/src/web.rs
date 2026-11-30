@@ -16,6 +16,7 @@ use crate::{
 };
 use askama::Template;
 use bilibi_agent_api::{page::PageContracts, Error as ContractError};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -269,8 +270,14 @@ impl Index {
         })
     }
 
-    async fn read(&self, scope: &Scope, operation: &str, input: &Value) -> Result<Value> {
-        match self.pages.contracts.read(scope, operation, input).await {
+    async fn read(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        operation: &str,
+        input: &Value,
+    ) -> Result<Value> {
+        match self.pages.contracts.read(db, scope, operation, input).await {
             Ok(reply) => Ok(reply["result"].clone()),
             Err(ContractError::Backend(error)) => Err(error),
             Err(ContractError::Forbidden) => Err(Error::Forbidden),
@@ -280,17 +287,19 @@ impl Index {
     }
 
     /// Every template, wording and print layout, with its published overrides.
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let none = json!({});
         let wording = self
-            .read(scope, "base.templates.catalogue.list", &none)
+            .read(db, scope, "base.templates.catalogue.list", &none)
             .await?;
         let overridden = self
-            .read(scope, "base.templates.override.list", &none)
+            .read(db, scope, "base.templates.override.list", &none)
             .await?;
-        let prints = self.read(scope, "base.templates.print.list", &none).await?;
+        let prints = self
+            .read(db, scope, "base.templates.print.list", &none)
+            .await?;
         let print_overridden = self
-            .read(scope, "base.templates.print.overrides", &none)
+            .read(db, scope, "base.templates.print.overrides", &none)
             .await?;
         let (mut wording_custom, mut print_custom) = (
             versions(&overridden, Kind::Wording),
@@ -332,7 +341,7 @@ impl Index {
 
     /// Every version the Status cell names, from the same override reads,
     /// then the standard one in the base language.
-    async fn inspect(&mut self, scope: &Scope, id: &str) -> Result<()> {
+    async fn inspect(&mut self, db: &mut Db, scope: &Scope, id: &str) -> Result<()> {
         let Some(row) = self.rows.iter().find(|row| row.id == id).cloned() else {
             return Ok(());
         };
@@ -362,7 +371,7 @@ impl Index {
                 // With no company, what the base language inherits is the
                 // packaged wording.
                 let input = json!({"key": row.key, "language": entry.base_language});
-                let reply = self.read(scope, INSPECT, &input).await?;
+                let reply = self.read(db, scope, INSPECT, &input).await?;
                 let standard = &reply["wording"]["inherited"];
                 let language = standard["language"].as_str().unwrap_or(entry.base_language);
                 blocks.push(Block {
@@ -403,7 +412,7 @@ impl Index {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.state.apply_filters(
@@ -421,7 +430,7 @@ impl Index {
             "view" => {
                 let id = get("key").ok_or(Error::Invalid)?.to_owned();
                 self.detail = None;
-                self.inspect(scope, &id).await?;
+                self.inspect(db, scope, &id).await?;
             }
             "close_view" => self.detail = None,
             _ => return Err(Error::Invalid),
@@ -600,14 +609,14 @@ impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             self.rows_changed = true;
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     self.state =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
             }
             let html = self.render()?;
             Ok(LiveBody {
@@ -637,7 +646,7 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             let mut index = Index::new(self.clone(), request.query)?;
-            index.load(scope).await?;
+            index.load(request.db, scope).await?;
             let html = index.render()?;
             Ok(PageBody {
                 html,

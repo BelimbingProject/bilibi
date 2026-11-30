@@ -143,12 +143,10 @@ fn print_page(r: &Return) -> Vec<u8> {
 
 /// The owner: the facade re-asks the capability on every read, whatever the
 /// route already proved.
-struct Exports {
-    db: Db,
-}
+struct Exports {}
 impl Exports {
-    async fn read(&self, scope: &Scope, id: Option<&String>) -> Result<&'static Return> {
-        let client = self.db.get().await?;
+    async fn read(&self, db: &Db, scope: &Scope, id: Option<&String>) -> Result<&'static Return> {
+        let client = db.get().await?;
         authorize_key(&**client, scope, VIEW).await?;
         find(id)
     }
@@ -156,7 +154,9 @@ impl Exports {
 impl download::Download<Scope, Error> for Exports {
     fn serve<'a>(&'a self, request: DownloadRequest<'a, Scope>) -> DownloadFuture<'a, Error> {
         Box::pin(async move {
-            let r = self.read(request.scope, request.path.get("id")).await?;
+            let r = self
+                .read(request.db, request.scope, request.path.get("id"))
+                .await?;
             println!(
                 "download: served {} of return {} to {}",
                 request.operation, r.id, request.scope.email
@@ -175,7 +175,7 @@ impl Page<Scope, Error> for Exports {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let client = self.db.get().await?;
+            let client = request.db.get().await?;
             authorize_key(&**client, scope, VIEW).await?;
             let mut items = Html::default();
             for r in &RETURNS {
@@ -249,18 +249,14 @@ impl Page<Scope, Error> for Exports {
     }
 }
 
-fn exports(
-    services: &bilibi_module_registry::Services,
-) -> bilibi_module_registry::Result<Arc<Exports>> {
-    Ok(Arc::new(Exports {
-        db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
-    }))
+fn exports() -> bilibi_module_registry::Result<Arc<Exports>> {
+    Ok(Arc::new(Exports {}))
 }
 inventory::submit! {
     Module {id: MODULE, layer: Layer::Extensions,
         dependencies: &["base/database", "base/authz", "base/ui"], migrations: &[], services: &[
-            Service { id: PAGES, factory: |services| Ok(Arc::new(PageService::<Scope, Error>(exports(services)?))) },
-            Service { id: FILES, factory: |services| Ok(Arc::new(DownloadService::<Scope, Error>(exports(services)?))) },
+            Service { id: PAGES, factory: |_| Ok(Arc::new(PageService::<Scope, Error>(exports()?))) },
+            Service { id: FILES, factory: |_| Ok(Arc::new(DownloadService::<Scope, Error>(exports()?))) },
         ],
     }
 }
@@ -277,21 +273,25 @@ inventory::submit! { Contribution::new(DOWNLOADS, "download_reference.print", pr
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
     let bind = std::env::var("BIND_ADDR").map_err(|_| Error::Invalid)?;
-    let app = bilibi_web::App::new(db, &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     // The fixture manager role gains `reference.exports.view` through its
     // contributed extension once the system roles are reconciled.
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|_| Error::Internal)?;
     println!("Download reference listening at {origin}");
+    db.release();
     axum::serve(listener, bilibi_web::staff_router(app))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

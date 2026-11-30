@@ -9,6 +9,7 @@ use axum::{
     routing::{get, on, MethodFilter},
     Router,
 };
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::{
     contributions::{
@@ -573,12 +574,13 @@ pub enum Admission {
 /// the audited one that also extends the window. Without it (a live socket's
 /// recheck) the window is only read.
 pub async fn admit(
+    db: &Db,
     app: &App,
     access: Access,
     credential: Option<&str>,
     target: Option<&str>,
 ) -> Result<Admission> {
-    let scope = check_base(app, access.base(), credential).await?;
+    let scope = check_base(db, app, access.base(), credential).await?;
     let Some(operation) = access.step_up() else {
         return Ok(Admission::Admitted(scope));
     };
@@ -599,15 +601,16 @@ pub async fn admit(
 }
 
 async fn check_base(
+    db: &Db,
     app: &App,
     access: Access,
     credential: Option<&str>,
 ) -> Result<Option<bilibi_security::Scope>> {
     let scope = app
         .security
-        .guard(credential.ok_or(Error::Unauthorized)?)
+        .guard(db, credential.ok_or(Error::Unauthorized)?)
         .await?;
-    let client = app.db.get().await.map_err(Error::from)?;
+    let client = db.get().await.map_err(Error::from)?;
     match access {
         Access::Capability(key) => bilibi_authz::authorize_key(&**client, &scope, key).await?,
         Access::Operator => {
@@ -664,6 +667,7 @@ pub(crate) const STEP_UP_HEADER: &str = "x-bilibi-step-up";
 /// Draws the factor provider's prompt over placeholders inside the requested
 /// page's shell. The protected page service is deliberately not called.
 async fn step_up_page(
+    db: &mut Db,
     app: &App,
     requested: &BoundRoute,
     requested_path: &HashMap<String, String>,
@@ -679,6 +683,7 @@ async fn step_up_page(
     let (prompt_path, prompt_query) = local_address(&destination)?;
     let (prompt, prompt_params) = resolve(app, prompt_path)?;
     match admit(
+        db,
         app,
         prompt.route.access,
         Some(credential),
@@ -689,18 +694,21 @@ async fn step_up_page(
         Admission::Admitted(_) => {}
         Admission::StepUp(_) => return Err(Error::Forbidden),
     }
-    let page = crate::render_fields(
-        app,
-        Some(scope),
-        prompt.page.0.render(PageRequest {
-            operation: prompt.route.operation,
-            scope: Some(scope),
-            path: &prompt_params,
-            query: &prompt_query,
-            body: &[],
-            framed,
-        }),
-    )
+    let page = crate::render_fields(db, Some(scope), async |db| {
+        prompt
+            .page
+            .0
+            .render(PageRequest {
+                db,
+                operation: prompt.route.operation,
+                scope: Some(scope),
+                path: &prompt_params,
+                query: &prompt_query,
+                body: &[],
+                framed,
+            })
+            .await
+    })
     .await?;
     let title = requested
         .page
@@ -715,6 +723,7 @@ async fn step_up_page(
     ))
     .map_err(|_| Error::Internal)?;
     let shell = crate::shell::render(
+        db,
         app,
         Some(scope),
         uri.path(),
@@ -748,6 +757,9 @@ async fn dispatch(
     body: Bytes,
     head: bool,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let credential = token(&headers).ok();
     let framed = matches!(
         headers.get("sec-fetch-dest").and_then(|h| h.to_str().ok()),
@@ -757,6 +769,7 @@ async fn dispatch(
         return Err(Error::Forbidden.into());
     }
     let scope = match admit(
+        db,
         &app,
         bound.route.access,
         credential.as_deref(),
@@ -773,7 +786,9 @@ async fn dispatch(
         }
         Ok(Admission::StepUp(scope)) if bound.route.method == Method::Get => {
             let credential = credential.as_deref().ok_or(Error::Unauthorized)?;
-            return Ok(step_up_page(&app, &bound, &path, &scope, credential, &uri, framed).await?);
+            return Ok(
+                step_up_page(db, &app, &bound, &path, &scope, credential, &uri, framed).await?,
+            );
         }
         Ok(Admission::StepUp(_)) => return Err(Error::Forbidden.into()),
         Ok(Admission::Admitted(scope)) => scope,
@@ -789,18 +804,21 @@ async fn dispatch(
             }
         }
     }
-    let rendered = crate::render_fields(
-        &app,
-        scope.as_ref(),
-        bound.page.0.render(PageRequest {
-            operation: bound.route.operation,
-            scope: scope.as_ref(),
-            path: &path,
-            query: &query,
-            body: &body,
-            framed,
-        }),
-    )
+    let rendered = crate::render_fields(db, scope.as_ref(), async |db| {
+        bound
+            .page
+            .0
+            .render(PageRequest {
+                db,
+                operation: bound.route.operation,
+                scope: scope.as_ref(),
+                path: &path,
+                query: &query,
+                body: &body,
+                framed,
+            })
+            .await
+    })
     .await;
     let page = match rendered {
         // The page's own facade asked for step-up while rendering.
@@ -809,7 +827,9 @@ async fn dispatch(
         {
             let scope = scope.as_ref().ok_or(Error::Forbidden)?;
             let credential = credential.as_deref().ok_or(Error::Unauthorized)?;
-            return Ok(step_up_page(&app, &bound, &path, scope, credential, &uri, framed).await?);
+            return Ok(
+                step_up_page(db, &app, &bound, &path, scope, credential, &uri, framed).await?,
+            );
         }
         Err(Error::NotFound) if bound.route.method == Method::Get => {
             return match crate::auth::missing_record_redirect(&app, bound.route.path) {
@@ -829,6 +849,7 @@ async fn dispatch(
     }
     let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
     let shell = crate::shell::render(
+        db,
         &app,
         scope.as_ref(),
         uri.path(),
@@ -849,7 +870,7 @@ async fn dispatch(
     )
     .await?;
     if let (Some(credential), Some(_)) = (&credential, scope) {
-        let client = app.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         app.security
             .sessions
             .activity(&**client, credential)
@@ -905,8 +926,12 @@ async fn download(
     path: HashMap<String, String>,
     query: HashMap<String, String>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let credential = token(&headers).ok();
     let scope = match admit(
+        db,
         &app,
         bound.download.access,
         credential.as_deref(),
@@ -933,6 +958,7 @@ async fn download(
         .service
         .0
         .serve(DownloadRequest {
+            db,
             operation: bound.download.operation,
             scope: &scope,
             path: &path,
@@ -940,7 +966,7 @@ async fn download(
         })
         .await?;
     // A download is user activity; the guard above never renewed the session.
-    let client = app.db.get().await.map_err(Error::from)?;
+    let client = db.get().await.map_err(Error::from)?;
     app.security
         .sessions
         .activity(&**client, &credential)

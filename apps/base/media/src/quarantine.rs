@@ -11,6 +11,7 @@ use crate::{
     storage, stored, Error, Media, Result, ASSET_KIND, ATTACHMENT_KIND, COLUMNS,
 };
 use bilibi_authz::{authorize_key, authorize_proof};
+use bilibi_database::Db;
 use bilibi_database::{Change, MutationTransaction};
 use bilibi_personal_data::RecordHolds;
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
@@ -403,9 +404,10 @@ impl Media {
     /// committed, then record the removal, under the job's fenced lease and
     /// the row's lock. A failed removal or record retries, and bytes already
     /// gone count as removed, so a retry after a lost record finishes it.
-    async fn remove_purged(&self, execution: &Execution, id: i64) -> Result<Outcome> {
-        let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
-        let (holds, mut hold_guard) = RecordHolds::acquire(&mut client, execution.tenant()).await?;
+    async fn remove_purged(&self, db: &mut Db, execution: &Execution, id: i64) -> Result<Outcome> {
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+        let (holds, mut hold_guard) =
+            RecordHolds::acquire(&mut *client, execution.tenant()).await?;
         let client = hold_guard.client();
         let removed = self.remove_unheld(client, execution, id, &holds).await;
         hold_guard.release().await?;
@@ -505,12 +507,17 @@ pub(crate) struct PurgeJob {
     pub media: Arc<Media>,
 }
 impl Handler for PurgeJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(id) = args.get("asset_id").and_then(Value::as_i64) else {
                 return Outcome::Cancel("invalid_asset_reference");
             };
-            match self.media.remove_purged(execution, id).await {
+            match self.media.remove_purged(db, execution, id).await {
                 Ok(outcome) => outcome,
                 Err(Error::NotFound) => Outcome::Cancel("asset_unavailable"),
                 Err(_) => Outcome::Retry("purge_store_unavailable"),

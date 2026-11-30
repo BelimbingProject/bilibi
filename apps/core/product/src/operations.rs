@@ -6,7 +6,7 @@ use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
     WriteHandler, DEFINITIONS,
 };
-use bilibi_database::{Db, Error, MutationTransaction};
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -15,12 +15,11 @@ use std::{
     sync::{Arc, OnceLock},
 };
 struct Bound {
-    db: Db,
     products: Arc<Products>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
-pub(crate) fn bind(db: Db, products: Arc<Products>) -> bilibi_module_registry::Result<()> {
-    BOUND.set(Bound { db, products }).map_err(|_| {
+pub(crate) fn bind(products: Arc<Products>) -> bilibi_module_registry::Result<()> {
+    BOUND.set(Bound { products }).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate product binding".into())
     })
 }
@@ -76,14 +75,13 @@ impl ReadHandler for Read {
     }
     fn call<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let b = bound()?;
-            let client = b.db.get().await.map_err(Error::from)?;
-            let client = &**client;
+            let client = client.sql_client().await?;
             let value = match self {
                 Self::List => {
                     let page = input["page"].as_i64().unwrap_or(1).clamp(1, 1_000_000);

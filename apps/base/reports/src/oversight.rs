@@ -44,17 +44,18 @@ impl Run {
 impl Reports {
     pub(super) async fn catalog(
         &self,
+        db: &mut Db,
         scope: &Scope,
         oversight: bool,
         rows: bool,
     ) -> Outcome<Catalog> {
         if oversight {
             self.oversight
-                .builder_catalog(scope, rows)
+                .builder_catalog(db, scope, rows)
                 .await
                 .map_err(grid)
         } else {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             Catalog::for_report(&**client, scope)
                 .await
                 .map_err(|e| ReportError::Database(e.into()))
@@ -63,6 +64,7 @@ impl Reports {
 
     pub(super) async fn run_oversight(
         &self,
+        db: &mut Db,
         scope: &Scope,
         report: Report,
         input: &RunInput,
@@ -74,7 +76,7 @@ impl Reports {
             return Err(ReportError::Refused("Oversight results are live reads. Download them directly; they cannot be retained or scheduled in the parent.".into()));
         }
         let as_rows = report.kind == Kind::Rows || input.as_rows;
-        let catalog = self.catalog(scope, true, as_rows).await?;
+        let catalog = self.catalog(db, scope, true, as_rows).await?;
         let root = catalog
             .table(&report.record_type)
             .ok_or(ReportError::Unreadable)?;
@@ -107,7 +109,7 @@ impl Reports {
                 .resolve(root, spec)
                 .map_err(|_| ReportError::HiddenFilter(spec.into()))?;
         }
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let timezone = self
             .display
             .display(&**client, scope, None, "en")
@@ -120,9 +122,9 @@ impl Reports {
         let max_groups = self
             .setting(&**client, scope, contributions::MAX_GROUPS_KEY)
             .await?;
-        drop(client);
-        let bounds = self.bounds(scope, false).await?;
-        let proof = self.oversight.prove(scope).await.map_err(grid)?;
+        db.release();
+        let bounds = self.bounds(db, scope, false).await?;
+        let proof = self.oversight.prove(db, scope).await.map_err(grid)?;
         let mut left_out = Vec::new();
         let mut keep = |spec: &str| {
             let resolved = catalog.resolve(root, spec).ok();
@@ -146,6 +148,7 @@ impl Reports {
             let counts = self
                 .oversight
                 .read(
+                    db,
                     &proof,
                     &report.record_type,
                     &OversightSpec::Rows {
@@ -181,6 +184,7 @@ impl Reports {
             let read = self
                 .oversight
                 .read(
+                    db,
                     &proof,
                     &report.record_type,
                     &OversightSpec::Rows {
@@ -254,6 +258,7 @@ impl Reports {
                     let totals = self
                         .oversight
                         .read(
+                            db,
                             &proof,
                             &report.record_type,
                             &OversightSpec::RowsSummary(SummarySpec {
@@ -326,6 +331,7 @@ impl Reports {
             let read = self
                 .oversight
                 .read(
+                    db,
                     &proof,
                     &report.record_type,
                     &OversightSpec::Summary(SummarySpec {

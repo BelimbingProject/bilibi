@@ -86,11 +86,15 @@ pub(crate) fn principal_writes(
 
 pub struct JobContracts {
     registry: Arc<Registry>,
+    boundary: Arc<bilibi_database::MutationBoundary>,
 }
 
 impl JobContracts {
-    pub fn new(registry: Arc<Registry>) -> Self {
-        Self { registry }
+    pub(crate) fn new(
+        registry: Arc<Registry>,
+        boundary: Arc<bilibi_database::MutationBoundary>,
+    ) -> Self {
+        Self { registry, boundary }
     }
 
     /// A write contract a job may call: registered, a reviewed write, open to
@@ -183,14 +187,30 @@ impl JobContracts {
         let Handler::SafeWrite(owner) = registered.definition.handler else {
             return Err(Error::WritesNotEnabled);
         };
-        let tx = client
+        let mut tx = client
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
         let reservations = crate::PreviewReservations::default();
-        let output = owner
-            .preview(&crate::TransactionRead(&tx, &reservations), &scope, input)
-            .await;
+        let output = if owner.simulates_preview() {
+            match owner
+                .preflight_preview(&crate::TransactionRead(&tx, &reservations), &scope, input)
+                .await
+            {
+                Ok(()) => {
+                    self.boundary
+                        .simulate(&mut tx, scope.mutation_context(key), async |child| {
+                            owner.simulate_preview(child, &scope, input).await
+                        })
+                        .await?
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            owner
+                .preview(&crate::TransactionRead(&tx, &reservations), &scope, input)
+                .await
+        };
         crate::finish_read_transaction(tx, &output).await?;
         output.map(|output| output.envelope(key))
     }
@@ -246,13 +266,25 @@ impl JobContracts {
             return Err(Error::WritesNotEnabled);
         };
         let reservations = crate::PreviewReservations::default();
-        let preview = owner
-            .preview(
-                &crate::TransactionRead(tx.sql(), &reservations),
-                &scope,
-                input,
-            )
-            .await;
+        let preview = if owner.simulates_preview() {
+            owner
+                .preflight_preview(
+                    &crate::TransactionRead(tx.sql(), &reservations),
+                    &scope,
+                    input,
+                )
+                .await?;
+            tx.simulate(async |child| owner.simulate_preview(child, &scope, input).await)
+                .await?
+        } else {
+            owner
+                .preview(
+                    &crate::TransactionRead(tx.sql(), &reservations),
+                    &scope,
+                    input,
+                )
+                .await
+        };
         if matches!(
             preview,
             Err(Error::Backend(
@@ -270,18 +302,32 @@ impl JobContracts {
             .envelope(key))
     }
 
-    /// A read contract as the job's person: the same validation and logged
-    /// capability decision as `Registry::call`.
+    /// A read contract as the job's person, on the job's unit of work: the
+    /// same validation and logged capability decision as `Registry::read`.
     pub async fn read(
         &self,
-        client: &mut (impl GenericClient + Sync),
+        db: &mut bilibi_database::Db,
         execution: &Execution,
         key: &str,
         input: &Value,
     ) -> Result<Value> {
         let scope = Self::read_scope(execution)?;
         self.readable(key)?;
-        self.registry.call(client, &scope, key, input).await
+        self.registry.read(db, &scope, key, input).await
+    }
+
+    /// [`JobContracts::read`] on a client the job already holds mid-work: no
+    /// read that needs the job's whole unit (`ReadHandler::on_unit`).
+    pub async fn read_on(
+        &self,
+        client: &tokio_postgres::Client,
+        execution: &Execution,
+        key: &str,
+        input: &Value,
+    ) -> Result<Value> {
+        let scope = Self::read_scope(execution)?;
+        self.readable(key)?;
+        self.registry.call_on(client, &scope, key, input).await
     }
 
     pub async fn read_in(

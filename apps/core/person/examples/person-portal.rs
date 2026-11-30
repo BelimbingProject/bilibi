@@ -11,7 +11,7 @@
 //!   cargo run -p bilibi-person --example person-portal
 //! ```
 use bilibi_custom_fields::{CustomFields, NewField};
-use bilibi_database::{pool, Error, MutationBoundary};
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_person::{
     Custom, PersonInput, PersonKind, PersonService, PortalUpdate, Update, WriteError, PORTAL,
     PORTAL_EDITABLE_KEY, PORTAL_VISIBLE_KEY, SERVICE,
@@ -64,14 +64,16 @@ async fn main() -> Result<(), Failure> {
             "set BILIBI_PERSON_DEMO=disposable and use a disposable migrated DATABASE_URL".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN")?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let people = app.services.get::<PersonService>(SERVICE)?;
     let fields = app
         .services
@@ -87,23 +89,12 @@ async fn main() -> Result<(), Failure> {
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let manager = app
-        .security
-        .guard(
-            &app.user
-                .login("manager@example.test", password)
-                .await?
-                .token,
-        )
-        .await?;
-    let admin = app
-        .security
-        .guard(&app.user.login("admin@example.test", password).await?.token)
-        .await?;
+    let manager_login = app.user.login(db, "manager@example.test", password).await?;
+    let manager = app.security.guard(db, &manager_login.token).await?;
+    let admin_login = app.user.login(db, "admin@example.test", password).await?;
+    let admin = app.security.guard(db, &admin_login.token).await?;
     let mut proof = Proof::default();
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
 
     println!("-- setup");
     // Fixture setup: the fixture tenant gets its pick-lists as a new tenant
@@ -147,7 +138,7 @@ async fn main() -> Result<(), Failure> {
         tx.commit().await?;
     }
     let mine = people
-        .create(&manager, &human("Siti Customer", "siti@example.test"))
+        .create(db, &manager, &human("Siti Customer", "siti@example.test"))
         .await?;
     // Staff facts: a choice, a number stored as 1.50, and an internal note
     // the customer must never see.
@@ -157,6 +148,7 @@ async fn main() -> Result<(), Failure> {
     tier.insert("risk_note".into(), json!("Late payer"));
     let mine = people
         .update(
+            db,
             &manager,
             mine.id,
             &Update {
@@ -167,7 +159,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     let other = people
-        .create(&manager, &human("Other Customer", "other@example.test"))
+        .create(db, &manager, &human("Other Customer", "other@example.test"))
         .await?;
     let mut tx = boundary
         .begin(
@@ -198,7 +190,7 @@ async fn main() -> Result<(), Failure> {
     println!("-- capability");
     proof.check(
         "a customer without the portal role cannot read its own contact details",
-        matches!(people.portal_read(&portal).await, Err(Error::Forbidden)),
+        matches!(people.portal_read(db, &portal).await, Err(Error::Forbidden)),
     );
     // Core Portal gives this role when an invitation is redeemed.
     let mut tx = boundary
@@ -221,8 +213,8 @@ async fn main() -> Result<(), Failure> {
         "no staff role holds core.person.portal.manage, not even grant-all",
         staff_denied,
     );
-    let staff_facade = people.read(portal.scope(), mine.id).await.is_err()
-        && people.read(portal.scope(), other.id).await.is_err()
+    let staff_facade = people.read(db, portal.scope(), mine.id).await.is_err()
+        && people.read(db, portal.scope(), other.id).await.is_err()
         && bilibi_authz::authorize_key(&**client, portal.scope(), bilibi_person::VIEW)
             .await
             .is_err();
@@ -232,7 +224,7 @@ async fn main() -> Result<(), Failure> {
     );
 
     println!("-- read");
-    let read = people.portal_read(&portal).await?;
+    let read = people.portal_read(db, &portal).await?;
     proof.check(
         "the portal read is the proof's Person: name, email and phone",
         read.id == mine.id
@@ -281,7 +273,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     tx.commit().await?;
-    let read = people.portal_read(&portal).await?;
+    let read = people.portal_read(db, &portal).await?;
     let keys: Vec<&str> = read.custom.iter().map(|field| field.key.as_str()).collect();
     let tier_field = read.custom.iter().find(|field| field.key == "tier");
     proof.check(
@@ -457,7 +449,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     tx.commit().await?;
-    let read = people.portal_read(&portal).await?;
+    let read = people.portal_read(db, &portal).await?;
     let keys: Vec<&str> = read.custom.iter().map(|field| field.key.as_str()).collect();
     proof.check(
         "the read names what may change: name, phone and segment, not tier; an editable field is shown",
@@ -615,7 +607,7 @@ async fn main() -> Result<(), Failure> {
         "a transaction attributed to anyone but the customer is refused",
         matches!(borrowed, Err(WriteError::Backend(Error::Forbidden))),
     );
-    let other_now = people.read(&manager, other.id).await?;
+    let other_now = people.read(db, &manager, other.id).await?;
     proof.check(
         "the other person is untouched; no portal method takes a Person ID",
         other_now.name == "Other Customer"
@@ -636,7 +628,7 @@ async fn main() -> Result<(), Failure> {
     tx.commit().await?;
     proof.check(
         "a revoked customer reads nothing: the portal scope is re-proved",
-        people.portal_read(&portal).await.is_err(),
+        people.portal_read(db, &portal).await.is_err(),
     );
     drop(client);
 

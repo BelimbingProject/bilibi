@@ -5,7 +5,8 @@ use bilibi_company::{
     account_eligibility, lifecycle_operations, lock_account_company, CompanyService, CreateOutcome,
     Edit, LifecycleOperation, NewCompany, SERVICE,
 };
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_person::{PersonInput, PersonKind, PersonService};
 use std::time::Duration;
@@ -17,6 +18,7 @@ fn show(label: &str, value: impl std::fmt::Debug) {
     println!("{label}: {value:?}");
 }
 async fn create(
+    db: &mut Db,
     companies: &CompanyService,
     scope: &bilibi_tenancy::Scope,
     name: &str,
@@ -24,6 +26,7 @@ async fn create(
 ) -> Result<i64, Error> {
     match companies
         .create_company(
+            db,
             scope,
             &NewCompany {
                 name: name.into(),
@@ -42,15 +45,17 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_COMPANY_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_COMPANY_DEMO=disposable for this walkthrough".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35572")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35572")?;
     // The fixture's SQL grants only the company capabilities; the desk part
     // below also creates a Person and links an account, which the fixture
     // roles hold once the contributed role sets are reconciled.
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let companies = app.services.get::<CompanyService>(SERVICE)?;
     let persons = app.services.get::<PersonService>(bilibi_person::SERVICE)?;
@@ -58,18 +63,19 @@ async fn main() -> Result<(), Error> {
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let manager_login = app.user.login("manager@example.test", password).await?;
-    let unassigned_staff_login = app.user.login("staff@example.test", password).await?;
+    let manager_login = app.user.login(db, "manager@example.test", password).await?;
+    let unassigned_staff_login = app.user.login(db, "staff@example.test", password).await?;
     let other_login = app
         .user
-        .login("manager@other.example.test", password)
+        .login(db, "manager@other.example.test", password)
         .await?;
-    let manager = app.security.guard(&manager_login.token).await?;
-    let unassigned_staff = app.security.guard(&unassigned_staff_login.token).await?;
-    let other = app.security.guard(&other_login.token).await?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
+    let manager = app.security.guard(db, &manager_login.token).await?;
+    let unassigned_staff = app
+        .security
+        .guard(db, &unassigned_staff_login.token)
         .await?;
+    let other = app.security.guard(db, &other_login.token).await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let client: &tokio_postgres::Client = &client;
     let before: i64 = client
         .query_one(
@@ -87,6 +93,7 @@ async fn main() -> Result<(), Error> {
         .get(0);
     companies
         .save(
+            db,
             &manager_login.token,
             &Edit {
                 id: 1,
@@ -105,7 +112,7 @@ async fn main() -> Result<(), Error> {
         .get(0);
     assert_eq!(before, after, "a company edit must not notify its editor");
     println!("company edit does not notify its editor");
-    let id = create(&companies, &manager, "K2 lifecycle specimen", "pending").await?;
+    let id = create(db, &companies, &manager, "K2 lifecycle specimen", "pending").await?;
     let org = OrganisationId::new(id)?;
     for status in ["pending", "active", "suspended", "archived"] {
         show(status, lifecycle_operations(status));
@@ -116,22 +123,22 @@ async fn main() -> Result<(), Error> {
     );
     show(
         "invalid pending → reactivate",
-        companies.reactivate_company(&manager, id, None).await,
+        companies.reactivate_company(db, &manager, id, None).await,
     );
     show(
         "staff without a desk or tenant-wide reach",
         companies
-            .activate_company(&unassigned_staff, id, None)
+            .activate_company(db, &unassigned_staff, id, None)
             .await,
     );
     show(
         "cross-tenant target",
-        companies.activate_company(&other, id, None).await,
+        companies.activate_company(db, &other, id, None).await,
     );
     show(
         "too long reason",
         companies
-            .activate_company(&manager, id, Some(&"é".repeat(501)))
+            .activate_company(db, &manager, id, Some(&"é".repeat(501)))
             .await,
     );
     // The fixture appoints tenant 1; this part starts without an operator.
@@ -156,21 +163,24 @@ async fn main() -> Result<(), Error> {
     );
     show(
         "operator still cannot suspend tenant primary",
-        companies.suspend_company(&manager, 1, None).await,
+        companies.suspend_company(db, &manager, 1, None).await,
     );
     show(
         "operator still cannot reach another tenant",
-        companies.archive_company(&manager, 100, None).await,
+        companies.archive_company(db, &manager, 100, None).await,
     );
     show(
         "operator identity alone does not grant tenant-wide management",
-        companies.suspend_company(&unassigned_staff, id, None).await,
+        companies
+            .suspend_company(db, &unassigned_staff, id, None)
+            .await,
     );
     client
         .execute("DELETE FROM platform_operator WHERE tenant_id=1", &[])
         .await?;
     let staff_person = persons
         .create(
+            db,
             &manager,
             &PersonInput {
                 name: "K2 desk worker".into(),
@@ -181,35 +191,38 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     app.user
-        .link_person(&manager, unassigned_staff.user(), staff_person.id)
+        .link_person(db, &manager, unassigned_staff.user(), staff_person.id)
         .await?;
     app.user
-        .set_desk(&manager, id, staff_person.id.get(), true)
+        .set_desk(db, &manager, id, staff_person.id.get(), true)
         .await?;
-    let staff_login = app.user.login("staff@example.test", password).await?;
-    let staff = app.security.guard(&staff_login.token).await?;
+    let staff_login = app.user.login(db, "staff@example.test", password).await?;
+    let staff = app.security.guard(db, &staff_login.token).await?;
     show(
         "staff with a desk may activate without tenant-wide reach",
         companies
-            .activate_company(&staff, id, Some("  Approved  "))
+            .activate_company(db, &staff, id, Some("  Approved  "))
             .await,
     );
     show(
         "current workplace archive refused",
-        companies.archive_company(&staff, id, None).await,
+        companies.archive_company(db, &staff, id, None).await,
     );
     show(
         "desk session before archive",
-        app.security.guard(&staff_login.token).await.map(|_| "live"),
+        app.security
+            .guard(db, &staff_login.token)
+            .await
+            .map(|_| "live"),
     );
     show(
         "primary company suspend refused",
-        companies.suspend_company(&manager, 1, None).await,
+        companies.suspend_company(db, &manager, 1, None).await,
     );
     show(
         "active → suspend",
         companies
-            .suspend_company(&manager, id, Some("Review"))
+            .suspend_company(db, &manager, id, Some("Review"))
             .await,
     );
     show(
@@ -219,19 +232,27 @@ async fn main() -> Result<(), Error> {
     show(
         "stale lifecycle dialog",
         companies
-            .transition_company(&manager, id, LifecycleOperation::Reactivate, None, Some(1))
+            .transition_company(
+                db,
+                &manager,
+                id,
+                LifecycleOperation::Reactivate,
+                None,
+                Some(1),
+            )
             .await,
     );
     show(
         "suspended → reactivate",
         companies
-            .reactivate_company(&manager, id, Some(&"é".repeat(500)))
+            .reactivate_company(db, &manager, id, Some(&"é".repeat(500)))
             .await,
     );
     show(
         "generic status edit refused",
         companies
             .save(
+                db,
                 &manager_login.token,
                 &Edit {
                     id,
@@ -249,7 +270,7 @@ async fn main() -> Result<(), Error> {
     show(
         "audit action refusal",
         companies
-            .archive_company(&manager, id, Some("K2 audit failure demonstration"))
+            .archive_company(db, &manager, id, Some("K2 audit failure demonstration"))
             .await,
     );
     let after_failure = client
@@ -271,9 +292,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
 
-    let mut first = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut first = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = mutations
         .begin(
             &mut first,
@@ -287,10 +306,13 @@ async fn main() -> Result<(), Error> {
     let concurrently = {
         let companies = companies.clone();
         let manager = manager.clone();
-        tokio::spawn(async move {
-            companies
-                .archive_company(&manager, id, Some("Closed"))
-                .await
+        tokio::spawn({
+            let mut db = pool.open();
+            async move {
+                companies
+                    .archive_company(&mut db, &manager, id, Some("Closed"))
+                    .await
+            }
         })
     };
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -326,16 +348,20 @@ async fn main() -> Result<(), Error> {
     tx.rollback().await?;
     show(
         "desk session after archive",
-        app.security.guard(&staff_login.token).await.map(|_| "live"),
+        app.security
+            .guard(db, &staff_login.token)
+            .await
+            .map(|_| "live"),
     );
     show(
         "archive is final",
-        companies.reactivate_company(&manager, id, None).await,
+        companies.reactivate_company(db, &manager, id, None).await,
     );
     show(
         "archived company facts",
         companies
             .save(
+                db,
                 &manager_login.token,
                 &Edit {
                     id,
@@ -348,7 +374,9 @@ async fn main() -> Result<(), Error> {
     );
     show(
         "archived company child write",
-        companies.create_department(&manager, id, 1, "active").await,
+        companies
+            .create_department(db, &manager, id, 1, "active")
+            .await,
     );
     show(
         "cross-tenant customer-account eligibility",
@@ -367,7 +395,7 @@ async fn main() -> Result<(), Error> {
         row.get::<_, i64>(1)
     );
     for login in [&manager_login, &other_login] {
-        app.user.logout(&login.token, &login.csrf).await?;
+        app.user.logout(db, &login.token, &login.csrf).await?;
     }
     println!("Inspect /companies/{id}: archived company remains readable. Lifecycle dialogs and full page parity follow in K3.");
     Ok(())

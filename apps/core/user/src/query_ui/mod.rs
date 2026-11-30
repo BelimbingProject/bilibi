@@ -44,13 +44,12 @@ bilibi_menu::contribute!(
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub queries: Arc<QueryService>,
-    pub db: Db,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
 }
 impl Pages {
-    async fn editor(&self, scope: &Scope) -> Result<bool> {
-        let client = self.db.get().await?;
+    async fn editor(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         bilibi_authz::authorize_operator(&**client, scope, queries::LIST).await?;
         Ok(bilibi_authz::decide(&**client, scope, queries::EDIT)
             .await?
@@ -60,10 +59,10 @@ impl Pages {
     /// Query" for `_new` and the saved query's name otherwise.
     async fn state(
         &self,
-        request: PageRequest<'_, Scope>,
+        request: &mut PageRequest<'_, Scope>,
     ) -> Result<(Box<dyn LiveState<Scope, Error>>, Option<String>)> {
         let scope = request.scope.ok_or(Error::Unauthorized)?;
-        self.editor(scope).await?;
+        self.editor(request.db, scope).await?;
         match request.operation {
             "index" => Ok((
                 Box::new(index::Index::new(self.clone(), request.query)?),
@@ -71,6 +70,7 @@ impl Pages {
             )),
             "detail" => {
                 let detail = detail::Detail::load(
+                    request.db,
                     self.clone(),
                     scope,
                     request.path.get("slug").ok_or(Error::NotFound)?,
@@ -95,12 +95,13 @@ impl Page<Scope, Error> for Pages {
         // A query page is titled "New Query" or the query's name (PageBody.title).
         (operation == "index").then_some("Database Queries")
     }
-    fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+    fn render<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let (mut state, title) = self.state(request).await?;
+            let (mut state, title) = self.state(&mut request).await?;
             let body = state
                 .update(bilibi_ui::page::LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: bilibi_ui::page::LiveInput::Refresh,
@@ -113,8 +114,8 @@ impl Page<Scope, Error> for Pages {
             })
         })
     }
-    fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
-        Box::pin(async move { Ok(Some(self.state(request).await?.0)) })
+    fn mount<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
+        Box::pin(async move { Ok(Some(self.state(&mut request).await?.0)) })
     }
 }
 fn fragment<T: askama::Template>(value: &T) -> Result<Html> {

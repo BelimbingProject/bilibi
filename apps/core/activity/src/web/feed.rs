@@ -9,6 +9,7 @@ use super::{event, refusal, render, sentences, BrowserZone, Clock, Pages, Refusa
 use crate::{FeedKeyPage, FeedKeyQuery, FeedKeySort};
 use askama::Template;
 use bilibi_agent_api::Error as ContractError;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -116,6 +117,7 @@ impl Feed {
 
     async fn write(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -123,7 +125,7 @@ impl Feed {
         input: Value,
     ) -> Result<Option<Value>> {
         let call = self.pages.call(scope, credential, event, contract);
-        match self.pages.contracts.submit(&call, input).await {
+        match self.pages.contracts.submit(db, &call, input).await {
             Ok(result) => Ok(Some(result)),
             Err(error) => {
                 let message = match refusal(
@@ -140,7 +142,13 @@ impl Feed {
         }
     }
 
-    async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "browser_timezone" => self.zone.accept(value),
             "make_link" | "replace_link" => {
@@ -171,7 +179,7 @@ impl Feed {
                     name,
                     "core.activity.create_feed_key",
                 );
-                match self.pages.contracts.submit(&call, json!({})).await {
+                match self.pages.contracts.submit(db, &call, json!({})).await {
                     Ok(result) => {
                         self.confirm = None;
                         self.code_error = None;
@@ -227,7 +235,7 @@ impl Feed {
                     .ok_or(Error::Invalid)?;
                 let name = self
                     .pages
-                    .names(scope, &[user])
+                    .names(db, scope, &[user])
                     .await?
                     .remove(&user)
                     .unwrap_or_else(|| format!("Account {user}"));
@@ -249,6 +257,7 @@ impl Feed {
                 };
                 if self
                     .write(
+                        db,
                         scope,
                         credential,
                         "revoke_link",
@@ -290,7 +299,8 @@ impl Feed {
             }
             "save_reminder_defaults" => {
                 self.flash = Some(
-                    super::reminder_defaults::save(&self.pages, scope, credential, value).await?,
+                    super::reminder_defaults::save(db, &self.pages, scope, credential, value)
+                        .await?,
                 );
             }
             "clear-flash" => self.flash = None,
@@ -299,7 +309,7 @@ impl Feed {
         Ok(())
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         let proof = match &self.confirm {
             Some(Confirm::Make) => Some(("make_link", "Make your calendar link", "The link shows what you take part in, read only. Anyone who has it can read that until you revoke it.", "Make link")),
             Some(Confirm::Replace) => Some(("replace_link", "Replace your calendar link?", "The old link stops working at once, and your calendar app needs the new one.", "Replace link")),
@@ -315,8 +325,8 @@ impl Feed {
                 ..LiveBody::default()
             });
         }
-        let clock = Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
-        let mine = self.pages.activities.feed_key(scope).await?;
+        let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
+        let mine = self.pages.activities.feed_key(db, scope).await?;
         let mut actions = Html::EMPTY;
         let facts = vec![
             Fact {
@@ -403,7 +413,7 @@ impl Feed {
             }
             None => Html::EMPTY,
         };
-        let (everyone, administrator) = match self.everyone(scope, &clock).await? {
+        let (everyone, administrator) = match self.everyone(db, scope, &clock).await? {
             Some(everyone) => (everyone, true),
             None => (Html::EMPTY, false),
         };
@@ -445,7 +455,7 @@ impl Feed {
                 title: Html::text("My settings"),
                 ..Header::default()
             })?,
-            reminders: super::reminder_defaults::settings(&self.pages, scope).await?,
+            reminders: super::reminder_defaults::settings(db, &self.pages, scope).await?,
             own,
             link,
             everyone,
@@ -544,8 +554,13 @@ impl Feed {
         }
     }
 
-    async fn read(&self, scope: &Scope) -> Result<Option<FeedKeyPage>> {
-        match self.pages.activities.feed_keys(scope, &self.query()).await {
+    async fn read(&self, db: &Db, scope: &Scope) -> Result<Option<FeedKeyPage>> {
+        match self
+            .pages
+            .activities
+            .feed_keys(db, scope, &self.query())
+            .await
+        {
             Ok(page) => Ok(Some(page)),
             Err(Error::Forbidden) => Ok(None),
             Err(error) => Err(error),
@@ -553,26 +568,26 @@ impl Feed {
     }
 
     /// One page of the links, or `None` for a reader who may not see them.
-    async fn keys(&mut self, scope: &Scope) -> Result<Option<FeedKeyPage>> {
-        let Some(page) = self.read(scope).await? else {
+    async fn keys(&mut self, db: &Db, scope: &Scope) -> Result<Option<FeedKeyPage>> {
+        let Some(page) = self.read(db, scope).await? else {
             return Ok(None);
         };
         let total_pages = (page.total.max(0) as u64).div_ceil(self.list.page_size);
         if self.list.clamp_to_last_page(total_pages, true) {
-            return self.read(scope).await;
+            return self.read(db, scope).await;
         }
         Ok(Some(page))
     }
 
     /// Every person's link, for an administrator: a list with search, sort
     /// and pages. `None` for anyone else.
-    async fn everyone(&mut self, scope: &Scope, clock: &Clock) -> Result<Option<Html>> {
-        let Some(page) = self.keys(scope).await? else {
+    async fn everyone(&mut self, db: &Db, scope: &Scope, clock: &Clock) -> Result<Option<Html>> {
+        let Some(page) = self.keys(db, scope).await? else {
             return Ok(None);
         };
         let keys = &page.entries;
         let users: Vec<i64> = keys.iter().map(|key| key.user).collect();
-        let names = self.pages.names(scope, &users).await?;
+        let names = self.pages.names(db, scope, &users).await?;
         let _ = self.columns.load(keys, |key| key.user.to_string());
         let mut rows = Vec::with_capacity(keys.len());
         for key in keys {
@@ -687,11 +702,11 @@ impl LiveState<Scope, Error> for Feed {
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(value) => {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?;
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

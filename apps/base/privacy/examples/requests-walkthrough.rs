@@ -7,7 +7,9 @@ use bilibi_artifacts::{Artifacts, Reference};
 use bilibi_authz::grants::Grants;
 use bilibi_base::media::{AttachmentSubject, Media, Rules, Upload};
 use bilibi_core::person as person_files;
-use bilibi_database::{pool, pool_with, MutationBoundary, PoolLimits};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
+use bilibi_database_pool::{pool_with, PoolLimits};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_personal_data::{Identifier, Stores, Subject};
 use bilibi_privacy::{
@@ -55,6 +57,7 @@ impl bilibi_base::agent_api::plans::PlanAuthority for Browser<'_> {
     }
 }
 async fn write(
+    db: &mut Db,
     app: &bilibi_web::App,
     token: &str,
     scope: &Scope,
@@ -66,6 +69,7 @@ async fn write(
         .services
         .get::<Plans>("base/agent_api.plans")?
         .submit(
+            db,
             scope,
             &Browser { app, token },
             &PlannedOperation {
@@ -78,8 +82,8 @@ async fn write(
 }
 
 async fn read(
+    db: &mut Db,
     app: &bilibi_web::App,
-    client: &mut Client,
     scope: &Scope,
     key: &str,
     input: Value,
@@ -87,7 +91,7 @@ async fn read(
     let registry = app
         .services
         .get::<bilibi_base::agent_api::Registry>("base/agent_api.registry")?;
-    Ok(registry.call(client, scope, key, &input).await?["result"].clone())
+    Ok(registry.read(db, scope, key, &input).await?["result"].clone())
 }
 
 /// The authenticator code for `key` (base32, as enrollment shows it) at
@@ -125,14 +129,14 @@ fn code(key: &str, offset: i64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 /// Enrolls the account in the authenticator and returns its key.
-async fn enroll(app: &bilibi_web::App, scope: &Scope) -> Result<String> {
+async fn enroll(db: &mut Db, app: &bilibi_web::App, scope: &Scope) -> Result<String> {
     let enrollment = app
         .user
-        .begin_two_factor(scope, bilibi_walkthrough_fixture::PASSWORD)
+        .begin_two_factor(db, scope, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|e| format!("begin two-factor: {e:?}"))?;
     app.user
-        .confirm_two_factor(scope, &code(&enrollment.key, -1))
+        .confirm_two_factor(db, scope, &code(&enrollment.key, -1))
         .await
         .map_err(|e| format!("confirm two-factor: {e:?}"))?;
     Ok(enrollment.key)
@@ -239,24 +243,29 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     let step = std::env::args().nth(1);
     let database_url = std::env::var("DATABASE_URL")?;
-    let db = if step.as_deref() == Some("job-read") {
+    let pool = if step.as_deref() == Some("job-read") {
         pool_with(
             &database_url,
             PoolLimits {
                 size: 1,
                 wait: Duration::from_secs(1),
+                independent: 1,
             },
         )?
     } else {
-        pool(&database_url)?
+        bilibi_database_pool::pool(&database_url)?
     };
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     // Production seeds (the request flow) build their own app: run them first,
     // in their own process.
     if step.as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
     // File creation and background work require real desks (ADR 19). The
     // generic fixture deliberately leaves its admin unlinked; this proof
@@ -265,49 +274,51 @@ async fn main() -> Result<()> {
         UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,3,1) ON CONFLICT DO NOTHING; \
         SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35574")?;
-    async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope> {
+    let app = bilibi_web::App::new(&pool, "http://localhost:35574")?;
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(&login.token).await?)
+        Ok(app.security.guard(db, &login.token).await?)
     }
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let admin_login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin = app.security.guard(&admin_login.token).await?;
+    let admin = app.security.guard(db, &admin_login.token).await?;
     let privacy = app.services.get::<Privacy>(SERVICE)?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     if step.as_deref() == Some("job-read") {
-        return job_reads::run(&app, &db, &admin, &privacy, &boundary).await;
+        return job_reads::run(&pool, &app, db, &admin, &privacy, &boundary).await;
     }
-    let second = login(&app, "ai@agent.my").await?;
-    let other = login(&app, "manager@other.example.test").await?;
+    let second = login(db, &app, "ai@agent.my").await?;
+    let other = login(db, &app, "manager@other.example.test").await?;
     let settings = app.services.get::<Settings>("base/settings.store")?;
     let media = app.services.get::<Media>("base/media.store")?;
     let artifacts = app.services.get::<Artifacts>("base/artifacts.store")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     // The tenant 2 manager may read requests, so isolation shows as an empty
     // list and a missing request rather than a refusal.
     client
         .batch_execute("INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(2,5,'privacy.request.view') ON CONFLICT DO NOTHING")
         .await?;
-    let admin_key = enroll(&app, &admin).await?;
-    let second_key = enroll(&app, &second).await?;
+    let admin_key = enroll(db, &app, &admin).await?;
+    let second_key = enroll(db, &app, &second).await?;
     println!("authenticator enrolled for accounts 4 and 6");
     println!(
         "erasure approval rules published for company 1: policy {}",
-        erasure_approval::publish_rules(&app, &mut client, &admin, 1).await?
+        erasure_approval::publish_rules(db, &app, &admin, 1).await?
     );
     let one = OrganisationId::new(1)?;
     let ada = PersonId::new(1)?;
@@ -328,6 +339,7 @@ async fn main() -> Result<()> {
     ] {
         let attached = addresses
             .create_and_attach(
+                db,
                 &admin,
                 PartyId::Person(ada),
                 &AddressInput {
@@ -340,6 +352,7 @@ async fn main() -> Result<()> {
         if label.starts_with("Shared") {
             addresses
                 .attach(
+                    db,
                     &admin,
                     attached.address.id,
                     PartyId::Person(kim),
@@ -348,7 +361,12 @@ async fn main() -> Result<()> {
                 .await?;
         }
         addresses
-            .detach(&admin, attached.attachment.id, attached.attachment.version)
+            .detach(
+                db,
+                &admin,
+                attached.attachment.id,
+                attached.attachment.version,
+            )
             .await?;
         address_ids.push(attached.address.id.get());
     }
@@ -369,11 +387,11 @@ async fn main() -> Result<()> {
     );
 
     println!("== stage 9 regression: real reset action stores no actor identity copy");
-    let staff = login(&app, "staff@example.test").await?;
-    let _ = enroll(&app, &staff).await?;
+    let staff = login(db, &app, "staff@example.test").await?;
+    let _ = enroll(db, &app, &staff).await?;
     let reset = app
         .user
-        .reset_two_factor_by_email("staff@example.test")
+        .reset_two_factor_by_email(db, "staff@example.test")
         .await?;
     println!("installation reset result: {reset:?}");
     rows(&client, "reset target evidence", "SELECT new_values::text FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='user_two_factor_reset' AND auditable_id='3' ORDER BY id").await?;
@@ -383,6 +401,7 @@ async fn main() -> Result<()> {
     let (provider, _) = app
         .user
         .save_identity_configuration(
+            db,
             &admin,
             1,
             None,
@@ -553,6 +572,7 @@ async fn main() -> Result<()> {
     // Queue workers, as the app runs them.
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -565,6 +585,7 @@ async fn main() -> Result<()> {
         .get::<BulkData>(bilibi_base::bulk_data::SERVICE)?;
     let export_input = json!({"record_type":"core/person.contacts","filter":"{}","columns":["name","code","email","phone"]});
     let saved_export = write(
+        db,
         &app,
         &admin_login.token,
         &admin,
@@ -580,7 +601,7 @@ async fn main() -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let (_, before_csv) = bulk.export_file(&admin, saved_export).await?;
+    let (_, before_csv) = bulk.export_file(db, &admin, saved_export).await?;
     let saved_artifact: String = client
         .query_one(
             "SELECT artifact FROM base_bulk_data_exports WHERE tenant_id=1 AND id=$1",
@@ -599,6 +620,7 @@ async fn main() -> Result<()> {
     // the run keeps her email as its source key, with the file whole.
     let ada_import = bulk
         .upload(
+            db,
             &admin,
             "core/person.contacts",
             "ada-contacts.csv",
@@ -611,7 +633,7 @@ async fn main() -> Result<()> {
         {"field": "name", "value": fixed_value}, {"field": "kind", "column": "Kind"},
         {"field": "email", "column": "E-mail"}
     ], "source_key": "Ref", "duplicates": "skip"});
-    let saved_mapping = write(
+    let saved_mapping = write(db,
         &app,
         &admin_login.token,
         &admin,
@@ -624,6 +646,7 @@ async fn main() -> Result<()> {
         .ok_or("saved mapping returned no ID")?;
     let version = bulk.run(&**client, &admin, ada_import).await?.version;
     write(
+        db,
         &app,
         &admin_login.token,
         &admin,
@@ -646,6 +669,7 @@ async fn main() -> Result<()> {
     // name contacts, so the same erasure must reach it.
     let child_import = bulk
         .upload(
+            db,
             &admin,
             "core/affiliation.affiliations",
             "ada-affiliations.csv",
@@ -662,7 +686,7 @@ async fn main() -> Result<()> {
         .get(0);
     show(
         "failed rows of the import before erasure",
-        bulk.failed_rows(&admin, ada_import, Pass::Run)
+        bulk.failed_rows(db, &admin, ada_import, Pass::Run)
             .await
             .map(|(_, bytes)| String::from_utf8_lossy(&bytes).contains("ada@example.test")),
     );
@@ -767,7 +791,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     println!("received {} due {}", access.id, access.due_at);
-    for (store, label, located) in privacy.locate(&admin, access.id).await? {
+    for (store, label, located) in privacy.locate(db, &admin, access.id).await? {
         if store == "core/portal.invitations"
             && (located.kinds.len() != 1
                 || located.kinds[0].by_person != 5
@@ -987,6 +1011,7 @@ async fn main() -> Result<()> {
     app.services
         .get::<Grants>("base/authz.grants")?
         .set_system(
+            db,
             &admin,
             bilibi_base::schedule::PRINCIPAL,
             bilibi_base::schedule::EXECUTE,
@@ -1062,6 +1087,7 @@ async fn main() -> Result<()> {
         IF NEW.owner_id='base.bulk_data' THEN PERFORM pg_advisory_xact_lock(18203591); END IF; RETURN NEW; END $$; \
         CREATE TRIGGER walkthrough_export_gate BEFORE INSERT ON base_artifacts FOR EACH ROW EXECUTE FUNCTION walkthrough_export_gate();").await?;
     let racing_export = write(
+        db,
         &app,
         &admin_login.token,
         &admin,
@@ -1120,7 +1146,7 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
-    for (store, _, located) in privacy.locate(&admin, erasure.id).await? {
+    for (store, _, located) in privacy.locate(db, &admin, erasure.id).await? {
         if !located.candidates.is_empty() {
             println!(
                 "  candidates in {store}: {:?}",
@@ -1184,6 +1210,7 @@ async fn main() -> Result<()> {
     show(
         "decide it with a code as whoever received and verified it",
         erasure_approval::vote(
+            db,
             &app,
             &admin.clone().presenting_step_up(&code(&admin_key, 0)),
             &sent,
@@ -1192,6 +1219,7 @@ async fn main() -> Result<()> {
         .await,
     );
     erasure_approval::vote(
+        db,
         &app,
         &second.clone().presenting_step_up(&code(&second_key, 0)),
         &sent,
@@ -1266,6 +1294,7 @@ async fn main() -> Result<()> {
             .map(|r| r.status),
     );
     erasure_approval::vote(
+        db,
         &app,
         &second.clone().presenting_step_up(&code(&second_key, 1)),
         &first,
@@ -1285,7 +1314,7 @@ async fn main() -> Result<()> {
         again.approval_awaiting,
         again.approval_request != first.approval_request
     );
-    erasure_approval::recall(&app, &mut client, &admin, &again).await?;
+    erasure_approval::recall(db, &app, &admin, &again).await?;
     let recalled = privacy.request(&**client, &admin, round.id).await?;
     println!(
         "after recall: status={} awaiting={}",
@@ -1332,7 +1361,7 @@ async fn main() -> Result<()> {
     for id in [saved_export, racing_export] {
         show(
             &format!("download old Contacts CSV {id}"),
-            bulk.export_file(&admin, id)
+            bulk.export_file(db, &admin, id)
                 .await
                 .map(|(_, bytes)| bytes.len()),
         );
@@ -1398,7 +1427,7 @@ async fn main() -> Result<()> {
             return Err(format!("import {id} still holds data after the erasure").into());
         }
     }
-    let failed_rows = bulk.failed_rows(&admin, ada_import, Pass::Run).await;
+    let failed_rows = bulk.failed_rows(db, &admin, ada_import, Pass::Run).await;
     let refused = failed_rows.is_err();
     show(
         "download the failed rows of the erased import",
@@ -1411,6 +1440,7 @@ async fn main() -> Result<()> {
     }
     let erased_run = bulk.run(&**client, &admin, ada_import).await?;
     let erased_undo = write(
+        db,
         &app,
         &admin_login.token,
         &admin,
@@ -1424,16 +1454,16 @@ async fn main() -> Result<()> {
         return Err("the erased import could be undone".into());
     }
     let import_get = read(
+        db,
         &app,
-        &mut client,
         &admin,
         "base.bulk_data.import.get",
         json!({"run_id": ada_import}),
     )
     .await?;
     let mapping_list = read(
+        db,
         &app,
-        &mut client,
         &admin,
         "base.bulk_data.mapping.list",
         json!({"record_type": "core/person.contacts"}),
@@ -1467,6 +1497,7 @@ async fn main() -> Result<()> {
     }
 
     let fresh_export = write(
+        db,
         &app,
         &admin_login.token,
         &admin,
@@ -1482,7 +1513,7 @@ async fn main() -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let (_, fresh_csv) = bulk.export_file(&admin, fresh_export).await?;
+    let (_, fresh_csv) = bulk.export_file(db, &admin, fresh_export).await?;
     let fresh_csv = String::from_utf8(fresh_csv)?;
     println!(
         "fresh export {fresh_export}: erased stub={}, original name={}, original email={}",
@@ -1619,9 +1650,9 @@ async fn main() -> Result<()> {
         )
         .await?;
     let held = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second,
         &admin.clone().presenting_step_up(&code(&admin_key, 1)),
         &held,
@@ -1676,9 +1707,9 @@ async fn main() -> Result<()> {
     // A code is accepted once: wait for the authenticator's next step.
     tokio::time::sleep(Duration::from_secs(31)).await;
     let again = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second,
         &admin.clone().presenting_step_up(&code(&admin_key, 1)),
         &again,
@@ -1732,9 +1763,10 @@ async fn main() -> Result<()> {
         let people = app
             .services
             .get::<bilibi_core::person::PersonService>(bilibi_core::person::SERVICE)?;
-        let held = people.read(&admin, PersonId::new(lea)?).await?;
+        let held = people.read(db, &admin, PersonId::new(lea)?).await?;
         people
             .update(
+                db,
                 &admin,
                 held.id,
                 &bilibi_core::person::Update {
@@ -1831,9 +1863,9 @@ async fn main() -> Result<()> {
         .await?;
     tokio::time::sleep(Duration::from_secs(31)).await;
     let lea_request = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second,
         &admin.clone().presenting_step_up(&code(&admin_key, 1)),
         &lea_request,
@@ -1876,7 +1908,7 @@ async fn main() -> Result<()> {
              INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,3,'privacy.request.view'),(1,3,'privacy.request.approve') ON CONFLICT DO NOTHING;",
         )
         .await?;
-    let elsewhere = login(&app, "elsewhere@example.test").await?;
+    let elsewhere = login(db, &app, "elsewhere@example.test").await?;
     let filed = privacy
         .receive(
             &mut client,
@@ -1985,10 +2017,10 @@ async fn main() -> Result<()> {
             INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM users WHERE tenant_id=1 AND id=2; \
             INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,2,4) ON CONFLICT DO NOTHING")
         .await?;
-    let viewer = login(&app, "viewer@example.test").await?;
-    let viewer_key = enroll(&app, &viewer).await?;
-    let admin_agent = agent(&app, &db, &admin, "walkthrough-admin-agent").await?;
-    let viewer_agent = agent(&app, &db, &viewer, "walkthrough-viewer-agent").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
+    let viewer_key = enroll(db, &app, &viewer).await?;
+    let admin_agent = agent(&app, db, &admin, "walkthrough-admin-agent").await?;
+    let viewer_agent = agent(&app, db, &viewer, "walkthrough-viewer-agent").await?;
     let by_agent = privacy
         .receive(
             &mut client,
@@ -2016,17 +2048,18 @@ async fn main() -> Result<()> {
         .await?;
     show(
         "the agent of whoever received and verified it decides",
-        erasure_approval::vote(&app, &admin_agent, &by_agent, true).await,
+        erasure_approval::vote(db, &app, &admin_agent, &by_agent, true).await,
     );
     show(
         "a queued job for the independent person decides",
-        erasure_approval::vote(&app, &viewer.clone().in_job(), &by_agent, true).await,
+        erasure_approval::vote(db, &app, &viewer.clone().in_job(), &by_agent, true).await,
     );
     show(
         "the independent person's agent decides without their code",
-        erasure_approval::vote(&app, &viewer_agent, &by_agent, true).await,
+        erasure_approval::vote(db, &app, &viewer_agent, &by_agent, true).await,
     );
     erasure_approval::vote(
+        db,
         &app,
         &viewer_agent
             .clone()
@@ -2349,7 +2382,7 @@ async fn certificate(privacy: &Privacy, client: &mut Client, scope: &Scope, id: 
 /// redeemed and sealed as the API edge does.
 async fn agent(
     app: &bilibi_web::App,
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     person: &Scope,
     label: &str,
 ) -> Result<Scope> {
@@ -2357,11 +2390,11 @@ async fn agent(
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let refused = |step: &'static str| move |error| format!("{label} {step}: {error:?}");
     let start = access
-        .start_device(CLIENT_ID, label)
+        .start_device(db, CLIENT_ID, label)
         .await
         .map_err(refused("start"))?;
     access
-        .decide(person, &start.user_code, Decision::Approve)
+        .decide(db, person, &start.user_code, Decision::Approve)
         .await
         .map_err(refused("approve"))?;
     // The device may poll now rather than after its interval.
@@ -2373,15 +2406,15 @@ async fn agent(
         )
         .await?;
     let tokens = access
-        .exchange(CLIENT_ID, &start.device_code)
+        .exchange(db, CLIENT_ID, &start.device_code)
         .await
         .map_err(refused("redeem"))?;
     let claims = access
-        .authenticate(&tokens.access_token, None)
+        .authenticate(db, &tokens.access_token, None)
         .await
         .map_err(refused("authenticate"))?;
     Ok(access
-        .seal(&claims, label, None)
+        .seal(db, &claims, label, None)
         .await
         .map_err(refused("seal"))?)
 }

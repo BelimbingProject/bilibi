@@ -5,7 +5,6 @@
 //! prints `ok` or `FAIL`; any `FAIL` exits 1. Contacts and positions are
 //! inserted with plain SQL because only their number matters here; every
 //! write path is proven by the other walkthroughs.
-use bilibi_database::pool;
 use bilibi_person::{PersonService, Search};
 use bilibi_tenancy::Authentication;
 use std::error::Error as Failure;
@@ -40,25 +39,26 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             "BILIBI_PERSON_PROOF=disposable and a fresh disposable DATABASE_URL required".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:45483")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:45483")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let client = db.get().await?;
     let manager = auth.authenticate(&**client, 1, 1, String::new()).await?;
-    drop(client);
+    db.release();
     let people = app.services.get::<PersonService>(bilibi_person::SERVICE)?;
 
-    let (setup, connection) =
-        tokio_postgres::connect(&std::env::var("DATABASE_URL")?, tokio_postgres::NoTls).await?;
-    tokio::spawn(connection);
+    // The walkthrough's own connection, outside the pool it drives.
+    let setup = bilibi_walkthrough_fixture::checking().await?;
     setup
         .batch_execute(&format!(
             "INSERT INTO persons(tenant_id,name,kind,email,phone,code)
@@ -109,7 +109,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
 
     // One pooled connection, so the search runs on the backend whose
     // statistics are flushed (when it next goes idle) and read below.
-    db.resize(1);
+    pool.resize(1);
     let flush = || async {
         let client = db.get().await?;
         client
@@ -119,7 +119,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     };
     flush().await?;
     let before = rows_read(&setup).await?;
-    let page = people.search(&manager, &search("NEEDLE")).await?;
+    let page = people.search(db, &manager, &search("NEEDLE")).await?;
     flush().await?;
     let read = rows_read(&setup).await? - before;
     check(
@@ -134,18 +134,18 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         ),
     );
 
-    let page = people.search(&manager, &search("haystack")).await?;
+    let page = people.search(db, &manager, &search("haystack")).await?;
     check(
         names(&page) == ["Contact 7778"],
         &format!("a term matches part of a work role ({:?})", names(&page)),
     );
-    let page = people.search(&manager, &search("w7778@corp")).await?;
+    let page = people.search(db, &manager, &search("w7778@corp")).await?;
     check(
         names(&page) == ["Contact 7778"],
         &format!("a term matches part of a work email ({:?})", names(&page)),
     );
 
-    let page = people.search(&manager, &search("r_s")).await?;
+    let page = people.search(db, &manager, &search("r_s")).await?;
     check(
         names(&page) == ["Under_score Person"],
         &format!(
@@ -153,7 +153,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             names(&page)
         ),
     );
-    let page = people.search(&manager, &search("0%")).await?;
+    let page = people.search(db, &manager, &search("0%")).await?;
     check(
         names(&page) == ["Percent 100% Person"],
         &format!(
@@ -161,12 +161,14 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             names(&page)
         ),
     );
-    let page = people.search(&manager, &search("contact19999@")).await?;
+    let page = people
+        .search(db, &manager, &search("contact19999@"))
+        .await?;
     check(
         names(&page) == ["Contact 19999"],
         &format!("a term still matches a personal email ({:?})", names(&page)),
     );
-    let page = people.search(&manager, &search("6012001999")).await?;
+    let page = people.search(db, &manager, &search("6012001999")).await?;
     check(
         page.total == 10,
         &format!(
@@ -174,7 +176,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             page.total
         ),
     );
-    let page = people.search(&manager, &search("contact_1999")).await?;
+    let page = people.search(db, &manager, &search("contact_1999")).await?;
     check(
         page.total == 11,
         &format!(
@@ -189,7 +191,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         )
         .await?
         .get(0);
-    let page = people.search(&manager, &search("")).await?;
+    let page = people.search(db, &manager, &search("")).await?;
     check(
         page.total == all,
         &format!(

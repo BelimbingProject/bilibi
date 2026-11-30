@@ -8,6 +8,7 @@
 //! may read. An access export is the same disclosure: a reader with any field
 //! restricted downloads it only through this path.
 use crate::{Privacy, FIELD_REVEAL, STEP_UP_REVEAL};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_grid::query::QueryError;
 use bilibi_tenancy::Scope;
@@ -27,9 +28,16 @@ fn reason_text(reason: &str) -> Result<&str> {
     Ok(reason)
 }
 
+/// Where a reveal reads: the caller's own unit, or inside its write.
+enum At<'a, 'b> {
+    Unit(&'a mut Db),
+    Write(&'a tokio_postgres::Transaction<'b>),
+}
+
 impl Privacy {
     /// Reveal inside an existing write. The disclosure audit commits separately
-    /// so it survives rollback after the value has been read.
+    /// (an independent connection, ADR 38) so it survives rollback after the
+    /// value has been read.
     pub async fn reveal_field_in(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
@@ -39,7 +47,7 @@ impl Privacy {
         record: &Value,
         reason: &str,
     ) -> Result<Option<String>> {
-        self.reveal(Some(tx), scope, table, field, record, reason)
+        self.reveal(At::Write(tx), scope, table, field, record, reason)
             .await
     }
     /// The full value of `field` of the `table` record keyed `record`, for a
@@ -49,18 +57,20 @@ impl Privacy {
     /// record the reader may not read is `NotFound`.
     pub async fn reveal_field(
         &self,
+        db: &mut Db,
         scope: &Scope,
         table: &str,
         field: &str,
         record: &Value,
         reason: &str,
     ) -> Result<Option<String>> {
-        self.reveal(None, scope, table, field, record, reason).await
+        self.reveal(At::Unit(db), scope, table, field, record, reason)
+            .await
     }
 
     async fn reveal(
         &self,
-        tx: Option<&tokio_postgres::Transaction<'_>>,
+        mut at: At<'_, '_>,
         scope: &Scope,
         table: &str,
         field: &str,
@@ -77,20 +87,22 @@ impl Privacy {
         {
             return Err(Error::Invalid);
         }
-        match tx {
-            Some(tx) => bilibi_authz::authorize_key(tx, scope, FIELD_REVEAL).await?,
-            None => {
-                bilibi_authz::authorize_key(&**self.db.get().await?, scope, FIELD_REVEAL).await?
+        match &at {
+            At::Write(tx) => bilibi_authz::authorize_key(*tx, scope, FIELD_REVEAL).await?,
+            At::Unit(db) => {
+                bilibi_authz::authorize_key(&**db.get().await?, scope, FIELD_REVEAL).await?
             }
         }
         let target = format!("{table}.{field}:{}", record_text(record));
         self.step_up.require(scope, STEP_UP_REVEAL, &target).await?;
         let grant = self.issuer.reveal(scope, table, field);
-        let value = match tx {
-            Some(tx) => {
+        let value = match &mut at {
+            At::Write(tx) => {
                 bilibi_grid::query::reveal_on(tx, scope, &grant, table, field, record).await
             }
-            None => bilibi_grid::query::reveal(&self.db, scope, &grant, table, field, record).await,
+            At::Unit(db) => {
+                bilibi_grid::query::reveal(db, scope, &grant, table, field, record).await
+            }
         }
         .map_err(|error| match error {
             QueryError::Database(error) => error,
@@ -98,16 +110,20 @@ impl Privacy {
             _ => Error::Invalid,
         })?
         .ok_or(Error::NotFound)?;
-        let mut client = if tx.is_some() {
-            self.db
-                .try_get_detached("the reveal audit must survive the surrounding write's rollback")
-                .await?
-        } else {
-            self.db.get().await?
+        let mut independent;
+        let client = match at {
+            At::Write(_) => {
+                independent = self
+                    .independent
+                    .open("the reveal audit must survive the surrounding write's rollback");
+                independent.try_get().await?;
+                independent.get_mut().await?
+            }
+            At::Unit(db) => db.get_mut().await?,
         };
         // Rechecked in the recording transaction: a capability removed since
         // the read returns nothing.
-        let tx = recheck(&mut client, scope).await?;
+        let tx = recheck(client, scope).await?;
         record_action(
             &tx,
             scope,

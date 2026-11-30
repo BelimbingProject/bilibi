@@ -2,6 +2,7 @@
 //! claim that an unobserved subsystem is healthy. No credentials are rendered.
 use super::{render, Pages};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::Result;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Card, Fact, Facts, Header, Html};
@@ -117,13 +118,13 @@ fn card(id: &str, title: &str, values: Vec<(&str, Option<String>)>) -> Result<Ht
     })
 }
 
-pub(super) async fn page(pages: &Pages, scope: &Scope) -> Result<String> {
-    let process = pages.perf.process().await;
-    let diagnostics = pages.perf.diagnostics().await;
+pub(super) async fn page(db: &mut Db, pages: &Pages, scope: &Scope) -> Result<String> {
+    let process = pages.perf.process(db).await;
+    let diagnostics = pages.perf.diagnostics(db).await;
     // A new live query, independent of the successful route authorization.
     // On socket connections there is no network host address to invent.
     let database = tokio::time::timeout(Duration::from_secs(3), async {
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         let row = client.query_one("SELECT current_database(), coalesce(inet_server_addr()::text, 'Unix socket'), current_setting('server_version')", &[]).await?;
         Ok::<_, bilibi_database::Error>((row.get::<_, String>(0), row.get::<_, String>(1), row.get::<_, String>(2)))
     }).await.ok().and_then(|result| result.ok());
@@ -133,13 +134,14 @@ pub(super) async fn page(pages: &Pages, scope: &Scope) -> Result<String> {
         "Unreachable"
     };
     let locale = async {
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         pages.locales.resolve_global(&**client, scope, None).await
     };
     let locale = tokio::time::timeout(Duration::from_secs(3), locale)
         .await
         .ok()
         .and_then(|result| result.ok());
+    db.release();
     let hostname = tokio::task::spawn_blocking(|| {
         std::fs::read_to_string("/proc/sys/kernel/hostname")
             .ok()
@@ -154,14 +156,14 @@ pub(super) async fn page(pages: &Pages, scope: &Scope) -> Result<String> {
         .ok()
         .flatten();
     let queue = tokio::time::timeout(Duration::from_secs(3), async {
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         bilibi_queue::health_status(&**client).await
     })
     .await
     .ok()
     .and_then(|result| result.ok());
     let readers = tokio::time::timeout(Duration::from_secs(3), async {
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         bilibi_residents::health_status(&**client).await
     })
     .await
@@ -172,11 +174,11 @@ pub(super) async fn page(pages: &Pages, scope: &Scope) -> Result<String> {
             "Unavailable".to_owned()
         }
         _ if !diagnostics.recording => "Disabled (history available)".to_owned(),
-        _ => pages.perf.health_status().await,
+        _ => pages.perf.health_status(db).await,
     };
     // What the mailer would do with a message now: a dev mailbox outside a
     // development installation refuses, and this is where an operator sees why.
-    let mail = match tokio::time::timeout(Duration::from_secs(3), pages.mailer.ready()).await {
+    let mail = match tokio::time::timeout(Duration::from_secs(3), pages.mailer.ready(db)).await {
         Ok(Ok(())) => Some(pages.mailer.describe()),
         Ok(Err(bilibi_mail::Error::Config(why))) => Some(format!("Not sending: {why}")),
         _ => None,
@@ -240,7 +242,7 @@ pub(super) async fn page(pages: &Pages, scope: &Scope) -> Result<String> {
                 ),
                 ("Database", database.as_ref().map(|d| d.0.clone())),
                 ("Host", database.as_ref().map(|d| d.1.clone())),
-                ("Pool Size", text(pages.db.status().max_size)),
+                ("Pool Size", text(db.status().max_size)),
                 ("Connection", text(connected)),
             ],
         )?,
@@ -315,13 +317,13 @@ impl bilibi_ui::page::LiveState<Scope, bilibi_database::Error> for Snapshot {
     ) -> bilibi_ui::page::LiveFuture<'a, bilibi_database::Error> {
         Box::pin(async move {
             self.pages
-                .authorize(request.scope, super::INFO_VIEW)
+                .authorize(request.db, request.scope, super::INFO_VIEW)
                 .await?;
             if matches!(request.input, bilibi_ui::page::LiveInput::Event(_)) {
                 return Err(bilibi_database::Error::Invalid);
             }
             if self.html.is_none() {
-                self.html = Some(page(&self.pages, request.scope).await?);
+                self.html = Some(page(request.db, &self.pages, request.scope).await?);
             }
             Ok(bilibi_ui::page::LiveBody {
                 html: self.html.clone().ok_or(bilibi_database::Error::Internal)?,

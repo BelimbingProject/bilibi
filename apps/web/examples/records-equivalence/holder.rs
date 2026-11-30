@@ -49,18 +49,15 @@ bilibi_records::holder!(
 );
 
 pub async fn insert(
-    db: &Db,
+    db: &mut Db,
     boundary: &MutationBoundary,
     records: &Records,
     scope: &Scope,
     notes: &[(i64, &str, &str, Option<i64>)],
 ) -> Result<()> {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut client,
-            scope.mutation_context("records_equivalence.create"),
-        )
+        .begin(client, scope.mutation_context("records_equivalence.create"))
         .await?;
     for &(id, kind, source, owner) in notes {
         let checked = records

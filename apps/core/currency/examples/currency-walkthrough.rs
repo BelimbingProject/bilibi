@@ -8,7 +8,8 @@
 //! BILIBI_CURRENCY_DEMO=disposable cargo run -p bilibi-currency --example currency-walkthrough --locked
 //! ```
 use bilibi_currency::{Currencies, Date, Decimal, RateInput, Request, SERVICE};
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use std::str::FromStr;
@@ -59,9 +60,11 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_CURRENCY_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_CURRENCY_DEMO=disposable for this walkthrough".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35574")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35574")?;
     let currencies = app.services.get::<Currencies>(SERVICE)?;
     let boundary = app
         .services
@@ -69,18 +72,18 @@ async fn main() -> Result<(), Error> {
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(&login.token).await?)
+        Ok(app.security.guard(db, &login.token).await?)
     }
-    let admin = login(&app, "admin@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
-    let other = login(&app, "manager@other.example.test").await?;
-    grants.reconcile().await?;
-    let mut client = db.get().await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
+    let other = login(db, &app, "manager@other.example.test").await?;
+    grants.reconcile(db).await?;
+    let client = db.get_mut().await?;
     // Re-runs start from the seeded list.
     client
         .batch_execute("DELETE FROM currency_rates; DELETE FROM currency_tenant_used; DELETE FROM base_settings WHERE key='currency.base'")
@@ -94,7 +97,7 @@ async fn main() -> Result<(), Error> {
     println!("== a person without the capability");
     {
         let mut tx = boundary
-            .begin(&mut client, viewer.mutation_context("currency.base"))
+            .begin(client, viewer.mutation_context("currency.base"))
             .await?;
         show(
             "viewer sets the base MYR",
@@ -107,7 +110,7 @@ async fn main() -> Result<(), Error> {
     }
     {
         let mut tx = boundary
-            .begin(&mut client, viewer.mutation_context("currency.rate"))
+            .begin(client, viewer.mutation_context("currency.rate"))
             .await?;
         let input = RateInput {
             from: "USD".into(),
@@ -132,7 +135,7 @@ async fn main() -> Result<(), Error> {
     );
     {
         let mut tx = boundary
-            .begin(&mut client, admin.mutation_context("currency.setup"))
+            .begin(client, admin.mutation_context("currency.setup"))
             .await?;
         show(
             "base MYR (tenant)",
@@ -219,7 +222,7 @@ async fn main() -> Result<(), Error> {
         );
         tx.commit().await?;
     }
-    let sql: &tokio_postgres::Client = &client;
+    let sql: &tokio_postgres::Client = client;
     show(
         "base (tenant)",
         currencies.base(sql, &admin, None).await?.map(|c| c.code),
@@ -375,7 +378,7 @@ async fn main() -> Result<(), Error> {
     println!("== a new record checks its currency");
     {
         let mut tx = boundary
-            .begin(&mut client, admin.mutation_context("currency.check"))
+            .begin(client, admin.mutation_context("currency.check"))
             .await?;
         show(
             "check USD (used) for a new record",
@@ -407,7 +410,7 @@ async fn main() -> Result<(), Error> {
         );
         tx.commit().await?;
     }
-    let sql: &tokio_postgres::Client = &client;
+    let sql: &tokio_postgres::Client = client;
     show(
         "CHF is used after the check committed",
         currencies.get(sql, &admin, "CHF").await?.map(|c| c.used),

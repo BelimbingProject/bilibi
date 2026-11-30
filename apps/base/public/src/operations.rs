@@ -85,8 +85,8 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let public = public()?;
-            let client = public.db.get().await.map_err(Error::from)?;
-            let site = public.site_of(&**client, scope).await.map_err(found)?;
+            let client = _client.sql_client().await?;
+            let site = public.site_of(client, scope).await.map_err(found)?;
             Ok(Output::Data(Data::Json(json!({
                 "site": site.map(|site| site.to_json()),
             }))))
@@ -179,13 +179,13 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 38).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = public()?.db.get().await.map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let pooled = client.sql_client().await?;
+                    self.preview_on(pooled, scope, input).await
                 }
             }
         })

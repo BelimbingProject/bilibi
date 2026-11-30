@@ -1,6 +1,6 @@
 //! Manual service walkthrough against an explicitly supplied disposable DB.
 //! No test harness or assertions; prints storage outcomes for inspection.
-use bilibi_database::{pool, MutationBoundary, Result};
+use bilibi_database::{MutationBoundary, Result};
 use bilibi_module_registry::{Catalog, Contribution, Provenance, Services};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{
@@ -9,7 +9,6 @@ use bilibi_settings::{
 };
 use bilibi_tenancy::{Authentication, PartyProofs, Scope};
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 const SCOPES: &[ScopeKind] = &[
     ScopeKind::Global,
@@ -50,12 +49,23 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(
+        &std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?,
+    )?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -75,7 +85,7 @@ async fn main() -> Result<()> {
         .await?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let actor = authentication
         .authenticate(&**client, 1, 1, "walkthrough".into())
         .await?;
@@ -102,10 +112,7 @@ async fn main() -> Result<()> {
     // Reset only our specimen keys, using the owner API, so reruns are readable.
     for target in [user, company, Target::Tenant, Target::Global] {
         let mut tx = boundary
-            .begin(
-                &mut client,
-                actor.mutation_context("settings.walkthrough.reset"),
-            )
+            .begin(client, actor.mutation_context("settings.walkthrough.reset"))
             .await?;
         for key in [
             "walkthrough.preference",
@@ -116,7 +123,7 @@ async fn main() -> Result<()> {
         }
         tx.commit().await?;
     }
-    show(&settings, &client, &actor, user, "initial default").await?;
+    show(&settings, client, &actor, user, "initial default").await?;
     for (target, value) in [
         (Target::Global, "global"),
         (Target::Tenant, "tenant"),
@@ -124,10 +131,7 @@ async fn main() -> Result<()> {
         (user, "user"),
     ] {
         let mut tx = boundary
-            .begin(
-                &mut client,
-                actor.mutation_context("settings.walkthrough.put"),
-            )
+            .begin(client, actor.mutation_context("settings.walkthrough.put"))
             .await?;
         settings
             .put(
@@ -139,12 +143,12 @@ async fn main() -> Result<()> {
             )
             .await?;
         tx.commit().await?;
-        show(&settings, &client, &actor, user, "after override").await?;
+        show(&settings, client, &actor, user, "after override").await?;
     }
     for target in [user, company, Target::Tenant, Target::Global] {
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 actor.mutation_context("settings.walkthrough.delete"),
             )
             .await?;
@@ -152,12 +156,12 @@ async fn main() -> Result<()> {
             .delete(&mut tx, &actor, target, "walkthrough.preference")
             .await?;
         tx.commit().await?;
-        show(&settings, &client, &actor, user, "after delete").await?;
+        show(&settings, client, &actor, user, "after delete").await?;
     }
     let mut notices = settings.subscribe();
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             actor.mutation_context("settings.walkthrough.rollback"),
         )
         .await?;
@@ -181,10 +185,10 @@ async fn main() -> Result<()> {
     println!("notification before rollback: {:?}", notices.try_recv());
     tx.rollback().await?;
     println!("notification after rollback: {:?}", notices.try_recv());
-    show(&settings, &client, &actor, user, "after rollback").await?;
+    show(&settings, client, &actor, user, "after rollback").await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             actor.mutation_context("settings.walkthrough.secret"),
         )
         .await?;
@@ -246,7 +250,7 @@ async fn main() -> Result<()> {
         );
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 actor.mutation_context("settings.walkthrough.invalid-key"),
             )
             .await?;
@@ -274,7 +278,7 @@ async fn main() -> Result<()> {
     );
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             actor.mutation_context("settings.walkthrough.invalid"),
         )
         .await?;
@@ -301,7 +305,7 @@ async fn main() -> Result<()> {
     );
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             actor.mutation_context("settings.walkthrough.revoked"),
         )
         .await?;
@@ -327,7 +331,7 @@ async fn main() -> Result<()> {
     println!("other tenant runtime state: {}", state.value);
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             other.mutation_context("settings.walkthrough.nonoperator"),
         )
         .await?;

@@ -13,6 +13,7 @@ use crate::{
     bounded, Artifacts, Error, HtmlOwner, Operation, Owned, PdfArtifact, PdfOptions, PdfOwner,
     Reference,
 };
+use bilibi_database::Db;
 use bilibi_database::MutationTransaction;
 use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{Execution, Handler, HandlerFuture, HandlerService, JobRef, Outcome, Worker};
@@ -112,8 +113,10 @@ pub trait QueuedPdfOwner: PdfOwner + HtmlOwner {
     fn worker_id(&self) -> &'static str;
     /// Resolve the request ID into current data, options and a mode. Read
     /// passwords from the owner's own secure store here, never from the job.
+    /// `client` is the job's own connection (ADR 38).
     fn pdf_request<'a>(
         &'a self,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         execution: &'a Execution,
         company: OrganisationId,
         reference: &'a Reference,
@@ -121,9 +124,11 @@ pub trait QueuedPdfOwner: PdfOwner + HtmlOwner {
     ) -> RequestFuture<'a>;
     /// Called once per successful render, at least once per request. An error
     /// retries the whole job and may store another artifact; retention owns
-    /// cleanup. Use `rendered.request_id` as the idempotency key.
+    /// cleanup. Use `rendered.request_id` as the idempotency key. `db` is the
+    /// job's unit of work (ADR 38); write in `execution.begin`'s transaction.
     fn pdf_rendered<'a>(
         &'a self,
+        db: &'a mut bilibi_database::Db,
         execution: &'a Execution,
         company: OrganisationId,
         reference: &'a Reference,
@@ -171,8 +176,13 @@ pub struct PdfRenderHandler<O> {
     owner: Arc<O>,
 }
 impl<O: QueuedPdfOwner> Handler for PdfRenderHandler<O> {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.run(execution, args))
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.run(db, execution, args))
     }
 }
 /// Refusal cancels (retrying cannot help); everything else is bounded retry.
@@ -186,7 +196,7 @@ fn failed(error: &Error, retry: &'static str) -> Outcome {
     }
 }
 impl<O: QueuedPdfOwner> PdfRenderHandler<O> {
-    async fn run(&self, execution: &Execution, args: Value) -> Outcome {
+    async fn run(&self, db: &mut Db, execution: &Execution, args: Value) -> Outcome {
         let Some(job) = Job::parse(&args) else {
             return Outcome::Cancel("pdf_args_refused");
         };
@@ -196,7 +206,7 @@ impl<O: QueuedPdfOwner> PdfRenderHandler<O> {
         let Some(scope) = execution.scope() else {
             return Outcome::Cancel("pdf_forbidden");
         };
-        let Ok(client) = self.artifacts.db.get().await else {
+        let Ok(client) = db.get().await else {
             return Outcome::Retry("pdf_database_unavailable");
         };
         let owned = self.artifacts.for_owner(scope, job.company, &*self.owner);
@@ -206,10 +216,15 @@ impl<O: QueuedPdfOwner> PdfRenderHandler<O> {
         {
             return failed(&error, "pdf_authorize_failed");
         }
-        drop(client);
         let request = match self
             .owner
-            .pdf_request(execution, job.company, &job.reference, &job.request_id)
+            .pdf_request(
+                &**client,
+                execution,
+                job.company,
+                &job.reference,
+                &job.request_id,
+            )
             .await
         {
             Ok(request) => request,
@@ -218,38 +233,34 @@ impl<O: QueuedPdfOwner> PdfRenderHandler<O> {
         let reference = job.reference.clone();
         let rendered = match request.mode {
             PdfMode::Inline => {
-                let Ok(mut client) = self.artifacts.db.get().await else {
-                    return Outcome::Retry("pdf_database_unavailable");
-                };
                 owned
-                    .render_inline_with(&mut client, reference, &request.data, &request.options)
+                    .render_inline_with(db, reference, &request.data, &request.options)
                     .await
             }
             PdfMode::View => {
-                let Ok(mut client) = self.artifacts.db.get().await else {
-                    return Outcome::Retry("pdf_database_unavailable");
-                };
                 owned
-                    .render_view_with(&mut client, reference, &request.data, &request.options)
+                    .render_view_with(db, reference, &request.data, &request.options)
                     .await
             }
             PdfMode::Document => {
                 if !request.data.is_object() {
                     return failed(&Error::Invalid, "pdf_render_failed");
                 }
-                let bytes = match self
+                let facts = match self
                     .owner
-                    .render_pdf(scope, job.company, &job.reference, &request.data)
+                    .pdf_data(&**client, scope, job.company, &job.reference, &request.data)
                     .await
                 {
+                    Ok(facts) => facts,
+                    Err(error) => return failed(&error, "pdf_render_failed"),
+                };
+                db.release();
+                let bytes = match self.owner.render_pdf(facts).await {
                     Ok(bytes) => bytes,
                     Err(error) => return failed(&error, "pdf_render_failed"),
                 };
-                let Ok(mut client) = self.artifacts.db.get().await else {
-                    return Outcome::Retry("pdf_database_unavailable");
-                };
                 owned
-                    .persist_pdf(&mut client, reference, &bytes, &request.options)
+                    .persist_pdf(db, reference, &bytes, &request.options)
                     .await
             }
         };
@@ -265,7 +276,7 @@ impl<O: QueuedPdfOwner> PdfRenderHandler<O> {
         };
         match self
             .owner
-            .pdf_rendered(execution, job.company, &job.reference, rendered)
+            .pdf_rendered(db, execution, job.company, &job.reference, rendered)
             .await
         {
             Ok(()) => Outcome::Completed,

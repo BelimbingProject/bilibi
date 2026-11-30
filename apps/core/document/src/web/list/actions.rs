@@ -6,6 +6,7 @@
 use super::Index;
 use crate::web::{file_path, preview_path, render};
 use crate::{Document, Filter};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -48,7 +49,12 @@ impl Index {
     /// about access: the frame's route repeats the download's authorization
     /// (`core.document.download` and the grant's download permission) on every
     /// read, and this only refuses a row that offers no file the reader may take.
-    pub(super) async fn open_preview(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    pub(super) async fn open_preview(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        value: &Value,
+    ) -> Result<()> {
         let Some(id) = value["id"]
             .as_str()
             .and_then(|id| id.parse::<i64>().ok())
@@ -59,9 +65,9 @@ impl Index {
         let allowed = self
             .pages
             .documents
-            .granted(scope, &[id], "download")
+            .granted(db, scope, &[id], "download")
             .await?;
-        let document = match self.pages.documents.get(scope, id).await {
+        let document = match self.pages.documents.get(db, scope, id).await {
             Ok(document) if allowed.contains(&id) => Some(document),
             Ok(_) | Err(Error::NotFound | Error::Forbidden) => None,
             Err(error) => return Err(error),
@@ -70,7 +76,7 @@ impl Index {
             Some(document) => self
                 .pages
                 .documents
-                .latest_revisions(scope, std::slice::from_ref(document))
+                .latest_revisions(db, scope, std::slice::from_ref(document))
                 .await?
                 .remove(&id),
             None => None,
@@ -102,8 +108,13 @@ impl Index {
     }
 
     /// Opens the delete confirmation for one row (its `id`) or the ticked rows.
-    pub(super) async fn request_delete(&mut self, scope: &Scope, value: &Value) -> Result<()> {
-        if !self.pages.documents.may_manage(scope).await? {
+    pub(super) async fn request_delete(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        value: &Value,
+    ) -> Result<()> {
+        if !self.pages.documents.may_manage(db, scope).await? {
             self.flash = Some((
                 StatusKind::Error,
                 "You do not have permission to delete documents.".into(),
@@ -135,6 +146,7 @@ impl Index {
     /// The ids a confirmed delete takes, or why it takes none.
     async fn targets(
         &self,
+        db: &Db,
         scope: &Scope,
         what: &Deletion,
     ) -> Result<std::result::Result<Vec<i64>, String>> {
@@ -150,7 +162,7 @@ impl Index {
                     page_size: (MAX_DELETE + selection.excluded.len() + 1).min(LIST_PAGE) as i64,
                     ..self.filter()
                 };
-                let page = self.pages.documents.list(scope, &filter).await?;
+                let page = self.pages.documents.list(db, scope, &filter).await?;
                 let total = page.total.max(0) as usize;
                 if total > LIST_PAGE {
                     return Ok(Err(format!(
@@ -184,18 +196,23 @@ impl Index {
     /// Deletes each document through `core.document.delete`, one reviewed
     /// write apiece, so a refusal (a retained or held revision, a changed
     /// version, no manage grant) keeps that document and the rest still go.
-    pub(super) async fn delete(&mut self, scope: &Scope, credential: &str) -> Result<()> {
+    pub(super) async fn delete(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(what) = self.confirm.take() else {
             return Ok(());
         };
-        if !self.pages.documents.may_manage(scope).await? {
+        if !self.pages.documents.may_manage(db, scope).await? {
             self.flash = Some((
                 StatusKind::Error,
                 "You do not have permission to delete documents.".into(),
             ));
             return Ok(());
         }
-        let ids = match self.targets(scope, &what).await? {
+        let ids = match self.targets(db, scope, &what).await? {
             Ok(ids) => ids,
             Err(message) => {
                 self.flash = Some((StatusKind::Error, message));
@@ -204,7 +221,7 @@ impl Index {
         };
         let mut outcome = Outcome::default();
         for id in ids {
-            let document = match self.pages.documents.get(scope, id).await {
+            let document = match self.pages.documents.get(db, scope, id).await {
                 Ok(document) => document,
                 Err(Error::NotFound | Error::Forbidden) => {
                     outcome.refused.push((
@@ -229,6 +246,7 @@ impl Index {
             let result = self
                 .pages
                 .submit(
+                    db,
                     scope,
                     credential,
                     "delete",

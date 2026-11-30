@@ -16,5 +16,8 @@ serde_json.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
 
+[dev-dependencies]
+bilibi-database-pool.workspace = true
+
 [lints]
 workspace = true

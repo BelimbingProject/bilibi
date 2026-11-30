@@ -1,6 +1,6 @@
 //! Server-side tenant and platform provisioning commands.
 use bilibi_company::{self as primary, NewCompany, ProvisionOutcome};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_user::{FirstTenantOwnerError, TenantOwnerTarget};
 
 const TENANT_USAGE: &str = "usage: bilibi-web tenant-provision --tenant-name NAME --company-name NAME --company-code CODE [--owner-email ADDRESS]\n       bilibi-web tenant-provision --tenant-id ID --owner-email ADDRESS";
@@ -58,7 +58,14 @@ fn parse(command: &str, args: &[String]) -> Result<Options> {
 /// `--owner-email` selects Core User's first-owner bootstrap, which also
 /// handles reissue. The other provisioning paths create tenant and company
 /// data through Core Company.
-pub async fn provision(db: &Db, command: &str, args: &[String]) -> Result<()> {
+pub async fn provision(
+    pool: &bilibi_database_pool::Pool,
+    command: &str,
+    args: &[String],
+) -> Result<()> {
+    // This command's unit of work (ADR 38).
+    let mut unit = pool.open();
+    let db = &mut unit;
     let options = parse(command, args)?;
     let company = NewCompany {
         name: options.company_name.unwrap_or_default(),
@@ -97,8 +104,8 @@ pub async fn provision(db: &Db, command: &str, args: &[String]) -> Result<()> {
             eprintln!("Set APP_ORIGIN to this installation's public origin.");
             Error::Invalid
         })?;
-        let app = crate::App::new(db.clone(), &origin)?;
-        match app.secure_origin().await {
+        let app = crate::App::new(pool, &origin)?;
+        match app.secure_origin(db).await {
             Ok(true) => {}
             Ok(false) | Err(Error::Invalid) => {
                 eprintln!(
@@ -108,7 +115,7 @@ pub async fn provision(db: &Db, command: &str, args: &[String]) -> Result<()> {
             }
             Err(error) => return Err(error),
         }
-        return match app.user.provision_tenant_owner(target, &email).await {
+        return match app.user.provision_tenant_owner(db, target, &email).await {
             Ok((tenant, invitation)) => {
                 println!(
                     "Tenant {tenant}: Owner invitation {} sent to {}. The owner must use the emailed link to create a new sign-in.",

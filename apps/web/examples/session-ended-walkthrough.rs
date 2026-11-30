@@ -23,7 +23,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_base::events::{DELIVER, PRINCIPAL};
 use bilibi_base::queue::{Config, Executor};
 use bilibi_base::session::{session_id, Sessions};
-use bilibi_database::{pool, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
 use serde_json::Value;
@@ -36,7 +36,6 @@ const ENDED: &str = "core/user.session_ended";
 const SUBSCRIBER: &str = "session_listener/presence.sessions";
 
 struct Proof {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     sessions: Arc<Sessions>,
     users: Arc<bilibi_user::UserService>,
@@ -51,12 +50,13 @@ struct Signed {
 }
 impl Proof {
     /// A browser session for the account, as sign-in stores it.
-    async fn sign_in(&mut self, tenant: i64, user: i64) -> Result<Signed> {
-        self.sign_in_as(tenant, user, None).await
+    async fn sign_in(&mut self, db: &Db, tenant: i64, user: i64) -> Result<Signed> {
+        self.sign_in_as(db, tenant, user, None).await
     }
     /// With `impersonator`, the operator's session viewing `user`.
     async fn sign_in_as(
         &mut self,
+        db: &Db,
         tenant: i64,
         user: i64,
         impersonator: Option<i64>,
@@ -64,7 +64,7 @@ impl Proof {
         let token = uuid::Uuid::new_v4().simple().to_string();
         let csrf = uuid::Uuid::new_v4().simple().to_string();
         let id = session_id(&token);
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         client.execute(
             "INSERT INTO sessions(id,tenant_id,user_id,csrf,impersonator_id,expires_at,authentication_authority) VALUES($1,$2,$3,$4,$5,now()+interval '24 hours','portable')",
             &[&id, &tenant, &user, &csrf, &impersonator],
@@ -79,8 +79,15 @@ impl Proof {
         self.secrets.push(csrf);
         Ok(Signed { token, id, scope })
     }
-    async fn show(&self, label: &str, signed: &Signed, proof: &Scope, account: i64) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn show(
+        &self,
+        db: &Db,
+        label: &str,
+        signed: &Signed,
+        proof: &Scope,
+        account: i64,
+    ) -> Result<()> {
+        let client = db.get().await?;
         println!(
             "   {label}: stands {}, account {account} signed in (tenant {}) {}",
             self.sessions.stands(&**client, &signed.scope).await?,
@@ -89,8 +96,8 @@ impl Proof {
         );
         Ok(())
     }
-    async fn notices(&self, heading: &str) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn notices(&self, db: &Db, heading: &str) -> Result<()> {
+        let client = db.get().await?;
         let rows = client
             .query(
                 "SELECT tenant_id,subject,payload FROM base_events WHERE name=$1 ORDER BY id",
@@ -108,14 +115,11 @@ impl Proof {
         }
         Ok(())
     }
-    async fn terminate(&self, operator: &Signed, target: &Signed) -> Result<()> {
-        let mut client = self.db.get().await?;
+    async fn terminate(&self, db: &mut Db, operator: &Signed, target: &Signed) -> Result<()> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(
-                &mut client,
-                operator.scope.mutation_context("session.terminate"),
-            )
+            .begin(client, operator.scope.mutation_context("session.terminate"))
             .await?;
         let outcome = self
             .sessions
@@ -134,32 +138,41 @@ async fn main() -> Result<()> {
     bilibi_domains::link();
     bilibi_extensions::link();
     let phase = std::env::args().nth(1).unwrap_or_default();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_web::verify_composition(db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let events = services.get::<bilibi_base::events::Events>(bilibi_base::events::SERVICE)?;
     println!(
         "mounted subscribers: {:?}",
         events.subscribers().collect::<Vec<_>>()
     );
     let proof = Proof {
-        db: db.clone(),
         boundary: services.get("base/database.mutations")?,
         sessions: services.get("base/session.sessions")?,
         users: services.get("core/user.accounts")?,
         secrets: Vec::new(),
     };
     match phase.as_str() {
-        "end" => end(proof, &services, &grants).await,
-        "deliver" => deliver(&proof, &services).await,
+        "end" => end(db, proof, &services, &grants).await,
+        "deliver" => deliver(db, &pool, &services).await,
         _ => {
             println!("name a phase: end, then deliver");
             Err(Error::Invalid)
@@ -167,49 +180,50 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn end(mut proof: Proof, services: &Services, grants: &Grants) -> Result<()> {
+async fn end(db: &mut Db, mut proof: Proof, services: &Services, grants: &Grants) -> Result<()> {
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let other_admin = authentication
         .authenticate(&**client, 2, 5, "walkthrough".into())
         .await?;
-    drop(client);
+    db.release();
     // Declaration grants nothing: each tenant's administrator grants delivery
     // on Automation access (`Grants::set_system`), behind a step-up code this
     // walkthrough does not enrol, so it writes the grant row that page writes.
     for tenant in [1_i64, 2] {
-        proof.db.get().await?.execute(
+        db.get().await?.execute(
             "INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES($1,$2,$3,true) ON CONFLICT(tenant_id,principal,capability) DO UPDATE SET is_allowed=true",
             &[&tenant, &PRINCIPAL, &DELIVER],
         ).await?;
     }
-    grants.reconcile().await?;
-    let operator = proof.sign_in(1, 4).await?;
+    grants.reconcile(db).await?;
+    let operator = proof.sign_in(db, 1, 4).await?;
 
     println!("signed out: staff@example.test (account 3) signs out through Core User");
-    let staff = proof.sign_in(1, 3).await?;
-    proof.show("before", &staff, &staff.scope, 3).await?;
+    let staff = proof.sign_in(db, 1, 3).await?;
+    proof.show(db, "before", &staff, &staff.scope, 3).await?;
     proof
-        .show("before, asked from tenant 2", &staff, &other_admin, 3)
+        .show(db, "before, asked from tenant 2", &staff, &other_admin, 3)
         .await?;
-    proof.users.logout(&staff.token, &staff.scope.csrf).await?;
-    proof.show("after", &staff, &staff.scope, 3).await?;
+    proof
+        .users
+        .logout(db, &staff.token, &staff.scope.csrf)
+        .await?;
+    proof.show(db, "after", &staff, &staff.scope, 3).await?;
 
     println!("terminated: an operator ends one of viewer@example.test's (account 2) two sessions");
-    let first = proof.sign_in(1, 2).await?;
-    let second = proof.sign_in(1, 2).await?;
-    proof.terminate(&operator, &first).await?;
+    let first = proof.sign_in(db, 1, 2).await?;
+    let second = proof.sign_in(db, 1, 2).await?;
+    proof.terminate(db, &operator, &first).await?;
     proof
-        .show("terminated session", &first, &first.scope, 2)
+        .show(db, "terminated session", &first, &first.scope, 2)
         .await?;
     proof
-        .show("other session", &second, &first.scope, 2)
+        .show(db, "other session", &second, &first.scope, 2)
         .await?;
 
     println!("expired: the other session idles past the lifetime; the sweep removes it");
-    proof
-        .db
-        .get()
+    db.get()
         .await?
         .execute(
             "UPDATE sessions SET last_activity=now()-interval '1 day' WHERE id=$1",
@@ -217,46 +231,45 @@ async fn end(mut proof: Proof, services: &Services, grants: &Grants) -> Result<(
         )
         .await?;
     proof
-        .show("idle, before the sweep", &second, &first.scope, 2)
+        .show(db, "idle, before the sweep", &second, &first.scope, 2)
         .await?;
-    proof.notices("before the sweep").await?;
-    let pruned = proof
-        .sessions
-        .prune_expired(&proof.db, &proof.boundary)
-        .await?;
+    proof.notices(db, "before the sweep").await?;
+    let pruned = proof.sessions.prune_expired(db, &proof.boundary).await?;
     println!("   sweep pruned {pruned} session(s)");
 
     println!("impersonated: ai@agent.my (account 6) signs out while viewing as contractor@example.test (account 7)");
-    let viewing = proof.sign_in_as(1, 7, Some(6)).await?;
-    proof.show("before", &viewing, &viewing.scope, 6).await?;
+    let viewing = proof.sign_in_as(db, 1, 7, Some(6)).await?;
     proof
-        .show("the viewed account", &viewing, &viewing.scope, 7)
+        .show(db, "before", &viewing, &viewing.scope, 6)
+        .await?;
+    proof
+        .show(db, "the viewed account", &viewing, &viewing.scope, 7)
         .await?;
     proof
         .users
-        .logout(&viewing.token, &viewing.scope.csrf)
+        .logout(db, &viewing.token, &viewing.scope.csrf)
         .await?;
-    proof.show("after", &viewing, &viewing.scope, 6).await?;
+    proof.show(db, "after", &viewing, &viewing.scope, 6).await?;
     proof
-        .notices("an impersonated write may not enqueue: marked for the sweep")
+        .notices(
+            db,
+            "an impersonated write may not enqueue: marked for the sweep",
+        )
         .await?;
 
     println!("another tenant: the tenant-1 operator ends manager@other.example.test's (tenant 2, account 5) session");
-    let foreign = proof.sign_in(2, 5).await?;
-    proof.show("before", &foreign, &other_admin, 5).await?;
-    proof.terminate(&operator, &foreign).await?;
-    proof.show("after", &foreign, &other_admin, 5).await?;
+    let foreign = proof.sign_in(db, 2, 5).await?;
+    proof.show(db, "before", &foreign, &other_admin, 5).await?;
+    proof.terminate(db, &operator, &foreign).await?;
+    proof.show(db, "after", &foreign, &other_admin, 5).await?;
     proof
-        .notices("marked, before the sweep (nothing in tenant 2 yet)")
+        .notices(db, "marked, before the sweep (nothing in tenant 2 yet)")
         .await?;
-    let pruned = proof
-        .sessions
-        .prune_expired(&proof.db, &proof.boundary)
-        .await?;
+    let pruned = proof.sessions.prune_expired(db, &proof.boundary).await?;
     println!("   sweep pruned {pruned} session(s)");
-    proof.notices("after every ending").await?;
+    proof.notices(db, "after every ending").await?;
 
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let mut leaks = 0;
     for secret in &proof.secrets {
         leaks += client.query_one(
@@ -298,9 +311,10 @@ async fn end(mut proof: Proof, services: &Services, grants: &Grants) -> Result<(
     Ok(())
 }
 
-async fn deliver(proof: &Proof, services: &Services) -> Result<()> {
+async fn deliver(db: &Db, pool: &bilibi_database_pool::Pool, services: &Services) -> Result<()> {
     let executor = Executor::from_services(
         services,
+        pool,
         Config {
             concurrency: 4,
             poll_interval: Duration::from_millis(100),
@@ -312,7 +326,7 @@ async fn deliver(proof: &Proof, services: &Services) -> Result<()> {
     let worker = tokio::spawn(executor.run(shutdown));
     let mut pending: i64 = -1;
     for _ in 0..600 {
-        pending = proof.db.get().await?.query_one(
+        pending = db.get().await?.query_one(
             "SELECT count(*) FROM base_events_deliveries WHERE subscriber=$1 AND delivered_at IS NULL",
             &[&SUBSCRIBER],
         ).await?.get(0);
@@ -324,7 +338,7 @@ async fn deliver(proof: &Proof, services: &Services) -> Result<()> {
     let _ = stop.send(true);
     let _ = worker.await;
     println!("after the restart: {pending} delivery(ies) pending for {SUBSCRIBER}");
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     for row in client.query(
         "SELECT tenant_id,account,reason,sessions,still_signed_in,signed_in_now FROM session_listener_notices ORDER BY received_at,account",
         &[],

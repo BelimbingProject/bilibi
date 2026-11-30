@@ -1,12 +1,13 @@
 //! Service walkthrough on a disposable migrated database.
 //! Prints outcomes and checks the slugs from concurrent creations.
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::Db;
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_security::Scope;
 use bilibi_user::{database_queries::*, UserService};
-use std::sync::Arc;
 
 async fn run(
+    db: &mut Db,
     service: &QueryService,
     scope: &Scope,
     label: &str,
@@ -17,6 +18,7 @@ async fn run(
 ) -> Result<()> {
     let answer = service
         .execute(
+            db,
             scope,
             ConsoleRequest {
                 sql,
@@ -41,11 +43,21 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -53,9 +65,7 @@ async fn main() -> Result<()> {
     services.install(&modules)?;
     let queries = services.get::<QueryService>("core/user.database_queries")?;
     let users = services.get::<UserService>("core/user.accounts")?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     // Explicit disposable fixture setup, never a production operator shortcut.
     client.execute("INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT(singleton) DO UPDATE SET tenant_id=1", &[]).await?;
     for (tenant, email) in [
@@ -73,7 +83,7 @@ async fn main() -> Result<()> {
         "manager@other.example.test",
     ] {
         let login = users
-            .login(email, "bilibi-dev")
+            .login(db, email, "bilibi-dev")
             .await
             .map_err(|_| bilibi_database::Error::Unauthorized)?;
         scopes.push(users.sessions.check(&**client, &login.token).await?);
@@ -105,23 +115,27 @@ async fn main() -> Result<()> {
         icon: "table-cells".into(),
         ..Default::default()
     };
-    let first = queries.create(actor, &input).await.map_err(|e| {
+    let first = queries.create(db, actor, &input).await.map_err(|e| {
         println!("create: {e}");
         Error::Internal
     })?;
     println!("created: {first:?}");
+    // The child units need the pool slot while the parent waits for them.
+    db.release();
     let (a, b) = tokio::join!(
         tokio::spawn({
+            let mut db = pool.open();
             let queries = queries.clone();
             let input = input.clone();
             let actor = (*actor).clone();
-            async move { queries.create(&actor, &input).await }
+            async move { queries.create(&mut db, &actor, &input).await }
         }),
         tokio::spawn({
+            let mut db = pool.open();
             let queries = queries.clone();
             let input = input.clone();
             let actor = (*actor).clone();
-            async move { queries.create(&actor, &input).await }
+            async move { queries.create(&mut db, &actor, &input).await }
         })
     );
     let a = a
@@ -136,51 +150,58 @@ async fn main() -> Result<()> {
     println!("concurrent same-name creations: {a:?} / {b:?}");
     println!(
         "list: {:?}",
-        queries.list(actor, &ListQuery::default()).await
+        queries.list(db, actor, &ListQuery::default()).await
     );
     let mut changed = first.input();
     changed.description = "Updated description".into();
     let updated = queries
-        .update(actor, QueryKey::Slug(&first.slug), first.version, &changed)
+        .update(
+            db,
+            actor,
+            QueryKey::Slug(&first.slug),
+            first.version,
+            &changed,
+        )
         .await;
     println!("updated: {updated:?}");
     println!(
         "stale update: {:?}",
         queries
-            .update(actor, QueryKey::Id(first.id), first.version, &changed)
+            .update(db, actor, QueryKey::Id(first.id), first.version, &changed)
             .await
     );
-    let duplicate = queries.duplicate(actor, QueryKey::Id(first.id)).await;
+    let duplicate = queries.duplicate(db, actor, QueryKey::Id(first.id)).await;
     println!("duplicate: {duplicate:?}");
     if let Ok(duplicate) = duplicate {
         println!(
             "delete duplicate: {:?}",
             queries
-                .delete(actor, QueryKey::Id(duplicate.id), duplicate.version)
+                .delete(db, actor, QueryKey::Id(duplicate.id), duplicate.version)
                 .await
         );
     }
     println!(
         "foreign owner get: {:?}",
-        queries.get(&scopes[1], QueryKey::Id(first.id)).await
+        queries.get(db, &scopes[1], QueryKey::Id(first.id)).await
     );
     println!(
         "foreign tenant get: {:?}",
-        queries.get(&scopes[2], QueryKey::Id(first.id)).await
+        queries.get(db, &scopes[2], QueryKey::Id(first.id)).await
     );
     println!(
         "invalid blank: {:?}",
-        queries.create(actor, &QueryInput::default()).await
+        queries.create(db, actor, &QueryInput::default()).await
     );
     println!(
         "duplicate slug: {:?}",
-        queries.create(actor, &first.input()).await
+        queries.create(db, actor, &first.input()).await
     );
     let options = ConsoleOptions {
         parameters: [("minimum".into(), Some("41".into()))].into(),
         ..Default::default()
     };
     run(
+        db,
         &queries,
         actor,
         "bound integer",
@@ -191,6 +212,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "duplicate column names",
@@ -201,6 +223,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "page sorted",
@@ -215,6 +238,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "row cap",
@@ -225,6 +249,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "overflow page",
@@ -234,8 +259,9 @@ async fn main() -> Result<()> {
         1000,
     )
     .await?;
-    run(&queries, actor, "parameter lexical contexts", "SELECT :real::int AS n, ':ignored' AS s, $$:ignored$$ AS d, E'quote\\\':ignored' AS e, 1 AS \":ignored\" /* outer /* :ignored */ :ignored */ -- :ignored\n", ConsoleOptions { parameters: [("real".into(),Some("7".into()))].into(), ..Default::default() }, 1, 25).await?;
+    run(db, &queries, actor, "parameter lexical contexts", "SELECT :real::int AS n, ':ignored' AS s, $$:ignored$$ AS d, E'quote\\\':ignored' AS e, 1 AS \":ignored\" /* outer /* :ignored */ :ignored */ -- :ignored\n", ConsoleOptions { parameters: [("real".into(),Some("7".into()))].into(), ..Default::default() }, 1, 25).await?;
     run(
+        db,
         &queries,
         actor,
         "parameter injection",
@@ -249,6 +275,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "empty",
@@ -259,6 +286,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "statement",
@@ -269,6 +297,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "keyword",
@@ -305,6 +334,7 @@ async fn main() -> Result<()> {
         ("word in a literal allowed", "SELECT 'sessions' AS word"),
     ] {
         run(
+            db,
             &queries,
             actor,
             label,
@@ -316,6 +346,7 @@ async fn main() -> Result<()> {
         .await?;
     }
     run(
+        db,
         &queries,
         actor,
         "syntax failure",
@@ -326,6 +357,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "multi statement",
@@ -336,6 +368,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "missing parameter is NULL",
@@ -346,6 +379,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "invalid integer parameter",
@@ -362,6 +396,7 @@ async fn main() -> Result<()> {
     // itself must refuse it, leaving the sentinel count unchanged.
     client.batch_execute("CREATE TABLE IF NOT EXISTS c9_sentinel(value text); CREATE OR REPLACE FUNCTION c9_attempt_write() RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO c9_sentinel VALUES ('should not persist'); RETURN 1; END $$; CREATE OR REPLACE FUNCTION c9_read_value() RETURNS text LANGUAGE sql AS $$ SELECT 'PRIVATE_RESULT_VALUE'::text $$;").await?;
     run(
+        db,
         &queries,
         actor,
         "DB refused hidden write",
@@ -382,6 +417,7 @@ async fn main() -> Result<()> {
     // The console closes its connection after each command (#575), so the
     // lock every audited commit takes is free again once the command ends.
     run(
+        db,
         &queries,
         actor,
         "session advisory lock",
@@ -410,6 +446,7 @@ async fn main() -> Result<()> {
         return Err(Error::Internal);
     }
     run(
+        db,
         &queries,
         actor,
         "result never audited",
@@ -421,6 +458,7 @@ async fn main() -> Result<()> {
     .await?;
     client.execute("UPDATE principal_capabilities SET is_allowed=false WHERE tenant_id=1 AND user_id=$1 AND capability=$2", &[&scopes[1].user(), &LIST]).await?;
     run(
+        db,
         &queries,
         &scopes[1],
         "capability denied",
@@ -431,6 +469,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         &scopes[2],
         "non operator",
@@ -441,6 +480,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "connection terminated",
@@ -451,6 +491,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "numeric precision",
@@ -461,6 +502,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     run(
+        db,
         &queries,
         actor,
         "large numeric",
@@ -477,6 +519,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     run(
+        db,
         &queries,
         &scopes[1],
         "inactive actor",
@@ -493,6 +536,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     run(
+        db,
         &queries,
         actor,
         "timeout",
@@ -508,6 +552,7 @@ async fn main() -> Result<()> {
         "audit-refused save: {:?}",
         queries
             .create(
+                db,
                 actor,
                 &QueryInput {
                     name: "Must roll back".into(),
@@ -521,6 +566,7 @@ async fn main() -> Result<()> {
         "audit-refused execute: {:?}",
         queries
             .execute(
+                db,
                 actor,
                 ConsoleRequest {
                     sql: "SELECT 1",

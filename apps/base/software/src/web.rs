@@ -55,7 +55,6 @@ const CATALOGUE_KEEP: Duration = Duration::from_secs(300);
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub settings: Arc<Settings>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
@@ -78,9 +77,9 @@ fn event_i64(value: &Value, key: &str) -> Option<i64> {
     })
 }
 /// A read contract's answer, out of the door's envelope (`result`, `meta`).
-async fn read(contracts: &PageContracts, scope: &Scope, key: &str) -> Result<Value> {
+async fn read(db: &mut Db, contracts: &PageContracts, scope: &Scope, key: &str) -> Result<Value> {
     let mut reply = contracts
-        .read(scope, key, &json!({}))
+        .read(db, scope, key, &json!({}))
         .await
         .map_err(backend)?;
     Ok(reply["result"].take())
@@ -315,19 +314,20 @@ impl View {
     }
 
     /// The published catalogue, read through the contract and kept for a while.
-    async fn catalogue(&mut self, scope: &Scope) -> Result<Value> {
+    async fn catalogue(&mut self, db: &mut Db, scope: &Scope) -> Result<Value> {
         if let Some((at, value)) = &self.catalogue {
             if at.elapsed() < CATALOGUE_KEEP {
                 return Ok(value.clone());
             }
         }
-        let value = read(&self.pages.contracts, scope, "base.software.catalogue").await?;
+        let value = read(db, &self.pages.contracts, scope, "base.software.catalogue").await?;
         self.catalogue = Some((std::time::Instant::now(), value.clone()));
         Ok(value)
     }
 
     async fn event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -365,7 +365,7 @@ impl View {
                                 "digest": value.get("digest").and_then(Value::as_str).unwrap_or(""),
                                 "switch": "auto",
                             });
-                            self.preview(scope, credential, Kind::Install, input)
+                            self.preview(db, scope, credential, Kind::Install, input)
                                 .await?;
                             if let Some(message) = self.install_error.clone() {
                                 self.flash(StatusKind::Error, message);
@@ -381,7 +381,7 @@ impl View {
                     let bundle = self.bundle.trim().to_owned();
                     self.install_error = None;
                     let input = json!({"bundle": bundle, "switch": "auto"});
-                    self.preview(scope, credential, Kind::Install, input)
+                    self.preview(db, scope, credential, Kind::Install, input)
                         .await?;
                 } else {
                     self.install_error =
@@ -389,14 +389,14 @@ impl View {
                 }
             }
             "request_undo" => {
-                self.preview(scope, credential, Kind::Undo, json!({}))
+                self.preview(db, scope, credential, Kind::Undo, json!({}))
                     .await?
             }
             "request_go" => {
                 let job = &status["job"];
                 if let Some(id) = job["id"].as_i64() {
                     if text(&job["kind"]) == "install" && job["switch"] == "ask" {
-                        self.preview(scope, credential, Kind::Go, json!({"job": id}))
+                        self.preview(db, scope, credential, Kind::Go, json!({"job": id}))
                             .await?
                     }
                 }
@@ -404,8 +404,14 @@ impl View {
             "cancel_dialog" => self.dialog = None,
             "install" | "undo" | "go" => {
                 let code = values.get("code").cloned().unwrap_or_default();
-                self.commit(scope, credential, get("type").unwrap_or_default(), &code)
-                    .await?
+                self.commit(
+                    db,
+                    scope,
+                    credential,
+                    get("type").unwrap_or_default(),
+                    &code,
+                )
+                .await?
             }
             "request_cancel" => {
                 let job = &status["job"];
@@ -432,7 +438,7 @@ impl View {
                 match self
                     .pages
                     .contracts
-                    .submit(&call, json!({"job": job}))
+                    .submit(db, &call, json!({"job": job}))
                     .await
                 {
                     Ok(reply) => {
@@ -483,6 +489,7 @@ impl View {
     /// person confirms it with their authenticator code.
     async fn preview(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         kind: Kind,
@@ -493,7 +500,7 @@ impl View {
             Kind::Install => this.install_error = Some(message),
             Kind::Undo | Kind::Go => this.flash(StatusKind::Error, message),
         };
-        match self.pages.contracts.preview(&call, input.clone()).await {
+        match self.pages.contracts.preview(db, &call, input.clone()).await {
             Ok(reply) => {
                 let result = &reply["results"][0];
                 if reply["valid"] == true && result["valid"] == true {
@@ -544,6 +551,7 @@ impl View {
     /// an error on this dialog, not a trip through the browser prompt.
     async fn commit(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -572,7 +580,7 @@ impl View {
         let outcome = self
             .pages
             .contracts
-            .commit(&call, review.input.clone())
+            .commit(db, &call, review.input.clone())
             .await;
         let label = text(&review.facts["instance"]["label"]).to_owned();
         match outcome {
@@ -636,12 +644,12 @@ impl View {
         Ok(())
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         if let Some(gate) = self.releases.github_gate(scope).await? {
             return Ok(gate.to_string());
         }
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
         let display = pages
             .display
@@ -651,11 +659,11 @@ impl View {
         let can_manage = effective_capabilities(&**client, scope)
             .await?
             .contains(MANAGE);
-        drop(client);
+        db.release();
         let lost = match &self.dialog {
             Some(Dialog::Review(review)) if review.kind == Kind::Undo => {
                 match review.facts["job"].as_i64() {
-                    Some(job) => pages.software.undo_loss(scope, job).await?["count"].as_u64(),
+                    Some(job) => pages.software.undo_loss(db, scope, job).await?["count"].as_u64(),
                     None => None,
                 }
             }
@@ -674,12 +682,12 @@ impl View {
                 .review_dialog(&instance, lost, review, &methods, &display)?
                 .to_string());
         }
-        let status = read(&pages.contracts, scope, "base.software.status").await?;
+        let status = read(db, &pages.contracts, scope, "base.software.status").await?;
         let releases = self.query.get("tab").is_some_and(|tab| tab == "releases");
         let catalogue = if releases {
             Value::Null
         } else {
-            self.catalogue(scope).await?
+            self.catalogue(db, scope).await?
         };
         let content = if releases {
             let active = status["job"]["state"] == "queued" || status["job"]["state"] == "running";
@@ -701,7 +709,7 @@ impl View {
             }
             details.push(&self.backups_card(&display, &status)?);
             details.push(&self.history_card(&display, &status)?);
-            self.releases.body(scope, active, job, details).await?
+            self.releases.body(db, scope, active, job, details).await?
         } else {
             self.modules
                 .body(&status, &catalogue, &self.propose, &display)?
@@ -1714,7 +1722,7 @@ struct NumberCell {
 }
 
 impl LiveState<Scope, Error> for View {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             self.rows_changed = true;
             match request.input {
@@ -1733,21 +1741,31 @@ impl LiveState<Scope, Error> for View {
                     .map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(value) => {
-                    if self.releases.event(&request).await? {
+                    if self.releases.event(&mut request).await? {
                         if let Some(flash) = self.releases.flash.take() {
                             self.flash = Some(flash);
                         }
                     } else {
-                        let status =
-                            read(&self.pages.contracts, request.scope, "base.software.status")
-                                .await?;
-                        self.event(request.scope, request.credential, value, &status)
-                            .await?;
+                        let status = read(
+                            request.db,
+                            &self.pages.contracts,
+                            request.scope,
+                            "base.software.status",
+                        )
+                        .await?;
+                        self.event(
+                            request.db,
+                            request.scope,
+                            request.credential,
+                            value,
+                            &status,
+                        )
+                        .await?;
                     }
                 }
                 LiveInput::Refresh => {}
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.query.clone(),
@@ -1793,7 +1811,7 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut view = View::new(self.clone(), request.query)?;
-            let html = view.render(scope).await?;
+            let html = view.render(request.db, scope).await?;
             Ok(PageBody {
                 html,
                 live: true,
