@@ -56,7 +56,7 @@ async fn main() -> Result<()> {
     let original_size = pool.status().max_size;
     pool.resize(1);
     let mut slow = TcpStream::connect(&addr).await.map_err(internal)?;
-    slow.write_all(format!("POST /oauth/register HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n").as_bytes())
+    slow.write_all(format!("POST /oauth/register HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").as_bytes())
         .await
         .map_err(internal)?;
     let mut interim = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
@@ -76,12 +76,16 @@ async fn main() -> Result<()> {
         .try_read(&mut extra)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
     slow.write_all(b"{}").await.map_err(internal)?;
-    drop(slow);
+    let mut response = Vec::new();
+    let finished = tokio::time::timeout(Duration::from_secs(5), slow.read_to_end(&mut response))
+        .await
+        .is_ok_and(|result| result.is_ok())
+        && response.starts_with(b"HTTP/1.1 400 ");
     pool.resize(original_size);
     run.expect(
         "a slow registration body leaves the only pool slot available",
-        admitted && second && pending,
-        format!("admitted={admitted}, second={second}, first_pending={pending}"),
+        admitted && second && pending && finished,
+        format!("admitted={admitted}, second={second}, first_pending={pending}, first_finished={finished}"),
     );
     let audit_from: i64 = db
         .get()
