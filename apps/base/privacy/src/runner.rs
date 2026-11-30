@@ -848,7 +848,7 @@ async fn finish(
         let client = hold.client();
         let person_hold = holds.person_hold(&*client, &grant).await?;
         let snapshot = serde_json::to_value(&request).map_err(|_| Error::Internal)?;
-        let (prepared, reference, options, facts) =
+        let (prepared, reference, _, facts) =
             documents::prepare_certificate(privacy, client, scope, &request).await?;
         hold.release().await?;
         guard.release().await?;
@@ -873,7 +873,7 @@ async fn finish(
         requests::eligible(privacy, &*client, scope, fresh.company).await?;
         request = fresh;
         expected_hold = Some(person_hold);
-        prepared_certificate = Some((bytes, reference, options, facts));
+        prepared_certificate = Some((bytes, reference, facts));
     }
     let client = guard.client().await?;
     let access = request.kind != RequestKind::Erasure;
@@ -887,8 +887,8 @@ async fn finish(
     // requests recorded; the owed cleanup forgets them once it is released.
     // The guard stays until the completion commits.
     let mut hold_guard = None;
-    let (client, forget) = if access {
-        (client, false)
+    let (client, forget, certificate_options) = if access {
+        (client, false, None)
     } else {
         let grant =
             privacy
@@ -902,8 +902,9 @@ async fn finish(
             guard.release().await?;
             return Ok(Finish::Busy);
         }
-        if let Some((_, _, _, facts)) = &prepared_certificate {
-            let (_, _, _, current) =
+        let mut certificate_options = None;
+        if let Some((_, _, facts)) = &prepared_certificate {
+            let (_, _, options, current) =
                 documents::prepare_certificate(privacy, hold.client(), scope, &request).await?;
             if &current != facts {
                 hold.release().await?;
@@ -911,13 +912,14 @@ async fn finish(
                 guard.release().await?;
                 return Ok(Finish::Busy);
             }
+            certificate_options = Some(options);
         }
         let client = hold_guard.insert(hold).client();
         let forget = current_hold.is_none();
         if forget {
             documents::delete_exports(privacy, client, scope, &grant, request.person).await?;
         }
-        (client, forget)
+        (client, forget, certificate_options)
     };
     // An earlier attempt may have stored its document and failed before
     // filing it (#562): its export goes before another is built, so no copy
@@ -937,7 +939,9 @@ async fn finish(
                 match documents::unfiled_certificate(privacy, &*client, scope, &request).await? {
                     Some(id) => id,
                     None => {
-                        let Some((bytes, reference, options, _)) = prepared_certificate else {
+                        let (Some((bytes, reference, _)), Some(options)) =
+                            (prepared_certificate, certificate_options)
+                        else {
                             return Ok(Finish::Busy);
                         };
                         Box::pin(documents::store_certificate(
