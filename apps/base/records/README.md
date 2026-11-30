@@ -164,7 +164,7 @@ The browser half is `apps/base/ui/assets/drops.js`: the source frame tells the w
 
 - The agent edge adds an absolute `url` beside every record reference's `path`, on both `/api/v1` (operation calls, plan previews and commits, refusals included) and `/mcp`.
 - Writes that store a reference are the holder's own reviewed writes, which `check` the target in preview and commit.
-- `base.records.view` is granted to Authz's built-in roles; the guide `base.records` explains references to agents.
+- `base.records.view` is granted to Authz's built-in roles, Staff included; the guide `base.records` explains references to agents.
 
 ## Storage
 

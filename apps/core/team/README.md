@@ -85,7 +85,7 @@ A missing team or another tenant's is `Refused(NotFound)`; a caller without `tea
 | `core.team.add_members`, `core.team.remove_members`, `core.team.set_lead` | `teams.manage` |
 | `core.team.add_role`, `core.team.remove_role` | `teams.manage`, plus Authz's grant checks |
 
-Writes are reviewed safe writes: an agent's plan shows a review card ("Add Aisyah and Ben to KL Enterprise", "Give Line 2 crew the role Line operator") before commit, and the page calls the same contracts through `PageContracts`. `core.team.add_role`, `core.team.remove_role`, `core.team.add_members` and `core.team.update` declare step-up `base.authz.principal_role.set`; `core.team.get` returns the team's roles. The tenant owner role receives both capabilities; grants and direct denies follow Authz.
+Writes are reviewed safe writes: an agent's plan shows a review card ("Add Aisyah and Ben to KL Enterprise", "Give Line 2 crew the role Line operator") before commit, and the page calls the same contracts through `PageContracts`. `core.team.add_role`, `core.team.remove_role`, `core.team.add_members` and `core.team.update` declare step-up `base.authz.principal_role.set`; `core.team.get` returns the team's roles. The tenant owner and Staff roles receive both capabilities; grants and direct denies follow Authz.
 
 ## Storage
 

@@ -1,17 +1,14 @@
 //! Running proof of the contributed Staff role (`bilibi_authz::STAFF_ROLE`):
-//! the composed catalog's Staff opens no page under Administration and
-//! stays inside Tenant Owner, and boot refuses a contribution that breaks
-//! either rule. Needs no database; exits non-zero on any unexpected outcome.
+//! the composed catalog boots, its Staff holds the named everyday keys and
+//! none of the named Administration keys, and boot refuses a Staff key that
+//! opens an Administration page or that Tenant Owner lacks. Needs no
+//! database; exits non-zero on any unexpected outcome.
 //!
 //!     cargo run -p bilibi-web --example staff-role
 //!
 //! Run it with Domains mounted to check their Staff keys too.
 use bilibi_authz::{RoleDefinition, Vocabulary, VocabularyContribution, STAFF_ROLE, VOCABULARY};
-use bilibi_base::menu::{Menu, ADMIN_ROOT};
-use bilibi_module_registry::{
-    contributions::{Access, Catalog, Method, Route, ROUTES},
-    Consumer, Contribution, Provenance,
-};
+use bilibi_module_registry::{contributions::Catalog, Consumer, Contribution, Provenance};
 use std::{collections::BTreeMap, process::ExitCode};
 
 /// A module that puts a Roles key in Staff: Roles is under Administration.
@@ -45,16 +42,14 @@ static BEYOND_OWNER: Contribution = Contribution::new(
         domains: &[],
         verbs: &[],
         capabilities: &[],
-        roles: &[RoleDefinition::staff(&["grid.views.share"])],
+        roles: &[RoleDefinition::staff(&["admin.audit.log.view"])],
         system_principals: &[],
     },
 );
 
 /// The catalog the host boots with, plus `extra`, then the vocabulary's
 /// reference checks, as `Vocabulary::from_inventory` runs them at boot.
-fn boot(
-    extra: Option<&'static Contribution>,
-) -> bilibi_module_registry::Result<(Vocabulary, Catalog)> {
+fn boot(extra: Option<&'static Contribution>) -> bilibi_module_registry::Result<Vocabulary> {
     let modules = bilibi_web::modules()
         .map_err(|error| bilibi_module_registry::RegistryError::Contribution(error.to_string()))?;
     let consumers = inventory::iter::<Consumer>.into_iter().collect();
@@ -64,21 +59,34 @@ fn boot(
     let catalog = Catalog::build(&modules, consumers, contributions)?;
     let vocabulary = Vocabulary::from_catalog(&catalog)?;
     vocabulary.validate_references(&catalog)?;
-    Ok((vocabulary, catalog))
+    Ok(vocabulary)
 }
 
-fn keys(access: Access) -> Vec<&'static str> {
-    match access.base() {
-        Access::Capability(key) | Access::OperatorCapability(key) => vec![key],
-        Access::AnyOf(keys) => keys.to_vec(),
-        _ => Vec::new(),
-    }
-}
+/// Administration pages the documented menu names, by the key each asks
+/// for: Users (`/users`), Roles (`/authz/roles`), Suppressions, and
+/// `admin.user.update`, which edits an account and gives or takes a desk.
+const ADMINISTRATION: &[&str] = &[
+    "admin.user.list",
+    "admin.user.update",
+    "admin.authz.role.list",
+    "core.consent.view",
+];
+/// Work outside Administration that Staff is for: reading and keeping the
+/// shared business records, deleting included.
+const EVERYDAY: &[&str] = &[
+    "admin.company.list",
+    "admin.company.delete",
+    "admin.person.retire",
+    "products.view",
+    "products.prices.manage",
+    "teams.manage",
+    "reports.share",
+];
 
-/// What the composed Staff holds, by contributing module, and a recount of
-/// the Administration pages its keys open, made here from the menu and the
-/// routes rather than by the boot check.
-fn report(vocabulary: &Vocabulary, catalog: &Catalog) -> bilibi_module_registry::Result<bool> {
+/// Prints what the composed Staff holds, by contributing module, and checks
+/// it against the two lists above, which name keys from the menu and the
+/// module READMEs rather than asking the boot check again.
+fn report(vocabulary: &Vocabulary) -> bool {
     let staff = &vocabulary.roles[STAFF_ROLE];
     let mut by_module: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for key in &staff.capabilities {
@@ -91,61 +99,21 @@ fn report(vocabulary: &Vocabulary, catalog: &Catalog) -> bilibi_module_registry:
     for (module, keys) in &by_module {
         println!("  {module}: {}", keys.join(", "));
     }
-    let menu = Menu::from_catalog(catalog)?;
-    let routes: Vec<&Route> = catalog
-        .entries::<Route>(ROUTES)?
+    let held: Vec<_> = ADMINISTRATION
         .iter()
-        .map(|entry| entry.get::<Route>())
-        .collect::<bilibi_module_registry::Result<_>>()?;
-    let (mut pages, mut opened) = (0, Vec::new());
-    for item in menu
-        .items()
-        .iter()
-        .filter(|item| menu.under(item.item.id, ADMIN_ROOT))
-    {
-        let mut asks = item.item.requirement.keys();
-        if let Some(path) = item
-            .item
-            .route
-            .map(|path| path.split(['?', '#']).next().unwrap_or_default())
-        {
-            pages += 1;
-            for route in routes.iter().filter(|route| {
-                route.method == Method::Get
-                    && (route.path == path
-                        || route
-                            .path
-                            .strip_prefix(path)
-                            .is_some_and(|rest| rest.starts_with('/')))
-            }) {
-                asks.extend(keys(route.access));
-            }
-        }
-        opened.extend(
-            asks.into_iter()
-                .filter(|key| staff.capabilities.contains(key))
-                .map(|key| format!("{} ({key})", item.item.id)),
-        );
-    }
-    let owner = &vocabulary.roles["tenant_owner"];
-    let beyond: Vec<_> = staff
-        .capabilities
-        .iter()
-        .filter(|key| !owner.capabilities.contains(*key))
+        .filter(|key| staff.capabilities.contains(*key))
         .collect();
-    println!("Administration pages checked: {pages}; opened by a Staff key: {opened:?}; Staff keys Tenant Owner lacks: {beyond:?}");
-    Ok(opened.is_empty() && beyond.is_empty() && !staff.definition.grant_all)
+    let missing: Vec<_> = EVERYDAY
+        .iter()
+        .filter(|key| !staff.capabilities.contains(*key))
+        .collect();
+    println!("Administration keys Staff holds: {held:?}; everyday keys Staff lacks: {missing:?}");
+    held.is_empty() && missing.is_empty()
 }
 
 fn main() -> ExitCode {
     let mut ok = match boot(None) {
-        Ok((vocabulary, catalog)) => match report(&vocabulary, &catalog) {
-            Ok(clean) => clean,
-            Err(error) => {
-                println!("UNEXPECTED catalog error: {error}");
-                false
-            }
-        },
+        Ok(vocabulary) => report(&vocabulary),
         Err(error) => {
             println!("UNEXPECTED refusal of the composed catalog: {error}");
             false

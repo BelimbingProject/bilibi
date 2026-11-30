@@ -301,7 +301,7 @@ All writes use the caller's `MutationTransaction`, return audited changes and re
 
 ## Contributions
 
-- Capabilities: `core.document.view`, `core.document.download`, `core.document.manage` and `core.document.merge`; the portal capability `portal.document.view`, added to Core Portal's `portal_customer` role.
+- Capabilities: `core.document.view`, `core.document.download`, `core.document.manage` and `core.document.merge`, all four held by the `tenant_owner` and `staff` roles; the portal capability `portal.document.view`, added to Core Portal's `portal_customer` role.
 - Pick-lists: `core.document.category`, `core.document.sub_category`, `core.document.type`, and `core.document.status`; category, type and status each start with a default (`other`, `other`, `active`).
 - Settings: `core.document.max_upload_bytes`, `core.document.allowed_types`, `core.document.expiry_reminder_days` and `core.document.retention_days`.
 - Custom field record type `document`.

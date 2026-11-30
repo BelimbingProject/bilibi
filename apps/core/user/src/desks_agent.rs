@@ -93,5 +93,5 @@ fn output() -> Value {
     json!({"type":"object"})
 }
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.desks",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions {
-    operations:&[Operation {key:"core.user.desk.set",title:"Assign or remove a desk",summary:"Give a staff person a desk in a company or remove it. Company managers may assign themselves.",keywords:&["desk","work","company","access"],capability:bilibi_company::UPDATE,input:schema,output,handler:Handler::SafeWrite(&Set),channels:Channels::Every,step_up:&[]}],guides:&[],
+    operations:&[Operation {key:"core.user.desk.set",title:"Assign or remove a desk",summary:"Give a staff person a desk in a company or remove it. Needs permission to update accounts and to manage the company; such a person may assign themselves.",keywords:&["desk","work","company","access"],capability:crate::UPDATE,input:schema,output,handler:Handler::SafeWrite(&Set),channels:Channels::Every,step_up:&[]}],guides:&[],
 }) }

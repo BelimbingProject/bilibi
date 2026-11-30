@@ -103,7 +103,7 @@ The crate root exports `Consent`, its inputs and its result types. Every method 
 | `suppressions` | Read the company suppression list |
 | `suppressions_on` | `suppressions` on the caller's connection or transaction, for a sender checking them in its dispatch transaction; same access rule and answer |
 
-The public capability keys are `core.consent.view`, `core.consent.record`, `core.consent.check` and `core.consent.manage`.
+The public capability keys are `core.consent.view`, `core.consent.record`, `core.consent.check` and `core.consent.manage`. The `tenant_owner` role holds all four. The `staff` role holds `record` and `check` only: `view` opens Suppressions and `manage` sets purposes, both under Administration.
 
 ## Codes
 

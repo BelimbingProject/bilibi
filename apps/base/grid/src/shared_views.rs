@@ -17,7 +17,7 @@
 //! Every write is audited through the mutation boundary.
 use crate::page_views::PageViews;
 use crate::view::View;
-use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::{ReadClient, Scope};
@@ -44,7 +44,10 @@ Provenance { module: "base/grid", source: file!(), line: line!() },
     domains: &["grid"],
     verbs: &["share"],
     capabilities: &[CapabilityDefinition::tenant(SHARE)],
-    roles: &[],
+    roles: &[
+        RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[SHARE] },
+        RoleDefinition::staff(&[SHARE]),
+    ],
     system_principals: &[],
 }) }
 

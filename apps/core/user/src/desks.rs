@@ -75,10 +75,11 @@ impl bilibi_company::WorkAccess for crate::UserService {
     }
 }
 /// Owner checks shared by preview and commit; the latter locks the company
-/// and person so retirement or archival cannot race the assignment. An
-/// archived company keeps its desks (they let their people read its records)
-/// and takes no new one, but a desk there can still be removed, so access to
-/// an archived company only ever narrows.
+/// and person so retirement or archival cannot race the assignment. A desk is
+/// workplace access, so the actor needs `admin.user.update` as well as
+/// management of the company. An archived company keeps its desks (they let
+/// their people read its records) and takes no new one, but a desk there can
+/// still be removed, so access to an archived company only ever narrows.
 pub(crate) async fn check(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -87,6 +88,7 @@ pub(crate) async fn check(
     lock: bool,
     assigned: bool,
 ) -> Result<()> {
+    bilibi_authz::authorize_key(client, scope, crate::UPDATE).await?;
     bilibi_company::authorize_target(client, scope, company, bilibi_company::UPDATE).await?;
     if assigned {
         writable(client, scope.tenant(), company, lock).await?;

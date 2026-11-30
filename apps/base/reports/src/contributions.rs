@@ -36,13 +36,11 @@ pub const MAX_COST_KEY: &str = "reports.max_cost";
 pub const QUEUED_STATEMENT_MS_KEY: &str = "reports.queued_statement_ms";
 pub const QUEUED_MAX_COST_KEY: &str = "reports.queued_max_cost";
 
-const STAFF: &[&str] = &[VIEW, AUTHOR, EXPORT];
+const STAFF: &[&str] = &[VIEW, AUTHOR, SHARE, EXPORT, MANAGE, SCHEDULE];
 inventory::submit! { Contribution::new(VOCABULARY, "base/reports", Provenance { module: "base/reports", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &["reports"],
     verbs: &["view", "author", "share", "export", "manage", "schedule", "fail"],
     capabilities: &[CapabilityDefinition::tenant(VIEW), CapabilityDefinition::tenant(AUTHOR), CapabilityDefinition::tenant(SHARE), CapabilityDefinition::tenant(EXPORT), CapabilityDefinition::tenant(MANAGE), CapabilityDefinition::tenant(SCHEDULE), CapabilityDefinition::tenant(EXPORT_FAIL)],
-    // Staff read, build and export reports; sharing, schedules and
-    // managing other people's reports stay with the roles a tenant grants.
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: STAFF }, RoleDefinition::staff(STAFF)],
     system_principals: &[SystemPrincipalDefinition { name: crate::exports::MONITOR, capabilities: &[EXPORT_FAIL] }],
 }) }

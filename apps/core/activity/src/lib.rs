@@ -70,8 +70,7 @@ pub const CALENDAR_LIMIT: i64 = 501;
 pub(crate) const TASK_MINUTES: i64 = 30;
 /// The event a shared activity that has happened records (README, Events).
 pub const HAPPENED: &str = "core/activity.happened";
-/// Revoke anyone's calendar feed key and see who has one (an administrator;
-/// no contributed role holds it).
+/// Revoke anyone's calendar feed key and see who has one.
 pub const MANAGE_FEEDS: &str = "core.activity.feed.manage";
 /// The feed's public link service (`core/activity.feed`).
 pub const FEED_SERVICE: &str = "core/activity.feed";

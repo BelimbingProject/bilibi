@@ -39,7 +39,7 @@ The production seed `company-legal-entity-types-v1` inserts Belimbing's eleven c
 
 `contributions.rs` declares Belimbing's keys: `admin.company.view`, `.list`,
 `.create`, `.update`, `.delete` and `admin.company.tenant-wide.manage`, and
-extends `tenant_owner` (all) and `staff` (all but `.delete`, so staff keep every customer and supplier company). The walkthrough fixture grants its `manager`
+extends `tenant_owner` and `staff` (both all, so staff keep every customer and supplier company; giving a desk asks `admin.user.update` too, which Staff lacks). The walkthrough fixture grants its `manager`
 (all), `clerk` (view, list, update) and `viewer` (view, list) the same keys;
 `bilibi-web authz-reconcile` reconciles an older database. A write to a company
 record is authorized with `bilibi_company::authorize_target`: the capability
@@ -64,7 +64,7 @@ company reach. The generic field editor never accepts `status`.
 
 ## The current company
 
-**Contacts you trade with, workplaces you work in.** The top bar's **Switch desk** lists the person's explicit desks. A company manager can add or remove desks, including their own, on **People with a desk here** on the company record or **Desks** on the person's record. Both call `core.user.desk.set`; Core User owns the staff-only assignments and their audit. A desk grants no action capabilities.
+**Contacts you trade with, workplaces you work in.** The top bar's **Switch desk** lists the person's explicit desks. Someone who may update accounts (`admin.user.update`) and manage the company can add or remove desks, including their own, on **People with a desk here** on the company record or **Desks** on the person's record. Managing the company alone (as the Staff role does) shows both lists read-only. Both call `core.user.desk.set`; Core User owns the staff-only assignments and their audit ([Core User: Desks](../user/README.md#desks)). A desk grants no action capabilities.
 
 `Scope::current_company()` is the chosen company while the person still has access, else their remembered or first valid desk, or no desk. Tenant-wide management still permits managing company records but adds no desks. Use `authorize_target` for company-record administration, and `authorize_work_target` plus the owner's capability for company-owned operational records. `authorize_work_target` accepts the caller's object-safe `ProofClient`, so owner transactions and proof callbacks keep the same connection; an explicit browser target also satisfies that company's sign-in policy, while trusted nonbrowser callers and captured Queue jobs retain desk proof. Decision: [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md).
 

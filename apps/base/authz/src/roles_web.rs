@@ -364,9 +364,7 @@ impl Pages {
             Some(id) => self.parties.organisation_name(&**client, scope, id).await?,
             None => None,
         };
-        // A grant-all role has nothing to copy: its copy would be a new
-        // full-access role, which Create role never makes.
-        let can_copy = !details.role.grant_all
+        let can_copy = copyable(&details)?
             && crate::decide(&**client, scope, roles::CREATE)
                 .await?
                 .allowed;
@@ -410,6 +408,21 @@ fn section(id: &str, card: &str, title: &str, body: Html) -> Result<Html> {
         body: inner,
         ..Card::default()
     })
+}
+
+/// Whether Create role can start from this role. A grant-all role has
+/// nothing to copy: its copy would be a new full-access role, which Create
+/// role never makes. A role holding a portal permission is for customer
+/// accounts, and Create role makes staff roles only.
+fn copyable(details: &RoleDetails) -> Result<bool> {
+    let vocabulary = crate::vocabulary()?;
+    Ok(!details.role.grant_all
+        && !details.capabilities.iter().any(|granted| {
+            vocabulary
+                .capabilities
+                .get(granted.key.as_str())
+                .is_some_and(|owned| owned.definition.audience == crate::Audience::Portal)
+        }))
 }
 
 fn render_role(
@@ -609,7 +622,7 @@ fn render_create(
         },
     })?;
     let copy_subtitle = copied.map(|name| {
-        format!("Starts with every permission of {name}. Name the new role, then change what it can do.")
+        format!("Starts with the permissions of {name} that you can give. Name the new role, then change what it can do.")
     });
     html.push(&render(Header {
         title: Html::text("Create role"),
@@ -852,8 +865,10 @@ pub(crate) struct CompanyPicker {
 }
 impl RoleCreate {
     /// `?copy=<id>` starts from that role's permissions (Copy on a role's
-    /// page): the label stays empty, and saving is the same audited create
-    /// with the same checks, so the copy is a custom role the tenant edits.
+    /// page), for an actor who may read the role, less any the picker does
+    /// not offer this actor, so every selected one can be seen and unticked.
+    /// The label stays empty, and saving is the same audited create with the
+    /// same checks, so the copy is a custom role the tenant edits.
     pub(crate) async fn mount(
         pages: Pages,
         scope: &Scope,
@@ -875,25 +890,7 @@ impl RoleCreate {
             company_id: own,
             ..NewRole::default()
         };
-        let (mut copied, mut selected_capabilities) = (None, Vec::new());
-        if let Some(id) = query.get("copy") {
-            let id = params::positive_id(Some(id)).ok_or(Error::NotFound)?;
-            let client = pages.db.get().await?;
-            let companies = pages.grants.visible_companies(&**client, scope).await?;
-            // Another tenant's id, a missing id and a grant-all role are the
-            // same answer: there is nothing here to copy.
-            let source = roles::get(&**client, scope, &companies, id)
-                .await?
-                .filter(|source| !source.role.grant_all)
-                .ok_or(Error::NotFound)?;
-            selected_capabilities = source
-                .capabilities
-                .iter()
-                .map(|granted| granted.key.clone())
-                .collect();
-            copied = Some(source.role.name);
-        }
-        Ok(Self {
+        let mut form = Self {
             pages,
             role,
             company_query: String::new(),
@@ -901,9 +898,37 @@ impl RoleCreate {
             created: false,
             editing_code: false,
             permission_search: String::new(),
-            selected_capabilities,
-            copied,
-        })
+            selected_capabilities: Vec::new(),
+            copied: None,
+        };
+        if let Some(id) = query.get("copy") {
+            let id = params::positive_id(Some(id)).ok_or(Error::NotFound)?;
+            let client = form.pages.db.get().await?;
+            crate::authorize_key(&**client, scope, roles::VIEW).await?;
+            let companies = form
+                .pages
+                .grants
+                .visible_companies(&**client, scope)
+                .await?;
+            // Another tenant's id, a missing id and a role Copy is not shown
+            // for are the same answer: there is nothing here to copy.
+            let source = roles::get(&**client, scope, &companies, id)
+                .await?
+                .ok_or(Error::NotFound)?;
+            if !copyable(&source)? {
+                return Err(Error::NotFound);
+            }
+            drop(client);
+            let offered = form.visible_permissions(scope).await?;
+            form.selected_capabilities = source
+                .capabilities
+                .into_iter()
+                .map(|granted| granted.key)
+                .filter(|key| offered.iter().any(|option| &option.key == key))
+                .collect();
+            form.copied = Some(source.role.name);
+        }
+        Ok(form)
     }
     async fn permission_choices(&self, scope: &Scope) -> Result<bilibi_ui::PermissionChoices> {
         let options = self.visible_permissions(scope).await?;

@@ -15,8 +15,7 @@ use serde_json::json;
 /// Read the activities the reader created, is assigned or is an account
 /// guest of, and shared ones on records the reader may view.
 pub const VIEW: &str = "core.activity.view";
-/// Oversight: read every activity of the tenant, private ones included. No
-/// contributed role holds it; an administrator grants it on purpose.
+/// Oversight: read every activity of the tenant, private ones included.
 pub const VIEW_ALL: &str = "core.activity.all.view";
 /// Create activities, and change, close and delete those the actor created
 /// or is assigned.
@@ -24,8 +23,8 @@ pub const MANAGE: &str = "core.activity.manage";
 /// With `MANAGE`: change, reassign, close and delete anyone's activities the
 /// actor may see. Alone it grants nothing.
 pub const MANAGE_ALL: &str = "core.activity.all.manage";
-/// What the tenant owner gets: their own work, never everyone's.
-const OWNER_CAPABILITIES: &[&str] = &[VIEW, MANAGE];
+/// What the tenant owner and Staff get: their own work and everyone's.
+const OWNER_CAPABILITIES: &[&str] = &[VIEW, VIEW_ALL, MANAGE, MANAGE_ALL, crate::MANAGE_FEEDS];
 
 /// Minutes before a task is due or a call or meeting starts that its
 /// assignee is reminded.
