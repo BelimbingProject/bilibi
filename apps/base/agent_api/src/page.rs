@@ -86,7 +86,12 @@ fn invalid(entry: &Entry, reason: &str) -> RegistryError {
     ))
 }
 
-            bindings,
+fn shared_write(operation: &RegisteredOperation) -> bool {
+    let definition = operation.definition;
+    matches!(definition.handler, Handler::SafeWrite(_))
+        && [Channel::Web, Channel::Api, Channel::Mcp]
+            .into_iter()
+            .all(|channel| definition.channels.allows(channel))
 }
 
 struct Bindings {
@@ -94,7 +99,8 @@ struct Bindings {
     writes: BTreeMap<&'static str, &'static PageWrites>,
 }
 
-            bindings,
+impl Bindings {
+    fn from_catalog(
         catalog: &Catalog,
         operations: &BTreeMap<&'static str, RegisteredOperation>,
     ) -> bilibi_module_registry::Result<Self> {
@@ -238,7 +244,6 @@ pub fn inventory(catalog: &Catalog) -> bilibi_module_registry::Result<Vec<String
 
 /// The page caller: one facade for every page that invokes a contract.
 pub struct PageContracts {
-    db: Db,
     registry: Arc<Registry>,
     plans: Arc<Plans>,
     sessions: Arc<Sessions>,
@@ -258,7 +263,6 @@ pub struct Call<'a> {
 
 impl PageContracts {
     pub fn new(
-        db: Db,
         registry: Arc<Registry>,
         plans: Arc<Plans>,
         sessions: Arc<Sessions>,

@@ -51,6 +51,24 @@ async fn main() -> Result<()> {
         )
         .await;
     });
+    let mut run = Run { failures: 0 };
+    db.release();
+    let original_size = pool.status().max_size;
+    pool.resize(1);
+    let mut slow = TcpStream::connect(&addr).await.map_err(internal)?;
+    slow.write_all(b"POST /oauth/register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n")
+        .await
+        .map_err(internal)?;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let available = tokio::time::timeout(Duration::from_secs(2), async {
+        let probe = pool.open();
+        let available = probe.get().await.is_ok();
+        available
+    }).await.unwrap_or(false);
+    slow.write_all(b"{}").await.map_err(internal)?;
+    drop(slow);
+    pool.resize(original_size);
+    run.expect("a slow registration body leaves the only pool slot available", available, available);
     let client = db.get().await?;
     let exchanges = || async {
         client
@@ -62,7 +80,6 @@ async fn main() -> Result<()> {
         .query_one("SELECT coalesce(max(id), 0) FROM base_audit_actions", &[])
         .await?
         .get(0);
-    let mut run = Run { failures: 0 };
     // Every refusal this run expects in the audit log, by status.
     let mut expected: BTreeMap<u16, i64> = BTreeMap::new();
 

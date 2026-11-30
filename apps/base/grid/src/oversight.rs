@@ -229,25 +229,32 @@ impl OversightQueries {
         spec.bounds().check()?;
         let deadline = Instant::now() + Duration::from_millis(u64::from(total_ms));
         let mut results = BTreeMap::new();
+        let facade = self.clone();
+        let proof = scope.clone();
+        let child_root = root.to_owned();
+        let child_spec = spec.clone();
         let children = db
             .parallel(
                 scope.children().iter().cloned().collect::<Vec<_>>(),
                 concurrency,
                 deadline,
-                |mut child_db, grant| {
-                    let facade = self.clone();
-                    let proof = scope.clone();
-                    let root = root.to_owned();
-                    let spec = spec.clone();
-                    async move {
+                move |child_db, grant| {
+                    let facade = facade.clone();
+                    let proof = proof.clone();
+                    let root = child_root.clone();
+                    let spec = child_spec.clone();
+                    Box::pin(async move {
                         let result = timeout(
                             Duration::from_millis(u64::from(child_ms)),
-                            facade.child(&mut child_db, &proof, &grant, &root, &spec, cache_seconds),
+                            facade.child(child_db, &proof, &grant, &root, &spec, cache_seconds),
                         )
                         .await;
                         let (outcome, data) = match result {
                             Ok(Ok(data)) => ("ok", Some(data)),
-                            Err(_) => ("timed_out", None),
+                            Err(_) => {
+                                child_db.discard();
+                                ("timed_out", None)
+                            }
                             Ok(Err(error)) => (child_refusal(&error), None),
                         };
                         ChildResult {
@@ -257,7 +264,7 @@ impl OversightQueries {
                             outcome,
                             data,
                         }
-                    }
+                    })
                 },
             )
             .await

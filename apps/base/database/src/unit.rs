@@ -162,6 +162,7 @@ pub struct Db {
     connection: tokio::sync::OnceCell<Held>,
     /// The connection carries session state: close it, never return it.
     session_state: bool,
+    cancel_on_drop: bool,
 }
 impl Db {
     fn new(pool: Pool, kind: Kind) -> Self {
@@ -170,6 +171,7 @@ impl Db {
             kind,
             connection: tokio::sync::OnceCell::new(),
             session_state: false,
+            cancel_on_drop: false,
         }
     }
     async fn acquire(&self, site: Site) -> Result<Held, PoolError> {
@@ -237,7 +239,7 @@ impl Db {
         }
     }
     /// Runs bounded child units after releasing this unit's connection.
-    pub async fn parallel<I, T, R, F, Fut>(
+    pub async fn parallel<I, T, R, F>(
         &mut self,
         items: I,
         concurrency: usize,
@@ -249,8 +251,10 @@ impl Db {
         I::IntoIter: Send,
         T: Send + 'static,
         R: Send + 'static,
-        F: Fn(Db, T) -> Fut + Send,
-        Fut: Future<Output = R> + Send + 'static,
+        F: for<'a> Fn(&'a mut Db, T) -> std::pin::Pin<Box<dyn Future<Output = R> + Send + 'a>>
+            + Clone
+            + Send
+            + 'static,
     {
         self.release();
         let mut pending = items.into_iter();
@@ -262,14 +266,23 @@ impl Db {
                     break;
                 };
                 let mut child = Db::new(self.pool.clone(), self.kind);
-                child.mark_session_state();
-                tasks.spawn(work(child, item));
+                child.cancel_on_drop = true;
+                let work = work.clone();
+                tasks.spawn(async move {
+                    let result = work(&mut child, item).await;
+                    child.finish_parallel();
+                    result
+                });
             }
             match tokio::time::timeout_at(deadline, tasks.join_next()).await {
                 Ok(Some(result)) => results.push(result?),
                 Ok(None) | Err(_) => return Ok(results),
             }
         }
+    }
+    fn finish_parallel(&mut self) {
+        self.cancel_on_drop = false;
+        self.release();
     }
     /// Closes the connection instead of returning it: it carries session
     /// state (a session lock or setting) the next unit must not inherit, or a
@@ -327,7 +340,7 @@ impl Db {
 
 impl Drop for Db {
     fn drop(&mut self) {
-        if self.session_state {
+        if self.session_state || self.cancel_on_drop {
             self.discard();
         }
     }
