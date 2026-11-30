@@ -398,7 +398,7 @@ impl UserService {
                 Some((true, _)) => actor.grant_all,
                 Some((false, capabilities)) => capabilities
                     .iter()
-                    .all(|(key, reach)| actor.reaches(key, *reach)),
+                    .all(|(key, reach)| actor.may_give(key, *reach)),
                 None => false,
             })
             .collect())
