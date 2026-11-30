@@ -768,8 +768,8 @@ async fn main() -> Result<(), Failure> {
     let read = manager.export(db, made).await.err();
     let one = denials().await?;
     let listed = {
-        let mut client = db.get().await?;
-        bulk.exports(&mut client, &manager.scope, 20).await.err()
+        let client = db.get_mut().await?;
+        bulk.exports(client, &manager.scope, 20).await.err()
     };
     let list = denials().await?;
     let file = bulk.export_file(db, &manager.scope, made).await.err();
