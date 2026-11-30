@@ -74,6 +74,28 @@ impl<T: GenericClient + Sync> ReadClient for T {
     }
 }
 
+/// Read from the caller's unit of work. The first query acquires the
+/// connection, so input checks can still return without a checkout.
+pub struct UnitRead<'a>(pub &'a bilibi_database::Db);
+impl ProofClient for UnitRead<'_> {
+    fn query_opt<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [&'a (dyn ToSql + Sync)],
+    ) -> ProofFuture<'a, Option<Row>> {
+        Box::pin(async move { Ok(self.0.get().await?.query_opt(sql, params).await?) })
+    }
+}
+impl ReadClient for UnitRead<'_> {
+    fn query<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [&'a (dyn ToSql + Sync)],
+    ) -> ProofFuture<'a, Vec<Row>> {
+        Box::pin(async move { Ok(self.0.get().await?.query(sql, params).await?) })
+    }
+}
+
 /// Owner output, never deserialize from a browser/job. Core User proves account
 /// eligibility and each party facet through the owners' live reads
 /// (`bilibi_user::standing`), on every authentication.

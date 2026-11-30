@@ -135,29 +135,7 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
             .insert((namespace, value.to_owned()))
     }
 }
-/// The client a read handler gets from [`Registry::read`]: the door's unit
-/// of work (ADR 37), whose one connection is taken on the handler's first
-/// query. Every facade the handler calls on it shares that connection.
-struct UnitRead<'a>(&'a bilibi_database::Db);
-impl bilibi_tenancy::ProofClient for UnitRead<'_> {
-    fn query_opt<'a>(
-        &'a self,
-        sql: &'a str,
-        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> bilibi_tenancy::ProofFuture<'a, Option<tokio_postgres::Row>> {
-        Box::pin(async move { Ok(self.0.get().await?.query_opt(sql, params).await?) })
-    }
-}
-impl bilibi_tenancy::ReadClient for UnitRead<'_> {
-    fn query<'a>(
-        &'a self,
-        sql: &'a str,
-        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> bilibi_tenancy::ProofFuture<'a, Vec<tokio_postgres::Row>> {
-        Box::pin(async move { Ok(self.0.get().await?.query(sql, params).await?) })
-    }
-}
-impl OperationClient for UnitRead<'_> {
+impl OperationClient for bilibi_tenancy::UnitRead<'_> {
     fn sql_client(&self) -> bilibi_tenancy::ProofFuture<'_, &tokio_postgres::Client> {
         Box::pin(async move { Ok(&**self.0.get().await?) })
     }
@@ -279,7 +257,7 @@ pub trait ReadHandler: Send + Sync {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
-        Box::pin(async move { self.call(&UnitRead(db), scope, input).await })
+        Box::pin(async move { self.call(&bilibi_tenancy::UnitRead(db), scope, input).await })
     }
 }
 /// Safe-write owners return deterministic review facts without business writes.
