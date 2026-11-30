@@ -550,9 +550,14 @@ impl Records {
             let mut seen = BTreeSet::new();
             let mut offset = 0;
             while seen.len() < limit && offset < SEARCH_SCAN {
-                let page_size = ((limit - seen.len()) as i64)
-                    .min(SEARCH_PAGE)
-                    .min(SEARCH_SCAN - offset);
+                // Fetch just the requested hits first. If some are filtered
+                // out, scan the remaining candidates in full batches.
+                let batch = if offset == 0 {
+                    limit as i64
+                } else {
+                    SEARCH_PAGE
+                };
+                let page_size = batch.min(SEARCH_SCAN - offset);
                 let Some(page) = self
                     .matches_on(
                         tx,
@@ -571,6 +576,9 @@ impl Records {
                 let page: Vec<Reference> =
                     page.into_iter().map(|id| Reference::new(key, id)).collect();
                 for resolved in self.resolve_on(tx, scope, &page).await? {
+                    if seen.len() == limit {
+                        break;
+                    }
                     let Some(label) = resolved.label else {
                         continue;
                     };

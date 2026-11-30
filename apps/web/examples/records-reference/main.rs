@@ -462,6 +462,7 @@ async fn review(
         .search(db, manager, &["company"], "Company 0")
         .await?;
     println!("   search \"Company 0\": {} hit(s)", hits.len());
+    denied_picker_batches(records, db, manager).await?;
 
     println!("-- a kind named more than once");
     for copies in [1, 2, 32] {
@@ -511,6 +512,44 @@ async fn review(
             return Err("concurrent resolves stalled".into());
         }
     }
+    Ok(())
+}
+
+/// A list-only reader can match a full scan window without seeing any hits.
+async fn denied_picker_batches(records: &Records, db: &mut Db, manager: &Scope) -> Outcome {
+    let tx = db
+        .get_mut()
+        .await?
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .await?;
+    tx.execute(
+        "INSERT INTO companies (id, tenant_id, name, code, status)
+         SELECT 10000 + candidate, $1, 'Batched denied candidate ' || candidate,
+                'batched_denied_' || candidate, 'active'
+         FROM generate_series(1, 510) AS candidate",
+        &[&manager.tenant()],
+    )
+    .await?;
+    let scan_count = "SELECT seq_scan + idx_scan FROM pg_stat_xact_user_tables
+                      WHERE relid = 'companies'::regclass";
+    let before: i64 = tx.query_one(scan_count, &[]).await?.get(0);
+    let hits = records
+        .search_on(&tx, manager, &["company"], "Batched denied candidate")
+        .await?;
+    let after: i64 = tx.query_one(scan_count, &[]).await?.get(0);
+    tx.rollback().await?;
+    let scans = after - before;
+    // Matching and projecting each batch can scan the source separately.
+    if !hits.is_empty() || !(11..=44).contains(&scans) {
+        return Err(format!(
+            "510 owner-denied companies should return no hits in bounded batches, got {} hits and {scans} source scans",
+            hits.len()
+        )
+        .into());
+    }
+    println!("   510 owner-denied companies returned no hits in {scans} source scans");
     Ok(())
 }
 
