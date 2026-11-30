@@ -14,7 +14,7 @@
 <div class="relative min-w-0 flex-1">{% call ui::icon(name="search", class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-faint") %}{% endcall %}{% call forms::input(field=input) %}{% endcall %}</div>
 <button type="button" id="app-search-close" data-page-search-close aria-label="Close search" title="Close search" class="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-action transition hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong max-sm:size-11">{% call ui::icon(name="close", class="size-4") %}{% endcall %}</button>
 </div>
-<div class="min-h-0 flex-1 overflow-y-auto px-panel py-2">
+<div class="min-h-0 flex-auto overflow-y-auto px-panel py-2">
 <div id="app-search-results" role="listbox" aria-label="{{ label }}">
 {%- for (id, heading, pages) in groups %}{% if !pages.is_empty() || loop.last %}
 <div id="app-search-group-{{ id }}" role="group" aria-labelledby="app-search-group-{{ id }}-label" data-page-search-group hidden>

@@ -270,7 +270,7 @@ impl Grants {
                 {
                     return Err(Error::Refused("This role contains tenant-wide permissions and cannot be limited to one company.".into()));
                 }
-                if !actor_grants.reaches(&key, reach) {
+                if !actor_grants.may_give(&key, reach) {
                     return Err(Error::Forbidden);
                 }
             }

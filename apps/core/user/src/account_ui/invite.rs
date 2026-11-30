@@ -1,5 +1,7 @@
 //! The `/users/invite` form. It creates one pending tenant membership and
 //! preassigns its selected roles through Authz's existing grant boundary.
+//! `?user=<id>` (Change roles on an invited row of Users) starts from that
+//! open invitation; sending it again replaces it with the new roles.
 use super::*;
 use crate::{contributions::INVITE, FieldError, InvitationError, InvitationInput};
 use bilibi_ui::{
@@ -23,17 +25,59 @@ pub(crate) struct Invite {
     errors: Vec<FieldError>,
     notice: String,
     invited: bool,
+    /// The invited account `?user=` names, until its invitation is read.
+    again: Option<i64>,
+    /// The account and name whose open invitation this form sends again.
+    replacing: Option<(i64, String)>,
 }
 
 impl Invite {
-    pub fn new(pages: Pages) -> Self {
-        Self {
+    pub fn new(pages: Pages, query: &std::collections::HashMap<String, String>) -> Result<Self> {
+        let again = match query.get("user") {
+            Some(id) => {
+                Some(bilibi_ui::params::positive_id(Some(id.as_str())).ok_or(Error::NotFound)?)
+            }
+            None => None,
+        };
+        Ok(Self {
             pages,
             input: InvitationInput::default(),
             errors: Vec::new(),
             notice: String::new(),
             invited: false,
+            again,
+            replacing: None,
+        })
+    }
+
+    /// Fills the form from the open invitation `?user=` names, keeping only
+    /// the roles this inviter may give; one no longer open leaves it blank.
+    async fn start_from_invitation(&mut self, scope: &Scope) -> Result<()> {
+        let Some(user) = self.again.take() else {
+            return Ok(());
+        };
+        match self
+            .pages
+            .users
+            .pending_member_invitation(scope, user)
+            .await
+        {
+            Ok(Some(mut input)) => {
+                let offered = self.grantable_roles(scope).await?;
+                input
+                    .roles
+                    .retain(|role| offered.iter().any(|offer| offer.id == *role));
+                self.replacing = Some((user, input.name.clone()));
+                self.input = input;
+            }
+            Ok(None) => {
+                self.notice =
+                    "That invitation is no longer open: it was accepted or revoked.".into()
+            }
+            Err(Error::Forbidden) => {}
+            Err(error) => return Err(error),
         }
+        Ok(())
     }
 
     fn errors_for(&self, key: &str) -> Vec<String> {
@@ -105,9 +149,12 @@ impl Invite {
                 )
                 .values(self.input.roles.iter().map(ToString::to_string).collect()),
         )?;
+        let replacing = self.replacing.as_ref().map(|(_, name)| {
+            format!("{name} has not accepted yet. Change the roles and send again: the new invitation replaces the open one, and its earlier link stops working.")
+        });
         let mut body = render(&Header {
             title: Html::text("Invite User"),
-            subtitle: super::INVITE_DESCRIPTION,
+            subtitle: replacing.as_deref().unwrap_or(super::INVITE_DESCRIPTION),
             actions: render(&BackLink {
                 href: "/users",
                 id: "invitation-back",
@@ -146,6 +193,12 @@ impl Invite {
             })?
             .to_string(),
             notice: self.notice.clone(),
+            // The address keeps `?user=` while the form sends that invitation again.
+            query: self
+                .replacing
+                .iter()
+                .map(|(user, _)| ("user".to_owned(), user.to_string()))
+                .collect(),
             redirect: self.invited.then(|| "/users?membership=invited".into()),
             flash: self
                 .invited
@@ -158,6 +211,7 @@ impl Invite {
 impl LiveState<Scope, Error> for Invite {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            self.start_from_invitation(request.scope).await?;
             if let LiveInput::Event(value) = request.input {
                 let action = event(value)?;
                 if !["validate", "invite"].contains(&action) {
