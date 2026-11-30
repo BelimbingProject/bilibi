@@ -27,8 +27,10 @@ pub(crate) struct Invite {
     invited: bool,
     /// The invited account `?user=` names, until its invitation is read.
     again: Option<i64>,
-    /// The account and name whose open invitation this form sends again.
-    replacing: Option<(i64, String)>,
+    /// The account, name and email whose open invitation this form sends again.
+    replacing: Option<(i64, String, String)>,
+    /// The roles of that invitation this inviter may not give.
+    withheld: Vec<String>,
 }
 
 impl Invite {
@@ -47,11 +49,13 @@ impl Invite {
             invited: false,
             again,
             replacing: None,
+            withheld: Vec::new(),
         })
     }
 
-    /// Fills the form from the open invitation `?user=` names, keeping only
-    /// the roles this inviter may give; one no longer open leaves it blank.
+    /// Fills the form from the open invitation `?user=` names and notes the
+    /// roles it carries that this inviter may not give; one no longer open
+    /// leaves it blank.
     async fn start_from_invitation(&mut self, scope: &Scope) -> Result<()> {
         let Some(user) = self.again.take() else {
             return Ok(());
@@ -62,12 +66,17 @@ impl Invite {
             .pending_member_invitation(scope, user)
             .await
         {
-            Ok(Some(mut input)) => {
+            Ok(Some((mut input, named))) => {
                 let offered = self.grantable_roles(scope).await?;
+                self.withheld = named
+                    .into_iter()
+                    .filter(|(id, _)| !offered.iter().any(|offer| offer.id == *id))
+                    .map(|(_, name)| name)
+                    .collect();
                 input
                     .roles
                     .retain(|role| offered.iter().any(|offer| offer.id == *role));
-                self.replacing = Some((user, input.name.clone()));
+                self.replacing = Some((user, input.name.clone(), input.email.clone()));
                 self.input = input;
             }
             Ok(None) => {
@@ -101,6 +110,19 @@ impl Invite {
         self.pages.users.grantable_roles(&**client, scope).await
     }
 
+    fn withheld_notice(&self) -> String {
+        let (noun, verb) = if self.withheld.len() == 1 {
+            ("role", "has")
+        } else {
+            ("roles", "have")
+        };
+        format!(
+            "You cannot give the {} {noun}, which this invitation already {verb}. Ask someone who can give {} to change this invitation.",
+            self.withheld.join(", "),
+            if self.withheld.len() == 1 { "it" } else { "them" },
+        )
+    }
+
     async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
         let client = self.pages.db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
@@ -126,14 +148,16 @@ impl Invite {
                 .placeholder("e.g. Alex Lee")
                 .required(),
         )?;
-        let email = render(
-            &field("email", "Email")
-                .kind(InputKind::Email)
-                .value(&self.input.email)
-                .autocomplete("email")
-                .placeholder("e.g. alex@example.com")
-                .required(),
-        )?;
+        let mut email_field = field("email", "Email")
+            .kind(InputKind::Email)
+            .value(&self.input.email)
+            .autocomplete("email")
+            .placeholder("e.g. alex@example.com")
+            .required();
+        if self.replacing.is_some() {
+            email_field = email_field.readonly();
+        }
+        let email = render(&email_field)?;
         let roles = render(
             &MultiSelect::in_form("invitation", "roles")
                 .id("invitation-roles")
@@ -149,7 +173,7 @@ impl Invite {
                 )
                 .values(self.input.roles.iter().map(ToString::to_string).collect()),
         )?;
-        let replacing = self.replacing.as_ref().map(|(_, name)| {
+        let replacing = self.replacing.as_ref().map(|(_, name, _)| {
             format!("{name} has not accepted yet. Change the roles and send again: the new invitation replaces the open one, and its earlier link stops working.")
         });
         let mut body = render(&Header {
@@ -171,7 +195,7 @@ impl Invite {
                 id: "invitation-send",
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
-                disabled: !can_invite || self.invited,
+                disabled: !can_invite || self.invited || !self.withheld.is_empty(),
                 working: "Sending…",
                 body: Html::text("Send Invitation"),
                 ..Button::default()
@@ -192,12 +216,16 @@ impl Invite {
                 ..bilibi_ui::Page::default()
             })?
             .to_string(),
-            notice: self.notice.clone(),
+            notice: if self.notice.is_empty() && !self.withheld.is_empty() {
+                self.withheld_notice()
+            } else {
+                self.notice.clone()
+            },
             // The address keeps `?user=` while the form sends that invitation again.
             query: self
                 .replacing
                 .iter()
-                .map(|(user, _)| ("user".to_owned(), user.to_string()))
+                .map(|(user, _, _)| ("user".to_owned(), user.to_string()))
                 .collect(),
             redirect: self.invited.then(|| "/users?membership=invited".into()),
             flash: self
@@ -235,11 +263,17 @@ impl LiveState<Scope, Error> for Invite {
                 roles.dedup();
                 self.input = InvitationInput {
                     name: fields.get("name").cloned().unwrap_or_default(),
-                    email: fields.get("email").cloned().unwrap_or_default(),
+                    email: match &self.replacing {
+                        Some((_, _, email)) => email.clone(),
+                        None => fields.get("email").cloned().unwrap_or_default(),
+                    },
                     roles,
                 };
                 self.notice.clear();
                 if action == "invite" {
+                    if !self.withheld.is_empty() {
+                        return self.view(request.scope).await;
+                    }
                     let offered = self
                         .grantable_roles(request.scope)
                         .await?
