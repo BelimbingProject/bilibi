@@ -208,6 +208,7 @@ async fn main() -> Result<()> {
         .into_future(),
     );
 
+    db.release();
     let event = |payload| json!({"type": "event", "target": "page", "payload": payload});
     let path = "/public-site";
     let public_site_steps = [

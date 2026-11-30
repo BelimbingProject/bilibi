@@ -486,6 +486,7 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
         .await
     });
 
+    db.release();
     let second_in_hour = second_now()? % 3600;
     let second = second_in_hour % 60;
     if second_in_hour > 58 * 60 + 50 {
@@ -622,6 +623,7 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
             )
             .await?;
     }
+    db.release();
     // A hostname's answer is reused for a few seconds.
     tokio::time::sleep(Duration::from_secs(6)).await;
     expect(
@@ -651,6 +653,7 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
                 .await?;
         }
     }
+    db.release();
     // A reading of the setting is reused for a few seconds.
     tokio::time::sleep(Duration::from_secs(6)).await;
     if second_now()? % 60 > 50 {
@@ -712,6 +715,7 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
             )
             .await?;
     }
+    db.release();
     tokio::time::sleep(Duration::from_secs(6)).await;
     if second_now()? % 60 > 45 {
         tokio::time::sleep(Duration::from_secs(61 - second_now()? % 60)).await;

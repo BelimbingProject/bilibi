@@ -247,7 +247,7 @@ impl Tab {
 /// A browser session for the account, as sign-in stores it, and a framed
 /// socket (no shell panels) with the fixture page mounted.
 async fn open(
-    db: &Db,
+    db: &mut Db,
     addr: &str,
     host: &str,
     name: &'static str,
@@ -261,6 +261,7 @@ async fn open(
         "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,$2,$3,$4,now()+interval '24 hours','portable')",
         &[&bilibi_base::session::session_id(&token), &tenant, &user, &csrf],
     ).await?;
+    db.release();
     let mut request = format!("ws://{addr}/live?framed=true")
         .into_client_request()
         .map_err(internal)?;
@@ -470,6 +471,7 @@ async fn main() -> Result<()> {
             &[&bilibi_base::session::session_id(&ada.token)],
         )
         .await?;
+    db.release();
     channel.announce(1, Some(1));
     let asked = Instant::now();
     let mut sent_back = None;

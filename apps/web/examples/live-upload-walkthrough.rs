@@ -148,13 +148,14 @@ struct Tab {
 }
 /// A browser session for the account, as sign-in stores it, and a framed
 /// socket (no shell panels) with the fixture page mounted.
-async fn open(db: &Db, addr: &str, host: &str, tenant: i64, user: i64) -> Result<Tab> {
+async fn open(db: &mut Db, addr: &str, host: &str, tenant: i64, user: i64) -> Result<Tab> {
     let token = uuid::Uuid::new_v4().simple().to_string();
     let csrf = uuid::Uuid::new_v4().simple().to_string();
     db.get().await?.execute(
         "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,$2,$3,$4,now()+interval '24 hours','portable')",
         &[&bilibi_base::session::session_id(&token), &tenant, &user, &csrf],
     ).await?;
+    db.release();
     let mut request = format!("ws://{addr}/live?framed=true")
         .into_client_request()
         .map_err(internal)?;

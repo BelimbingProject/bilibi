@@ -343,6 +343,7 @@ async fn main() -> Result<std::process::ExitCode> {
     };
     let origin = Some(one.clone());
 
+    db.release();
     let shown = page().await?;
     check(
         "the page shows a ticket",
@@ -430,6 +431,7 @@ async fn main() -> Result<std::process::ExitCode> {
             &[&ACTION],
         )
         .await?;
+    db.release();
     let ticket = ticket_of(&page().await?.body)?;
     tokio::time::sleep(Duration::from_secs(61)).await;
     let calls = CALLS.load(Ordering::SeqCst);

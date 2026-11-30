@@ -83,24 +83,22 @@ async fn main() -> Result<()> {
         admitted && second && pending,
         format!("admitted={admitted}, second={second}, first_pending={pending}"),
     );
-    let client = db.get().await?;
-    let exchanges = || async {
-        client
-            .query_one("SELECT count(*) FROM base_integration_exchanges", &[])
-            .await
-            .map(|row| row.get::<_, i64>(0))
-    };
-    let audit_from: i64 = client
+    let audit_from: i64 = db
+        .get()
+        .await?
         .query_one("SELECT coalesce(max(id), 0) FROM base_audit_actions", &[])
         .await?
         .get(0);
+    db.release();
     // Every refusal this run expects in the audit log, by status.
     let mut expected: BTreeMap<u16, i64> = BTreeMap::new();
 
     println!("== a request that proves something is still one exchange row");
-    let before = exchanges().await?;
+    let before = exchanges(db).await?;
+    db.release();
     let reply = get(&addr, DISCOVERY, "198.51.100.1", None).await;
-    let after = exchanges().await?;
+    let after = exchanges(db).await?;
+    db.release();
     run.expect(
         "discovery answers and writes its row",
         reply.status == 200 && after - before == 1,
@@ -109,7 +107,8 @@ async fn main() -> Result<()> {
 
     println!("== unknown paths with no token, from one sender");
     aligned().await;
-    let before = exchanges().await?;
+    let before = exchanges(db).await?;
+    db.release();
     let statuses = burst(
         &addr,
         "/api/v1/nothing-here",
@@ -118,7 +117,8 @@ async fn main() -> Result<()> {
         LIMIT + 10,
     )
     .await;
-    let after = exchanges().await?;
+    let after = exchanges(db).await?;
+    db.release();
     tally(&mut expected, &statuses);
     run.expect(
         "the budget answers 404, then 429; no refusal writes a row",
@@ -141,7 +141,8 @@ async fn main() -> Result<()> {
 
     println!("== unknown paths with no token, a fresh address each time in one IPv6 /64");
     aligned().await;
-    let before = exchanges().await?;
+    let before = exchanges(db).await?;
+    db.release();
     let mut statuses = Vec::with_capacity(LIMIT + 10);
     for n in 1..=LIMIT + 10 {
         let sender = format!("2001:db8:5::{n:x}");
@@ -151,7 +152,8 @@ async fn main() -> Result<()> {
                 .status,
         );
     }
-    let after = exchanges().await?;
+    let after = exchanges(db).await?;
+    db.release();
     tally(&mut expected, &statuses);
     run.expect(
         "a /64 shares one budget, whatever address in it sends",
@@ -163,7 +165,8 @@ async fn main() -> Result<()> {
 
     println!("== made-up tokens, from another sender");
     aligned().await;
-    let before = exchanges().await?;
+    let before = exchanges(db).await?;
+    db.release();
     let statuses = burst(
         &addr,
         "/api/v1/search?q=company",
@@ -172,7 +175,8 @@ async fn main() -> Result<()> {
         LIMIT + 10,
     )
     .await;
-    let after = exchanges().await?;
+    let after = exchanges(db).await?;
+    db.release();
     tally(&mut expected, &statuses);
     run.expect(
         "refused tokens answer 401, then 429 before any lookup; no row",
@@ -203,7 +207,8 @@ async fn main() -> Result<()> {
 
     println!("== load: 700 requests, 100 at a time, from 10 senders, no token");
     aligned().await;
-    let before = exchanges().await?;
+    let before = exchanges(db).await?;
+    db.release();
     // Both ends of every connection live in this process: stay well inside
     // the usual 1,024 open files.
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(100));
@@ -223,7 +228,8 @@ async fn main() -> Result<()> {
         let (sender, status) = done.map_err(internal)?;
         by_sender.entry(sender).or_default().push(status);
     }
-    let after = exchanges().await?;
+    let after = exchanges(db).await?;
+    db.release();
     let all: Vec<u16> = by_sender.values().flatten().copied().collect();
     tally(&mut expected, &all);
     let answered = by_sender
@@ -247,7 +253,7 @@ async fn main() -> Result<()> {
         .map_err(internal)?
         .as_secs();
     tokio::time::sleep(Duration::from_secs(60 - now % 60 + 3)).await;
-    let rows = client
+    let rows = db.get().await?
         .query(
             "SELECT payload FROM base_audit_actions WHERE id > $1 AND event = 'agent_edge.refused' AND actor_type = 'guest' AND tenant_id IS NULL",
             &[&audit_from],
@@ -271,6 +277,15 @@ async fn main() -> Result<()> {
     }
     println!("all checks passed");
     Ok(())
+}
+
+async fn exchanges(db: &bilibi_database::Db) -> Result<i64> {
+    Ok(db
+        .get()
+        .await?
+        .query_one("SELECT count(*) FROM base_integration_exchanges", &[])
+        .await?
+        .get(0))
 }
 
 fn internal<E: std::fmt::Debug>(error: E) -> Error {

@@ -136,6 +136,7 @@ async fn main() -> Result<()> {
         .await;
     });
 
+    db.release();
     let (status, shell) = get(&address, &token, "/dashboard").await?;
     assert_eq!(status, 200, "the administrator opens the dashboard");
     let pages = listed(&shell);

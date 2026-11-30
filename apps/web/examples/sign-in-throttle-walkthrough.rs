@@ -56,6 +56,7 @@ async fn main() -> Result<()> {
         )
         .await;
     });
+    db.release();
     let mut run = Run { failures: 0 };
     // Each attempt names its own unknown address, so no per-account lock
     // answers before the per-sender one.

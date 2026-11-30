@@ -143,6 +143,7 @@ async fn main() -> Result<()> {
         .into_future(),
     );
 
+    db.release();
     assert_eq!(
         status(port, &host, "/reports", &token).await?,
         200,
@@ -219,6 +220,7 @@ async fn main() -> Result<()> {
         "the saved report"
     );
     println!("ok    report {id} saved as a Companies list");
+    db.release();
 
     assert_eq!(
         status(port, &host, redirect, &token).await?,

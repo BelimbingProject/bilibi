@@ -1138,6 +1138,7 @@ async fn main() -> Outcome {
         listener,
         bilibi_web::staff_router(app.clone()),
     )));
+    db.release();
     page_discovery(addr, &host, &token).await?;
     let resolved = call(addr, &host, &token, "base.records.resolve", json!({"references": [{"kind": "company", "id": "61"}, {"kind": "company", "id": "01"}, {"kind": "person", "id": "1"}, {"kind": "finance.receivables.document", "id": "7"}]})).await?;
     for r in resolved["result"]["references"]
@@ -1234,6 +1235,7 @@ async fn main() -> Outcome {
         api: token.clone(),
         mcp: mcp_token(db, &app, &admin, &origin).await?,
     };
+    db.release();
     println!("-- a plan's record references on both doors");
     let ops = json!([{"key": "extensions.records_reference.notes.create", "input": {"body": "Plan preview", "record": {"kind": "company", "id": "1"}}}]);
     let over_api = post(
@@ -1308,6 +1310,7 @@ async fn main() -> Outcome {
                 &[&removed.parse::<i64>()?],
             )
             .await?;
+        db.release();
         let refused = if mcp {
             post(
                 addr,
@@ -1343,6 +1346,7 @@ async fn main() -> Outcome {
         mcp: mcp_token(db, &app, &manager, &origin).await?,
         ..door.clone()
     };
+    db.release();
     denied_doors(&denied).await?;
     doors(&door).await?;
     plan_doors(&door).await?;

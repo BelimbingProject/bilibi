@@ -145,6 +145,7 @@ async fn main() -> Result<()> {
         "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,1,$2,$3,now()+interval '24 hours','portable')",
         &[&bilibi_base::session::session_id(&token), &OPERATOR, &csrf],
     ).await?;
+    db.release();
     let mut run = Run { failures: 0 };
 
     println!("== the operator opens Add Tenant");
