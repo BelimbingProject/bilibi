@@ -8,6 +8,22 @@ use bilibi_database::{Error, Result};
 use icu_decimal::{input::Decimal, DecimalFormatter};
 use icu_locale::Locale;
 
+/// Show a whole number with the locale's digit grouping (`1,240`).
+///
+/// A locale outside the catalogue, or a value past `i64`, shows plain digits.
+///
+/// Shared helper: `let shown = bilibi_locale::grouped(locale, count);`
+pub fn grouped(locale: &str, value: u64) -> String {
+    i64::try_from(value)
+        .ok()
+        .and_then(|value| {
+            Numbers::new(locale)
+                .ok()
+                .map(|numbers| numbers.integer(value))
+        })
+        .unwrap_or_else(|| value.to_string())
+}
+
 pub struct Numbers {
     code: &'static str,
     formatter: DecimalFormatter,

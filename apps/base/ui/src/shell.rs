@@ -267,6 +267,7 @@ pub struct ShellContext<'a> {
     /// The status bar's centre: the AI tag and its panel, Core Agent Access's
     /// `shell.ai` embed (`StatusbarTag`), empty when no module contributes it.
     pub ai: Html,
+    pub diagnostics: Html,
     pub home: &'a str,
     pub served_routes: String,
     /// The account's pins as JSON (`[{id,label,url,icon,sort_order}]`), already
@@ -307,9 +308,22 @@ impl ShellContext<'_> {
 }
 
 /// The status bar version. `text` is the short form; `title` describes the build.
+/// A `built` instant is written after both, so each then ends where its time
+/// begins (`build ` and `Nightly build, `).
 pub struct VersionBadge {
     pub text: String,
     pub title: String,
+    pub built: Option<BuildTime>,
+}
+
+/// When a build was made. The badge shows it as `ddmm-hh:mm` and the tooltip
+/// as the one date and time format with its zone; both follow the top-bar time
+/// zone, and the browser formats the `local` mode (`assets/datetime.js`).
+pub struct BuildTime {
+    /// `ddmm-hh:mm` in the company zone and in UTC.
+    pub short_company: String,
+    pub short_utc: String,
+    pub instant: crate::flex_table::Instant,
 }
 
 #[derive(Template)]

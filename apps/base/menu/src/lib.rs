@@ -185,6 +185,10 @@ impl std::fmt::Display for Dropped {
 #[derive(Clone, Debug)]
 pub struct Node {
     pub item: Item,
+    /// The page this row opens for the actor; link this, never the item's own
+    /// route. `None` draws a plain group: a container, or a page the actor
+    /// may not open that still holds a visible child.
+    pub route: Option<&'static str>,
     pub children: Vec<Node>,
 }
 
@@ -324,7 +328,7 @@ impl Menu {
     }
     /// The unfiltered tree for diagnostics. Render `visible_tree` instead.
     pub fn tree(&self) -> Vec<Node> {
-        build(&self.items, None)
+        build(&self.items, None, &|_| true)
     }
     /// Every capability the menu can ask about, so a caller can decide them all
     /// in one authorization pass before filtering.
@@ -335,11 +339,14 @@ impl Menu {
             .collect()
     }
     /// What the actor may see. `decide` answers one capability; Menu does not
-    /// depend on Authz. A container with no visible child is hidden, so a
+    /// depend on Authz. A container the actor is refused hides its whole
+    /// group. A page the actor is refused stays as a plain group (no route)
+    /// while a child is visible, so a child never needs its parent's
+    /// capability. A row with no route and no visible child is hidden, so a
     /// section never renders as an empty heading. The portal menu is never
     /// part of it.
     pub fn visible_tree(&self, decide: &dyn Fn(&str) -> bool) -> Vec<Node> {
-        prune(build(&self.permitted(decide), None))
+        prune(build(&self.items, None, decide))
             .into_iter()
             .filter(|node| node.item.item.id != PORTAL_ROOT)
             .collect()
@@ -356,7 +363,7 @@ impl Menu {
     /// The portal layout's menu: the items under [`PORTAL_ROOT`] a customer
     /// may see, as [`Self::visible_tree`] decides them.
     pub fn visible_portal_tree(&self, decide: &dyn Fn(&str) -> bool) -> Vec<Node> {
-        prune(build(&self.permitted(decide), Some(PORTAL_ROOT)))
+        prune(build(&self.items, Some(PORTAL_ROOT), decide))
     }
     /// Whether item `id` belongs to the portal menu.
     pub fn in_portal(&self, id: &str) -> bool {
@@ -366,13 +373,6 @@ impl Menu {
             .map(|current| (current.item.id, *current))
             .collect();
         in_portal_tree(&by_id, id)
-    }
-    fn permitted(&self, decide: &dyn Fn(&str) -> bool) -> Vec<Item> {
-        self.items
-            .iter()
-            .filter(|current| current.item.requirement.allowed(decide))
-            .copied()
-            .collect()
     }
 }
 /// Walks `id`'s ancestors; the parent graph is already proved acyclic.
@@ -386,13 +386,17 @@ fn in_portal_tree(by_id: &BTreeMap<&str, Item>, id: &str) -> bool {
     }
     false
 }
-fn build(items: &[Item], parent: Option<&str>) -> Vec<Node> {
+fn build(items: &[Item], parent: Option<&str>, decide: &dyn Fn(&str) -> bool) -> Vec<Node> {
     let mut nodes: Vec<_> = items
         .iter()
         .filter(|current| current.item.parent == parent)
-        .map(|current| Node {
-            item: *current,
-            children: build(items, Some(current.item.id)),
+        .filter_map(|current| {
+            let allowed = current.item.requirement.allowed(decide);
+            (allowed || !current.item.is_container()).then(|| Node {
+                item: *current,
+                route: current.item.route.filter(|_| allowed),
+                children: build(items, Some(current.item.id), decide),
+            })
         })
         .collect();
     // Source siblings sort by label; the stable sort keeps `(order, id)` ties.
@@ -406,7 +410,7 @@ fn prune(nodes: Vec<Node>) -> Vec<Node> {
             children: prune(node.children),
             ..node
         })
-        .filter(|node| !(node.item.item.is_container() && node.children.is_empty()))
+        .filter(|node| node.route.is_some() || !node.children.is_empty())
         .collect()
 }
 
@@ -431,6 +435,13 @@ contribute!(
     MenuItem::container("admin", "Administration")
         .icon("cog-6-tooth")
         .order(900)
+);
+contribute!(
+    "base/menu",
+    MenuItem::container("admin.security", "Security")
+        .icon("shield-check")
+        .under("admin")
+        .order(20)
 );
 contribute!(
     "base/menu",

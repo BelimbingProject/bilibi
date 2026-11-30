@@ -61,13 +61,24 @@ impl Mode {
 
 /// Whether the name is a convertible IANA identifier (links included) in the
 /// bundled database. Bounded and character-checked before any lookup.
+/// Files that a system zoneinfo directory ships beside the zones are refused.
 pub fn valid_timezone(name: &str) -> bool {
     !name.is_empty()
+        && !is_tzdata_artifact(name)
         && name.len() <= 64
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+'))
         && TimeZone::get(name).is_ok()
+}
+
+/// Names a system zoneinfo directory holds that are not time zones: the local
+/// zone copy, the POSIX rules file, the test zone and the `posix/` and `right/`
+/// mirrors. An explicit list, so a real identifier is never dropped by a pattern.
+fn is_tzdata_artifact(name: &str) -> bool {
+    matches!(name, "localtime" | "posixrules" | "Factory")
+        || name.starts_with("posix/")
+        || name.starts_with("right/")
 }
 
 /// Every selectable IANA identifier, links included: a company that stored an
@@ -76,6 +87,7 @@ pub fn timezones() -> Vec<String> {
     let mut names: Vec<String> = jiff::tz::db()
         .available()
         .map(|name| name.as_str().to_owned())
+        .filter(|name| !is_tzdata_artifact(name))
         .collect();
     names.sort();
     names
@@ -219,7 +231,9 @@ impl DisplayPolicy {
     /// `locale` is what the caller already resolved (once per request), so it
     /// is not resolved again here. `company` is a request, not a proof: the
     /// Settings company provider reproves it on this connection, and a missing
-    /// provider or ineligible company refuses.
+    /// provider or ineligible company refuses. `None` means the session's
+    /// current company, if it has one; that one reads as no company when it
+    /// can no longer be proven.
     pub async fn display(
         &self,
         client: &(impl GenericClient + Sync),
@@ -227,12 +241,28 @@ impl DisplayPolicy {
         company: Option<OrganisationId>,
         locale: &'static str,
     ) -> Result<DisplayContext> {
-        let target = Target::User { company };
-        let (mode, timezone) = match self
+        // No named company means the session's own: a company's zone must
+        // reach every page the signed-in person reads, not only those whose
+        // owner remembered to pass it. A session company that can no longer be
+        // proven reads as no company instead of breaking the page; a company
+        // the caller named still refuses.
+        let keys = [MODE_KEY, TIMEZONE_KEY];
+        let from_session = company.is_none();
+        let company = company.or_else(|| actor.current_company());
+        let mut read = self
             .settings
-            .resolve_many(client, actor, target, &[MODE_KEY, TIMEZONE_KEY])
-            .await
+            .resolve_many(client, actor, Target::User { company }, &keys)
+            .await;
+        if from_session
+            && company.is_some()
+            && matches!(read, Err(Error::Forbidden | Error::NotFound))
         {
+            read = self
+                .settings
+                .resolve_many(client, actor, Target::User { company: None }, &keys)
+                .await;
+        }
+        let (mode, timezone) = match read {
             Ok(found) => (
                 found
                     .get(MODE_KEY)

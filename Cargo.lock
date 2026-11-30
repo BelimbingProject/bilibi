@@ -705,12 +705,14 @@ dependencies = [
 name = "bilibi-branding"
 version = "0.2.1"
 dependencies = [
+ "askama",
  "bilibi-agent-api",
  "bilibi-authz",
  "bilibi-database",
  "bilibi-labels",
  "bilibi-mail",
  "bilibi-media",
+ "bilibi-menu",
  "bilibi-module-registry",
  "bilibi-settings",
  "bilibi-settings-editor",
@@ -1177,6 +1179,7 @@ dependencies = [
 name = "bilibi-installer"
 version = "0.2.1"
 dependencies = [
+ "regex-lite",
  "serde_json",
  "tokio",
  "tokio-postgres",
@@ -2059,6 +2062,7 @@ dependencies = [
 name = "bilibi-templates"
 version = "0.2.1"
 dependencies = [
+ "askama",
  "base64 0.23.1",
  "bilibi-agent-api",
  "bilibi-artifacts",
@@ -2067,6 +2071,7 @@ dependencies = [
  "bilibi-database",
  "bilibi-datetime",
  "bilibi-labels",
+ "bilibi-menu",
  "bilibi-module-registry",
  "bilibi-party-ids",
  "bilibi-queue",
@@ -2121,6 +2126,7 @@ dependencies = [
  "bilibi-system",
  "bilibi-tenancy",
  "bilibi-ui",
+ "bilibi-user",
  "bilibi-walkthrough-fixture",
  "bilibi-web",
  "inventory",
@@ -4741,6 +4747,12 @@ checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags 2.13.2",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "relative-path"

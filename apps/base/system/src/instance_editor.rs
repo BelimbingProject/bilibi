@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub const SERVICE: &str = "base/system.instances";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str = "Set this instance as Dev, Staging, or Production";
 const CHANGE_ROLE: &str = "base.system.instance.role.change";
 bilibi_step_up::declare!(
     "base/system",
@@ -264,7 +266,7 @@ impl Editor {
         })?;
         let mut content = render(Header {
             title: Html::text("Server Instance"),
-            subtitle: "Set this instance as Dev, Staging, or Production",
+            subtitle: DESCRIPTION,
             ..Default::default()
         })?;
         content.push(

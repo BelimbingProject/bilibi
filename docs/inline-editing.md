@@ -9,7 +9,8 @@ A record page edits its facts in place: there is no separate Edit button or
 - `templates/inline.html` — the `inline_edit`, `inline_long_text`,
   `inline_choice` and `commit_status` macros.
 - `assets/inline.js` — the `InlineEdit`, `InlineLongText` and `InlineChoice`
-  hooks. It is served with the form hooks at `/assets/hooks.js`.
+  hooks, and `SavedFlash`, which raises the success flash for a save. It is
+  served with the form hooks at `/assets/hooks.js`.
 
 ## Lifecycle
 
@@ -32,9 +33,9 @@ long text and choice values are sent as entered.
 A commit raises the field's `save_event` (default `save_field`) through the
 queued transport with `{id, field, value, fact, original}`. While its own reply is
 outstanding the fact is `aria-busy` and shows "Saving…"; an unrelated patch
-never ends that state. The displayed value is always the server's
-`data-value`: the hook never paints typed text, so a refused save leaves the
-stored value on screen.
+never ends that state. The server renders the read value, and the hook never replaces it with typed text, so a refused save leaves the stored value on screen.
+
+For a date-time field, set `InlineField::timezone` to the zone used for the edit value and use `display_html` for the shared timestamp markup. The hook shows the zone captured when the draft opens and sends it as `timezone` with the commit. Interpret the input in that zone even if the reader changes the top-bar setting during the edit.
 
 ## Owner responsibilities
 
@@ -44,22 +45,17 @@ never treated as stored.
 1. Render each fact with a stable `id` and its stored edit value. If the
    owner needs a record version for its write contract, supply it through
    `InlineField::version`. The live endpoint reads the current fact and
-   compares its edit value with the editor's original value before passing
+   compares its `comparison_value` (or edit value when absent) with the editor's `original` before passing
    the current record version to the owner. A stale write triggers a fresh
    field check before another attempt. The server makes at most three write
-   attempts.
+   attempts. For date-time fields, set `comparison_value` to the exact stored instant so two occurrences of the same clock time during a daylight-saving change still count as different.
 2. Re-check the capability on every save. A forbidden write is the whole
    outcome: call `CommitStates::clear_saved`,
    re-render the facts the actor can no longer edit with `readonly()` (which
    discards the browser draft) and say why in the `LiveBody` notice. Do not
    return `Error::Forbidden` or `Error::Internal` for a refused write: the live
    transport treats those as fatal and clears the whole page.
-3. Record each outcome with `CommitStates::put`, so "Saved" belongs to the most
-   recent commit only and a refusal stays on its fact until that fact is
-   committed again. Word refusals with `CommitStatus::refusal(label, submitted,
-   reasons)`, which repeats at most 60 characters of the rejected value. Never
-   pass a secret as `submitted`. A write that failed for a reason with no noun
-   of its own reports `CommitStatus::failure()` on its fact.
+3. Record each outcome with `CommitStates::put`. A success (`CommitStatus::Saved`) draws nothing beside the fact: the browser answers it once with the standard success flash ("Saved.", cleared by itself after the flash timeout), which every page with in-place editing gets without raising a flash of its own; do not add a badge, a "Saved" line or a page flash for the same save. The flash comes from the status being drawn: the inline editors and `InlineForm` draw it themselves, and a fact with no inline editor draws `CommitOutcome` beside it (`CommitOutcome::saved` beside a picker or select that shows its own refusal). A refusal stays on its fact until that fact is committed again. Word refusals with `CommitStatus::refusal(label, submitted, reasons)`, which repeats at most 60 characters of the rejected value. Never pass a secret as `submitted`. A write that failed for a reason with no noun of its own reports `CommitStatus::failure()` on its fact.
 4. For a choice, render the editor with the shared `Field` select or
    `Combobox` (no `data-event` of its own) and pass its committed label as
    `display`. For several choices, render a `MultiSelect` named exactly as the
@@ -76,6 +72,15 @@ The choice shell retains its editor while active, while a reply is outstanding, 
 draft's original value. The live transport sends commits in order and matches
 each reply to its draft. A later save on the same fact waits for the earlier
 reply so its baseline can advance on confirmed success.
+
+## Outcomes
+
+| Outcome | Where it shows | Lasts |
+| --- | --- | --- |
+| Saved | The shared success flash (`SavedFlash` in `assets/inline.js`, outlet `#live-feedback`), announced politely by the flash's live region | Until the flash clears (`AUTO_DISMISS_MS`) |
+| Refused, failed, conflict | Beside its fact, `role="alert"`, described by the trigger | Until that fact is committed again |
+
+`CommitStates::put` gives each save a unique number (`data-save-seq`), so a patch or a redrawn list never flashes the same save twice. A bare `CommitStatus::Saved` that does not pass through `put`, or a recorded save that no shared component draws, flashes nothing.
 
 ## Draft recovery
 

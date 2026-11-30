@@ -149,7 +149,7 @@ impl Pages {
         request: &PageRequest<'_, Scope>,
     ) -> Result<Option<Box<dyn LiveState<Scope, Error>>>, Error> {
         Ok(Some(match request.operation {
-            "invite" => Box::new(crate::account_ui::Invite::new(self.clone())),
+            "invite" => Box::new(crate::account_ui::Invite::new(self.clone(), request.query)?),
             "detail" => Box::new(crate::account_ui::Detail::new(
                 self.clone(),
                 crate::account_ui::record_id(request.path)?,
@@ -190,6 +190,9 @@ impl Pages {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "invite").then_some(crate::account_ui::INVITE_DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "create" => Some("Create User"),

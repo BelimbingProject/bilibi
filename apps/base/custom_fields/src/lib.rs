@@ -170,7 +170,7 @@ bilibi_menu::contribute!(
     "base/custom_fields",
     bilibi_menu::MenuItem::page("admin.custom_fields", "Custom fields", web::INDEX)
         .icon("puzzle-piece")
-        .under("admin")
+        .under("admin.customisations")
         .requires(bilibi_menu::Requirement::Capability(VIEW))
         .order(62)
 );
@@ -301,6 +301,8 @@ fn customisation_choices(reads: &[serde_json::Value]) -> Vec<bilibi_labels::Choi
 }
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/custom_fields.customisations", provenance!(), &bilibi_labels::CustomisationSection {
     title: "Custom fields",
+    personal: false,
+    audit_kinds: &[bilibi_labels::AuditKind::every("custom_field", &["record_type", "key"])],
     undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.archive", event: "customisation.fields", label: "Archive", detail: "The field is hidden and records keep their saved values. Approved watchers that use this field may stop running and require review and reapproval." }), rows: customisation_rows }),
     changes: Some(bilibi_labels::Changes {
         purpose: "Add your own typed fields to a kind of record, rename them, and archive or bring back the ones you no longer use.",
@@ -317,6 +319,8 @@ inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "b
 
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/custom_fields.archived_customisations", provenance!(), &bilibi_labels::CustomisationSection {
     title: "Archived custom fields",
+    personal: false,
+    audit_kinds: &[],
     undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.restore", event: "customisation.fields_restore", label: "Restore", detail: "The field and its saved values become available again. Watchers already marked for review still need reapproval." }), rows: archived_customisation_rows }),
     changes: None,
 }) }
@@ -369,38 +373,19 @@ fn receipt_correction(
 ) -> Option<bilibi_labels::ReceiptCorrection> {
     let old = &change["before"];
     let mut input = serde_json::json!({"record_type": current["record_type"], "key": current["key"], "version": current["version"], "receipt_undo": true});
-    let (contract, event) = if old.is_null() || old.as_object().is_some_and(|o| o.is_empty()) {
-        (
-            "base.custom_fields.archive",
-            "customisation.receipt_field_archive",
-        )
+    let contract = if old.is_null() || old.as_object().is_some_and(|o| o.is_empty()) {
+        "base.custom_fields.archive"
     } else if old["archived_on"].is_null() != current["archived_on"].is_null() {
         if old["archived_on"].is_null() {
-            (
-                "base.custom_fields.restore",
-                "customisation.receipt_field_restore",
-            )
+            "base.custom_fields.restore"
         } else {
-            (
-                "base.custom_fields.archive",
-                "customisation.receipt_field_archive",
-            )
+            "base.custom_fields.archive"
         }
     } else {
         input["label"] = json!(old["label"].as_str()?);
         input["help"] = json!(old["help"].as_str().unwrap_or(""));
         input["watcher_condition"] = json!(old["watcher_condition"].as_bool()?);
-        (
-            "base.custom_fields.update",
-            "customisation.receipt_field_update",
-        )
+        "base.custom_fields.update"
     };
-    Some(bilibi_labels::ReceiptCorrection {
-        contract,
-        event,
-        input,
-    })
+    Some(bilibi_labels::ReceiptCorrection { contract, input })
 }
-inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.custom_fields.receipt_archive", provenance!(), &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.receipt_field_archive", contract: "base.custom_fields.archive" }) }
-inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.custom_fields.receipt_restore", provenance!(), &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.receipt_field_restore", contract: "base.custom_fields.restore" }) }
-inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.custom_fields.receipt_update", provenance!(), &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.receipt_field_update", contract: "base.custom_fields.update" }) }

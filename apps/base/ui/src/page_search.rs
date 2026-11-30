@@ -1,6 +1,6 @@
 //! The shell's page search: the top bar's search button (`shell.html`), or `/`
 //! outside a field, opens this dialog, and `assets/shell.js` shows the pages
-//! whose labels match as the person types. Bilibi's own chrome. The host decides which pages the person may open and
+//! whose labels, else description, match as the person types. Bilibi's own chrome. The host decides which pages the person may open and
 //! where each lives; this module only renders them.
 //!
 //! Records come from the module that answers the `shell.search.records` shell
@@ -19,10 +19,13 @@ const OPTION_CLASS: &str = "flex min-w-0 flex-col rounded-md px-2 py-1 text-link
 pub struct SearchPage {
     pub label: String,
     /// Where it lives, outermost first and ending with the page itself
-    /// (`Administration`, `Authorization`, `Roles`); empty for a page that
+    /// (`Administration`, `Security`, `Access`, `Roles`); empty for a page that
     /// sits in no section.
     pub location: Vec<String>,
     pub href: String,
+    /// The page's own description (`Page::description`); empty for none and
+    /// for a section row. Matched after the labels.
+    pub description: String,
     /// A personal settings page, listed under Account.
     pub account: bool,
     /// Section aliases. `None` identifies a page, whose menu path also matches.
@@ -30,7 +33,7 @@ pub struct SearchPage {
 }
 
 impl SearchPage {
-    /// The location as shown: `Administration › Authorization › Roles`.
+    /// The location as shown: `Administration › Security › Access › Roles`.
     pub fn path(&self) -> String {
         self.location.join(" › ")
     }

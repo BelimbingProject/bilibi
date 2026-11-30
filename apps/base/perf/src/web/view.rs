@@ -3,11 +3,14 @@ use crate::{Diagnostics, Health, Recorded, Regression, Slowest, Store};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_locale::grouped;
 use bilibi_ui::{
     choices, params, Alert, Card, FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns,
     ListState, PageCounts, Pagination, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str = "See which pages and background jobs are slow.";
 /// Only the selected tab's history is read.
 pub(super) enum Views {
     Slowdowns {
@@ -52,16 +55,6 @@ struct When {
     company: String,
     utc: String,
     mode: &'static str,
-}
-fn grouped(locale: &str, value: u64) -> String {
-    i64::try_from(value)
-        .ok()
-        .and_then(|value| {
-            bilibi_locale::Numbers::new(locale)
-                .ok()
-                .map(|numbers| numbers.integer(value))
-        })
-        .unwrap_or_else(|| value.to_string())
 }
 fn waiting_phrase(locale: &str, value: u64) -> String {
     if value == 1 {
@@ -312,7 +305,7 @@ pub(super) fn page(
 ) -> Result<String> {
     let mut body = render(Header {
         title: Html::text("Performance"),
-        subtitle: "See which pages and background jobs are slow.",
+        subtitle: DESCRIPTION,
         ..Header::default()
     })?;
     body.push(&status(data)?);

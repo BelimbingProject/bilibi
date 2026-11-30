@@ -171,11 +171,10 @@ pub struct InlineSamples {
     pub form_edit: Html,
     pub edit: Html,
     pub date_read: Html,
-    pub edit_saved: Html,
+    pub edit_hint: Html,
     pub edit_add: Html,
     pub edit_error: Html,
     pub long_read: Html,
-    pub long_saved: Html,
     pub long_error: Html,
     pub choice_read: Html,
     pub choice_error: Html,
@@ -274,10 +273,9 @@ impl InlineSamples {
                     .input_type("date")
                     .display_value("31 Dec 2026"),
             })?,
-            edit_saved: Html::render(&InlineEdit {
-                field: edit("-saved", "name", "Edit company name", "Example Industries")
-                    .hint("The name customers see on documents.")
-                    .status(CommitStatus::Saved),
+            edit_hint: Html::render(&InlineEdit {
+                field: edit("-hint", "name", "Edit company name", "Example Industries")
+                    .hint("The name customers see on documents."),
             })?,
             edit_add: Html::render(&InlineEdit {
                 field: edit("-add", "activity", "Add business activity", "")
@@ -294,10 +292,6 @@ impl InlineSamples {
             })?,
             long_read: Html::render(&InlineLongText {
                 field: long("read"),
-                rows: 4,
-            })?,
-            long_saved: Html::render(&InlineLongText {
-                field: long("saved").allow_empty().status(CommitStatus::Saved),
                 rows: 4,
             })?,
             long_error: Html::render(&InlineLongText {

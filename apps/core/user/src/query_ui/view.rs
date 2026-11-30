@@ -192,7 +192,7 @@ pub(super) async fn index(
         flash: flash(success, error)?,
         header: fragment(&Header {
             title: Html::text("Database Queries"),
-            subtitle: "Save SQL queries and browse their results.",
+            subtitle: super::DESCRIPTION,
             actions: create,
             title_actions: Html::EMPTY,
         })?,
@@ -327,7 +327,8 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
     let mut fields = fragment(
         &Field::named("name")
             .id("query-name-input")
-            .label("Query name")
+            .label("Label")
+            .hint("Example: Active customers")
             .value(&state.draft.name)
             .attr("data-debounce", "150"),
     )?;

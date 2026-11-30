@@ -183,12 +183,13 @@ impl Core {
         }
     }
 
-    /// Every leaf of the navigation this account sees, minus the workspace.
+    /// Every page in the navigation this account may open, minus the
+    /// workspace. A page that is also a parent is one of them.
     fn pages(&self, standing: &Standing) -> Vec<PickerPage> {
         fn walk(nodes: &[bilibi_menu::Node], trail: &[&str], out: &mut Vec<PickerPage>) {
             for node in nodes {
                 let item = node.item.item;
-                if let Some(route) = item.route.filter(|route| *route != WORKSPACE) {
+                if let Some(route) = node.route.filter(|route| *route != WORKSPACE) {
                     out.push(PickerPage {
                         id: item.id.replace('.', "-"),
                         label: item.label.to_owned(),
@@ -342,7 +343,7 @@ struct Workspace {
     shared_columns: ListColumns,
 }
 
-const SHARED_COLUMNS: &[(&str, &str)] = &[("label", "Name"), ("audience", "Audience")];
+const SHARED_COLUMNS: &[(&str, &str)] = &[("label", "Label"), ("audience", "Audience")];
 
 pub(crate) fn columns(id: &str, builtins: &[(&str, &str)]) -> Result<ListColumns> {
     ListColumns::mount(
@@ -897,7 +898,8 @@ impl Workspace {
         };
         let pin_field = if self.pin_open {
             let mut field = Field::in_form("layout", "label")
-                .label("Layout name")
+                .label("Label")
+                .hint("Example: Sales workspace")
                 .value(self.pin_label.clone());
             if let Some(error) = &self.pin_error {
                 field = field.error(error.clone());
@@ -1178,6 +1180,9 @@ struct Mounted {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "shared_layouts").then_some(crate::shared_web::DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "index" => "Workspace",

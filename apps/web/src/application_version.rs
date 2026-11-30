@@ -5,8 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bilibi_base::{datetime::DisplayContext, system::Role};
-use bilibi_ui::VersionBadge;
+use bilibi_base::{
+    datetime::{DisplayContext, Format, Precision},
+    system::Role,
+};
+use bilibi_ui::{BuildTime, VersionBadge};
 
 pub(super) fn application_version(
     role: Role,
@@ -20,7 +23,11 @@ pub(super) fn application_version(
             text.push_str(" *");
             title.push_str(" · uncommitted changes");
         }
-        return Some(VersionBadge { text, title });
+        return Some(VersionBadge {
+            text,
+            title,
+            built: None,
+        });
     }
 
     let exe = std::env::current_exe().ok()?;
@@ -32,18 +39,67 @@ pub(super) fn application_version(
         .as_str()?
         .parse::<jiff::civil::Date>()
         .ok()?;
-    let version = if let Some(nightly) = tag.strip_prefix("nightly-") {
-        let nightly_date = nightly.parse::<jiff::civil::Date>().ok()?;
-        if nightly != nightly_date.to_string() || nightly.len() != 10 {
-            return None;
-        }
-        format!("Nightly {}", display.render_date(nightly_date))
-    } else {
-        tag.strip_prefix("setup-")?.to_owned()
-    };
+    if let Some(nightly) = tag.strip_prefix("nightly-") {
+        let built = setup["built_at"]
+            .as_str()
+            .and_then(|at| at.parse::<jiff::Timestamp>().ok());
+        return nightly_badge(nightly, built, display);
+    }
     Some(VersionBadge {
-        text: version,
+        text: tag.strip_prefix("setup-")?.to_owned(),
         title: format!("{tag} · {}", display.render_date(date)),
+        built: None,
+    })
+}
+
+/// A nightly (`nightly-YYYY-MM-DD`, or `nightly-YYYY-MM-DD-HHMM` when one day
+/// has several) says when it was built: `build ddmm-hh:mm` in the top-bar time
+/// zone from the record's `built_at` instant, or `build ddmm` from the tag's
+/// date when the record has no valid `built_at`.
+fn nightly_badge(
+    nightly: &str,
+    built: Option<jiff::Timestamp>,
+    display: &DisplayContext,
+) -> Option<VersionBadge> {
+    let (day, time) = nightly.split_at_checked(10)?;
+    let date = day.parse::<jiff::civil::Date>().ok()?;
+    let time_ok = time.is_empty()
+        || time.strip_prefix('-').is_some_and(|hhmm| {
+            hhmm.len() == 4
+                && hhmm.bytes().all(|byte| byte.is_ascii_digit())
+                && &hhmm[..2] < "24"
+                && &hhmm[2..] < "60"
+        });
+    if day != date.to_string() || !time_ok {
+        return None;
+    }
+    let Some(built) = built else {
+        return Some(VersionBadge {
+            text: format!("build {}", date.strftime("%d%m")),
+            title: format!("Nightly build, {}", display.render_date(date)),
+            built: None,
+        });
+    };
+    let short = |zone: jiff::tz::TimeZone| built.to_zoned(zone).strftime("%d%m-%H:%M").to_string();
+    let short_utc = short(jiff::tz::TimeZone::UTC);
+    let short_company = jiff::tz::TimeZone::get(&display.timezone)
+        .map(short)
+        .unwrap_or_else(|_| short_utc.clone());
+    let rendered = display.render(built, Format::DateTime, Precision::Minute);
+    Some(VersionBadge {
+        text: "build ".to_owned(),
+        title: "Nightly build, ".to_owned(),
+        built: Some(BuildTime {
+            short_company,
+            short_utc,
+            instant: bilibi_ui::Instant::new(
+                &rendered.iso,
+                &rendered.text,
+                &rendered.company,
+                &rendered.utc,
+                rendered.mode.as_str(),
+            ),
+        }),
     })
 }
 

@@ -21,6 +21,7 @@ mod page_data;
 mod policy;
 mod privacy;
 mod tenant_provisioning;
+mod time_zone;
 pub use tenant_provisioning::TenantCompanyErrors;
 mod primary;
 mod records;
@@ -334,7 +335,7 @@ const OPTIONAL: [&str; 4] = [
     "jurisdiction",
     "website",
 ];
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     pub id: i64,
@@ -399,11 +400,39 @@ pub async fn save_as(
     save_in(tx, scope, edit).await
 }
 
+/// The Company's own facts, as an inline edit and `core.company.update`
+/// name them.
+pub(crate) const FACTS: [&str; 10] = [
+    "name",
+    "code",
+    "legal_name",
+    "registration_number",
+    "tax_id",
+    "jurisdiction",
+    "email",
+    "phone",
+    "website",
+    "revenue",
+];
+
 async fn save_in(
     mut tx: bilibi_database::MutationTransaction<'_>,
     scope: &Scope,
     edit: &Edit,
 ) -> Result<()> {
+    edit_in(&mut tx, scope, edit).await?;
+    tx.commit().await
+}
+
+/// One inline edit of a Company fact inside the caller's audited transaction
+/// (the page's own, or an agent plan's for `core.company.update`): the same
+/// reach, restriction, value, version and archive checks; the caller commits.
+pub(crate) async fn edit_in(
+    tx: &mut bilibi_database::MutationTransaction<'_>,
+    scope: &Scope,
+    edit: &Edit,
+) -> Result<()> {
+    edit.validate()?;
     let scope = scope.clone();
     organisation::authorize_target(tx.sql(), &scope, edit.id, UPDATE).await?;
     if restrictions(tx.sql(), &scope).await?.contains(&edit.field) {
@@ -472,8 +501,7 @@ async fn save_in(
             (json!(old), json!(value))
         };
         Ok(((), vec![Change { kind: "company".into(), id, old: json!({&field:old}), new: json!({&field:new}) }]))
-    })).await?;
-    tx.commit().await
+    })).await
 }
 
 /// The Companies facade service (`core/company.companies`): every write
@@ -516,6 +544,34 @@ impl CompanyService {
             }
         }
         result
+    }
+    /// The company's time zone as its page shows it: its own, or the inherited
+    /// one with where it comes from.
+    pub(crate) async fn time_zone(
+        &self,
+        client: &dyn bilibi_tenancy::ReadClient,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<time_zone::TimeZone> {
+        time_zone::read(&self.settings, client, scope, company_id).await
+    }
+    /// Sets the company's own time zone, or clears it (`None`) so it follows the
+    /// tenant again: the `localization.timezone` setting at Company scope, in
+    /// one audited `settings.company.save` transaction.
+    pub async fn set_time_zone(
+        &self,
+        scope: &Scope,
+        company_id: i64,
+        zone: Option<&str>,
+    ) -> std::result::Result<(), WriteError> {
+        let mut client = self.db.get().await.map_err(Error::from)?;
+        let mut tx = self
+            .mutations
+            .begin(&mut client, scope.mutation_context("settings.company.save"))
+            .await?;
+        time_zone::write(&self.settings, &mut tx, scope, company_id, zone).await?;
+        tx.commit().await?;
+        Ok(())
     }
     pub async fn save_as(&self, scope: &Scope, edit: &Edit) -> Result<()> {
         save_as(&self.db, scope, edit, &self.mutations).await
@@ -1062,7 +1118,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     service: "core/company.pages",
     contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update")],
     pending: bilibi_module_registry::contributions::Pending::Events {
-        events: &["save_field", "pick_parent", "remove_parent", "add_activity", "remove_activity", "apply_lifecycle", "create_company", "confirm_create_anyway"],
+        events: &["save_field", "pick_time_zone", "clear_time_zone", "pick_parent", "remove_parent", "add_activity", "remove_activity", "apply_lifecycle", "create_company", "confirm_create_anyway"],
         reason: "Built-in facts (the parent picker included), activities, lifecycle and Company create still write through their owner facade.",
     },
 }) }

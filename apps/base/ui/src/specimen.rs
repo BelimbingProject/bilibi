@@ -318,6 +318,7 @@ impl FormControls {
                 .value("system")
                 .wrapper_class("mb-0"),
             required_roles: MultiSelect::in_form("sample", "required_roles")
+                .searchable()
                 .id("specimen-multi-select-required")
                 .label("Roles")
                 .hint("Everyone needs at least one role.")
@@ -1369,7 +1370,7 @@ fn specimen_calendars() -> askama::Result<Vec<Html>> {
     );
     refused.notice = Some((
         StatusKind::Error,
-        "Prepare quote was changed by someone else. Reload it and try again.".into(),
+        Html::text("Prepare quote was changed by someone else. Reload it and try again."),
     ));
     let mut moving = make(
         "specimen-calendar-move",

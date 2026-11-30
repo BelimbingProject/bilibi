@@ -652,9 +652,8 @@ impl Vocabulary {
             }
         }
         for entry in catalog.entries::<bilibi_settings::Setting>(bilibi_settings::DEFINITIONS)? {
-            if let bilibi_settings::Setting::Definition(definition) =
-                entry.get::<bilibi_settings::Setting>()?
-            {
+            let setting = entry.get::<bilibi_settings::Setting>()?;
+            if let Some(definition) = setting.definition() {
                 if let Some(key) = definition
                     .editor
                     .as_ref()
@@ -662,6 +661,9 @@ impl Vocabulary {
                 {
                     check(key)?;
                 }
+            }
+            if let Some(key) = setting.principal_read_capability() {
+                check(key)?;
             }
         }
         Ok(())
@@ -703,8 +705,15 @@ inventory::submit! { Contribution::new(VOCABULARY,"authz.builtin",Provenance {mo
             ..role("core_admin", "Core Administrator", true, &[])
         },
         RoleDefinition {
-            description: "Full control within a single tenant: commerce, AI, messaging, company, employees, and addresses. No platform administration.",
-            ..role("tenant_owner", "Tenant Owner", false, &["admin.authz.field.manage", "admin.authz.step-up.manage", bilibi_tenancy::VIEW, bilibi_tenancy::RENAME])
+            description: "Full control within a single tenant: users and roles, commerce, AI, messaging, company, employees, and addresses. No platform administration.",
+            // A customer tenant's first owner holds only this role, so it runs the
+            // tenant's own roles: the Roles pages, the role choice when inviting and
+            // assigning, and the permission list those draw from. Giving a role or
+            // a permission still needs the giver to hold all of it.
+            ..role("tenant_owner", "Tenant Owner", false, &[
+                "admin.authz.role.list", "admin.authz.role.view", "admin.authz.role.create", "admin.authz.role.update", "admin.authz.role.delete",
+                "admin.authz.capability.list", "admin.authz.field.manage", "admin.authz.step-up.manage", bilibi_tenancy::VIEW, bilibi_tenancy::RENAME,
+            ])
         },
         RoleDefinition {
             description: "Read-only access to decision logs, system logs, and sessions for compliance.",

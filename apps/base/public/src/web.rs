@@ -35,6 +35,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str =
+    "What visitors, customers and the people your emails reach see, and where.";
 const DENIED: &str = "You do not have permission to manage the public site.";
 /// The largest logo. Media's own limit still applies.
 const LOGO_MAX_BYTES: u64 = 1_048_576;
@@ -747,6 +750,9 @@ impl SitePage {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "site").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "site").then_some("Public site")
     }

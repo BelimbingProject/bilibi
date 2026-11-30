@@ -24,7 +24,10 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{collections::HashMap, sync::Arc};
 
-const COLUMNS: &[(&str, &str)] = &[("label", "Name"), ("audience", "Audience")];
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(crate) const DESCRIPTION: &str =
+    "You can tile several pages side by side in one tab; that is a workspace. Save its layout here to share it with the whole company, or only with selected roles.";
+const COLUMNS: &[(&str, &str)] = &[("label", "Label"), ("audience", "Audience")];
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -231,7 +234,8 @@ impl SharedPage {
             }
         }
         let label = Field::in_form("layout", "label")
-            .label("Name")
+            .label("Label")
+            .hint("Example: Sales workspace")
             .value(self.label.clone())
             .required();
         let roles = MultiSelect::in_form("layout", "roles")

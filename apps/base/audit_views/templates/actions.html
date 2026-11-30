@@ -8,7 +8,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page() %}
-{% call ui::header(subtitle="See what people and systems did in a period, newest first.") %}Audit Actions{% endcall %}
+{% call ui::header(subtitle=crate::actions::DESCRIPTION) %}Audit Actions{% endcall %}
 <div id="actions-filter-region" data-hook="BrowserTimeZone" class="mb-2 flex flex-wrap items-start gap-3">
 {{ toolbar|safe }}
 {{ period|safe }}

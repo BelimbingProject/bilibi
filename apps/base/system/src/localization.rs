@@ -10,6 +10,8 @@ use bilibi_ui::{
 };
 use serde_json::Value;
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str = "Set the language and regional formats for the whole system.";
 pub(super) struct Editor {
     pages: Pages,
     flash: Option<(StatusKind, String)>,
@@ -93,7 +95,7 @@ impl Editor {
         Ok(render(LocalePage {
             header: render(Header {
                 title: Html::text("Language & Region"),
-                subtitle: "Set the language and regional formats for the whole system.",
+                subtitle: DESCRIPTION,
                 ..Header::default()
             })?,
             cards,

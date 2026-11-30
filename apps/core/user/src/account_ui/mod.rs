@@ -72,6 +72,8 @@ impl Flash {
     }
 }
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(crate) const INVITE_DESCRIPTION: &str = "Send one invitation to join this workspace.";
 /// Companies as a picker names them (`RecordPicker::named`).
 pub(crate) const COMPANY: bilibi_ui::NamedKind<'static> = bilibi_ui::NamedKind {
     kind: "core/company",

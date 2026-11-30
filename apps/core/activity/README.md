@@ -24,6 +24,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 | Anyone who may view the related record | Only when the activity is **shared** (`shared = true`, which needs a related record) |
 | Holder of `core.activity.all.view` | Every activity of the tenant (oversight; no contributed role holds it). With reach "my team's" (#683), those assigned to someone in one of the reader's Core teams; "mine" adds nothing |
 
+- **Private is not "only me".** An unshared activity is still read by its creator, assignee and account guests, and by oversight readers. The operation schemas label `shared` (`x-bilibi-boolean-labels`) with exactly this audience, so the agent review card says it: Shared, "people who can view the related record can read it, as well as you, the assignee and invited colleagues"; Private, "not shown to readers of the related record; you, the assignee, invited colleagues and people allowed to oversee activities can still read it". A new note about a contact (a related person) opens as Shared; every other new activity opens as Private; an explicit choice always wins.
 - The same rule answers every read: `get`, the list, panels, the agent operations, `base/records` pills and the bell. A shared activity counts when the related record's owner answers `Readable` for the reader (`RecordOwner::authorize`).
 - The list without a record filter shows the activities you take part in. Shared activities on a record show on that record's panel and on `/activities?related=<kind>:<id>`, after `base/records.check` of the record for you.
 - Reports (Grid table `activities`, capability `core.activity.view`) read only the activities the reader takes part in; the shared rule needs the owner's record check, which a Grid source cannot ask.
@@ -47,7 +48,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 | `due_at`, `start_at` | Tasks, optional; `start_at` not after `due_at` |
 | `call_outcome`, `description`, `internal_notes` | Plain text; internal notes are never sent to guests |
 | `related_kind`, `related_id` | The `base/records` reference, both or neither |
-| `shared` | Readers of the related record see it too. Default `false` |
+| `shared` | Readers of the related record see it too. Default `false`, except that `core.activity.create_note` about a person (a contact) with no `shared` creates a shared note; private is the explicit `false`. The pages always send the creator's choice |
 | `assignee_user_id` | An active account of the tenant; the creator by default |
 | `reminded_at` | When the sweep last reminded; cleared, with the offsets already reminded at, when `starts_at`, `due_at` or the assignee changes |
 | `reminder_minutes`, `reminder_email` | Its own reminders ([Reminders](#reminders)): up to five offsets in minutes before (0–10,080), `[]` for none, `NULL` for the default; whether each reminder is also emailed, `NULL` for the default |
@@ -120,6 +121,8 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 - Dragging, resizing and the Move dialog call `core.activity.update` with the version drawn, so a stale or refused move leaves the item where it was and says why. Only open activities the reader may change can be moved; moving one to another person's column is refused (change Assigned to on its page). Moving a task moves its start by the same amount.
 - The day, week, month and shared views read at most 501 activities for the range and ask for a narrower filter past 500. The year view has no such limit.
 
+The New dialog keeps the time zone shown when you opened it, even if you change the top-bar setting before saving.
+
 ### Status tiles
 
 `/activities?display=board`: the tasks the reader may see as tiles in a column for each status (not started, in progress, pending input, completed, deferred), through base/ui `Board`. Search and "whose" filter it; the kind and open-or-closed filters are hidden, because the tiles are tasks and closed ones have their own columns. A tile shows its subject, an Overdue or Due soon mark, the due time and the assignee. Dragging a tile (or Move…) calls `core.activity.update` with the status and the tile's version, after checking the task is still in the column it was drawn in; a stale or refused move says why and leaves the tile. It reads the first 300 open tasks (by due time) and the latest 100 closed ones, and says when there are more.
@@ -138,7 +141,7 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 
 ## Reminders
 
-**A scheduled sweep runs every minute in each tenant that lets the scheduler work there** (`core/activity.reminders`, `Reach::EachTenant`, ADR 17). A tenant administrator allows it on Administration › Authorization › Automation access.
+**A scheduled sweep runs every minute in each tenant that lets the scheduler work there** (`core/activity.reminders`, `Reach::EachTenant`, ADR 17). A tenant administrator allows it on Administration › Security › Access › Automation access.
 
 **Which offsets an activity reminds at**, first that is set:
 
@@ -236,7 +239,7 @@ Reads `core.activity.list` (with `from` and `to` a calendar range of up to 500, 
 
 1. `./bilibi start`, sign in as `ai@agent.my`.
 2. Open **Core › Calendar** and choose **New task**: pick a related record, set a due time a few minutes ahead.
-3. Allow the scheduler on Administration › Authorization › Automation access, and enable **Activity reminders** on System › Schedule.
+3. Allow the scheduler on Administration › Security › Access › Automation access, and enable **Activity reminders** on System › Schedule.
 4. When the reminder comes due, the bell's **To do** tab lists it; the row opens the related record.
 5. Choose **New meeting**, set **Repeats** to Weekly on two days, **Ends** after 6 times, and save: the record page says how it repeats, **See all** lists the six, and **Change series** moves the later ones to another hour. The **Calendar** view shows them on the week, and dragging one moves only it.
 6. For a meeting, choose **New meeting**, set a time a few minutes ahead and save. On its page add a person or an email address as a guest, then **Send invites**: the email lands in the development mailbox (`.local/mailbox`) and a colleague guest gets the invitation in the bell, answers it on the page, and sees the reminder in To do.

@@ -80,6 +80,16 @@ async fn send(
 fn listed(html: &str) -> usize {
     html.matches("Bound Pick ").count()
 }
+/// How many of the seeded companies a combobox offers as options; an option
+/// writes its name more than once.
+fn offered(html: &str) -> usize {
+    html.matches(r#"data-name="Bound Pick "#).count()
+}
+/// Whether a combobox offers `name` as an option. The page also echoes the
+/// typed text, so finding the name anywhere would not show it was found.
+fn offers(html: &str, name: &str) -> bool {
+    html.contains(&format!(r#"data-name="{name}""#))
+}
 fn named(html: &str, name: &str) -> bool {
     html.contains(name)
 }
@@ -141,13 +151,6 @@ async fn main() -> Result<(), Error> {
         listed(&html) <= BOUND,
         listed(&html),
     );
-    let _ = send(
-        &mut state,
-        &admin,
-        token,
-        Some(json!({"type": "change-company"})),
-    )
-    .await;
     let html = send(&mut state, &admin, token, Some(json!({"type": "role-change", "role[company_id_search]": last, "role[name]": "Bound owner", "role[code]": "bound_owner", "role[description]": ""}))).await;
     checks.check(
         "typing finds the last company",
@@ -158,10 +161,12 @@ async fn main() -> Result<(), Error> {
         &mut state,
         &admin,
         token,
-        Some(json!({"type": "pick-company", "record": record})),
+        Some(
+            json!({"type": "role-change", "role[company_id]": record, "role[name]": "Bound owner"}),
+        ),
     )
     .await;
-    let _ = send(&mut state, &admin, token, Some(json!({"type": "create-role", "role[company_id]": last_id.to_string(), "role[name]": "Bound owner", "role[code]": "bound_owner", "role[description]": ""}))).await;
+    let _ = send(&mut state, &admin, token, Some(json!({"type": "create-role", "role[company_id]": record, "role[name]": "Bound owner", "role[code]": "bound_owner", "role[description]": ""}))).await;
     let owner: Option<i64> = client
         .query_opt(
             "SELECT company_id FROM roles WHERE tenant_id=$1 AND code='bound_owner'",
@@ -240,18 +245,21 @@ async fn main() -> Result<(), Error> {
     let mut state = mount(&settings, &admin, "global", HashMap::new(), HashMap::new()).await?;
     let html = send(&mut state, &admin, token, None).await?;
     checks.check(
-        "the settings scope names at most one page of companies",
-        listed(&html) <= BOUND,
-        listed(&html),
+        "the settings scope offers at most one page of companies",
+        offered(&html) <= BOUND,
+        offered(&html),
     );
-    let mut query = HashMap::new();
-    query.insert("company_search".to_owned(), last.to_owned());
-    let mut state = mount(&settings, &admin, "global", HashMap::new(), query).await?;
-    let html = send(&mut state, &admin, token, None).await?;
+    let html = send(
+        &mut state,
+        &admin,
+        token,
+        Some(json!({"type": "filters", "filters[company_search]": last})),
+    )
+    .await?;
     checks.check(
-        "its search finds the last company",
-        named(&html, last) && listed(&html) <= BOUND,
-        listed(&html),
+        "typing finds the last company for the settings scope",
+        offers(&html, last) && offered(&html) <= BOUND,
+        offered(&html),
     );
 
     if checks.failed > 0 {

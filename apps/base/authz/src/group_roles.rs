@@ -168,7 +168,7 @@ impl Grants {
                 }
                 // A team role carries its reach (#683): the actor holds the
                 // key at least that far.
-                if !actor.reaches(key, reach) {
+                if !actor.may_give(key, reach) {
                     return Err(Error::Forbidden);
                 }
             }
@@ -218,7 +218,7 @@ impl Grants {
                                 crate::Audience::Portal | crate::Audience::Owner
                             ) && (company.is_none() || c.definition.company_scoped)
                         }) && actor
-                            .reaches(key, crate::Reach::parse(reach).unwrap_or(crate::Reach::All))
+                            .may_give(key, crate::Reach::parse(reach).unwrap_or(crate::Reach::All))
                     })
             })
             .map(crate::roles::summary)

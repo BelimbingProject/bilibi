@@ -15,7 +15,7 @@ mod numbers;
 
 pub use catalog::{Entry, SUPPORTED};
 pub use money::money;
-pub use numbers::Numbers;
+pub use numbers::{grouped, Numbers};
 
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{Module, Service};

@@ -76,6 +76,8 @@ cd "$root"
 #   @absent:TEXT     the previous step did not print TEXT
 WALKTHROUGHS=(
   'base|restore-policy|apps/installer|restore-policy-walkthrough|none|RESTORE_POLICY_ROOT=@/restore-policy|-'
+  'base|restore-failure|apps/installer|restore-failure-walkthrough|none|RESTORE_FAILURE_ROOT=@/restore-failure|-'
+  'base|legacy-recovery|apps/installer|legacy-recovery|none||-'
   'base|release-proof|apps/base/software|release-proof-walkthrough|none||-'
   'web|print-customisations|apps/web|print-customisations-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts BILIBI_PDF_CHROMIUM=@chromium|-'
   'base|print-contract|apps/base/templates|print-contract-walkthrough|none||-'
@@ -231,9 +233,12 @@ WALKTHROUGHS=(
   'web|grid-summary|apps/web|g5-grid-summary|migrate|BILIBI_GRID_DEMO=disposable|-'
   'web|grid-shared-views|apps/web|g6-shared-views|none|BILIBI_GRID_DEMO=disposable DATABASE_POOL_SIZE=1|-'
   'web|menu-order|apps/web|menu-order-walkthrough|none|BILIBI_MENU_ORDER_DEMO=disposable|-'
+  'web|page-search-descriptions|apps/web|page-search-descriptions|none|BILIBI_PAGE_SEARCH_DEMO=disposable|-'
   'web|live-upload|apps/web|live-upload-walkthrough|none|BILIBI_DISPOSABLE_LIVE_UPLOAD_DEMO=yes|-'
   'web|live-wake|apps/web|live-wake-walkthrough|none|BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes|-'
+  'web|tenant-dialog|apps/web|tenant-dialog-walkthrough|none|BILIBI_DISPOSABLE_TENANT_DIALOG_DEMO=yes|-'
   'web|reports|apps/web|r1-reports|migrate|BILIBI_GRID_DEMO=disposable|-'
+  'web|report-create|apps/web|report-create-walkthrough|migrate||-'
   'web|seams|apps/web|p1-seams|migrate||-'
   'web|locale-datetime|apps/web|p4-locale-datetime|migrate|BILIBI_DISPOSABLE_P4_DEMO=yes|-'
   'web|authz|apps/web|p6-authz|seed|BILIBI_AUTHZ_DEMO=disposable|-'

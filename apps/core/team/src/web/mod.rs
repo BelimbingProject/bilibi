@@ -22,6 +22,8 @@ use std::{
 
 /// The drop target of the add-members review (`lib.rs`).
 pub(crate) const ADD_TARGET: &str = "team.add_members";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "People who work together, their leads and sub-teams.";
 const SIZES: [u64; 3] = [25, 50, 100];
 /// How many sub-teams the record page shows before linking to the list.
 const SUB_LIMIT: i64 = 25;
@@ -124,6 +126,9 @@ impl Pages {
     }
 }
 impl bilibi_ui::page::Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "list").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(if operation == "list" { "Teams" } else { "Team" })
     }
@@ -178,7 +183,7 @@ pub(crate) struct Record {
     companies: Vec<Choice>,
     history: bool,
     /// When each member on the page joined, as the reader reads dates.
-    added: BTreeMap<i64, String>,
+    added: BTreeMap<i64, bilibi_ui::flex_table::Instant>,
 }
 /// The staff chosen in a dialog, kept on the server across searches.
 #[derive(Default)]

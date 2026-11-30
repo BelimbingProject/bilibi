@@ -299,8 +299,12 @@ async fn main() -> Result<()> {
             .display(&**client, &actor, Some(company), "en-MY")
             .await?,
     );
+    println!(
+        "  session company: {:?}",
+        actor.current_company().map(OrganisationId::get)
+    );
     show(
-        "no company named (tenant chain)",
+        "no company named (session company's chain)",
         &policy.display(&**client, &actor, None, "en-MY").await?,
     );
     println!(

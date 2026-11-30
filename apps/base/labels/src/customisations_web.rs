@@ -1,9 +1,7 @@
-//! Read-only inventory of customisations contributed by their owners.
-use crate::receipt_display::{preview_text, receipt_columns, receipt_value, receipt_where};
-use crate::{
-    CustomisationRow, CustomisationSection, PreviewLink, ReceiptCorrection, ReceiptSource,
-    UndoAction, CUSTOMISATIONS,
-};
+//! The Company customisations page and My settings › Customisations: the rows
+//! their owners contribute, each with its owner's undo action.
+use crate::receipt_display::preview_text;
+use crate::{CustomisationRow, CustomisationSection, PreviewLink, UndoAction, CUSTOMISATIONS};
 use askama::Template;
 use bilibi_agent_api::{
     page::{Call, PageContracts},
@@ -16,16 +14,16 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-        PageFuture, PageRequest,
+        PageFuture, PageRequest, PanelSpec,
     },
-    params, Alert, BuiltinColumn, Button, Card, Cell, Filter, FlashMap, FlexRow, FlexTable, Header,
-    Html, IconButton, Instant, ListColumns, ListSpec, ListState, Pagination, StatusKind,
-    TableEmpty, NO_FLASH,
+    params, ActionLink, Alert, BuiltinColumn, Card, Cell, FlashMap, FlexRow, FlexTable, Header,
+    Html, IconButton, Instant, ListColumns, ListSpec, ListState, LivePanelAnchor, Pagination,
+    StatusKind, TableEmpty, NO_FLASH,
 };
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
@@ -40,20 +38,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("customisations list spec")
 });
 
-static RECEIPT_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
-    ListSpec {
-        page_sizes: PAGE_SIZES.to_vec(),
-        default_page_size: 25,
-        page_size_param: "per_page".into(),
-        param_prefix: "receipt_".into(),
-        filters: [("before".into(), Filter::string(""))].into(),
-        omit_defaults: true,
-        ..ListSpec::default()
-    }
-    .shared()
-    .expect("receipt list spec")
-});
-
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub db: Db,
@@ -61,7 +45,6 @@ pub(crate) struct Pages {
     pub contracts: Arc<PageContracts>,
     pub sections: Vec<&'static CustomisationSection>,
     pub previews: HashMap<&'static str, &'static PreviewLink>,
-    pub receipt_sources: Vec<&'static ReceiptSource>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
@@ -93,57 +76,67 @@ struct UndoDialog<'a> {
     detail: String,
     banner: Html,
 }
-#[derive(Clone)]
-struct ReceiptItem {
-    key: String,
-    correction: ReceiptCorrection,
-}
+/// The company page.
 #[derive(Template)]
 #[template(
-    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="receipt-confirm", consequence="Undo this change?", detail=detail, body=banner, confirm="Undo", working="Working…", confirm_event=item.correction.event, cancel_event="cancel_receipt", confirm_key=item.key) %}{% endcall %}"#,
-    ext = "html"
-)]
-struct ReceiptDialog<'a> {
-    item: &'a ReceiptItem,
-    detail: &'a str,
-    banner: Html,
-}
-#[derive(Template)]
-#[template(
-    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}<div data-shared-ui>{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(id="customisations-page") %}{{ header }}{{ restricted }}{{ card }}{{ receipts }}{{ dialog }}{% endcall %}</div>"#,
+    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}<div data-shared-ui>{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(id="customisations-page") %}{{ header }}{{ restricted }}{{ body }}{{ dialog }}{% endcall %}</div>"#,
     ext = "html"
 )]
 struct View<'a> {
     flash: FlashMap<'a>,
     header: Html,
     restricted: Html,
-    card: Html,
-    receipts: Html,
+    body: Html,
     dialog: Html,
+}
+/// A person's own customisations, in the shared My settings layout.
+#[derive(Template)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}{% import "settings.html" as settings %}<div data-shared-ui>{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(id="customisations-page") %}{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::Customisations, heading="Customisations", subheading="Undo a change to return it to the standard setting. Customisations are changes you made to the standard settings, such as your pins, landing page and dashboard.") %}{{ restricted }}{{ body }}{% endcall %}{{ dialog }}{% endcall %}</div>"#,
+    ext = "html"
+)]
+struct PersonalView<'a> {
+    flash: FlashMap<'a>,
+    header: Html,
+    restricted: Html,
+    body: Html,
+    dialog: Html,
+}
+/// Whose customisations a page lists: the company's, or the signed-in
+/// person's own preferences (sections with `personal` set).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Company,
+    Personal,
+}
+/// The page operation each route names: the company page and the person's own.
+fn mode_of(operation: &str) -> Option<Mode> {
+    match operation {
+        "index" => Some(Mode::Company),
+        "personal" => Some(Mode::Personal),
+        _ => None,
+    }
 }
 fn render(t: impl Template) -> Result<Html> {
     Html::render(&t).map_err(|_| Error::Internal)
 }
 struct Index {
     pages: Pages,
+    mode: Mode,
     list: ListState,
-    receipt_list: ListState,
     columns: ListColumns,
-    receipt_columns: ListColumns,
+    /// The reader may list audit logs, so the page offers its History control.
+    history: bool,
     items: Vec<Item>,
     confirm: Option<(Item, String)>,
-    receipt_confirm: Option<(ReceiptItem, String)>,
     flash: Option<(StatusKind, String)>,
     shown: usize,
 }
 impl Index {
-    fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
-        Ok(Self {
-            pages,
-            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            receipt_list: ListState::parse(query, RECEIPT_SPEC.clone())
-                .map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount(
+    fn new(pages: Pages, mode: Mode, query: &HashMap<String, String>) -> Result<Self> {
+        // A person's own changes are theirs: no "Changed by" column.
+        let columns = match mode {
+            Mode::Company => ListColumns::mount(
                 "customisations",
                 vec![
                     BuiltinColumn::new("section", "Kind"),
@@ -151,12 +144,24 @@ impl Index {
                     BuiltinColumn::new("actor", "Changed by"),
                     BuiltinColumn::new("when", "Changed"),
                 ],
-            )
-            .map_err(|_| Error::Internal)?,
-            receipt_columns: receipt_columns()?,
+            ),
+            Mode::Personal => ListColumns::mount(
+                "my-customisations",
+                vec![
+                    BuiltinColumn::new("section", "Kind"),
+                    BuiltinColumn::new("change", "Customisation"),
+                    BuiltinColumn::new("when", "Changed"),
+                ],
+            ),
+        };
+        Ok(Self {
+            pages,
+            mode,
+            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            columns: columns.map_err(|_| Error::Internal)?,
+            history: false,
             items: vec![],
             confirm: None,
-            receipt_confirm: None,
             flash: None,
             shown: 0,
         })
@@ -168,11 +173,6 @@ impl Index {
                     .map_err(Error::refused)?,
             ),
             "page" => self.list.put_page(value["page"].as_str()),
-            "receipt_grid" => {
-                let values = params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
-                self.receipt_columns.handle(&values);
-            }
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
@@ -210,106 +210,6 @@ impl Index {
                 }
             }
             "cancel_confirm" => self.confirm = None,
-            "request_receipt_undo" => {
-                let key = value["key"].as_str().ok_or(Error::Invalid)?;
-                self.receipt_confirm = None;
-                let reply = self.read_receipts(scope).await?;
-                if let Some(item) = self.receipt_item(&reply, key) {
-                    let call = Call {
-                        scope,
-                        credential,
-                        service: CUSTOMISATIONS,
-                        event: item.correction.event,
-                        contract: item.correction.contract,
-                    };
-                    match self.pages.contracts.preview(&call, item.correction.input.clone()).await {
-                        Ok(reply) if reply["valid"] == true && reply["results"][0]["valid"] == true => {
-                            let preview = &reply["results"][0]["preview"];
-                            let facts = preview.get("result").unwrap_or(preview);
-                            self.receipt_confirm = Some((item, preview_text(facts)));
-                        }
-                        Ok(reply) => {
-                            let fields = &reply["results"][0]["error"]["fields"]["key"];
-                            let detail = fields.as_array().into_iter().flatten()
-                                .filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
-                            if !detail.is_empty() {
-                                self.flash = Some((StatusKind::Error, detail));
-                            } else {
-                                self.flash = Some((StatusKind::Error, "This change cannot be undone. It may have changed or you may not have permission.".into()));
-                            }
-                        }
-                        Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
-                        _ => self.flash = Some((StatusKind::Error, "This change cannot be undone. It may have changed or you may not have permission.".into())),
-                    }
-                }
-            }
-            "cancel_receipt" => self.receipt_confirm = None,
-            event if event.starts_with("customisation.receipt_") => {
-                let Some((item, reviewed)) = self.receipt_confirm.take_if(|(item, _)| {
-                    event == item.correction.event
-                        && value["key"].as_str() == Some(item.key.as_str())
-                }) else {
-                    return Ok(());
-                };
-                let reply = self.read_receipts(scope).await?;
-                if !self
-                    .receipt_item(&reply, &item.key)
-                    .is_some_and(|current| current.correction == item.correction)
-                {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "This change is no longer available to undo.".into(),
-                    ));
-                    return Ok(());
-                }
-                let call = Call {
-                    scope,
-                    credential,
-                    service: CUSTOMISATIONS,
-                    event: item.correction.event,
-                    contract: item.correction.contract,
-                };
-                let preview = self
-                    .pages
-                    .contracts
-                    .preview(&call, item.correction.input.clone())
-                    .await;
-                let same = match preview {
-                    Ok(reply) if reply["valid"] == true && reply["results"][0]["valid"] == true => {
-                        let preview = &reply["results"][0]["preview"];
-                        preview_text(preview.get("result").unwrap_or(preview)) == reviewed
-                    }
-                    Err(ContractError::Backend(
-                        error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
-                    )) => return Err(error),
-                    _ => false,
-                };
-                if !same {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "The result changed. Review again before undoing.".into(),
-                    ));
-                    return Ok(());
-                }
-                match self
-                    .pages
-                    .contracts
-                    .commit(&call, item.correction.input)
-                    .await
-                {
-                    Ok(_) => {
-                        self.flash = Some((StatusKind::Success, "The change was undone.".into()))
-                    }
-                    Err(ContractError::Backend(
-                        error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
-                    )) => return Err(error),
-                    _ => self.flash = Some((
-                        StatusKind::Error,
-                        "The change could not be undone. Review the current version and try again."
-                            .into(),
-                    )),
-                }
-            }
             event if event.starts_with("customisation.") => {
                 let Some((item, _)) = self.confirm.take_if(|(item, _)| {
                     item.action.is_some_and(|action| event == action.event)
@@ -360,177 +260,9 @@ impl Index {
         }
         Ok(())
     }
-    async fn read_receipts(&self, scope: &Scope) -> Result<Value> {
-        let mut input = serde_json::json!({"limit": self.receipt_list.page_size});
-        if let Some(before) = self
-            .receipt_list
-            .filters
-            .get("before")
-            .and_then(|before| before.parse::<i64>().ok())
-            .filter(|before| *before > 0)
-        {
-            input["before"] = serde_json::json!(before);
-        }
-        match self
-            .pages
-            .contracts
-            .read(scope, "base.labels.receipts", &input)
-            .await
-        {
-            Ok(reply) => Ok(reply["result"].clone()),
-            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                Ok(Value::Null)
-            }
-            Err(ContractError::Backend(error)) => Err(error),
-            Err(_) => Err(Error::Internal),
-        }
-    }
-
-    fn receipt_correction(&self, change: &Value) -> Option<ReceiptCorrection> {
-        if change["can_undo"] != true {
-            return None;
-        }
-        let source = self
-            .pages
-            .receipt_sources
-            .iter()
-            .find(|source| Some(source.kind) == change["kind"].as_str())?;
-        (source.undo.as_ref()?.correction)(change, &change["effective"])
-    }
-
-    fn receipt_item(&self, reply: &Value, key: &str) -> Option<ReceiptItem> {
-        let id = key.parse::<i64>().ok()?;
-        let change = reply["receipts"]
-            .as_array()?
-            .iter()
-            .flat_map(|group| group["changes"].as_array().into_iter().flatten())
-            .find(|change| change["mutation_id"].as_i64() == Some(id))?;
-        Some(ReceiptItem {
-            key: key.into(),
-            correction: self.receipt_correction(change)?,
-        })
-    }
-
-    fn receipts(
-        &mut self,
-        reply: &Value,
-        display: &bilibi_datetime::DisplayContext,
-    ) -> Result<Html> {
-        if let Some((item, _)) = &self.receipt_confirm {
-            if !self
-                .receipt_item(reply, &item.key)
-                .is_some_and(|current| current.correction == item.correction)
-            {
-                self.receipt_confirm = None;
-            }
-        }
-        if reply.is_null() {
-            return render(Alert {
-                id: "receipt-restricted",
-                kind: StatusKind::Info,
-                body: Html::text("You do not have access to customisation history."),
-                ..Alert::default()
-            });
-        }
-        let mut rows = Vec::new();
-        for group in reply["receipts"].as_array().into_iter().flatten() {
-            for change in group["changes"].as_array().into_iter().flatten() {
-                let key = change["mutation_id"].to_string();
-                let show = |key: &str| {
-                    receipt_value(change["kind"].as_str().unwrap_or_default(), &change[key])
-                };
-                let when = change["when"]
-                    .as_str()
-                    .and_then(|when| when.parse().ok())
-                    .map(|when| {
-                        display.render(
-                            when,
-                            bilibi_datetime::Format::DateTime,
-                            bilibi_datetime::Precision::Minute,
-                        )
-                    });
-                let mut row = FlexRow::new(&key)
-                    .slot(
-                        "trace",
-                        Html::text(group["trace"].as_str().unwrap_or_default()),
-                    )
-                    .slot(
-                        "who",
-                        Html::text(change["who"].as_str().unwrap_or("Unavailable")),
-                    )
-                    .slot("where", Html::text(&receipt_where(change)))
-                    .slot("before", Html::text(&show("before")))
-                    .slot("after", Html::text(&show("after")))
-                    .slot("effective", Html::text(&show("effective")))
-                    .slot(
-                        "state",
-                        Html::text(match change["changed_since"].as_bool() {
-                            Some(true) => "Changed since",
-                            Some(false) => "Current",
-                            None => "—",
-                        }),
-                    );
-                if let Some(when) = when {
-                    row = row.cell(
-                        "when",
-                        Cell::instant(Instant::new(
-                            &when.iso,
-                            &when.text,
-                            &when.company,
-                            &when.utc,
-                            when.mode.as_str(),
-                        )),
-                    );
-                }
-                if change["can_undo"] == true {
-                    row.actions = render(IconButton {
-                        event: "request_receipt_undo",
-                        name: "key",
-                        value: &key,
-                        ..IconButton::new("unarchive", "Undo change")
-                    })?;
-                }
-                rows.push(row);
-            }
-        }
-        let mut table = FlexTable::new("receipt-table", self.receipt_columns.flex_columns(), rows);
-        table.caption = "Customisation history by trace";
-        table.actions = true;
-        table.event = "receipt_grid";
-        table.zoom = self.receipt_columns.zoom;
-        table.suggestions = self.receipt_columns.flex_suggestions();
-        table.add_query = &self.receipt_columns.add_query;
-        table.framed = false;
-        table.empty = Some(TableEmpty::Content(Html::text(
-            "No changes to show on this page.",
-        )));
-        let mut body = render(table)?;
-        let mut query = self.list.to_params();
-        query.extend(self.receipt_list.to_params());
-        if query.remove("receipt_before").is_some() {
-            body.push(&render(Button {
-                href: &params::address("/admin/customisations", &query),
-                body: Html::text("Latest changes"),
-                ..Button::default()
-            })?);
-        }
-        if let Some(before) = reply["next_before"].as_i64() {
-            query.insert("receipt_before".into(), before.to_string());
-            body.push(&render(Button {
-                href: &params::address("/admin/customisations", &query),
-                body: Html::text("Older changes"),
-                ..Button::default()
-            })?);
-        }
-        render(Card {
-            id: "receipt-card",
-            title: "Change history",
-            inner_class: "p-0",
-            body,
-            ..Card::default()
-        })
-    }
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    /// The rows of the page, and the
+    /// sections this person may not read.
+    async fn current(&mut self, scope: &Scope) -> Result<(Html, Vec<&'static str>)> {
         let mut items = Vec::new();
         let mut reads = HashMap::new();
         let mut restricted = Vec::new();
@@ -538,6 +270,9 @@ impl Index {
             let Some(undo) = &section.undo else {
                 continue;
             };
+            if section.personal != (self.mode == Mode::Personal) {
+                continue;
+            }
             let key = (undo.read, (undo.read_input)());
             let value = match reads.entry(key) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -572,7 +307,6 @@ impl Index {
             }));
         }
         self.items = items;
-        let receipt_reply = self.read_receipts(scope).await?;
         let client = self.pages.db.get().await?;
         let locale = self
             .pages
@@ -585,7 +319,6 @@ impl Index {
             .display
             .display(&**client, scope, None, locale)
             .await?;
-        let receipts = self.receipts(&receipt_reply, &display)?;
         let page = self.list.paginate(&self.items);
         let counts = page.counts;
         self.shown = page.entries.len();
@@ -596,9 +329,11 @@ impl Index {
             .map(|item| (item.row.audit_kind, item.row.audit_id, item.row.revision))
             .collect();
         let changes = bilibi_audit::latest_changes(&**client, scope, &refs).await?;
-        let can_see_actor = bilibi_authz::effective_capabilities(&**client, scope)
-            .await?
-            .contains("admin.audit.log.list");
+        let can_see_actor = self.mode == Mode::Company
+            && bilibi_authz::effective_capabilities(&**client, scope)
+                .await?
+                .contains("admin.audit.log.list");
+        self.history = can_see_actor;
         let principal = |change: &bilibi_audit::LatestChange| {
             let kind = match change.actor_type.as_str() {
                 "user" => PrincipalKind::User,
@@ -692,8 +427,10 @@ impl Index {
             let mut row = FlexRow::new(item.key())
                 .slot("section", Html::text(item.section.title))
                 .slot("change", change)
-                .slot("actor", Html::text(&actor))
                 .cell("when", when);
+            if self.mode == Mode::Company {
+                row = row.slot("actor", Html::text(&actor));
+            }
             if let Some(link) = item
                 .section
                 .undo
@@ -717,7 +454,7 @@ impl Index {
                     event: "request_undo",
                     name: "key",
                     value: &item.action_key(),
-                    ..IconButton::new("unarchive", action.label)
+                    ..IconButton::new("delete", action.label)
                 })?);
             }
             rows.push(row);
@@ -726,15 +463,24 @@ impl Index {
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
-        table.caption = "Customisations";
+        table.caption = match self.mode {
+            Mode::Company => "Company customisations",
+            Mode::Personal => "My customisations",
+        };
         table.actions = true;
         table.framed = false;
         if counts.total_entries == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(if restricted.is_empty() {
-                "No customisations yet. Ask your AI assistant to make a change."
-            } else {
-                "No customisations to show."
-            })));
+            table.empty = Some(TableEmpty::Content(Html::text(
+                match (self.mode, restricted.is_empty()) {
+                    (_, false) => "No customisations to show.",
+                    (Mode::Company, true) => {
+                        "No customisations yet. Ask your AI assistant to make a change."
+                    }
+                    (Mode::Personal, true) => {
+                        "No customisations yet. Pin a page or change your dashboard to see it here."
+                    }
+                },
+            )));
         }
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
@@ -742,13 +488,34 @@ impl Index {
             counts,
             &PAGE_SIZES,
         ))?);
-        let card = render(Card {
+        // Everyone who can open the page, even with no rows, learns how to make a change.
+        let mut ai_body = Html::text("To make a change, connect your AI app in ");
+        ai_body.push(&render(ActionLink {
+            id: "customisations-ai-connections",
+            href: "/settings/ai-connections",
+            title: "Open AI connections in My settings",
+            body: Html::text("AI connections"),
+            ..ActionLink::default()
+        })?);
+        ai_body.push(&Html::text(" and ask it."));
+        let mut card = render(Alert {
+            id: "customisations-ai-note",
+            kind: StatusKind::Info,
+            class: "mb-3",
+            body: ai_body,
+        })?;
+        card.push(&render(Card {
             id: "customisations-card",
             inner_class: "p-0",
             body,
             ..Card::default()
-        })?;
-        let banner = if self.receipt_confirm.is_some() || self.confirm.is_some() {
+        })?);
+        Ok((card, restricted))
+    }
+    async fn render(&mut self, scope: &Scope) -> Result<String> {
+        let (body, restricted) = self.current(scope).await?;
+        let client = self.pages.db.get().await?;
+        let banner = if self.confirm.is_some() {
             bilibi_system::Instance::resolve(&self.pages.settings, &**client)
                 .await?
                 .banner("customisation-review-instance", "mb-3")
@@ -756,13 +523,7 @@ impl Index {
         } else {
             Html::EMPTY
         };
-        let dialog = if let Some((item, preview)) = &self.receipt_confirm {
-            render(ReceiptDialog {
-                item,
-                detail: preview,
-                banner,
-            })?
-        } else if let Some((item, preview)) = &self.confirm {
+        let dialog = if let Some((item, preview)) = &self.confirm {
             let action = item.action.ok_or(Error::Internal)?;
             render(UndoDialog {
                 title: format!(
@@ -800,23 +561,93 @@ impl Index {
                 ..Alert::default()
             })?
         };
-        View {
-            flash,
-            restricted,
-            header: render(Header {
-                title: Html::text("Customisations"),
-                subtitle: "Review and undo shared changes and your own preferences.",
-                ..Header::default()
-            })?,
-            card,
-            receipts,
-            dialog,
+        match self.mode {
+            Mode::Company => {
+                View {
+                    flash,
+                    restricted,
+                    header: render(Header {
+                        title: Html::text("Company customisations"),
+                        subtitle: self.pages.description(),
+                        // The standard History control, scoped to customisation changes (see `panels`).
+                        actions: if self.history {
+                            render(LivePanelAnchor { id: HISTORY_PANEL })?
+                        } else {
+                            Html::EMPTY
+                        },
+                        ..Header::default()
+                    })?,
+                    body,
+                    dialog,
+                }
+                .render()
+            }
+            Mode::Personal => PersonalView {
+                flash,
+                restricted,
+                header: render(Header {
+                    title: Html::text("My settings"),
+                    ..Header::default()
+                })?,
+                body,
+                dialog,
+            }
+            .render(),
         }
-        .render()
         .map_err(|_| Error::Internal)
     }
 }
+/// The element the standard History control mounts into.
+const HISTORY_PANEL: &str = "customisations-history";
 impl LiveState<Scope, Error> for Index {
+    fn panels(&self) -> Vec<PanelSpec> {
+        if !self.history {
+            return Vec::new();
+        }
+        // The record-history embed with no record: the latest changes to every
+        // kind of customisation the company page lists, each headed by its
+        // section's title and the record it names.
+        let company = || {
+            self.pages
+                .sections
+                .iter()
+                .filter(|section| !section.personal)
+        };
+        let mut kinds: Vec<&str> = company()
+            .flat_map(|section| section.audit_kinds)
+            .map(|audit| audit.kind)
+            .collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        let records: Vec<Value> = company()
+            .flat_map(|section| {
+                section.audit_kinds.iter().map(move |audit| {
+                    let mut set = serde_json::json!({"kind": audit.kind, "title": section.title, "name": audit.name});
+                    if !audit.filter.is_empty() {
+                        set["filter"] = audit
+                            .filter
+                            .iter()
+                            .map(|(field, value)| ((*field).to_owned(), Value::from(*value)))
+                            .collect::<serde_json::Map<_, _>>()
+                            .into();
+                    }
+                    set
+                })
+            })
+            .collect();
+        vec![PanelSpec {
+            id: HISTORY_PANEL.into(),
+            embed: "audit.record-history".into(),
+            path: HashMap::from([
+                ("panel".into(), HISTORY_PANEL.into()),
+                ("kinds".into(), kinds.join(",")),
+            ]),
+            query: HashMap::from([
+                ("title".into(), "Customisation changes".into()),
+                ("records".into(), Value::from(records).to_string()),
+            ]),
+        }]
+    }
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
@@ -824,35 +655,62 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
-                    self.receipt_list = ListState::parse(values, RECEIPT_SPEC.clone())
-                        .map_err(|_| Error::Internal)?
                 }
                 LiveInput::Event(value) => {
                     self.event(request.scope, request.credential, value).await?
                 }
             };
             let html = self.render(request.scope).await?;
-            let mut query = self.list.to_params();
-            query.extend(self.receipt_list.to_params());
             Ok(LiveBody {
                 html,
-                query,
+                query: self.list.to_params(),
                 rows: self.shown,
                 ..LiveBody::default()
             })
         })
     }
 }
+impl Pages {
+    /// The line under the page title, shared with `Page::description` so page
+    /// search matches it: the help line and what customisations are, naming
+    /// every registered company section, so a new section is named without a
+    /// change here. Built once; the registered sections are fixed at boot.
+    fn description(&self) -> &'static str {
+        static LINE: OnceLock<String> = OnceLock::new();
+        LINE.get_or_init(|| {
+            let mut kinds: Vec<String> = self
+                .sections
+                .iter()
+                .filter(|section| !section.personal)
+                .map(|section| section.title.to_lowercase())
+                .collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            let last = kinds.pop();
+            let list = match last {
+                Some(last) if kinds.is_empty() => last,
+                Some(last) => format!("{} and {last}", kinds.join(", ")),
+                None => String::new(),
+            };
+            format!("Undo a change to return it to the standard setting. Customisations are changes your company made to the standard settings: {list}.")
+        })
+    }
+}
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "index").then(|| self.description())
+    }
     fn title(&self, op: &str) -> Option<&'static str> {
-        (op == "index").then_some("Customisations")
+        match op {
+            "index" => Some("Company customisations"),
+            "personal" => Some("Customisations"),
+            _ => None,
+        }
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
-            if request.operation != "index" {
-                return Err(Error::NotFound);
-            }
-            let html = Index::new(self.clone(), request.query)?
+            let mode = mode_of(request.operation).ok_or(Error::NotFound)?;
+            let html = Index::new(self.clone(), mode, request.query)?
                 .render(request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
@@ -864,11 +722,10 @@ impl Page<Scope, Error> for Pages {
     }
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
-            Ok(if request.operation == "index" {
-                Some(Box::new(Index::new(self.clone(), request.query)?)
-                    as Box<dyn LiveState<Scope, Error>>)
-            } else {
-                None
+            Ok(match mode_of(request.operation) {
+                Some(mode) => Some(Box::new(Index::new(self.clone(), mode, request.query)?)
+                    as Box<dyn LiveState<Scope, Error>>),
+                None => None,
             })
         })
     }

@@ -56,10 +56,7 @@ routes by returning `LiveBody.path` (the workspace opening a published layout at
 `/workspace/shared/{shared}`): Web resolves it, requires the mounted page's service and
 operation, guards the new route's access and refuses any other page's path. `page` targets its state; any other module target must
 be a mounted panel ID: a server-declared page panel, or a shell panel. Outside
-framed pages Web mounts every `EmbedContext::Shell` contribution once per socket
-under its element id (slot `shell.notifications` is `#app-notifications`, the
-bell; `shell.ai` is `#app-ai`, the status bar's AI tag) and drops it when its access is refused. Client payloads cannot
-choose an embed, operation, service, tenant, account or record binding.
+framed pages Web mounts permitted `EmbedContext::Shell` contributions once per socket under the element ID derived from each slot. For example, `shell.search.records` maps to `#app-search-records`. The optional `shell.diagnostics` embed has a two-second budget for shell rendering, mounting and refresh. A failed diagnostics mount skips the embed. A failed diagnostics refresh, including an access refusal, sends an empty panel. Web drops other shell panels when access is refused. Client payloads cannot choose an embed, operation, service, tenant, account or record binding.
 
 Responses are `page` (complete `#app`, canonical URL, notice and row count), `fragment` (one panel's complete root element with its existing ID), or `error` (message, target and clear flag). Accepted user events echo the request ID; background updates use null, and one that would repeat what the browser already holds is not sent. A rejected intent with a valid request ID also acknowledges that ID. Canonical query values are encoded by Web, never supplied as a client URL. A mount or Back keeps the browser's address while the page's canonical query only adds values it left out, so a list opened at its bare path stays there; a page that drops or corrects a value the address carries replaces it with the canonical one. After that the URL is written only when the canonical address changes: user navigation/query changes push history, background refresh and history corrections replace it. A popstate that changes only the fragment leaves the page as mounted, since a remount would drop what was typed, so an ordinary `href="#id"` link keeps its native behaviour. A link marked `data-focus-link` (an error summary's link to its field) takes focus to its target instead, opening any closed `details` around it, with no history entry. Browser Back remounts the historical URL, except within a page that owns panel query namespaces (same pathname only) or marks an element `data-history="params"` (the tiled workspace): there a Back or Forward is a `params` update of the mounted state, so the DOM it keeps is reconciled rather than rebuilt. A page inside a workspace frame never adds a history entry: its address changes are replaced, a plain same-origin link click becomes `location.replace`, and `bilibi:location` is raised on its `window` after each address change so the workspace can record where the tile went.
 `page` and `fragment` also carry the owner's `LiveBody.events`, which the
@@ -138,11 +135,27 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   a server-rendered `aria-busy` is never touched. `data-working` labels (see
   `ui.js`) are restored at the same moment. Page-level round trips (mount,
   navigate, params, Back) show the vendored topbar after 300ms.
-- **Reconnect.** A closed socket raises `bilibi:disconnected`, retries with
+- **Keep-alive.** The server pings every live socket (staff and portal) every
+  30 seconds and the browser answers on its own, so a quiet page is never idle
+  long enough for a proxy to close it (Cloudflare drops a WebSocket after about
+  100 seconds without a frame). A socket that has said nothing for 75 seconds,
+  not even a pong, is closed at the next ping and its place freed (`KEEPALIVE`, `SILENCE` in
+  `apps/web/src/live.rs`).
+- **Reconnect.** A closed socket retries with
   backoff (500ms doubling to 5s; `online` and window focus retry at once), then
   remounts the current URL into the existing DOM and sends the intents raised
-  meanwhile. Intents that were in flight when the socket dropped cannot be
-  confirmed; the status region reports their count. Development reloads fresh assets only when no form has a draft or unconfirmed submission. Otherwise it remounts into the existing DOM and keeps the draft. A `clear` error on the page removes
+  meanwhile. The drop itself raises `bilibi:dropped` at once, once per drop:
+  a hook that carries work across it (the file input) resets on that signal.
+  A drop repaired within two seconds is otherwise quiet: `bilibi:disconnected`,
+  the connection banner and the status text appear only when the outage lasts
+  longer. The remount after a drop never shows the loading bar, however long
+  the outage was. Intents that were in flight when the socket dropped
+  cannot be confirmed; the status region reports their count. A reconnect no
+  longer reloads the page for fresh assets (the old development reload is
+  gone): the remount patches the existing DOM and keeps scroll, focus and
+  drafts, and a dialog the server still renders stays open. The server can
+  still send the page back through its address when the session ended or its
+  company changed. A `clear` error on the page removes
   `#app`, offers sign-in and stops reconnecting.
 
 Forms raise intent with `data-event`: `params` sends the form values as a
@@ -170,6 +183,10 @@ the reply message, or with an `error` if the socket drops before the reply.
 A controller whose intent only records where something already is (the
 workspace's frame reports) adds `history: 'replace'`, so a changed canonical
 URL replaces the address instead of pushing an entry.
+
+In a `data-change` form with a separate submit event, mark a search input with `data-change-on-enter` so Enter applies the filter without submitting the form.
+
+A form marked `data-preserve-newer-draft` keeps its rendered controls and local values while an edit awaits a complete form reply or a transport refusal remains unresolved. This also protects an edited draft across a socket remount and restores the form when step-up returns to the same page. The user submits again after step-up. For an inline save, return `data-draft-saved` on the form to clear the recorded edit markers and reset the draft once the save reply can be applied.
 
 ## File uploads
 
@@ -221,9 +238,9 @@ A spec declared with `UploadSpec::resumable(name, max_file_size)` (issue 141) su
 - The size limit is the spec's own, at most `MAX_RESUMABLE_FILE_SIZE` (512 MiB) and Media's `Staging::limit`: `media.max_bytes`, never below `MAX_FILE_SIZE` (64 MiB). `Uploads::place` refuses a larger file before any byte is sent, by the same figure the staging file checks. Without a staging disk the spec acts as `UploadSpec::new`: bytes in the state, at most 64 MiB.
 - When the last byte arrives the host checks the hash, then hands the bytes to the entry, which holds them in memory until the owner consumes them with `Uploads::consume`, like any other; they count against `session.live.upload_buffer_bytes` from then, and a file the budget has no room for is marked `interrupted`. A first mismatch empties the file and answers `received: 0`, so the browser sends it again; a second marks the entry `interrupted`.
 - A submit raised while files are being hashed, or while resumable files wait for the remount, is held like one raised mid-stream. A one-file input announces only its latest choice, and a file over the input's limit is not hashed.
-- After a drop, the hook keeps the files the server still listed. Once the page is remounted, `live.js` raises `bilibi:remounted` right behind the mount intent, and the hook announces them again, which picks up their staged bytes. Choosing the same file again later finds them too, until `media.upload.staging_hours` passes.
+- After a drop (`bilibi:dropped`, raised the moment the socket closes), the hook keeps the files the server still listed. Once the page is remounted, `live.js` raises `bilibi:remounted` right behind the mount intent, and the hook announces them again, which picks up their staged bytes. Choosing the same file again later finds them too, until `media.upload.staging_hours` passes.
 - The staging file goes when its entry does (consumed, removed, replaced, or its state dropped on this socket) and stays when the socket closes. An account keeps at most 20, and its files nobody wrote to within `media.upload.staging_hours` are removed when it stages another and by the `base/media-staging-sweep` schedule.
-- A development reconnect normally reloads fresh assets when no draft is held; files waiting to resume count as a draft (`BilibiLive.hold`).
+- Files waiting to resume count as a draft when the connection drops, so the status line says the draft is kept (`BilibiLive.hold`).
 - A resumable input in a panel resumes only when that panel is mounted with the page; otherwise the person chooses the file again, which still continues from the staged bytes.
 
 ## Browser location
@@ -331,11 +348,11 @@ is keyed by id and never replaced.
 
 `apps/web/examples/live-upload-walkthrough.rs` is the running proof of the upload memory budget (`BILIBI_DISPOSABLE_LIVE_UPLOAD_DEMO=yes`).
 
-`apps/web/examples/live-wake-walkthrough.rs` is the running proof of who a `Change` wakes. With a disposable, migrated `DATABASE_URL` and `BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes`:
+`apps/web/examples/live-wake-walkthrough.rs` is the running proof of who a `Change` wakes and of the keep-alive. With a disposable, migrated `DATABASE_URL` and `BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes`:
 
     cargo run -p bilibi-web --example live-wake-walkthrough   # every case, exits non-zero on a FAIL
 
-It opens three sockets (two accounts of one tenant, one of another) on a fixture page that counts its refreshes, then announces one person's change, a tenant-wide one, another tenant's, 100 at once and 4,000 in a burst, and last a change for a person whose session has expired (the guard still runs and sends the page back through sign-in). It ends on a second fixture page whose body never changes: a wake and the 15-second timer render it and send nothing, a tab reported out of view is not refreshed on the timer, and coming back into view refreshes it at once.
+It opens three sockets (two accounts of one tenant, one of another) on a fixture page that counts its refreshes, then announces one person's change, a tenant-wide one, another tenant's, 100 at once and 4,000 in a burst, and last a change for a person whose session has expired (the guard still runs and sends the page back through sign-in). It goes on to a second fixture page whose body never changes: a wake and the 15-second timer render it and send nothing, a tab reported out of view is not refreshed on the timer, and coming back into view refreshes it at once. It ends with the keep-alive, which takes about two minutes: an open page is pinged about every 30 seconds without sending anything, a page that never answers is closed by the server, and the page that answers stays open.
 
 F5 runtime evidence lives outside the repository in the task evidence directory.
 Company list/filter/Back/save, targeted panel identity, subscription wakes,

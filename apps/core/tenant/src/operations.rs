@@ -1,5 +1,7 @@
 //! Operation adapters for the Tenancy directory and tenant provisioning.
-use crate::{tenant_json, TenantService, CREATE, DETAIL, GET, LIST, REACTIVATE, RENAME, SUSPEND};
+use crate::{
+    tenant_json, TenantService, ADD_OWNER, CREATE, DETAIL, GET, LIST, REACTIVATE, RENAME, SUSPEND,
+};
 use bilibi_agent_api::{
     json::{Data, Output, Page},
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -41,6 +43,49 @@ impl WriteHandler for Create {
     ) -> OperationFuture<'a> {
         Box::pin(async move { Ok(facade()?.create_in(tx, scope, input).await?.into()) })
     }
+}
+struct AddOwner;
+impl WriteHandler for AddOwner {
+    fn owner(&self) -> &'static str {
+        "core/tenant"
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { Ok(facade()?.review_owner(client, scope, input).await?.into()) })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { Ok(facade()?.add_owner_in(tx, scope, input).await?.into()) })
+    }
+}
+/// Directory entries with `needs_owner`: whether the tenant has no account
+/// yet, so an operator may still choose its first owner.
+async fn directory_json(
+    facade: &TenantService,
+    client: &dyn OperationClient,
+    tenants: &[bilibi_tenancy::TenantIdentity],
+) -> bilibi_agent_api::Result<Vec<Value>> {
+    let ids: Vec<i64> = tenants.iter().map(|tenant| tenant.id).collect();
+    let open = facade
+        .users
+        .tenants_without_accounts(client.sql_client().await?, &ids)
+        .await?;
+    Ok(tenants
+        .iter()
+        .map(|tenant| {
+            let mut entry = tenant_json(tenant);
+            entry["needs_owner"] = json!(open.contains(&tenant.id) && !tenant.is_platform_operator);
+            entry
+        })
+        .collect())
 }
 fn rename_identity(tenant: &bilibi_tenancy::TenantIdentity) -> Value {
     json!({"id":tenant.id,"name":tenant.name,"name_version":tenant.name_version})
@@ -186,10 +231,7 @@ impl ReadHandler for Read {
                         )
                         .await?;
                     Ok(Output::Page(Page {
-                        entries: Data::Json(json!(entries
-                            .iter()
-                            .map(tenant_json)
-                            .collect::<Vec<_>>())),
+                        entries: Data::Json(json!(directory_json(facade, client, &entries).await?)),
                         page: page as u64,
                         page_size: size as u64,
                         total: total as u64,
@@ -205,7 +247,13 @@ impl ReadHandler for Read {
                         )
                         .await?
                         .ok_or(bilibi_agent_api::Error::NotFound)?;
-                    Ok(tenant_json(&tenant).into())
+                    Ok(
+                        directory_json(facade, client, std::slice::from_ref(&tenant))
+                            .await?
+                            .pop()
+                            .ok_or(Error::Internal)?
+                            .into(),
+                    )
                 }
             }
         })
@@ -213,8 +261,18 @@ impl ReadHandler for Read {
 }
 fn create_schema() -> Value {
     json!({"type":"object","required":["name","primary_company"],"properties":{
-        "name":crate::web::fields::NAME.input(json!({"maxLength":255})),"parent_id":crate::web::fields::PARENT.input(json!({"minimum":1})),        "primary_company":crate::web::fields::PRIMARY_COMPANY.input(json!({"maxLength":160})),"additional_companies":crate::web::fields::ADDITIONAL_COMPANIES.input(json!({"items":{"type":"string","maxLength":160}}))
+        "name":crate::web::fields::NAME.input(json!({"maxLength":255})),"parent_id":crate::web::fields::PARENT.input(json!({"minimum":1})),        "primary_company":crate::web::fields::PRIMARY_COMPANY.input(json!({"maxLength":160})),"additional_companies":crate::web::fields::ADDITIONAL_COMPANIES.input(json!({"items":{"type":"string","maxLength":160}})),
+        "owner_email":owner_email_property()
     }})
+}
+fn owner_email_property() -> Value {
+    crate::web::fields::OWNER_EMAIL.input(json!({"maxLength":255,"description":"Who becomes the tenant's first owner. Your person's own sign-in email makes that sign-in an owner member, so they can switch into the tenant and invite its people. Any other address is invited by email as a new owner sign-in; an address that already has a sign-in is refused. Leave it out and nobody gets access."}))
+}
+fn add_owner_schema() -> Value {
+    json!({"type":"object","required":["tenant_id","owner_email"],"properties":{"tenant_id":{"type":"integer","minimum":1},"owner_email":owner_email_property()}})
+}
+fn add_owner_output() -> Value {
+    json!({"type":"object","description":"Review: the tenant, the owner {kind own_sign_in or invitation, name, email} and what access it gives. Commit: tenant_id and owner {user_id, kind, email, status active or invited}."})
 }
 fn list_schema() -> Value {
     json!({"type":"object","properties":{"search":{"type":"string","maxLength":255},"page":{"type":"integer","minimum":1,"maximum":1000000},"page_size":{"type":"integer","minimum":1,"maximum":100}}})
@@ -235,7 +293,7 @@ fn move_output() -> Value {
     json!({"type":"object","description":"Review: the tenant, the status it moves to, the reason and what the move does. Commit: the tenant as it now stands and, for a suspension, how many sessions ended."})
 }
 fn tenant_output() -> Value {
-    json!({"type":"object","description":"Tenant identity: id, parent_id, name, status (active or suspended), is_platform_operator and, while suspended, suspension {at, reason}. A tenant id does not change the caller's scope."})
+    json!({"type":"object","description":"Tenant identity: id, parent_id, name, status (active or suspended), is_platform_operator, needs_owner (true while the tenant has no account, so core.tenant.tenant.add_owner can choose its first owner) and, while suspended, suspension {at, reason}. A tenant id does not change the caller's scope."})
 }
 fn rename_output() -> Value {
     json!({"type":"object","description":"Tenant identity: id, name and name_version. The rename review also includes the proposed name and summary."})
@@ -244,7 +302,7 @@ fn list_output() -> Value {
     json!({"type":"array","items":tenant_output()})
 }
 fn create_output() -> Value {
-    json!({"type":"object","description":"Review: tenant, parent facts and companies with generated codes and primary flag. Commit: created tenant and companies including their ids and tenant_id."})
+    json!({"type":"object","description":"Review: tenant, parent facts, companies with generated codes and primary flag, the chosen owner and what access it gives. Commit: created tenant and companies including their ids and tenant_id, and owner {user_id, kind, email, status} when one was chosen."})
 }
 inventory::submit! { Contribution::new(DEFINITIONS,"core/tenant",Provenance { module:"core/tenant",source:file!(),line:line!() },&Definitions {
     operations:&[
@@ -254,9 +312,10 @@ inventory::submit! { Contribution::new(DEFINITIONS,"core/tenant",Provenance { mo
         Operation { key:GET,title:"Read a tenant",summary:"Read one tenant's name, parent, status and operator marker. This grants no access to its business data.",keywords:&["tenant","customer","workspace","read"],capability:bilibi_tenancy::LIST,input:get_schema,output:tenant_output,handler:Handler::Read(&Read::Get),channels:Channels::Every,step_up:&[] },
         Operation { key:SUSPEND,title:"Suspend a tenant",summary:"Suspend a tenant with a reason: its people are signed out and nobody can sign in, connect an agent or run its jobs until it is reactivated. Its data is kept. Requires operator standing, tenant-suspend capability and the 2FA policy.",keywords:&["tenant","customer","workspace","suspend","lock","disable","block"],capability:bilibi_tenancy::SUSPEND,input:move_schema,output:move_output,handler:Handler::SafeWrite(&MoveWrite(SUSPEND)),channels:Channels::Every,step_up:&[SUSPEND] },
         Operation { key:REACTIVATE,title:"Reactivate a tenant",summary:"Lift a tenant's suspension with a reason: people can sign in and agents connect again. Jobs cancelled during the suspension are not restarted. Requires operator standing, tenant-reactivate capability and the 2FA policy.",keywords:&["tenant","customer","workspace","reactivate","unsuspend","enable","restore"],capability:bilibi_tenancy::REACTIVATE,input:move_schema,output:move_output,handler:Handler::SafeWrite(&MoveWrite(REACTIVATE)),channels:Channels::Every,step_up:&[REACTIVATE] },
-        Operation { key:CREATE,title:"Create a tenant and its companies",summary:"Provision a new tenant with its primary company and optional additional companies, atomically. Requires operator standing, tenant-create capability and the tenant's 2FA policy.",keywords:&["tenant","customer","workspace","create","provision","company","companies"],capability:bilibi_tenancy::CREATE,input:create_schema,output:create_output,handler:Handler::SafeWrite(&Create),channels:Channels::Every,step_up:&[CREATE] },
+        Operation { key:ADD_OWNER,title:"Choose the first owner of a tenant",summary:"Give a tenant that has no account yet its first owner by email: your person's own sign-in email makes them an owner member; another address is invited as a new sign-in. Requires operator standing, tenant-create capability and the 2FA policy.",keywords:&["tenant","customer","workspace","owner","access","member","switch","invite"],capability:bilibi_tenancy::CREATE,input:add_owner_schema,output:add_owner_output,handler:Handler::SafeWrite(&AddOwner),channels:Channels::Every,step_up:&[ADD_OWNER] },
+        Operation { key:CREATE,title:"Create a tenant and its companies",summary:"Provision a new tenant with its primary company and optional additional companies, atomically, and optionally its first owner by email (your person's own sign-in, or an invitation). Requires operator standing, tenant-create capability and the tenant's 2FA policy.",keywords:&["tenant","customer","workspace","create","provision","company","companies"],capability:bilibi_tenancy::CREATE,input:create_schema,output:create_output,handler:Handler::SafeWrite(&Create),channels:Channels::Every,step_up:&[CREATE] },
     ],
     guides:&[Guide { key:"core.tenant.rename",title:"Rename a tenant",summary:"Review and rename your tenant or, as an operator, another tenant.",keywords:&["tenant","workspace","rename"],capability:bilibi_tenancy::RENAME,
         body:"Read core.tenant.tenant.detail with your tenant_id, or another tenant_id when acting as the installation operator. Plan core.tenant.tenant.rename with that id, its current name_version as version, and the new name. Show the review and commit only after approval. The name is trimmed, required and at most 255 characters; a stale version is refused. Tenant owners can rename only their own tenant; operators can rename other tenants if they hold the capability." }, Guide { key:"core.tenant",title:"Tenants and their companies",summary:"Provision a customer's separate workspace with its companies, using the platform operator's standing.",keywords:&["tenant","workspace","customer","companies","provision"],capability:bilibi_tenancy::LIST,
-        body:"A tenant is a customer's separate data boundary; a company is an organisation inside it. Search core.tenant.tenant.list before creating. Read one with core.tenant.tenant.get. To create Acme with three companies, plan core.tenant.tenant.create with name Acme, primary_company Acme Trading and additional_companies [Acme Industrial, Acme Auto]. Show the review including generated company codes, then commit after the person approves. The entire tenant, companies and primary assignment commit together, attributed to your person. A step_up_required refusal asks for your person's current authenticator code; retry the same plan with step_up_code. To stop a tenant's access, plan core.tenant.tenant.suspend with tenant_id and a reason; commit it only after your person approves, because everyone signed in to that tenant is signed out at once. core.tenant.tenant.reactivate lifts it. The platform operator's own tenant cannot be suspended. Create needs the platform operator's tenant-create capability; suspend needs tenant-suspend and reactivate needs tenant-reactivate. Never substitute core.company.create: that creates only in your current tenant. Creating a tenant does not switch your connection into it, create accounts or grant access to its business data. Impersonation is unavailable to agents." }],
+        body:"A tenant is a customer's separate data boundary; a company is an organisation inside it. Search core.tenant.tenant.list before creating. Read one with core.tenant.tenant.get. To create Acme with three companies, plan core.tenant.tenant.create with name Acme, primary_company Acme Trading and additional_companies [Acme Industrial, Acme Auto]. Show the review including generated company codes, then commit after the person approves. The entire tenant, companies and primary assignment commit together, attributed to your person. A step_up_required refusal asks for your person's current authenticator code; retry the same plan with step_up_code. To stop a tenant's access, plan core.tenant.tenant.suspend with tenant_id and a reason; commit it only after your person approves, because everyone signed in to that tenant is signed out at once. core.tenant.tenant.reactivate lifts it. The platform operator's own tenant cannot be suspended. Create needs the platform operator's tenant-create capability; suspend needs tenant-suspend and reactivate needs tenant-reactivate. Never substitute core.company.create: that creates only in your current tenant. By default creating a tenant gives nobody access to it. To work in it, plan the create with owner_email set to your person's own sign-in email (ask them, or read it from their account): their sign-in becomes an owner member, and you can then move this connection there with core.agent.tenant.switch. Any other owner_email is invited by email as a new owner sign-in; an address that already has another sign-in is refused. The review names the owner by name and email; show it to your person. A tenant that already exists with no account (needs_owner true in core.tenant.tenant.list) gets its first owner the same way through core.tenant.tenant.add_owner. Creating a tenant never switches your connection by itself. Impersonation is unavailable to agents." }],
 }) }

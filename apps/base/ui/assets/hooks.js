@@ -347,6 +347,10 @@
   // owner's debounced form and emits its existing pick event. Results carry
   // the query that produced them, so an older reply cannot offer stale picks.
   // It keeps the typed query on close; the owner renders the chosen pill.
+  // A toolbar combobox (templates/lists.html) is the same mode beside a hidden
+  // value: its first page opens on focus, a pick fills that value, and text
+  // typed and not picked is cleared on close, as the empty box shows the
+  // held choice.
   //
   // The ordinary combobox filters its fixed vocabulary locally:
   // The server owns the hidden form value and the option vocabulary. This hook
@@ -377,7 +381,10 @@
       this.filteredOptions = () => this.options().filter(option => !option.hidden)
 
       this.setOpen = open => {
-        if (this.serverSearch && !this.input.value.trim()) open = false
+        // An empty server search offers nothing, unless the owner rendered
+        // choices for it (a toolbar combobox's first page).
+        if (this.serverSearch && !this.input.value.trim()
+          && (this.el.dataset.searchQuery !== "" || !this.options().length)) open = false
         this.open = open
         this.input.setAttribute("aria-expanded", String(open))
         this.listbox.hidden = !open
@@ -409,7 +416,7 @@
         if (this.serverSearch) {
           const empty = this.el.querySelector('[id$="-empty"]')
           if (empty) empty.hidden = this.input.value !== this.el.dataset.searchQuery
-          if (this.open && this.activeIndex < 0 && filtered.length) this.activeIndex = 0
+          if (this.open && this.activeIndex < 0 && filtered.length && this.input.value) this.activeIndex = 0
         }
 
         if (this.activeIndex >= filtered.length) this.activeIndex = filtered.length - 1
@@ -469,8 +476,16 @@
       }
 
       this.restore = () => {
-        if (this.serverSearch) return
         this.selectedValue = this.valueInput?.value || ""
+        if (this.serverSearch) {
+          // A toolbar combobox shows its held choice in the empty box, so
+          // text typed and not picked leaves with the list.
+          if (this.valueInput && this.input.value) {
+            this.input.value = ""
+            this.input.dispatchEvent(new Event("change", {bubbles: true}))
+          }
+          return
+        }
         const selected = this.options().find(option => option.dataset.value === this.selectedValue)
         this.selectedLabel = selected?.dataset.label || ""
         this.input.value = this.selectedLabel
@@ -487,6 +502,13 @@
 
         if (this.serverSearch) {
           this.setOpen(false)
+          const field = this.el.closest('[data-record-picker-form]')?.querySelector('input[type="hidden"]')
+          if (field) {
+            field.value = option.dataset.value
+            this.input.value = ''
+            field.dispatchEvent(new Event('change', {bubbles: true}))
+            return
+          }
           this.emit(this.el.dataset.pickEvent, {record: option.dataset.value, key: this.el.dataset.key})
           return
         }
@@ -934,13 +956,34 @@
         if (!(box instanceof HTMLInputElement) || box.type !== "checkbox") return
         const chip = [...this.el.querySelectorAll("[data-selected-chip]")].find(item => item.dataset.selectedChip === box.value)
         if (chip && chip.hidden === box.checked) chip.hidden = !box.checked
-        const ticked = [...this.el.querySelectorAll('input[type="checkbox"]')].filter(item => item.checked).length
+        const selected = [...this.el.querySelectorAll('input[type="checkbox"]')].filter(item => item.checked)
+        const ticked = selected.length
+        const summary = this.el.querySelector("[data-filter-summary]")
+        if (summary) {
+          const templates = this.el.dataset.selectionLabel.split("|")
+          summary.textContent = ticked === 0 ? this.el.dataset.placeholder : ticked === 1
+            ? selected[0].nextElementSibling.textContent
+            : (templates[1] || templates[0]).replace(":count", ticked)
+        }
         const count = this.el.querySelector("[data-selected-count]")
         if (count && count.textContent !== `(${ticked} selected)`) count.textContent = `(${ticked} selected)`
         const placeholder = this.el.querySelector("[data-chip-placeholder]")
         if (placeholder && placeholder.hidden !== ticked > 0) placeholder.hidden = ticked > 0
         this.scheduleChips()
       }
+      this.filterOptions = event => {
+        if (!event.target.matches("[data-multi-search]")) return
+        const query = event.target.value.trim().toLocaleLowerCase()
+        const options = [...this.el.querySelectorAll("[data-multi-option]")]
+        let visible = 0
+        for (const option of options) {
+          option.hidden = !option.textContent.toLocaleLowerCase().includes(query)
+          if (!option.hidden) visible++
+        }
+        const empty = this.el.querySelector("[data-multi-no-matches]")
+        if (empty) empty.hidden = visible !== 0
+      }
+      this.el.addEventListener("input", this.filterOptions)
       this.el.addEventListener("change", this.followTick)
       this.el.addEventListener("click", this.removeChip)
       this.chipResize = new ResizeObserver(this.scheduleChips)
@@ -954,6 +997,7 @@
       cancelAnimationFrame(this.chipFrame)
       this.el.removeEventListener("click", this.removeChip)
       this.el.removeEventListener("change", this.followTick)
+      this.el.removeEventListener("input", this.filterOptions)
     },
   }
 
@@ -997,11 +1041,19 @@
         if (!option || option.getAttribute("aria-disabled") === "true") return
         if (option.hasAttribute("data-create")) this.emit(this.el.dataset.createEvent, {query: this.input.value.trim()})
         else this.emit(this.el.dataset.pickEvent, {value: option.dataset.value})
+        // A pick closes the list: left open it floats over what follows (a
+        // dialog's Create button), and a click meant for that lands on an
+        // option and takes the pick back. The reply's patch moves the
+        // focused box and the transport focuses it again, so that focus must
+        // not reopen it; typing, an arrow key or a click on the field does.
+        this.open = false
+        this.picked = true
         this.active = -1
         this.input.focus()
         this.paint()
       }
       this.onInput = () => {
+        this.picked = false
         this.open = true
         this.active = -1
         this.paint()
@@ -1009,10 +1061,11 @@
         const query = this.input.value
         this.timer = setTimeout(() => this.emit(this.el.dataset.searchEvent, {query}), 300)
       }
-      this.onFocus = () => { this.open = true; this.paint() }
+      this.onFocus = () => { if (this.picked) return; this.open = true; this.paint() }
       this.onKey = event => {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault()
+          this.picked = false
           this.open = true
           this.popup.hidden = false
           const options = this.options()
@@ -1046,10 +1099,14 @@
       }
       this.onPointer = event => {
         if (event.target.closest('[role="option"]')) event.preventDefault()
-        else if (!event.target.closest('input, button, a') && event.target.closest('.ui-multi-field')) this.input.focus()
+        else if (event.target.closest('.ui-multi-field') && !event.target.closest('button, a')) {
+          this.picked = false
+          if (event.target !== this.input) this.input.focus()
+          if (!this.open) { this.open = true; this.paint() }
+        }
       }
       this.onFocusOut = () => requestAnimationFrame(() => {
-        if (!this.el.contains(document.activeElement)) { this.open = false; this.active = -1; this.paint() }
+        if (!this.el.contains(document.activeElement)) { this.open = false; this.picked = false; this.active = -1; this.paint() }
       })
       this.onChange = event => event.stopPropagation()
       this.input.addEventListener("input", this.onInput)
@@ -1327,20 +1384,29 @@
     return MONTHS.findIndex((month) => key.startsWith(month.toLowerCase())) + 1
   }
   const pad = (n) => String(n).padStart(2, "0")
+  // A year typed with two digits is this century's ("26" is 2026); one typed
+  // with four is taken as written, so "0000" or "0026" is never moved into
+  // this century behind the person's back.
+  const yearOf = (digits) => (digits.length === 2 ? 2000 + +digits : +digits)
+  // The ISO date, or null when the day does not exist or the year is outside
+  // what a date box can hold (0001 to 9999): null posts the text as typed, so
+  // the owner refuses it and the field shows its error.
   const isoDate = (y, m, d) => {
-    if (y < 100) y += 2000
-    const date = new Date(Date.UTC(y, m - 1, d))
+    if (y < 1 || y > 9999) return null
+    // Date.UTC reads a year below 100 as 19xx; setUTCFullYear does not.
+    const date = new Date(0)
+    date.setUTCFullYear(y, m - 1, d)
     if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null
-    return `${y}-${pad(m)}-${pad(d)}`
+    return `${String(y).padStart(4, "0")}-${pad(m)}-${pad(d)}`
   }
   const parseDate = (text) => {
     const value = text.trim()
     let match
     if ((match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value))) return isoDate(+match[1], +match[2], +match[3])
-    if ((match = /^(\d{1,2})[/.\-\s](\d{1,2})[/.\-\s](\d{2}|\d{4})$/.exec(value))) return isoDate(+match[3], +match[2], +match[1])
+    if ((match = /^(\d{1,2})[/.\-\s](\d{1,2})[/.\-\s](\d{2}|\d{4})$/.exec(value))) return isoDate(yearOf(match[3]), +match[2], +match[1])
     const words = value.replace(/,/g, " ").split(/[\s/.\-]+/).filter(Boolean)
     if (words.length !== 3 || !/^\d{2}(\d{2})?$/.test(words[2])) return null
-    const year = +words[2]
+    const year = yearOf(words[2])
     if (/^\d{1,2}$/.test(words[0]) && monthOf(words[1])) return isoDate(year, monthOf(words[1]), +words[0])
     if (monthOf(words[0]) && /^\d{1,2}$/.test(words[1])) return isoDate(year, monthOf(words[0]), +words[1])
     return null
@@ -1458,6 +1524,15 @@
   // change, which live.js turns into the toolbar's event.
   const reset = (control) => {
     let changed = null
+    // A combobox returns to its unset choice through its hidden value.
+    const held = control.querySelector("input[data-unset]")
+    if (held) {
+      if (held.value !== held.dataset.unset) {
+        held.value = held.dataset.unset
+        held.dispatchEvent(new Event("change", {bubbles: true}))
+      }
+      return
+    }
     for (const el of control.querySelectorAll("select, input")) {
       if (el.disabled) continue
       if (el.tagName === "SELECT") {

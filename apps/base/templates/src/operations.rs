@@ -247,6 +247,17 @@ fn override_input(row: &Value) -> Value {
     json!({"key":row["key"], "company_id":row["company_id"], "language":row["language"], "revision":row["revision"]})
 }
 
+/// A template's slots as the pages print them: one `slot: value` line each.
+pub(crate) fn slot_text(slots: &Value) -> String {
+    slots
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(slot, value)| Some(format!("{slot}: {}", value.as_str()?)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn rows(value: &Value) -> Vec<bilibi_labels::CustomisationRow> {
     value
         .as_array()
@@ -254,24 +265,15 @@ fn rows(value: &Value) -> Vec<bilibi_labels::CustomisationRow> {
         .flatten()
         .filter_map(|row| {
             let revision = row["revision"].as_i64()?;
-            let text = |name: &str| -> String {
-                row[name]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(slot, value)| Some(format!("{slot}: {}", value.as_str()?)))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
             Some(bilibi_labels::CustomisationRow {
                 description: format!(
                     "{}\nCurrent text:\n{}\nPreview:\n{}",
                     row["description"].as_str()?,
-                    text("slots"),
+                    slot_text(&row["slots"]),
                     if row["preview"].is_null() {
                         "Preview unavailable".into()
                     } else {
-                        text("preview")
+                        slot_text(&row["preview"])
                     }
                 ),
                 audit_kind: "base/templates.revision",
@@ -357,6 +359,8 @@ fn choices(reads: &[Value]) -> Vec<bilibi_labels::Choice> {
 
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/templates.customisations", crate::provenance!(), &bilibi_labels::CustomisationSection {
     title: "Templates",
+    personal: false,
+    audit_kinds: &[bilibi_labels::AuditKind::every("base/templates.revision", &["key", "language"])],
     undo: Some(bilibi_labels::Undo { read:OVERRIDES, read_input:empty_input, action: Some(bilibi_labels::UndoAction { operation:RESTORE, event:UNDO_EVENT,
         label:"Restore inherited wording", detail:"This template will use inherited wording again." }), rows }),
     changes: Some(bilibi_labels::Changes {

@@ -56,6 +56,12 @@ pub(crate) fn pages(
                 _ => continue,
             }
         }
+        let description = bound
+            .page
+            .0
+            .description(route.operation)
+            .unwrap_or_default()
+            .to_owned();
         if let Some(at) = settings.iter().position(|(_, href)| *href == route.path) {
             let label = settings[at].0;
             let page = SearchPage {
@@ -66,6 +72,7 @@ pub(crate) fn pages(
                     .map(|part| (*part).to_owned())
                     .collect(),
                 href: route.path.to_owned(),
+                description,
                 account: true,
                 section_keywords: None,
             };
@@ -101,6 +108,7 @@ pub(crate) fn pages(
                 label: label.to_owned(),
                 location: location.into_iter().map(str::to_owned).collect(),
                 href: route.path.to_owned(),
+                description,
                 account: false,
                 section_keywords: None,
             },
@@ -140,6 +148,7 @@ fn search_rows(page: SearchPage, sections: &[&PageSection]) -> Vec<SearchPage> {
             label: section.title.to_owned(),
             location,
             href: format!("{}{query}#{}", page.href, section.anchor),
+            description: String::new(),
             account: page.account,
             section_keywords: Some(section.keywords),
         });
@@ -160,7 +169,7 @@ fn menu_rows(
         let item = node.item.item;
         let mut labels = above.to_vec();
         labels.push(item.label);
-        if let Some(route) = item.route {
+        if let Some(route) = node.route {
             rows.push((route, labels.clone()));
         }
         menu_rows(&node.children, &labels, rows);
@@ -173,6 +182,8 @@ fn menu_rows(
 enum PageMatch {
     Exact,
     Substring,
+    /// Every word of the query is in the page's description.
+    Description,
     Close,
 }
 
@@ -215,14 +226,22 @@ fn close_word(query: &str, label: &str) -> bool {
     previous[to.len()] <= limit
 }
 
-fn page_match(labels: &str, query: &str, words: &[&str]) -> Option<PageMatch> {
+fn page_match(page: &SearchPage, query: &str, words: &[&str]) -> Option<PageMatch> {
+    let labels = page.labels();
     let labels = labels.to_lowercase();
+    let described = || {
+        let description = page.description.to_lowercase();
+        !words.is_empty() && words.iter().all(|word| description.contains(word))
+    };
     let mut names = labels.split('\n');
     if names.clone().any(|label| label == query) {
         return Some(PageMatch::Exact);
     }
     if names.clone().any(|label| label.contains(query)) {
         return Some(PageMatch::Substring);
+    }
+    if described() {
+        return Some(PageMatch::Description);
     }
     (!words.is_empty()
         && names.any(|label| {
@@ -301,7 +320,7 @@ pub(crate) async fn hits(
     )
     .into_iter()
     .filter_map(|page| {
-        let rank = page_match(&page.labels(), &query, &words)?;
+        let rank = page_match(&page, &query, &words)?;
         Some(((rank == PageMatch::Close, page.account, rank), page))
     })
     .collect();

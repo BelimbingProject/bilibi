@@ -47,6 +47,8 @@ use std::{
     time::SystemTime,
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Review recorded data changes in a period, newest first.";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 
 /// `occurred_at` is the only order (newest first, or oldest first); the
@@ -604,6 +606,9 @@ fn row(display: &DisplayContext, open: bool, mutation: &MutationEntry) -> Result
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "mutations").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "mutations").then_some("Data Mutations")
     }

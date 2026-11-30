@@ -24,7 +24,7 @@ Professional, compact, warm, trustworthy. Dense enough for operations, calm enou
 
 **One thing one door, one door many keys.**
 
-**One thing one door.** Each kind of record has exactly one list and one record page, reached from one menu item. Its stages (draft, waiting for approval, posted, rejected, archived) and its sources (typed in, imported, created by another module) are columns and filters on that list, never separate pages or menu items. One action creates it ("+ Journal"), wherever it is started. Views of one subject are tabs on its one page, not sub-items in the menu: Currencies is one menu item with Base currency and Exchange rates tabs. Approvals may also surface in a shared queue such as "Waiting for my approval", but that queue links back to the record's one home.
+**One thing one door.** Each kind of record has one list and, when needed, one record page, reached from one menu item. If a record page would only edit one field, edit that field in place in the list instead. Its stages (draft, waiting for approval, posted, rejected, archived) and its sources (typed in, imported, created by another module) are columns and filters on that list, never separate pages or menu items. One action creates it ("+ Journal"), wherever it is started. Views of one subject are tabs on its one page, not sub-items in the menu: Currencies is one menu item with Base currency and Exchange rates tabs. Approvals may also surface in a shared queue such as "Waiting for my approval", but that queue links back to the record's one home.
 
 *Example:* journals. Posted entries and manual journals waiting for approval are one Journals list with a status filter, not "Journal entries" and "Manual journals".
 
@@ -69,6 +69,7 @@ Reuse the shared macros and typed models. Do not hand-write markup or copy class
 | --- | --- | --- |
 | Page, card, section, stack, cluster, narrowing, removable, button, badge, icon | `templates/components.html` and `src/components.rs` | `apps/base/ui` |
 | The brand in the top bar and on credential pages: the installation's own logo and name, or the Bilibi name beside its mark | `wordmark` over the host's `Brand`, sized by `WordmarkSize` | `apps/base/ui`, `apps/base/branding` |
+| The installation accent as a choice | `AccentPicker` (`accent_picker` in `templates/components.html`, `src/accent.rs`) | `apps/base/ui` |
 | Company mark or account picture with a fixed-size fallback | `IdentityImage` and `identity_image` | `apps/base/ui` |
 | Form control | `templates/forms.html` and `src/forms.rs` | `apps/base/ui` |
 | Form layout (`form`, `section`, `fields`, `field_row`, `control_group`) | `templates/forms.html` | `apps/base/ui` |
@@ -141,6 +142,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 
 *One field, one box.* The label sits inside the field, so each field is one element and the value is what the eye lands on. *built* (`apps/base/ui/src/forms.rs`, `LabelPlacement`)
 
+- **Required fields:** Keep the star on the label line, immediately after its text with a small gap and the same colour.
 - **Text fields float the label.** Empty, it rests where the value goes. On focus, once filled, or when the browser autofills, it moves up small in muted ink. It never leaves the box.
 - **Selects, textareas, date-like inputs and the combobox pin it small at the top.** They always show something (a prompt, a mask, a selection) that a resting label would cover.
 - **Multi-selects:** one box holds the inset label and `(N selected)` count, with removable selected chips beneath. The default keeps complete chips on one line and shows “…” for overflow; `wrap_chips` expands the box onto multiple lines. The chevron stays beside the label. Empty fields show the label, `(0 selected)` and a selection prompt. For a small fixed set, `MultiSelect` exposes every option. For records, `SearchMultiSelect` sends a debounced query to the owner and shows bounded server results, disabled notes and an optional trailing create action.
@@ -148,7 +150,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Colour choices use `ColourInput`.** Each named choice and the selected value are one chip: that status role's banner surface, border and text colour, with the name inside, including the default choice. Chips follow the light and dark themes. The pinned label, keyboard controls and native select keep it usable with assistive technology and without JavaScript.
 - **Compact.** A single-value inset box is 40 px with a 14 px value (`text-base`); the floated or pinned label is 11 px. A multi-select starts at 48 px to hold its label and chip row, and grows when wrapping is enabled. Inset fields sit 12 px apart.
 - **2FA status:** Before setup say “Not set up”; after setup say “On”. For a lost phone, staff can ask their company administrator or the server owner; customers contact the portal company.
-- **2FA method choice:** Settings and Confirm access show each installed method’s own setup or prompt destination. A single authenticator retains its existing flow. Reading a choice never starts or sends a challenge.
+- **2FA method choice:** Settings and Security check show each installed method’s own setup or prompt destination. A single authenticator retains its existing flow. Reading a choice never starts or sends a challenge.
 - **2FA before saving:** use `StepUp` (`base/ui`) for the protected submit actions, with `ProofInput` for a live method choice and code. Without 2FA, show a plain setup notice and link first. Keep unrelated changes available.
 - **2FA step-up:** keep the requested shell, menu, title and layout in place and float the shared prompt over the main panel. Draw only skeleton placeholders behind it; never render or send the protected content until the code is accepted, then load it in place without losing the page address or filters. The same prompt covers a protected page and a protected action.
 - **Sections:** draw a bordered part of a form with `forms::section` (one shared 12 px box and heading), not page-owned box classes. Create Address uses it.
@@ -170,13 +172,14 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 *Every list is a `FlexTable`.* Never the plain `Table`.
 
 - **State:** `ListState` keeps page, search, filters, sort and page size in the URL. Reload and shared links reopen the same view.
+- **Filter boxes:** empty filters read “All <things>” consistently, including multi-selects; selected multi-selects show a short summary.
 - **Toolbar:** search sits first, with filter boxes to its right, above the table in the open. A list a person reads whole (exchange rates) has no search box. Leave 12 px between the page header and the toolbar. On a phone (below `sm`) only search stays in the row, beside one "Filters" button that says how many filters are set ("Filters (2)"); it opens the filters as a sheet along the bottom, and each set filter shows under search as a chip whose × clears it (as Gmail, Linear and Shopify Admin do). Filters apply as they change, so the sheet stays open until Done, Close, Escape or a tap outside. Desktop is unchanged. No second card.
 - **Phone column order:** A list may name its most useful columns to show first on phones; the API and ordering contract are in [Shared UI](apps/base/ui/README.md#phone-lists-and-header-actions).
 - **Row links:** Below `sm` (640 px) or on a coarse pointer, every row link has a real tap target at least 44 × 44 px; targets never overlap.
 - **Rows:** `py-0.5`, `px-2`. Headers `py-1`, sunken background, `text-xs font-semibold`.
 - **Wide grids:** Scroll horizontally within their container, keeping headers aligned with their columns; never widen the page.
 - **Numbers:** tabular numerals for IDs, counts, dates and amounts.
-- **Dates:** one date format, "6 Nov 2026", and one date and time format, "6 Nov 2026, 09:13" plus the zone, on every page, in every field and in every display mode the top bar offers. Never ISO `2026-11-06`, `06/11/2026` or the browser's own order. A calendar heading or a day tile may name the weekday or spell the month out ("Wed 3 November 2026"); it keeps the day, month, year order. A time alone is "14:30" (24-hour). Show a date through `bilibi_datetime` (`render_date`, `render`, the `instant` markup) and take one with the shared date, date-and-time or time input, which reads "6 Nov 2026", "6/11/2026" (day first), "2026-11-06" or "2:30 pm" and shows what it understood.
+- **Dates:** show instants in the time zone selected in the top bar. Calendar dates keep their original day. Use one date format, "6 Nov 2026", and one date and time format, "6 Nov 2026, 09:13" plus the zone, on every page, in every field and in every display mode the top bar offers. Never ISO `2026-11-06`, `06/11/2026` or the browser's own order. A calendar heading or a day tile may name the weekday or spell the month out ("Wed 3 November 2026"); it keeps the day, month, year order. A time alone is "14:30" (24-hour). Show a date through `bilibi_datetime` (`render_date`, `render`, the `instant` markup) and take one with the shared date, date-and-time or time input, which reads "6 Nov 2026", "6/11/2026" (day first), "2026-11-06" or "2:30 pm" and shows what it understood.
 - **Corners:** table frames are square. A card is flat only where it frames the table.
 - **Pagination:** the results count shows whenever there are rows. The rows-per-page selector and pager show only when another page exists; an empty list shows none. They live in the component.
 - **Settings:** the operator and company settings table opens each Value cell as a form with Save and Cancel (`InlineForm`). Enter saves; Escape cancels. Protected values ask for 2FA in the row.
@@ -211,8 +214,8 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Text facts:** `InlineEdit`. Enter or leaving commits. Escape cancels.
 - **Long text:** `InlineLongText`. Saves on blur.
 - **Choices:** `InlineChoice`. The read state is the trigger.
-- The field shows "Saving…", then the outcome where the person typed. A refusal is never a silent revert.
-- Outcomes use `CommitStates`. A refused write must not return a fatal error. Contract: `docs/inline-editing.md`.
+- The field shows "Saving…" where the person typed. A refusal is never a silent revert.
+- Outcomes use `CommitStates`. A saved write shows the standard success flash and nothing beside the fact (no "Saved" badge); a refusal or failure stays beside its fact until it is fixed. A refused write must not return a fatal error. Contract: `docs/inline-editing.md`.
 - Back is a plain link (`BackLink`). History is a quiet disclosure, not a button.
 - A quiet action that submits uses `ActionLink` with `href` and `method`.
 
@@ -251,7 +254,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 | Success | Only for a completed write |
 | Info | Informs without confirming a write |
 | Panel notice | Where a panel cannot reach the page flash |
-| Connection | Banners announce a dropped socket. The page reconnects with backoff and remounts in place |
+| Connection | One "Connection interrupted" banner announces a dropped socket that stays down longer than two seconds; a shorter drop resumes quietly. The page reconnects with backoff and remounts in place |
 | Error pages | One shell from `apps/web/src/errors.rs`. Debug detail only in debug builds |
 | Which Bilibi | The status bar always shows the stored server role, instance label and colour. A Core Administrator can click it to open Server Instance. Staging also shows the top-bar badge; Every role shows a badge on sign-in. A review or confirmation opens with the instance banner on every instance, production included. Dev and Staging use the operator's `instance.colour` status role. Production uses a neutral badge. Dev and Staging explain the effect of changes in sign-in tooltips and reviews. The operator's `instance.label` keeps the name in words |
 
@@ -275,11 +278,12 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
   - Sidebar: the menu, pinned items and account entry at the bottom.
   - Status bar: the server role and instance label use the role's badge treatment. Staging and Production show the [packaged application version](apps/web/README.md#versions-bilibi-web-status). Dev shows the working version, a marker for uncommitted changes, and the listen address. The version label links to Software for viewers with access to the page, which shows installed Domain and Extension versions. The role comes from `instance.role`, never the build mode. See `docs/versions.md`.
   - In the status bar's centre, the AI tag: the text AI in a bordered box, drawn like the role tag. A faint border means every AI connection is off or none exists; the success colours (green surface, line and text) mean at least one is switched on. The tooltip says which ("One or more AI connections are on" or "AI is off"), so colour is never the only cue. It stays visible at phone width. Clicking it opens a panel upward: when nothing is connected, the prompt to paste into an AI app and the server address, each with a Copy button, a link to enter the code a cloud app or bot shows, plus a note to use an AI program on this computer when the server is a Dev copy or not reachable from the internet; when connected, under the heading Connected AI the connected apps, each with its own on/off pill toggle, its last use as the shared datetime component in the time zone chosen in the top bar and the client it was approved from, a Manage link (the only link to the settings page), and Recent activity, newest first. Each activity line says what the AI operated on ("Read 12 companies", "Saved a change to Company Acme Sdn Bhd", "Prepared a change to 3 invoices for you to review"): the kind of record, how many and, for one record, its name as the reader's own field access and company reach show it, never a masked or out-of-reach name. Asking what the AI can do or how an action works is left to the full activity page, which the heading links to for readers who can open it. The panel follows new requests and connection changes live. Approvals, bot notifications and an in-app assistant are later stages.
+  - Next to the AI tag, [server diagnostics](apps/base/perf/README.md#server-diagnostics) uses the shared status-bar tag and disclosure panel. The tag uses the severity’s semantic colours and names the severity in words.
   - Below `lg` the menu is an off-canvas drawer.
 - Pages never render chrome. The host wraps them (`apps/web/src/shell.rs`).
 - The bell has **To do** and **Notifications** tabs, with separate counts for actionable work and unread notifications. To do starts with approvals waiting for the signed-in person; each row links to its record and See all opens the full approvals page. There is no approvals sidebar entry. Opening the bell or marking notifications read never completes a to-do. Notifications continue to follow new deliveries live.
-- Search is the button before the bell, or `/` when not typing in a field. It opens a dialog that finds every page the person may open that has a name (its page title or menu row): menu pages, account pages and pages with no menu row. A query matches a page's name or any place it lives under, ignoring case, and each result shows where it lives (`Administration › Authorization › Roles`, `Account › My Settings › Password`). A section result shows its title and the page path. Opening it goes straight to that section, on the right tab when the page has tabs. Use ↑/↓ and Enter to open a result. Escape or a click outside closes the dialog. On a phone it fills the screen.
-- Complete names and parts of names appear in Pages or Account. Close spellings appear in Close matches, below the other results.
+- Search is the button before the bell, or `/` when not typing in a field. It opens a dialog that finds every page the person may open that has a name (its page title or menu row): menu pages, account pages and pages with no menu row. A query matches a page's name or any place it lives under, ignoring case, or else the words of the help line under the page's title, and each result shows where it lives (`Administration › Security › Access › Roles`, `Account › My Settings › Password`). A section result shows its title and the page path. Opening it goes straight to that section, on the right tab when the page has tabs. Use ↑/↓ and Enter to open a result. Escape or a click outside closes the dialog. On a phone it fills the screen.
+- Complete names and parts of names appear in Pages or Account, followed there by pages found by their help line. Close spellings appear in Close matches, below the other results.
 - For a person who may search records, the same dialog lists records between Pages and Account once the query is two characters long: a group per kind (Contacts, Companies, a Domain's kinds), each row the record's name with its facts underneath, a record that is no longer current marked with its state, and "All results" for the `/search` page. Records come from the server (`apps/base/search/README.md`); "Nothing found" waits for them.
 - Theme, clock mode and pins belong to the account. They are not `localStorage`.
 - "Viewing as … · Stop" appears only while impersonating.
@@ -307,15 +311,22 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **A drop opens the target's own review**, the dialog its button opens, with the record chosen. Nothing is written until the person confirms, and the confirm runs the target's existing operation: its permission check, rules and history. A drop carries references only (`kind:id`) and the target re-reads every record under the person's own scope.
 - **Rows are draggable only when a page the person may use accepts their kind;** the menu shows the same targets. A target that takes fewer records than are ticked stays in the menu, greyed, saying how many it takes.
 
+- Hide an add control when it cannot add anything; do not explain its absence with an empty state.
+- Use one searchable picker for each record choice, without a separate search field.
+
 ## Writing and tone
+
+- Keep titles and section headings short noun phrases, never sentences. Write each help line as a clear instruction starting with a verb.
 
 - **Scan before reading.** Headings, labels, badges, counts and table structure carry the workflow. Do not explain what a visible label already says.
 - **Put information where it acts.** A page title stays true across tabs. Tab guidance lives in the tab.
 - **Consistency.** Same thing, same look, same place.
 - **Sentence case.** Titles, buttons, labels, options and badges raise only the first word and names: "Set up", "Past due", "Debits equal credits", never "Set Up". The shared badge raises the first letter of a stored lower-case value ("draft" reads "Draft") and nothing else.
+- **Labels and names.** Use “Label” for display text someone chooses for a defined thing, with an example such as “Example: Sales Manager”. Keep “Name” for people, companies, tenants, products and files.
 - **Calm.** No urgency, no badge spam, no dark patterns.
-- **Versions.** Show a version and commit date-time, never a commit hash as a version. Put the full hash in a tooltip at most.
+- **Values.** Values say what they are: never show a lone code, number, date or word the reader has to decode; put what it is beside it.
 - **Details.** Every expandable summary names what it contains.
+- **People act.** Describe actions as things people do, not things companies or other objects do.
 - **Plain language.** Write for the person doing the work. Show the idea, not its internal code. Name a thing for what it is: a calculator is a "calculator", commands to install something are "Installation commands".
 - **Never "your developer".** A label or sentence never sends the reader to another person ("Code for your developer", "Ask your developer to test it first"): the reader may be that person, and the others learn nothing. Say what the thing is and let the reader decide who acts.
 - **Facts, not advice.** State what is true in one short line ("Works with Bilibi 0.2.1") and stop. No paragraph of cautions, and no instruction for a step the control already makes plain ("Run these in your local code folder, then test it in the browser").
@@ -372,7 +383,7 @@ How to build each part with the shared components: `apps/base/ui/AGENTS.md`.
 - Keyboard use, visible focus, readable contrast, semantic structure.
 - Loading, empty, error, disabled and permission-denied states are part of the design.
 - `prefers-reduced-motion: reduce` collapses CSS motion at the platform level. Components add no motion variants.
-- Pages stay understandable when a connection drops. Server-rendered content stays, and reconnection is announced.
+- Pages stay understandable when a connection drops. Server-rendered content stays, and a drop that lasts longer than two seconds is announced; a shorter one resumes quietly.
 
 ## Planned
 

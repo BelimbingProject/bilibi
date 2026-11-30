@@ -19,6 +19,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str =
+    "Addresses and people not contacted on a channel after a hard bounce, a complaint or an unsubscribe.";
 const SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     let mut channels = vec!["all"];
@@ -201,11 +204,13 @@ impl Index {
                     .and_then(|user| names.get(&user).cloned())
                     .or_else(|| suppression.lifted_principal.clone())
                     .unwrap_or_default();
-                Html::text(&format!(
-                    "{} by {by}: {}",
-                    super::when(display, at),
+                let mut value =
+                    super::when(display, &format!("consent-suppression-{id}-lifted-at"), at)?;
+                value.push(&Html::text(&format!(
+                    " by {by}: {}",
                     suppression.lift_reason.as_deref().unwrap_or_default()
-                ))
+                )));
+                value
             }
             None => Html::text("—"),
         };
@@ -286,7 +291,7 @@ impl Index {
         })?;
         body.push(&render(Header {
             title: Html::text("Suppressions"),
-            subtitle: "Addresses and people not contacted on a channel after a hard bounce, a complaint or an unsubscribe.",
+            subtitle: DESCRIPTION,
             ..Header::default()
         })?);
         let form = self.list.filters_form();

@@ -132,6 +132,10 @@
           this.toggle(button);
           return;
         }
+        if (button.matches("[data-statusbar-close]")) {
+          this.closeAll(true);
+          return;
+        }
         // Opening a notification closes the bell; the
         // transport still sends the intent from its own listener.
         if (button.matches('[data-notifications-panel] [data-event="visit"]')) {
@@ -235,7 +239,7 @@
   // The top bar's search button, or `/` outside a field, opens #app-search as
   // a modal dialog (showModal: the page behind is inert and focus stays in
   // it). The server renders every page the person may open, hidden; this shows
-  // those with a label containing the query, ignoring case, and keeps one
+  // those with a label (else the page's description) containing the query, ignoring case, and keeps one
   // highlighted for the arrow keys and Enter. Escape, a click outside, Close or
   // a chosen page closes it and returns focus to the button. A live patch
   // renders the rows hidden again, so updated() calls apply().
@@ -282,10 +286,13 @@
     const labels = option.dataset.pageSearchLabels.toLowerCase().split('\n');
     if (labels.includes(query)) return 0;
     if (labels.some((label) => label.includes(query))) return 1;
+    // The page's own description, after a direct label match and before a close spelling: each word of the query is in it.
+    const description = option.dataset.pageSearchDescription?.toLowerCase();
+    if (description && words.length && words.every((word) => description.includes(word))) return 2;
     if (words.length && labels.some((label) => {
       const parts = searchWords(label);
       return words.every((word) => parts.some((part) => closeSearchWord(word, part)));
-    })) return 2;
+    })) return 3;
     return Infinity;
   }
 
@@ -394,7 +401,7 @@
         const rank = pageSearchRank(option, query, words);
         const hidden = rank === Infinity;
         if (option.hidden !== hidden) option.hidden = hidden;
-        const group = rank === 2 ? 'close' : home;
+        const group = rank === 3 ? 'close' : home;
         if (!groups.has(group)) groups.set(group, []);
         groups.get(group).push({
           option, rank, account: home === 'account', position: Number(option.dataset.pageSearchPosition),
@@ -642,7 +649,6 @@
       this.sidebar = this.el.querySelector('#app-sidebar');
       this.backdrop = this.el.querySelector('#app-sidebar-backdrop');
       this.content = this.el.querySelector('#app-content');
-      this.topbarMain = this.el.querySelector('#app-topbar-main');
       this.statusbar = this.el.querySelector('#app-statusbar');
       this.drag = this.el.querySelector('#app-sidebar-drag');
       this.pinned = this.el.querySelector('#app-pinned');
@@ -882,7 +888,7 @@
     },
 
     onGlobalKey(event) {
-      // The open search is a modal dialog: Escape and Tab are its own.
+      // The open search is a modal dialog: Escape is its own.
       if (this.search?.isOpen()) return;
       if (event.key === 'Escape') {
         if (this.pinnedMenuOpen()) {
@@ -892,19 +898,6 @@
         }
         if (this.controls?.panels().some((panel) => !panel.hidden)) return;
         this.closeDrawer();
-        return;
-      }
-      if (event.key !== 'Tab' || this.desktop() || !this.drawerOpen) return;
-      const nodes = this.focusable();
-      if (nodes.length === 0) return;
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
       }
     },
 
@@ -1281,12 +1274,13 @@
       if (this.sidebar) {
         this.sidebar.toggleAttribute('inert', hideDrawer);
         this.sidebar.setAttribute('aria-hidden', hideDrawer ? 'true' : 'false');
-        this.sidebar.setAttribute('aria-modal', drawerOpen ? 'true' : 'false');
-        this.sidebar.setAttribute('role', drawerOpen ? 'dialog' : 'navigation');
         this.sidebar.style.width = desktop ? `${this.width}px` : '';
       }
       this.drag?.setAttribute('aria-valuenow', String(this.width));
-      for (const region of [this.content, this.statusbar, this.topbarMain]) {
+      // The open drawer overlays and disables only the page body: the top bar,
+      // search included, stays usable, so the drawer is not modal and Tab
+      // moves between the top bar and the menu.
+      for (const region of [this.content, this.statusbar]) {
         if (!region) continue;
         region.toggleAttribute('inert', drawerOpen);
         region.setAttribute('aria-hidden', drawerOpen ? 'true' : 'false');

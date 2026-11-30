@@ -185,13 +185,13 @@ inventory::submit! { Contribution::new(ROUTES, "base/ai.interaction", provenance
     company_scope: CompanyScope::Tenant, method: Method::Get, path: "/system/ai-interactions/{id}",
     service: PAGES, operation: "interaction", access: Access::Capability(LIST), framed: true,
 }) }
-// Menu item under System, after API Exchanges.
+// Menu item under Security > Audit log.
 bilibi_menu::contribute!(
     "base/ai",
     bilibi_menu::MenuItem::page("admin.system.ai", "AI Interactions", web::INDEX_PATH)
-        .under("admin.system")
+        .under("admin.audit")
         .requires(bilibi_menu::Requirement::Capability(LIST))
-        .order(46)
+        .order(40)
 );
 // The pages only read; their one write is a person's own list arrangement.
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {

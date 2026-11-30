@@ -29,6 +29,9 @@
   .ui-icon { display: inline-block; vertical-align: middle; }
 }
 
+/* Shared labels keep their required mark beside the text even inside legacy pages. */
+.ui-form-label { display: block; white-space: nowrap; }
+
 /* Forms select and multi_select share the outline chevron. A single
  * select keeps its native keyboard and popup behaviour; only its arrow changes.
  * Its icon ends 11px from the outer edge, matching the multi-select's 2px shift. */
@@ -517,7 +520,8 @@
   color-scheme: dark;
 }
 
-:root[data-accent='teal'] {
+:root[data-accent='teal'],
+[data-accent-sample='teal'] {
   --accent-50: var(--color-teal-50);
   --accent-100: var(--color-teal-100);
   --accent-300: var(--color-teal-300);
@@ -527,7 +531,8 @@
   --accent-950: var(--color-teal-950);
 }
 
-:root[data-accent='cyan'] {
+:root[data-accent='cyan'],
+[data-accent-sample='cyan'] {
   --accent-50: var(--color-cyan-50);
   --accent-100: var(--color-cyan-100);
   --accent-300: var(--color-cyan-300);
@@ -537,7 +542,8 @@
   --accent-950: var(--color-cyan-950);
 }
 
-:root[data-accent='indigo'] {
+:root[data-accent='indigo'],
+[data-accent-sample='indigo'] {
   --accent-50: var(--color-indigo-50);
   --accent-100: var(--color-indigo-100);
   --accent-300: var(--color-indigo-300);
@@ -547,7 +553,8 @@
   --accent-950: var(--color-indigo-950);
 }
 
-:root[data-accent='violet'] {
+:root[data-accent='violet'],
+[data-accent-sample='violet'] {
   --accent-50: var(--color-violet-50);
   --accent-100: var(--color-violet-100);
   --accent-300: var(--color-violet-300);
@@ -557,7 +564,8 @@
   --accent-950: var(--color-violet-950);
 }
 
-:root[data-accent='fuchsia'] {
+:root[data-accent='fuchsia'],
+[data-accent-sample='fuchsia'] {
   --accent-50: var(--color-fuchsia-50);
   --accent-100: var(--color-fuchsia-100);
   --accent-300: var(--color-fuchsia-300);
@@ -565,6 +573,60 @@
   --accent-600: var(--color-fuchsia-600);
   --accent-800: var(--color-fuchsia-800);
   --accent-950: var(--color-fuchsia-950);
+}
+
+/* Accent choice (`bilibi_ui::AccentPicker`, `src/accent.rs`).
+ * `data-accent-sample` gives one element the palette that `data-accent` gives
+ * the page, so a swatch draws what choosing the accent draws. Lime is the
+ * page's default and has no `data-accent` block; its sample names the steps
+ * here. */
+[data-accent-sample='lime'] {
+  --accent-50: var(--color-lime-50);
+  --accent-100: var(--color-lime-100);
+  --accent-300: var(--color-lime-300);
+  --accent-400: var(--color-lime-400);
+  --accent-600: var(--color-lime-600);
+  --accent-800: var(--color-lime-800);
+  --accent-950: var(--color-lime-950);
+}
+
+.ui-accent-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.ui-accent-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: var(--spacing-button);
+  padding: 0 0.5rem 0 0.25rem;
+  border: 1px solid var(--color-high-contrast-line);
+  border-radius: 0.375rem;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  cursor: pointer;
+}
+
+.ui-accent-swatch:hover { background: var(--color-surface-muted); }
+.ui-accent-swatch:focus-visible { outline: 2px solid var(--color-brand-strong); outline-offset: 1px; }
+.ui-accent-swatch[aria-pressed='true'] { border-color: var(--color-ink); font-weight: 600; }
+.ui-accent-swatch[aria-pressed='false'] .ui-accent-check { display: none; }
+
+@media (pointer: coarse) {
+  .ui-accent-swatch { min-height: 2.5rem; padding: 0 0.75rem 0 0.5rem; }
+}
+
+/* The palette's strong step for a light page beside its step for a dark one. */
+.ui-accent-dot {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, var(--accent-600) 50%, var(--accent-400) 50%);
 }
 
 [data-phx-session],
@@ -737,8 +799,7 @@ body {
  * behind the backdrop until the dialog closes. */
 body:has(dialog:modal[data-owns-flash]) #flash-group > #flash-info,
 body:has(dialog:modal[data-owns-flash]) #flash-group > #flash-error,
-body:has(dialog:modal) #flash-group > #connection-client-error,
-body:has(dialog:modal) #flash-group > #connection-server-error {
+body:has(dialog:modal) #flash-group > #connection-client-error {
   visibility: hidden;
 }
 
@@ -1185,6 +1246,14 @@ body:has(dialog:modal) #flash-group > #connection-server-error {
 [data-hook="Combobox"][data-detailed]:not([data-editing]) input[role="combobox"]::selection {
   background: transparent;
   color: transparent;
+}
+
+/* A toolbar combobox (`ToolbarControl::combobox`) holds only the text typed
+ * to find a choice, so the choice it stands at is its placeholder, drawn as
+ * a value. */
+[data-filter-control] input[role="combobox"]::placeholder {
+  color: var(--color-ink);
+  opacity: 1;
 }
 
 /* Menu typography & font colors matching Belimbing */

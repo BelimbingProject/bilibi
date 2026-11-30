@@ -25,6 +25,7 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 | Method | Purpose |
 |---|---|
 | `login(email, password)` / `login_to_tenant(tenant, email, password)` / `logout` | Portable password admission. The optional target is carried by the Web reauthentication cookie and must be one of the identity's live memberships. The sign-in lock, password, membership standing and target policy are rechecked. A required second factor returns a pending credential with the same portable authority; see [Sign-in admission](#sign-in-admission) |
+| `agent_tenant_entry(client, scope, authority, tenant)` / `require_agent_entry_factor(scope)` / `acting_scope(client, own, tenant, user)` | The same entry checks for an AI connection ([Core Agent](../agent/README.md#working-in-another-tenant-or-company)): membership of the same identity, an active tenant, the target's company sign-in policy and the holder session's `authority` (`AgentEntryRefusal::BrowserSignIn` otherwise), then the target's sign-in 2FA policy against the request's `step_up_code`. `acting_scope` re-proves the membership on every agent request; `record_agent_tenant_switch` audits `user.tenant.switched` with the agent facet |
 | `tenant_choices(client, scope)` / `choose_tenant(token, csrf, tenant, request)` | Lists live memberships. Portable authority switches normally, subject to the target's factor and company-SSO policy. Tenant SSO authority can operate only in its issuing tenant: another target returns `TenantEntry::Reauthenticate { tenant, provider }` or the target's `TenantEntry::Sso`, without touching the old session. Completing target-bound password, SSO or factor admission creates a correctly attributed session; `retire_replaced_session(old, new)` then ends the old session. See [ADR 21](../../../docs/architecture/decisions/21-one-sign-in-several-tenant-memberships.md) |
 | `change_password(token, csrf, current, new)` | Signed-in change. Needs the current password; ends the account's other sessions and the sign-in's sessions in every other tenant (see [A password ends every tenant's sessions](#a-password-ends-every-tenants-sessions)) |
 | `request_password_reset(email)` | Always `Ok` for unknown, frozen or throttled identities. The link belongs to the installation-owned identity and chooses a live membership only for audit context, preferring last used then any live membership. The token's issue is audited (`user.reset_requested`, by the `sign-in` principal, never the token). Mail is sent after returning; a failed delivery withdraws the token (`user.reset_withdrawn`) |
@@ -33,7 +34,7 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 | `account(scope, user)` | One account of the tenant with its `AccountLinks`, version and timestamps; `admin.user.view` |
 | `link_person(scope, user, person)` / `unlink(scope, user)` | The account binder's commands; `admin.user.update`. See below |
 | `update_account` / `remove_membership` | Tenant membership administration (`src/accounts.rs`): rename with `admin.user.update`, or remove with `admin.user.delete`. Shared credentials are not an administrator operation. See "Account administration" |
-| `invite_member` / `revoke_member_invitation` / `member_invitation` / `accept_member_invitation` / `accept_new_member_invitation` | Prepare or revoke a tenant account, read the safe facts for its emailed page and accept it with an existing or new sign-in. See "Membership invitations" |
+| `invite_member` / `pending_member_invitation` / `revoke_member_invitation` / `member_invitation` / `accept_member_invitation` / `accept_new_member_invitation` | Prepare or revoke a tenant account, read the safe facts for its emailed page and accept it with an existing or new sign-in. See "Membership invitations" |
 | `update_profile(token, csrf, name, email)` / `landing_pages` / `landing_choice` / `landing_route` | The signed-in account's own profile and landing page; no capability |
 | `send_email_verification(token, csrf)` / `verify_email(link)` | Signed link to the account's current address; clicking proves mailbox control |
 
@@ -53,7 +54,23 @@ Credential storage is reached only through the private sign-in identity owner. T
 
 An administrator with `admin.user.invite` can prepare an account for an email address. The account stays in `invited` state and cannot sign in until its one-time link is accepted.
 
-`invite_member(scope, input)` always follows the same path whether the email address already has a sign-in or is new. It stores only a SHA-256 token digest, replaces any open invitation to the same address in that tenant, preassigns selected roles through Authz's normal escalation and step-up checks, and emails `/accept/{token}` after the transaction commits. The tenant setting `user.invitation_days` controls expiry from 1 to 60 days and defaults to 7. `/users/invite` is the administrator page; `/users` marks pending invitations and can revoke one through `revoke_member_invitation`.
+`invite_member(scope, input)` always follows the same path whether the email address already has a sign-in or is new. It stores only a SHA-256 token digest, replaces any open invitation to the same address in that tenant, preassigns selected roles through Authz's normal escalation and step-up checks, and emails `/accept/{token}` after the transaction commits. The tenant setting `user.invitation_days` controls expiry from 1 to 60 days and defaults to 7. `/users/invite` is the administrator page; `/users` marks pending invitations and can revoke one through `revoke_member_invitation`. An invited row's **Change roles** opens `/users/invite?user=<id>`, filled from that open invitation by `pending_member_invitation` (name, email and preassigned roles); the email is locked, and the form refuses to send, naming the roles, when the invitation carries one the inviter may not give. Sending replaces the open invitation, so the earlier link stops working. An invited account has no page of its own until it accepts.
+
+Tenant Owner holds role administration (`admin.authz.role.*`, `admin.authz.capability.list`), so a customer tenant's first owner finds Users and Roles in the menu and the top-bar search, and the invite form offers every role the owner may give, Tenant Owner included.
+
+Agents reach the same writes through reviewed operations (`src/invitations_agent.rs`, guide `core.user.invitation`), each under `admin.user.invite` unless marked:
+
+| Operation | Calls | Step-up |
+|---|---|---|
+| `core.user.invitation.list` (read, `admin.user.list`) | `open_member_invitations` | — |
+| `core.user.invitation.create` | `check_member_invitation` at review, `invite_member_in` at commit | `base.authz.principal_role.set` with roles, plus `base.authz.grant_all_role.assign` for a full-access role |
+| `core.user.invitation.revoke` | `open_member_invitation` at review, `revoke_member_invitation_in` at commit | — |
+
+- One invitation per step: a plan, or one `review_entries` spreadsheet, carries several, committed together in one audited transaction, and one code covers the plan.
+- The review offers only the roles the page offers (`grantable_roles`: roles of companies the inviter sees whose every grant the inviter holds), and the commit repeats Authz's escalation check per role.
+- One step per address: the review refuses a step whose address an earlier step of the same plan already invites (field `email`), so a plan with a repeat is never approved or committed. An open invitation from an earlier plan is still replaced.
+- A revoke needs only `admin.user.invite`: its review reads the one invitation by ID, so the inviter sees its name and address without `admin.user.list`.
+- Each email goes out after the plan commits; a refused plan sends none.
 
 `member_invitation(token)` returns only the tenant name and whether the bearer must use an existing sign-in. It never returns the invited address. For ordinary invitations, `accept_member_invitation(scope, token)` rechecks and holds the source tenant, staff membership, linked [Person](../person/README.md), portable identity and [browser session](../../base/session/README.md#guard-boundary) in the acceptance transaction. It links the invited membership only if the current sign-in email still matches the invitation. Refusals for impersonation or unavailable source authority record `user.invitation.accept.refused` in the source tenant. `accept_new_member_invitation(token, password)` creates the portable identity with the holder-chosen password. Expired, revoked, already accepted and wrong-email membership links return `InvitationError::Link`.
 
@@ -121,7 +138,9 @@ Web adapters (`apps/web/src/shell.rs`): `POST /preferences` (`{kind,value}`), `G
 
 ## Current company
 
-`UserService::choose_company(token, csrf, company, request)` handles the shell's **Switch desk** form. It proves the requested desk, writes the session choice and the account's remembered `last_desk_id`, and records `user.company.switched` through one MutationBoundary transaction. A refused switch records `user.company.switch_refused`. The choice grants no capability.
+Selecting the current desk in **Switch desk** succeeds without recording a switch. `UserService::choose_company(token, csrf, company, request)` returns the current desk for a repeat or an empty choice and leaves the desk preference as it was.
+
+When you select a different desk, Core User checks that you can use it, saves it for the session and records `user.company.switched` in one MutationBoundary transaction. For an ordinary session, it also updates the account's remembered `last_desk_id` if needed. Switching desks grants no capability. A request for a desk outside the account's reach records a non-retained `user.company.switch_refused` action naming the requested company.
 
 Every authentication proves the selected desk again. An invalid or absent selection uses the remembered valid desk, then the person's first live desk (an unarchived desk before an archived one), or no desk. An archived company's desk may be chosen: its records read and every write into it is refused. Impersonation uses the viewed person's desks and parks the operator's selection separately. A queued job retains its captured desk and refuses lost access rather than selecting another one.
 
@@ -168,7 +187,7 @@ Customer accounts retain their separate portal identity ([ADR 16](../../../docs/
 
 ## Pages
 
-`/settings/profile`, `/settings/password` (`src/web.rs`, `templates/password.html`), `/settings/two-factor` (below) and `/settings/appearance` are the signed-in account's own settings inside the shell, on the settings layout of `base/ui/templates/settings.html` with the typed `bilibi_ui::SettingsTab` (adapted to the shared horizontal tabs). Open **My settings** in the account panel at the bottom of the sidebar to start at Profile. AI connections uses the same five-tab layout in `core/agent`. The password page is live: the form submits as the `change-password` event carrying its field values, the state keeps the field errors of the last attempt (`can't be blank`, the password policy, `does not match password`, `is incorrect`), and a success or failure is a flash in the page until dismissed. The route needs a session and no capability; the current password proves the holder inside `change_password`.
+`/settings/profile`, `/settings/password` (`src/web.rs`, `templates/password.html`), `/settings/two-factor` (below) and `/settings/appearance` are the signed-in account's own settings inside the shell, on the settings layout of `base/ui/templates/settings.html` with the typed `bilibi_ui::SettingsTab` (adapted to the shared horizontal tabs). Open **My settings** in the account panel at the bottom of the sidebar to start at Profile. AI connections uses the same layout in `core/agent`. The password page is live: the form submits as the `change-password` event carrying its field values, the state keeps the field errors of the last attempt (`can't be blank`, the password policy, `does not match password`, `is incorrect`), and a success or failure is a flash in the page until dismissed. The route needs a session and no capability; the current password proves the holder inside `change_password`.
 
 `/settings/profile` (`src/account_ui/profile.rs`) is
 the account's own name, email and landing page. The account is the
@@ -182,7 +201,7 @@ effective capabilities). Profile saves the choice through the same reviewed set 
 
 The same page uploads or removes the account's own `ui.profile_image_asset_id`. Media accepts at most 1 MiB of byte-inspected PNG, JPEG or WebP data and serves it through a signed stream link; the sidebar uses the fixed-size picture and returns to the account's initials when it is absent or unreadable.
 
-Agents use `core.user.landing.read` for the reachable menu pages and current choice, then `core.user.landing.set` or `core.user.landing.restore` with its version. Use `core.user.pins.read` for the account's ordered shortcuts, `core.user.pins.set` to set that list and `core.user.pins.restore` to clear the list or remove one pin by ID. The existing shell and profile actions enforce the same owner rules. The account can remove a pin or restore the landing default on Customisations.
+Agents use `core.user.landing.read` for the reachable menu pages and current choice, then `core.user.landing.set` or `core.user.landing.restore` with its version. Use `core.user.pins.read` for the account's ordered shortcuts, `core.user.pins.set` to set that list and `core.user.pins.restore` to clear the list or remove one pin by ID. The existing shell and profile actions enforce the same owner rules. The account can remove a pin or restore the landing default under My settings › Customisations.
 
 ## Account administration (K16; `src/accounts.rs`, `src/account_ui/`)
 
@@ -194,7 +213,7 @@ Agents use `core.user.landing.read` for the reachable menu pages and current cho
   `version` (migration `008-accounts.sql`): a stale draft is refused rather
   than applied over another operator's save. The refusal is worded on the fact.
 - Person is an inline choice: `link_person` assigns it and `unlink` removes it. A changed Person ends the account's sessions. The same **Desks** panel used on the person's record appears on the account record.
-- Roles & Permissions panel over Authz: assignments in a shared flexible table, including their company, UTC dates, purpose and current state; a Roles picker with optional company/date bounds, filtered by the escalation guard (a role is
+- Roles & Permissions panel over Authz: assignments in a shared flexible table, including their company, purpose, current state and [validity dates](../../base/authz/README.md#company-and-engagement-assignments) under **Valid from** and **Valid until**; a Roles picker with optional company/date bounds, filtered by the escalation guard (a role is
   grantable only by an actor holding everything it grants;
   `bilibi_authz::roles::grants_of`), the Effective Permissions disclosure
   (`effective_capabilities_of`, grouped by domain; blue for a direct grant,
@@ -288,6 +307,11 @@ The acceptance review binds to the specific offer shown. Acceptance locks the li
 
 ### Customer tenant owner
 
+An installation operator can also choose a tenant's first owner from the Tenants page or an agent (`core.tenant.tenant.create` or `.add_owner`, [Core Tenant](../tenant/README.md#first-owner)) through `review_first_owner` and `prepare_first_owner_in`, on the operator's own transaction and only while the tenant has no account:
+
+- **The operator's own sign-in email** adds one more membership of that portable identity (ADR 21), active at once, with the `tenant_owner` role (`Grants::grant_operator_tenant_owner_in`) and a bootstrap receipt without an invitation. Its Person, affiliation and desk in the primary company are created at its first entry (sign-in, the top-bar switch, or the first request of an AI connection that switched there), on that membership's own transaction. The operator's audit trail records `user.tenant_owner.self_added` naming the owner by name and email.
+- **Any other address** gets the same owner invitation as the server command, refused for an address that already has a sign-in; the operator's trail records `user.tenant_owner.invited`. Delivery happens after the commit; a lost email is reissued with the server command.
+
 `provision_tenant_owner` backs [server first-owner setup and reissue](../../../docs/server-install.md#the-first-owner-of-a-customer-tenant). It validates the Person name and origin, checks mail readiness before writing and renders the invitation before committing. Reissue takes the recorded tenant ID and uses the current tenant name in the invitation. The initial tenant, primary company, pending account, invitation, Authz role assignment and bootstrap receipt commit together before delivery. The invitation uses the default of `user.invitation_days` and stores no inviter account.
 
 The `user_tenant_owner_bootstraps` receipt identifies the exact invitation that requires a new portable identity. An attempt to reuse an existing identity returns `InvitationError::DedicatedSignIn`. Acceptance consumes the invitation and settles the membership, Person, affiliation and desk in the same transaction.
@@ -332,7 +356,7 @@ Security rules:
 
 **Reset 2FA.** After the password is verified, **Lost your phone? Ask for a reset** files a ticket and keeps the sign-in pending. Ordinary staff with memberships in one tenant notify eligible user administrators by bell and email. Requests for administrator, owner, multi-tenant and customer identities go to the installation owner. The owner also receives requests when a tenant has no eligible administrator. SSO sign-ins recover through their identity provider. A repeat within 24 hours reports the first request time.
 
-The existing **Users** grid is the staff worklist: **Reset requested** filters open tickets, a row shows the request time, and eligible rows offer **Reset 2FA**. Capability `admin.user.two-factor-reset` is on User Editor and Tenant Owner. A tenant administrator may reset a staff identity with memberships only in that tenant, except for their own identity, administrators and the installation owner. The installation owner may reset eligible staff and portal accounts in their current tenant. Customer requests appear under **Customer accounts** on the **Customer portal** administration page. Every web or agent reset requires the acting administrator's own fresh 2FA, signs the identity out everywhere, emails the person and closes all open requests for the identity.
+The existing **Users** grid is the staff worklist: **Asked for a 2FA reset** filters open tickets, a row shows the request time, and eligible rows offer **Reset 2FA**. Capability `admin.user.two-factor-reset` is on User Editor and Tenant Owner. A tenant administrator may reset a staff identity with memberships only in that tenant, except for their own identity, administrators and the installation owner. The installation owner may reset eligible staff and portal accounts in their current tenant. Customer requests appear under **Customer accounts** on the **Customer portal** administration page. Every web or agent reset requires the acting administrator's own fresh 2FA, signs the identity out everywhere, emails the person and closes all open requests for the identity.
 
 If the installation owner cannot sign in, they run `bilibi-web two-factor-reset --email <address>` (or `scripts/install-server.sh two-factor-reset <instance> --email <address>`) on the server. It is audited as **System · two-factor-reset** and remains the last resort. See `docs/server-install.md`.
 
@@ -505,5 +529,7 @@ Saved notification, pin and database-query icons use the bare names in the [UI i
 **A desk lets a staff person choose a workplace; their capabilities decide what they can do there.** Every desk is explicit; there is no own-company exception. `user_desks` stores assignments, with tenant-scoped keys to Person and Company; no grants are converted into desks. Company managers can assign themselves, audited in the same way as any assignment.
 
 `core.user.desk.set` is the one reviewed operation behind **People with a desk here** on company records and **Desks** on person records. Its input is `company_id`, `person_id` and `assigned`. Preview checks company management and a live person with a staff account; commit repeats those checks and locks the company and person before writing a `user.desk` Change. An archived company takes no new desk, on this or any other path (a new account's first desk, provider provisioning), and its existing desks can still be removed, so access to it only narrows. Customer accounts never acquire staff access.
+
+The person panel adds several companies through the same `core.user.desk.set` operation in one atomic plan, bounded by the configured plan limit.
 
 Core User binds Company's `WorkAccess` provider at boot. The switcher and every session choice check use the same desk proof. Removing a desk revokes that company's provider-sourced roles and ends the person's sessions in the same transaction; provider-authorized SCIM updates and deactivation remain available without the desk. Archiving a company keeps its desks, provider-sourced roles and sessions; the company becomes read-only ([Core Company: Archived companies](../company/README.md#archived-companies)). Company sign-in policy still applies to it. Company-record administration still requires its action capability and either the current desk company or the tenant-wide management capability; extra desks do not widen it. See [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md).

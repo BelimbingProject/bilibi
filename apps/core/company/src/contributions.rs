@@ -329,3 +329,15 @@ bilibi_reports::builtin!(
         definition: || serde_json::json!({"groupings": [{"column": "status"}], "chart": "donut"}),
     }
 );
+
+// The time zone is set on each company's own page, whose address carries an id,
+// so search names the Companies list that leads to it.
+inventory::submit! {
+    Contribution::new(bilibi_module_registry::contributions::PAGE_SECTIONS, "core/company.time-zone", provenance!(), &bilibi_module_registry::contributions::PageSection {
+        route: "core/company.list",
+        title: "Company time zone",
+        anchor: "companies-card",
+        keywords: &["time zone", "timezone"],
+        query: None,
+    })
+}

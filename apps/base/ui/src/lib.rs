@@ -47,6 +47,8 @@ pub use live_transport::{LIVE_EVENT_LIMIT, LIVE_EVENT_TOO_LARGE};
 pub use mail_frame::MailFrame;
 mod field_labels;
 mod page_search;
+mod permission_choices;
+pub use permission_choices::{PermissionChoice, PermissionChoices};
 pub mod params;
 pub use field_labels::FieldLabels;
 mod record_fields;
@@ -58,6 +60,7 @@ pub use record_reference::{NamedKind, PickerHit, RecordPicker, RecordState, Rela
 mod portal;
 mod search_multi;
 pub use search_multi::{SearchMultiOption, SearchMultiSelect};
+mod accent;
 mod brand;
 mod section;
 mod settings;
@@ -67,6 +70,7 @@ mod specimen;
 mod statusbar;
 mod step_up_gate;
 mod wordmark;
+pub use accent::AccentPicker;
 pub use brand::{Accent, Brand, PRODUCT};
 pub use softphone::{CallAction, CallPhase, PhoneHealth, Softphone, SoftphoneAction};
 pub mod upload;
@@ -75,7 +79,7 @@ pub use portal::{
     PortalCard, PortalCardLink, PortalDocument, PortalForm, PortalLayout, PortalLink,
 };
 pub use shell::{
-    company_bar, navigation, navigation_unpinned, tenant_bar, tenant_changed, AppShell,
+    company_bar, navigation, navigation_unpinned, tenant_bar, tenant_changed, AppShell, BuildTime,
     CompanyChoice, DisplayPreferences, Framed, NavNode, ShellContext, StandaloneReview,
     TenantChoice, VersionBadge,
 };
@@ -103,8 +107,8 @@ pub use error_page::{
 };
 pub use feedback::{
     Alert, ConfirmDialog, ConnectionBanners, ErrorSummary, Flash, FlashGroup, FlashMap,
-    FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice, Revealed, StatusKind,
-    SummaryItem, Tab, Tabs, AUTO_DISMISS_MS, NO_FLASH,
+    FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice, StatusKind, SummaryItem, Tab,
+    Tabs, AUTO_DISMISS_MS, NO_FLASH,
 };
 pub use feedback_specimen::FeedbackSpecimen;
 pub use flex_table::{
@@ -134,7 +138,7 @@ pub use lists::{
 pub use page_search::{page_search, RecordGroup, RecordHit, SearchPage, SearchRecords};
 pub use settings::{SettingsTab, SETTINGS_LOCATION};
 pub use specimen::ComponentsSpecimen;
-pub use statusbar::StatusbarTag;
+pub use statusbar::{StatusbarPanel, StatusbarTag};
 pub use step_up_gate::StepUpGate;
 pub use upload::{
     ChunkOutcome, ClientEntry, FileInput, Registration, UploadBudget, UploadEntry, UploadError,

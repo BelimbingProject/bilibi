@@ -3,13 +3,16 @@
 //! See `README.md` for the contract and the running proof.
 mod agent;
 mod form;
+mod image_panel;
 mod reveal;
 mod web;
+
+pub use image_panel::EMBED as IMAGE_EMBED;
 
 use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::{Db, Error};
 use bilibi_module_registry::{
-    contributions::{Access, Method, Route, ROUTES},
+    contributions::{Access, Embed, EmbedContext, Method, Route, EMBEDS, ROUTES},
     Consumer, Contribution, Entry, Module, Provenance, RegistryError, Service,
 };
 use std::sync::Arc;
@@ -21,8 +24,8 @@ pub const GLOBAL_MANAGE: &str = "base.settings.global.manage";
 pub const COMPANY_MANAGE: &str = "base.settings.company.manage";
 pub const USER_MANAGE: &str = "base.settings.user.manage";
 pub const SUPPORT_OVERRIDE_MANAGE: &str = "base.settings.support-override.manage";
-/// Opens the delegated-setting list operation. The shared read-only
-/// Customisations page uses the same key when its contribution contract lands.
+/// Opens the delegated-setting list operation, which also feeds the Company
+/// settings rows of the Company customisations page.
 pub const TENANT_VIEW: &str = "base.settings.tenant.view";
 /// Set or restore settings their owning modules explicitly delegated to tenant
 /// administrators. Individual setting capabilities are rechecked on writes.
@@ -45,13 +48,16 @@ pub struct ImageSetting {
     pub directory: &'static str,
     pub max_bytes: u64,
 }
-/// A standalone Media upload for a reviewed operation.
-pub const STAGED_IMAGES: &str = "base/settings_editor.staged-images";
-pub struct StagedImage {
-    pub image: ImageSetting,
-    pub noun: &'static str,
+/// A Global image setting changed on its owner's own page through the
+/// `IMAGE_EMBED` panel, with no settings row. The contribution id is the
+/// setting key.
+pub const IMAGE_PANELS: &str = "base/settings_editor.image-panels";
+pub struct ImagePanel {
+    /// What the control calls the image ("Logo").
+    pub label: &'static str,
+    /// Opens the control and its writes, with operator standing.
     pub capability: &'static str,
-    pub input: &'static str,
+    pub image: ImageSetting,
 }
 fn validate_images(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
     for entry in entries {
@@ -62,14 +68,12 @@ fn validate_images(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
     Ok(())
 }
 
-fn validate_staged_images(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
-    let mut upload_names = std::collections::BTreeSet::from([web::IMAGE_UPLOAD]);
+fn validate_panels(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
     for entry in entries {
-        let stage = entry.get::<StagedImage>()?;
-        if !valid_image(&stage.image)
-            || stage.noun.is_empty()
-            || !bilibi_ui::UploadSpec::valid_name(stage.input)
-            || !upload_names.insert(stage.input)
+        let panel = entry.get::<ImagePanel>()?;
+        if panel.label.trim().is_empty()
+            || panel.capability.trim().is_empty()
+            || !valid_image(&panel.image)
         {
             return Err(invalid_image(entry));
         }
@@ -89,7 +93,7 @@ fn invalid_image(entry: &Entry) -> RegistryError {
 }
 
 inventory::submit! { Consumer::new::<ImageSetting>(IMAGE_SETTINGS, "base/settings_editor", validate_images) }
-inventory::submit! { Consumer::new::<StagedImage>(STAGED_IMAGES, "base/settings_editor", validate_staged_images) }
+inventory::submit! { Consumer::new::<ImagePanel>(IMAGE_PANELS, "base/settings_editor", validate_panels) }
 
 macro_rules! provenance {
     () => {
@@ -119,6 +123,13 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/settings_editor", prove
 inventory::submit! { Contribution::new(ROUTES, "settings.global", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/system/settings", service: "base/settings_editor.pages",
     operation: "global", access: Access::OperatorCapability(GLOBAL_MANAGE), framed: true,
+}) }
+// One Global image setting as a control on its owner's page (see
+// `image_panel`), served by the page's service. Global, so the operator's;
+// the panel asks the setting's own `ImagePanel` capability.
+inventory::submit! { Contribution::new(EMBEDS, IMAGE_EMBED, provenance!(), &Embed {
+    slot: "settings.image", context: EmbedContext::Record { kind: "setting" },
+    service: "base/settings_editor.pages", operation: "image", access: Access::Operator,
 }) }
 // Same id, so pins and the menu inspector keep naming it.
 bilibi_menu::contribute!(
@@ -152,7 +163,7 @@ inventory::submit! {
                 step_up: services.get(bilibi_step_up::SERVICE)?,
                 media: services.get(bilibi_media::SERVICE)?,
                 images: catalog.entries::<ImageSetting>(IMAGE_SETTINGS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImageSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?,
-                staged_images: catalog.entries::<StagedImage>(STAGED_IMAGES)?.iter().map(|entry| Ok((entry.id, entry.get::<StagedImage>()?))).collect::<bilibi_module_registry::Result<_>>()?,
+                panels: catalog.entries::<ImagePanel>(IMAGE_PANELS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImagePanel>()?))).collect::<bilibi_module_registry::Result<_>>()?,
             })))))
         } }],
     }

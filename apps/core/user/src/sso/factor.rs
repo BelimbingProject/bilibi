@@ -87,7 +87,7 @@ impl Provider for Factor {
             Ok(Challenge {
                 availability: Availability::Ready,
                 masked_destination: Some(
-                    "Company sign-in: open Confirm access in your signed-in browser".into(),
+                    "Company sign-in: open Security check in your signed-in browser".into(),
                 ),
                 retry_after_seconds: Some(30),
             })

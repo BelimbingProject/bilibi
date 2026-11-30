@@ -1481,6 +1481,8 @@ pub struct MultiSelect {
     pub errors: Vec<String>,
     pub options: Vec<Choice>,
     pub values: Vec<String>,
+    /// Offer a local filter over the supplied options.
+    pub searchable: bool,
     /// Prompt beneath the label when nothing is selected.
     pub placeholder: String,
     /// The `singular|plural` summary template; `:count` is the count.
@@ -1516,6 +1518,7 @@ impl MultiSelect {
             errors: Vec::new(),
             options: Vec::new(),
             values: Vec::new(),
+            searchable: false,
             placeholder: "Select options…".to_owned(),
             selection_label: ":count option selected|:count options selected".to_owned(),
             hint: String::new(),
@@ -1547,6 +1550,12 @@ impl MultiSelect {
 
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
+        self
+    }
+
+    /// Let the reader filter the provided options locally.
+    pub fn searchable(mut self) -> Self {
+        self.searchable = true;
         self
     }
 
@@ -1677,6 +1686,19 @@ impl MultiSelect {
             None => &self.selection_label,
         };
         template.replace(":count", &count.to_string())
+    }
+
+    pub fn filter_summary(&self) -> String {
+        let selected = self.selected_options();
+        match selected.len() {
+            0 => self.placeholder.clone(),
+            1 => selected[0].label.clone(),
+            count => self
+                .selection_label
+                .split_once('|')
+                .map_or(self.selection_label.as_str(), |(_, plural)| plural)
+                .replace(":count", &count.to_string()),
+        }
     }
 
     pub fn show_chips(&self) -> bool {
@@ -1956,19 +1978,36 @@ pub struct Form<'a> {
 impl Form<'_> {
     /// Renders this form with `submit_event` as the event raised by submission.
     pub fn submit_event(&self, submit_event: &str) -> askama::Result<Html> {
+        self.with_attributes(submit_event, false)
+    }
+
+    /// Like [`Form::submit_event`], and marks the form
+    /// `data-preserve-newer-draft`: its typed values survive a socket remount
+    /// and a step-up return (`docs/live-pages.md`).
+    pub fn submit_event_keeping_draft(&self, submit_event: &str) -> askama::Result<Html> {
+        self.with_attributes(submit_event, true)
+    }
+
+    fn with_attributes(&self, submit_event: &str, keep_draft: bool) -> askama::Result<Html> {
         let form = Html::render(self)?;
-        if submit_event.is_empty() {
+        if submit_event.is_empty() && !keep_draft {
             return Ok(form);
         }
         let mut markup = form.as_str().to_owned();
         let opening_end = markup
             .find('>')
             .expect("the shared Form template renders an opening form tag");
-        let attribute = format!(
-            " data-submit-event=\"{}\"",
-            Html::text(submit_event).as_str()
-        );
-        markup.insert_str(opening_end, &attribute);
+        let mut attributes = String::new();
+        if !submit_event.is_empty() {
+            attributes.push_str(&format!(
+                " data-submit-event=\"{}\"",
+                Html::text(submit_event).as_str()
+            ));
+        }
+        if keep_draft {
+            attributes.push_str(" data-preserve-newer-draft");
+        }
+        markup.insert_str(opening_end, &attributes);
         Ok(Html::raw(markup))
     }
 }

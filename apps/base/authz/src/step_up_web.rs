@@ -30,6 +30,8 @@ use std::{
 };
 
 pub const OPERATION: &str = "step-up";
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(crate) const DESCRIPTION: &str = "Choose which actions require 2FA, such as assigning a role.";
 pub const MANAGE: &str = "admin.authz.step-up.manage";
 const PATH: &str = "/authz/step-up";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
@@ -662,7 +664,7 @@ impl StepUpPolicy {
         })?;
         html.push(&render(Header {
             title: Html::text("Step-up 2FA"),
-            subtitle: "Choose which actions require 2FA, such as assigning a role.",
+            subtitle: DESCRIPTION,
             ..Header::default()
         })?);
         // Each tab is this address with its own `tab`, so a refresh or Back

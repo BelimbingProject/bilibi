@@ -18,11 +18,14 @@ navigation in a template.
   A missing parent drops that item and its descendants, listed by `dropped()` and
   logged once, so one bad contributor cannot remove everyone's navigation.
 - Use `visible_staff_tree(&capabilities, owner)` for the staff tree. Pass the actor's effective capabilities and verified installation-owner standing. For a custom `visible_tree(&decide)` call, resolve the actor's `capability_keys()` in one authorization pass before filtering. `tree()` is for diagnostics. A container with no visible child is hidden, so unported sections never render.
+- A page item may also be a parent (`.under("admin.customisations")` on its children): its label opens its page and its chevron expands the group. Use a container only when the group has no page of its own.
+- A person who may open a child but not its parent page still sees the parent, as a plain group label that opens nothing, so the child stays reachable. Give every child of a page its own requirement: only a container's requirement hides its whole group.
+- Link a row with `Node::route`, never the item's own `route`. It is `None` for a container and for a page the person may not open, so search, tile pickers and landing-page choices never offer that page.
 - `Requirement::AnyOf` opens a combined page only. Hiding a link is presentation:
   the route and each operation must enforce their own capability.
 - The staff tree's product order is by contributed label, ignoring case, with ties broken by `(order, id)`. See [`base/menu_order`](../menu_order/README.md) for sidebar overrides.
 - The catalog retains the contributed labels. For display overrides, see [`base/labels`](../labels/README.md).
-- `base/menu` contributes the structural roots (`core`, `admin`, `admin.system.*`, and the
+- `base/menu` contributes the structural roots (`core`, `admin`, `admin.security`, `admin.system.*`, and the
   Domain roots). Attach to them; do not redefine them.
 - `portal` (`PORTAL_ROOT`) is the customer portal's menu ([ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). Items under it route only to `/portal` pages and ask for a portal capability; boot refuses one that routes elsewhere or asks for nothing, a staff item routing into `/portal`, and (Authz) a key of the wrong audience. `visible_tree` never includes it and `visible_portal_tree` returns only it, for the portal layout.
 

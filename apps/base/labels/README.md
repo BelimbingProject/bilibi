@@ -1,6 +1,6 @@
 # Tenant labels
 
-**Use it for:** a tenant renaming the words a module shows for a menu item, a record type or a field ("Companies" as "Clients"), stored as plain text against the stable ID; and contributing your module's own tenant customisation to the Customisations page and to the agents' "what can I change here?" read.
+**Use it for:** a tenant renaming the words a module shows for a menu item, a record type or a field ("Companies" as "Clients"), stored as plain text against the stable ID; and contributing your module's own tenant customisation to the Customisations pages and to the agents' "what can I change here?" read.
 
 **Not for:** renaming operation keys, routes or permission keys, translating a language (use `base/locale`), or a tenant's own value lists (use `base/picklists`).
 
@@ -8,7 +8,7 @@ A label override is data (ADR 28): a short plain text kept per tenant against a 
 
 | Kind | Subject ID | Shown by |
 | --- | --- | --- |
-| `menu` | A staff menu item ID (`base/menu`); portal items are excluded | The sidebar and the [menu-order reader preview](../menu_order/README.md). The workspace page picker, Menu Inspector and menu-order list show the contributed labels. |
+| `menu` | A staff menu item ID (`base/menu`); portal items are excluded | The sidebar, the [menu-order reader preview](../menu_order/README.md) and the menu-order list. The workspace page picker and Menu Inspector show the contributed labels. |
 | `record` | A Grid table ID (`base/grid`) | The record types Reports offers, in place of the table's own label. |
 | `field` | `<table>.<field>`: a Grid table ID, a dot and a Grid field ID. Hidden fields are excluded | Every Grid column the tenant's readers see: list column heads, the add-a-column picker, filters, saved and shared views, Reports and exports. Record pages, forms and inline editors resolve the same words through `RecordWords`. |
 
@@ -24,7 +24,7 @@ For column and record-field rendering, follow [Grid's label integration](../grid
 
 | Who | How |
 | --- | --- |
-| A person | Administration › Labels (`/admin/labels`), editing the **Your label** column in place; clearing it restores the module's word. Needs `base.labels.manage`; `base.labels.view` reads. |
+| A person | Administration › Customisations › Labels (`/admin/labels`), editing the **Custom label** column in place; clearing it restores the system label. Needs `base.labels.manage`; `base.labels.view` reads. |
 | An agent | `base.labels.list`, `base.labels.set` and `base.labels.clear` (`kind` is `menu`, `record` or `field`), the same contracts the page calls. Writes are reviewed first. Each listed word also carries `page` (the address a menu item opens) and `record_kinds` (the Grid table and record types a record or field belongs to). |
 
 A label is 1 to 60 characters of plain text; Askama escapes it wherever it is shown. A subject that no module declares is refused, and every change is audited as kind `label`.
@@ -37,20 +37,31 @@ The Tenant Owner system role includes `base.labels.view`, `base.labels.manage` a
 
 With `base.labels.customisations.view`, search for **Customise my tenant** (`base.labels.customise`) for a worked setup, review, verification and recovery path. The guide includes [delegated tenant settings](../settings_editor/README.md#tenant-agent-operations). Its operation contracts and plan limit are generated at read time. For watcher reviews, read the installed automation vocabulary for tenant limits.
 
-## Customisations page
+## Customisations pages
 
-Open **Administration › Customisations** (`/admin/customisations`, `base.labels.customisations.view`) to see tenant label overrides, active and archived custom fields, shared workspaces, and your saved pins, landing page and dashboard arrangement. The page also shows [installation branding](../branding/README.md#change-it) where access allows. Use **Restore default** on a label override, **Archive** on an active field or **Restore** on an archived field, **Withdraw workspace** on a published layout, **Remove pin** on a shortcut or **Restore default** on a personal landing page or dashboard region. Each action requires the owning module's write permission. A notice names any sections you lack permission to read.
+Two pages list customisations, so each person reviews their own and an administrator reviews the company's.
 
-The page shows the recorded change time when [Audit can match the current revision](../audit/README.md#record-revision-attribution). The **Changed by** column requires `admin.audit.log.list` and otherwise displays **Restricted**. Use the owner’s editor or agent operations to create or edit a customisation.
+| Page | Address | Access | Lists |
+| --- | --- | --- | --- |
+| **Administration › Customisations** (Company customisations page) | `/admin/customisations` | `base.labels.customisations.view` | Label overrides, active and archived custom fields, shared list views and workspaces, company settings, menu order, print layouts, templates and [installation branding](../branding/README.md#change-it) where access allows. |
+| **My settings › Customisations** | `/settings/customisations` | any signed-in person | Your own pins, landing page and dashboard arrangement. |
 
-A module contributes one `CustomisationSection` under `SECTIONS` for each kind of customisation it owns. The section has two parts and declares at least one:
+The company page lists every customisation with its undo action in one table. Its header has the standard **History** control (the [record-history embed](../audit_views/README.md#record-history-recordhistory-embed) without a record), which shows the latest changes under the audit kinds each section declares in `audit_kinds`, to readers with `admin.audit.log.list`. Each entry is headed by its section's title and the record it changed, such as the setting's key. A kind shared with other records counts only the section's own changes: Company settings takes `base/settings` changes at tenant scope, Brand its three keys and Shared workspaces its company setting, so a person's own preferences stay out. Undo stays on the rows; the agent read `base.labels.receipts` still returns grouped receipts.
+
+Use **Restore default** on a label override, **Archive** on an active field or **Restore** on an archived field, **Restore standard setting** on a company setting, **Restore standard order** on a menu group, **Withdraw workspace** on a published layout, **Remove pin** on a shortcut or **Restore default** on a personal landing page or dashboard region. Each action requires the owning module's write permission. A notice names any sections you lack permission to read.
+
+A row returns a customisation to its standard setting. Three undos have no row and go through an AI agent, which reads them from [customisation receipts](#customisation-receipts): returning a label, custom field, setting or menu order to an earlier value, discarding an initial watcher draft and restoring an earlier watcher activation.
+
+The company page shows the recorded change time when [Audit can match the current revision](../audit/README.md#record-revision-attribution). Its **Changed by** column requires `admin.audit.log.list` and otherwise displays **Restricted**. A person's own page has no **Changed by** column. Use the owner’s editor or agent operations to create or edit a customisation.
+
+A module contributes one `CustomisationSection` under `SECTIONS` for each kind of customisation it owns. Declare the `audit_kinds` its changes are recorded under (empty when `personal`, or when another section already declares the same changes, as Archived custom fields does): `AuditKind::every(kind, name)`, or an `AuditKind` with a `filter` of field values when the owner records other changes under the same kind. `name` lists the recorded fields that say which record changed (`&["record_type", "key"]`). Set `personal: true` only when every row is the signed-in person's own preference (the owner's read returns only the caller's rows); any other section shows on the company page. The section has two parts and declares at least one:
 
 | Part | Feeds | Declares |
 | --- | --- | --- |
-| `undo` (`Undo`) | The page's rows | The read operation and input, row projection, and an optional `UndoAction` for a reviewed write |
+| `undo` (`Undo`) | The page's rows: the company page's, or My settings › Customisations when `personal` is set | The read operation and input, row projection, and an optional `UndoAction` for a reviewed write |
 | `changes` (`Changes`) | [What can be changed](#what-can-be-changed-agents) | Purpose, limits, guide, the reads that list every choice, and the change, preview, verify and restore operations |
 
-Each page row supplies a stable audit kind, record ID and revision. A section with no `UndoAction` supplies inspection-only rows. For a section with an action, each row also supplies the versioned input for the write. The page retains that input server-side and accepts confirmation only for the displayed action, record and revision. The confirmed action calls `PageContracts::submit`, then the page reads the sections again. For a section with an action, register the event and write contract with a [contributed page binding](../agent_api/README.md#shared-pages-with-contributed-owner-contracts) for `base/labels.customisations`. Project rows through the owner's read operation so its access checks apply.
+Each page row supplies a stable audit kind, record ID and revision. A section with no `UndoAction` supplies inspection-only rows. For a section with an action, each row also supplies the versioned input for the write. The page retains that input server-side and accepts confirmation only for the displayed action, record and revision. The confirmation shows the action's `detail` and the write's dry-run preview as one line; a preview with an `audience_preview` shows its `summary` alone. The confirmed action calls `PageContracts::submit`, then the page reads the sections again. For a section with an action, register the event and write contract with a [contributed page binding](../agent_api/README.md#shared-pages-with-contributed-owner-contracts) for `base/labels.customisations`. Project rows through the owner's read operation so its access checks apply.
 
 For a private document preview, contribute a `PreviewLink` under `PREVIEW_LINKS` against the section's override read. The page renders the relative link beside Restore. The owner's `DOWNLOADS` service proves access again when opened.
 
@@ -80,17 +91,17 @@ Contribute `changes` with the section. Boot refuses a section whose reads are mi
 | Labels | `base/labels` | Every menu item, record type and field that may be renamed |
 | Custom fields | [`base/custom_fields`](../custom_fields/README.md) | Every kind of record that takes fields, then each field |
 | Shared list views | [`base/grid`](../grid/README.md) | Every list page the caller may open and its visible saved views |
-| Tenant settings | [`base/settings_editor`](../settings_editor/README.md) | Every setting delegated to tenant administrators |
+| Company settings | [`base/settings_editor`](../settings_editor/README.md) | Every setting delegated to tenant administrators |
 | Menu order | [`base/menu_order`](../menu_order/README.md) | Every sibling group of the staff menu |
 
-Shared views and initial unapproved watcher drafts can be removed from the Customisations page. Setup-pack additions appear under their owners.
+Shared views can be removed from the Company customisations page. An initial unapproved watcher draft is discarded through an AI agent (`base.watchers.discard_draft`). Setup-pack additions appear under their owners.
 
 ## Customisation receipts
 
-The Customisations page and `base.labels.receipts` show audited label, custom field, delegated setting, shared view, initial watcher draft and menu order changes. Each receipt shows who made the change, the recorded before and after, and the effective result. For impersonation, the operator appears first, followed by the account they acted as. The Customisations grant and each owner's access and redaction rules determine which changes are visible.
+`base.labels.receipts` returns audited label, custom field, delegated setting, shared view, initial watcher draft, watcher activation and menu order changes to an agent. No page shows receipts: the Company customisations page lists current rows and has the History control. Each receipt shows who made the change, the recorded before and after, and the effective result. For impersonation, the operator appears first, followed by the account they acted as. The Customisations grant and each owner's access and redaction rules determine which changes are visible.
 
-Pages hold whole trace groups. Pass `next_before` as `before` to continue through retained history. The page previews a single current correction through its owner's contract and rechecks access and freshness when you confirm. Undo is refused when it would withdraw a condition an approved watcher uses. Shared views offer removal in the active customisations list. Encrypted settings have history without an Undo action.
+Each page of results holds whole trace groups. Pass `next_before` as `before` to continue through retained history. A receipt whose change is still current has `can_undo` and names its correction under `undo`: the owner's reviewed operation and its input. The agent plans that operation like any other write, and the owner rechecks access and freshness. Undo is refused when it would withdraw a condition an approved watcher uses. Shared views are removed from their row on the Company customisations page. Encrypted settings have receipts without an undo.
 
-An owner contributes a `ReceiptSource` under `RECEIPT_SOURCES` with the audit kind, required capability, optional audit subject filter and authorized projection of current and historical values. The filter excludes unrelated records before paging. Corrections use an existing reviewed owner operation. Bind the correction events through `PAGE_BINDINGS`.
+An owner contributes a `ReceiptSource` under `RECEIPT_SOURCES` with the audit kind, required capability, optional audit subject filter and authorized projection of current and historical values. The filter excludes unrelated records before paging. Corrections use an existing reviewed owner operation.
 
 Shared view changes appear only for lists that register page metadata.

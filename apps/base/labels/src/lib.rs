@@ -11,9 +11,9 @@ mod store;
 mod web;
 
 pub use customisations::{
-    Changes, Choice, CustomisationRow, CustomisationSection, PreviewLink, Read, ReceiptCorrection,
-    ReceiptFuture, ReceiptSource, ReceiptUndo, Undo, UndoAction, PREVIEW_LINKS, RECEIPT_SOURCES,
-    SECTIONS,
+    AuditKind, Changes, Choice, CustomisationRow, CustomisationSection, PreviewLink, Read,
+    ReceiptCorrection, ReceiptFuture, ReceiptSource, ReceiptUndo, Undo, UndoAction, PREVIEW_LINKS,
+    RECEIPT_SOURCES, SECTIONS,
 };
 
 pub use store::{
@@ -92,7 +92,6 @@ inventory::submit! {
                     settings: services.get("base/settings.store")?,
                     display: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?, directory: services.get("base/principal_directory.directory")?,
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?, sections, previews,
-                    receipt_sources: catalog.entries::<ReceiptSource>(RECEIPT_SOURCES)?.iter().map(|entry| entry.get::<ReceiptSource>()).collect::<Result<Vec<_>, _>>()?,
                 }))))
             } },
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
@@ -131,7 +130,7 @@ bilibi_menu::contribute!(
     "base/labels",
     bilibi_menu::MenuItem::page("admin.labels", "Labels", web::INDEX)
         .icon("tag")
-        .under("admin")
+        .under("admin.customisations")
         .requires(bilibi_menu::Requirement::Capability(VIEW))
         .order(65)
 );
@@ -150,6 +149,10 @@ inventory::submit! { bilibi_module_registry::Consumer::new::<CustomisationSectio
 inventory::submit! { Contribution::new(ROUTES, "base/labels.customisations", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/admin/customisations", service: CUSTOMISATIONS, operation: "index", access: Access::Capability(CUSTOMISATIONS_VIEW), framed: true,
 }) }
+// A person's own pins, landing page and dashboard (sections marked `personal`). Each section's read and undo keep their owner's checks.
+inventory::submit! { Contribution::new(ROUTES, "base/labels.personal_customisations", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: "/settings/customisations", service: CUSTOMISATIONS, operation: "personal", access: Access::SignedIn, framed: true,
+}) }
 inventory::submit! { Contribution::new(PAGE_WRITES, CUSTOMISATIONS, provenance!(), &PageWrites { service: CUSTOMISATIONS, contracts: &[], pending: Pending::None }) }
 inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_FAMILIES, CUSTOMISATIONS, provenance!(), &bilibi_agent_api::page::PageFamily { service: CUSTOMISATIONS, event_prefix: "customisation." }) }
 inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.labels.clear", provenance!(), &bilibi_agent_api::page::PageBinding { service: CUSTOMISATIONS, event: "customisation.labels", contract: "base.labels.clear" }) }
@@ -160,13 +163,10 @@ bilibi_menu::contribute!(
         "Customisations",
         "/admin/customisations"
     )
-    .icon("settings")
+    .icon("grommet-system")
     .under("admin")
     .requires(bilibi_menu::Requirement::Capability(CUSTOMISATIONS_VIEW))
     .order(64)
 );
 
 inventory::submit! { bilibi_module_registry::Consumer::new::<ReceiptSource>(RECEIPT_SOURCES, "base/labels", |_| Ok(())) }
-
-inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.labels.receipt_set", provenance!(), &bilibi_agent_api::page::PageBinding { service: CUSTOMISATIONS, event: "customisation.receipt_label_set", contract: "base.labels.set" }) }
-inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.labels.receipt_clear", provenance!(), &bilibi_agent_api::page::PageBinding { service: CUSTOMISATIONS, event: "customisation.receipt_label_clear", contract: "base.labels.clear" }) }

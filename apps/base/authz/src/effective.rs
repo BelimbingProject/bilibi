@@ -179,6 +179,8 @@ pub struct Effective {
     /// How far each allowed key that supports reach reaches (#683). A held
     /// key absent here reaches all; read it through [`Effective::reach_of`].
     pub reach: BTreeMap<&'static str, Reach>,
+    /// Whether the tenant is the platform operator's, where platform keys count.
+    pub operator: bool,
 }
 impl Effective {
     /// How far `key` reaches: `None` when it is not held.
@@ -191,6 +193,22 @@ impl Effective {
     /// with `reach` to another account or role requires (#683).
     pub fn reaches(&self, key: &str, reach: Reach) -> bool {
         self.reach_of(key).is_some_and(|held| held >= reach)
+    }
+    /// Whether this account may give a role that grants `key` with `reach`:
+    /// it [`reaches`](Self::reaches) the key that far, or the key is a
+    /// platform one outside the operator's tenant, where it grants nobody
+    /// anything. Tenant Owner carries a few platform keys for the operator's
+    /// own tenant; without this a customer tenant's owner could never give
+    /// Tenant Owner to a second owner.
+    pub fn may_give(&self, key: &str, reach: Reach) -> bool {
+        self.reaches(key, reach)
+            || (!self.operator
+                && crate::vocabulary().is_ok_and(|vocabulary| {
+                    vocabulary
+                        .capabilities
+                        .get(key)
+                        .is_some_and(|capability| capability.definition.is_platform())
+                }))
     }
 }
 
@@ -350,6 +368,7 @@ async fn effective_in_company(
         direct_denied: denied,
         grant_all,
         reach,
+        operator,
     })
 }
 

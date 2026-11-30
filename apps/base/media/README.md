@@ -13,7 +13,7 @@ owner-checked downloads and draft cleanup).
 
 Owners call `base/media.store` (`Media`) **after** authorizing their own
 workflow. Nothing here is a browser endpoint except the signed stream route the
-Web host mounts at `/media/assets/{id}/stream`, and the Quarantined Files page.
+Web host mounts at `/media/assets/{id}/stream`, and the Malware scan page.
 
 ## Operator setup
 
@@ -119,7 +119,8 @@ Tenant capabilities `admin.media.quarantine.view` and `admin.media.quarantine.ma
 
 | Call | Agent operation | What it does |
 | --- | --- | --- |
-| `quarantine(client, scope, QuarantineQuery)` | `base.media.quarantine.list` | This tenant's files in the given states whose name contains the search (any case), newest first: one window (`before` an id, `offset`, 1–1,000 rows) and the `total` that match, counted up to 10,000 (`more` past that) |
+| `scan_counts(client, scope)` | (in `base.media.quarantine.list` as `counts`) | How many files each scan state holds and how many there are in all, each counted up to 10,000 (so clean files the scanner passed are counted, not only held ones). A file whose contents a purge removed counts in `all` only, so `infected` and `failed` reach zero once nothing is left to deal with; a file still purging keeps its count; each count is the `total` of that state's list |
+| `quarantine(client, scope, QuarantineQuery)` | `base.media.quarantine.list` | This tenant's files in the given states whose name contains the search (any case, read through a trigram index), newest first; a file whose contents a purge removed is listed only when every state is asked for: one window (`before` an id, `offset`, 1–1,000 rows) and the `total` that match, counted up to 10,000 (`more` past that) |
 | `quarantined_file(client, scope, id)` | (the write previews) | One file, whatever its state |
 | `rescan(tx, scope, id)` | `base.media.quarantine.rescan` | A file that is not clean and not purged goes back to `pending` with a new job and scan generation; needs a bound scanner |
 | `purge(tx, scope, id)` | `base.media.quarantine.purge` | Purges an `infected` or `failed` file (below); the row, verdict, attachment binding and audit stay |
@@ -136,7 +137,7 @@ Purge never deletes bytes inside the manager's transaction:
 
 An impersonated session cannot rescan or purge: Queue refuses to enqueue for an impersonator.
 
-The Quarantined Files page (`/system/media/quarantine`, Administration › System) lists them by status (Needs attention, Quarantined, Scan failed, Being checked, Not scanned, and Purging or Purged once purged), with Scan again and Purge contents for managers. Purge confirms first, in a dialog that opens with the shared instance banner. A database trigger keeps a purged file's verdict fixed and both purge times final.
+The Malware scan page (`/system/media/quarantine`, Administration › Security) lists every file by status (Needs attention, Quarantined, Scan failed, Being checked, Not scanned, Clean and All). The count per status above the list is the only status filter: clicking one lists that status and clears the search, since a count is of the whole tenant. A purged file reads Purging until its contents are removed and keeps its place and its Purge contents button, so a removal that gave up or met a legal hold can be queued again; once Purged it leaves Needs attention, Quarantined and Scan failed and their counts, and stays under All. Per row, the list shows when it was scanned and which scanner and version decided it. A clean file is listed so a file the scanner let pass is on record, not missed; it has no actions. Managers get Scan again on a file that is not clean and not purged, and Purge contents on a quarantined or failed one. Purge confirms first, in a dialog that opens with the shared instance banner. A database trigger keeps a purged file's verdict fixed and both purge times final.
 
 ## Resumable uploads
 
@@ -275,7 +276,7 @@ session only (no session redirects to `/login`; not found and wrong tenant are
 
 ### Scanning
 
-`scan-walkthrough` binds a fixture scanner that lives only in that executable: a file holding the EICAR test string is infected, everything else is clean, and it answers `Unavailable` while `<BILIBI_MEDIA_DEMO_ROOT>-scanner-down` exists. While `…-scanner-slow` exists a scan takes three seconds, a scan that starts while `…-scanner-stale` exists calls the file infected (`Stale-Signature`), and it accepts at most 1 MiB. Run it like `media-walkthrough` below. `prepare` (default) runs Queue's executor in process and prints pending then clean or infected files, refused downloads and submissions, notices, the quarantine list per tenant, a stopped scanner ending `failed`, rescan, a rescan overtaking an older scan still running, the size limit read from the stored bytes, a verdict that cannot be recorded settling `failed` (`scan_error`), a purge whose audit row is refused leaving the bytes and the row as they were, purge with its removal job, a tenant that denies the standing grant, and the verdicts, purge requests and removals in the audit trail. It ends with a declared system principal (`walkthrough-mailbox`) storing a clean and an infected file, the refusals (active content, an undeclared, anonymous or unaccepted principal, another tenant, an impersonated user), submit, discard and cleanup. `no-scanner` shows both policies without a scanner. `-- serve` (with `APP_ORIGIN`, `BIND_ADDR`, the signing keys, and `BILIBI_SCAN_FIXTURE=none` for no scanner) runs the real host with the fixture scanner, the fixture ticket owner and the executor, for the Quarantined Files page and `/media/attachments/{id}`.
+`scan-walkthrough` binds a fixture scanner that lives only in that executable: a file holding the EICAR test string is infected, everything else is clean, and it answers `Unavailable` while `<BILIBI_MEDIA_DEMO_ROOT>-scanner-down` exists. While `…-scanner-slow` exists a scan takes three seconds, a scan that starts while `…-scanner-stale` exists calls the file infected (`Stale-Signature`), and it accepts at most 1 MiB. Run it like `media-walkthrough` below. `prepare` (default) runs Queue's executor in process and prints pending then clean or infected files, refused downloads and submissions, notices, the quarantine list per tenant, a stopped scanner ending `failed`, rescan, a rescan overtaking an older scan still running, the size limit read from the stored bytes, a verdict that cannot be recorded settling `failed` (`scan_error`), a purge whose audit row is refused leaving the bytes and the row as they were, purge with its removal job, a tenant that denies the standing grant, and the verdicts, purge requests and removals in the audit trail. It ends with a declared system principal (`walkthrough-mailbox`) storing a clean and an infected file, the refusals (active content, an undeclared, anonymous or unaccepted principal, another tenant, an impersonated user), submit, discard and cleanup. `no-scanner` shows both policies without a scanner. `-- serve` (with `APP_ORIGIN`, `BIND_ADDR`, the signing keys, and `BILIBI_SCAN_FIXTURE=none` for no scanner) runs the real host with the fixture scanner, the fixture ticket owner and the executor, for the Malware scan page and `/media/attachments/{id}`.
 
 ### Attachments
 

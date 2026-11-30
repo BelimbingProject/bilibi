@@ -22,6 +22,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+pub(super) const DESCRIPTION: &str =
+    "Saved questions about your records. Each person who runs one sees only what they may see.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "You do not have permission to build reports.";
 /// Own columns a new rows report starts with.
@@ -47,7 +50,7 @@ fn builtins() -> Vec<BuiltinColumn> {
     let mut updated = BuiltinColumn::new("updated", "Updated");
     updated.kind = ColumnType::Datetime;
     vec![
-        BuiltinColumn::new("name", "Name"),
+        BuiltinColumn::new("name", "Label"),
         BuiltinColumn::new("record_type", "Records"),
         BuiltinColumn::new("kind", "Kind"),
         BuiltinColumn::new("sharing", "Shared"),
@@ -352,7 +355,7 @@ impl Index {
         };
         let header = render(Header {
             title: Html::text("Reports"),
-            subtitle: "Saved questions about your records. Each person who runs one sees only what they may see.",
+            subtitle: DESCRIPTION,
             actions,
             ..Header::default()
         })?;
@@ -509,7 +512,7 @@ fn label_for(key: &str) -> &'static str {
     match key {
         "record_type" => "Records",
         "kind" => "Kind",
-        _ => "Name",
+        _ => "Label",
     }
 }
 
@@ -546,7 +549,8 @@ fn new_dialog(draft: &NewDraft, types: &HashMap<String, String>) -> Result<Html>
     }
     let fields = [
         Field::in_form("report", "name")
-            .label("Name")
+            .label("Label")
+            .hint("Example: Open orders by month")
             .value(&draft.name)
             .required()
             .errors(errors("name"))

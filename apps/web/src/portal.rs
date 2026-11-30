@@ -469,7 +469,7 @@ fn flatten(nodes: &[menu::Node], links: &mut Vec<PortalLink>) {
     nodes.sort_by_key(|node| (node.item.item.order, node.item.item.label.to_lowercase()));
     for node in nodes {
         let item = node.item.item;
-        if let Some(route) = item.route {
+        if let Some(route) = node.route {
             links.push(PortalLink {
                 id: item.id.replace('.', "-"),
                 label: item.label.to_owned(),

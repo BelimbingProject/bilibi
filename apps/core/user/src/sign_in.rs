@@ -193,6 +193,7 @@ impl UserService {
             )
             .await?;
         } else {
+            self.seat_first_owner_in(&mut tx, &scope).await?;
             admit(&mut tx, &scope, &login, AuthenticationAuthority::portable()).await?;
         }
         tx.commit().await?;
@@ -615,6 +616,7 @@ impl UserService {
         // Delivery/verification can take time. Expiry and standing still win.
         let login = credential(false);
         transition(&mut tx, &held.scope, pending.id, "admitted").await?;
+        self.seat_first_owner_in(&mut tx, &held.scope).await?;
         admit(&mut tx, &held.scope, &login, held.authority).await?;
         let tenant = held.scope.tenant();
         let id = pending.id;

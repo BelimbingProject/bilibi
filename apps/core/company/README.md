@@ -66,7 +66,7 @@ company reach. The generic field editor never accepts `status`.
 | `Directory::reachable` (`OrganisationDirectory`) | Company | The same desk access, listed: what the top bar's switcher offers, an archived company flagged `archived`. No capability is asked, because the list is the reach alone |
 | `sessions.company_id` and `Sessions::choose_company` | Base Session | The stored choice; `NULL` lets Tenancy select the remembered or first valid desk. See [Base Session](../../base/session/README.md#current-company) |
 | `ActorVerifier::reaches_company` | Core User, through `reachable` | Proves the stored choice on every authentication; a choice the account no longer reaches is dropped from the scope and the session edge forgets it |
-| `UserService::choose_company` | Core User | The switch: proves the reach, writes the row and records `user.company.switched` in one transaction (a refused one records `user.company.switch_refused`) ([Core User README](../user/README.md#current-company)) |
+| `UserService::choose_company` | Core User | [Desk selection contract](../user/README.md#current-company) |
 | `POST /session/company` | Web | The top bar's form ([Web README](../../web/README.md)) |
 | `core.company.reachable` | Company | The same list for an agent, under `admin.company.view`; reviewed writes capture one proved workplace for the whole plan |
 
@@ -195,9 +195,9 @@ current company](#the-current-company)), `core.company.duplicates` and
 [Duplicate candidates](#duplicate-candidates) and
 [Company hierarchies](#company-hierarchies)) and `core.company.create`
 (a reviewed safe write: preview shares create's validation and code check, then reserves its code within the ordered plan; commit re-previews each operation and writes through the plan's transaction), plus `core.company.update` (a reviewed
-custom-field-only write using the supplied Company version, a nonempty `fields`
+write using the supplied Company version, a nonempty `fields`
 patch, null to clear an optional field, and commit-time reach, restriction,
-version and value checks). Preview requires Company view permission before it
+version and value checks). Its `fields` take the Company's own facts (`name`, `code`, `legal_name`, `registration_number`, `tax_id`, `jurisdiction`, `email`, `phone`, `website`, `revenue`) beside contributed and custom fields; each fact goes through the page's own inline edit (`edit_in`) on the plan's transaction, one field at a time, and the contributed fields follow at the resulting version. Preview refuses a `code` another company holds or an earlier step of the plan reserved, as create does. Preview requires Company view permission before it
 shows before/after values;
 the result returns the Company ID, new version and path for Get readback. The
 `core.company` guide documents both. A restricted
@@ -595,6 +595,8 @@ the shell's existing account pin API, with a resolved record label and URL. The
 header holds Audit History. Child-owned panels appear below Departments and
 Relationships.
 
+**Time zone.** The detail page's Time zone fact is Base Datetime's `localization.timezone` at Company scope. It reads the zone in force with a Change button; Change opens a `RecordPicker` that searches the IANA zones on the server as the person types (events `time_zone_search`, `pick_time_zone`), so the page never carries the whole list. A search matches any part of a zone name, spaces standing for underscores ("new york" finds America/New_York), offers at most 20 zones with their current UTC offset, and lists the zones whose city starts with the text first. A pick is saved by `CompanyService::set_time_zone` through `Settings::put` in one `settings.company.save` transaction that rechecks `admin.company.update` on the target and validates the zone. System Settings edits the same value. "Use the default" (`clear_time_zone`) deletes the company's own value, and the fact then reads "Asia/Kuala_Lumpur (tenant default)" for the tenant's value, or "UTC (system default)" for the built-in one. Top-bar search finds it as the page section "Company time zone", which lands on the Companies list, because a page section cannot target a page whose address carries an id.
+
 Subsidiaries and Departments keep independent `ListColumns` arrangements, including column re-add suggestions and density controls. Subsidiaries show the Name, Status, Legal Entity Type and masked Jurisdiction columns and workspace-aware record links. The list is bounded to the first 300 direct children in ID order; a truncation notice points to the full Companies directory.
 
 Relationship administration also exposes End separately from Edit dates and Unlink, through `CompanyService::end_relationship`. It holds the opened version, retains the start date and records an inclusive end date; ending today does not make the relationship inactive until tomorrow. Invalid dates and stale writes keep the modal draft.
@@ -649,7 +651,7 @@ cross-tenant refusals and the visibility rule, and the Media and Artifacts
 owners accepting an authorized upload or document and refusing the viewer,
 the archived company, the missing person and the other tenant. In the running
 app, Administration → System → Settings offers the company picker and
-Administration → Authorization → Roles → Create asks for the owning company.
+Administration → Security → Access → Roles → Create asks for the owning company.
 
 Company scalar facts share a record-field schema with Grid. Optional columns include Legal Entity Type, Parent Company, Website and the other visible scalar facts. Related columns project readable names; business activities and metadata remain nested or long content on the record. Default column order is unchanged.
 

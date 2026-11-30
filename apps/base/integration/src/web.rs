@@ -42,6 +42,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Review calls to and from other systems.";
 pub const INDEX_PATH: &str = "/system/api-exchanges";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 const OUTCOMES: [&str; 5] = ["", "success", "http_error", "connection_error", "unknown"];
@@ -778,6 +780,9 @@ fn exchange_id(request: &PageRequest<'_, Scope>) -> Result<String> {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        (operation == "exchanges").then_some(DESCRIPTION)
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "exchanges" => "API Exchanges",

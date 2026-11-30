@@ -350,16 +350,15 @@ impl Templates {
                 let key: &str = row.get("template_key");
                 let entry = self.entries.get(key)?;
                 let company: Option<i64> = row.get("company_id");
-                let name = company
-                    .and_then(|id| names.get(&id).copied())
-                    .unwrap_or("Workspace");
+                let company_name = company.and_then(|id| names.get(&id).copied());
+                let name = company_name.unwrap_or("Workspace");
                 let language: &str = row.get("language");
                 let description = format!("{} · {name} · {language}", entry.label);
                 let slots: crate::Text = serde_json::from_value(row.get("slots")).ok()?;
                 let preview = entry.preview(&slots).ok();
                 Some(json!({
                     "description": description, "key":key, "company_id":company,
-                    "language":language,"revision":row.get::<_,i64>("id"),
+                    "company_name":company_name, "language":language,"revision":row.get::<_,i64>("id"),
                     "slots":slots, "preview":preview
                 }))
             })
@@ -414,7 +413,7 @@ fn render_wording(
     if let Origin::Company { revision, .. } | Origin::Tenant { revision } = resolved.origin {
         let packaged = select(entry, languages, &[], None);
         if let Ok(text) = entry.render_delivery(&packaged.slots, values, omitted) {
-            eprintln!("templates: {} revision {revision} could not be filled in ({problem}); the packaged wording was used", entry.key);
+            bilibi_module_registry::server_log!(Warning,"templates: {} revision {revision} could not be filled in ({problem}); the packaged wording was used", entry.key);
             return Ok(text);
         }
     }

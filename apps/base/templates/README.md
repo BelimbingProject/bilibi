@@ -4,7 +4,18 @@
 
 **Not for:** choosing recipients, building attachments or sending messages.
 
-Ask an AI assistant to draft and preview wording through the template operations, then review and approve the change. **Administration → Customisations** shows each override’s current text and sample preview and offers **Restore inherited wording**.
+Ask an AI assistant to draft and preview wording through the template operations, then review and approve the change. **Administration → Customisations → Templates** lists every template and whether it is customised; see [See every template](#see-every-template). **Administration → Customisations** shows each override’s current text and sample preview and offers **Restore inherited wording**.
+
+## See every template
+
+**Administration → Customisations → Templates** (`/admin/templates`, `base.templates.view`) lists every wording template and print layout. It is read only and holds no editor.
+
+- **Status:** Standard, or Customised with each place it is customised: the company or Workspace, then the language. Wording the platform controls reads Fixed and is left out of the Standard filter.
+- **Published but not in use:** a print layout made for an earlier version of its document, or wording that can no longer be filled in, does not count as customised. Such a template reads Standard and names the unused customisation, because new documents and messages use the standard version.
+- **Used for:** only what a template declares: its audience and, when it has one, its portal notice output. A print layout declares neither, so the cell is empty.
+- **View:** the view action opens one block per customised version and one for the standard version in the base language: wording with its sample preview, or a sample PDF for a print layout.
+- **Reads:** the page calls the same reads an assistant does: `base.templates.catalogue.list`, `base.templates.override.list`, `base.templates.print.list`, `base.templates.print.overrides` and `base.templates.template.get`.
+- **Sample PDFs:** on-demand downloads, rendered when opened and not stored. A customised version uses the one **Administration → Customisations** links to. The standard layout has its own, because no read renders its PDF without a write: `base.templates.print.preview` stages an artifact, which a read-only page event may not do, and previewing a given layout text needs `base.templates.manage`.
 
 ## Declare a template
 
@@ -77,7 +88,7 @@ Use the reviewed `base.templates.print.publish` and `base.templates.print.restor
 
 ## Which wording is used?
 
-Set **Wording language** (`templates.language`) through the delegated [tenant settings operations](../settings_editor/README.md#tenant-agent-operations) or choose the company under **System Settings → Settings scope**. Restore the setting to inherit. It accepts a language tag such as `ms-MY` and applies to business email and portal notices. It leaves the interface locale and the language of platform security mail as they are.
+Set **Wording language** (`templates.language`) through the delegated [tenant settings operations](../settings_editor/README.md#tenant-agent-operations) or choose the company under **System Settings → Settings for**. Restore the setting to inherit. It accepts a language tag such as `ms-MY` and applies to business email and portal notices. It leaves the interface locale and the language of platform security mail as they are.
 
 1. Try the record company's preference, the workspace preference, the consumer's requested locale, and finally the template's packaged base language. Try the exact tag and then its base language at each preference.
 2. At each language, try the company override, the workspace override and the packaged text. The first match supplies every slot and reports the language and version or revision.
@@ -88,7 +99,7 @@ Template inspection and publication still address the scope and language given e
 
 Use `base.templates.catalogue.list` and `base.templates.template.get` to find slots, allowed variables, current wording and revision. An agent uses `base.templates.template.publish` and `base.templates.template.restore`. They append audited revisions and require the exact revision the editor read. A restore appends a marker so an author holding a draft from before a restore cannot overwrite a later change.
 
-Company changes require access to that company. The shared Customisations page lists published overrides and can restore them through the same operation.
+Company changes require access to that company. The Company customisations page lists published overrides and can restore them through the same operation.
 
 ## Check the statement cover
 

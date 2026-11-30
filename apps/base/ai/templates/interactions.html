@@ -2,7 +2,7 @@
     src/web.rs through the shared models; this file lays them out. -#}
 {%- import "components.html" as ui -%}
 {% call ui::page(id="ai-interactions-index") %}
-{% call ui::header(subtitle="Review each AI call a module made. No text is kept here.") %}AI Interactions{% endcall %}
+{% call ui::header(subtitle=crate::web::DESCRIPTION) %}AI Interactions{% endcall %}
 <div id="interaction-filter-region" class="mb-2 flex flex-wrap items-start gap-3">
 {{ toolbar }}
 </div>

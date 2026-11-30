@@ -71,6 +71,70 @@ impl From<tokio_postgres::Error> for InvitationError {
 /// account administration, which is never done while viewing as someone else.
 const IMPERSONATING_INVITE: &str = "Invitations cannot be sent while viewing as someone else.";
 
+/// One invitation not yet accepted or revoked; an expired one can still be
+/// revoked or sent again.
+#[derive(Clone, Debug)]
+pub struct OpenInvitation {
+    pub id: i64,
+    pub user: i64,
+    pub name: String,
+    pub email: String,
+    pub sent_at: String,
+    pub expires_at: String,
+    pub expired: bool,
+}
+
+const OPEN_INVITATION: &str = "SELECT v.id,v.user_id,u.name,v.email,to_char(v.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char(v.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),v.expires_at<=clock_timestamp() FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.tenant_id=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND u.status='invited' AND u.deleted_at IS NULL";
+
+fn open_invitation(row: &tokio_postgres::Row) -> OpenInvitation {
+    OpenInvitation {
+        id: row.get(0),
+        user: row.get(1),
+        name: row.get(2),
+        email: row.get(3),
+        sent_at: row.get(4),
+        expires_at: row.get(5),
+        expired: row.get(6),
+    }
+}
+
+/// The checks an invitation passes before any read: no impersonation, a
+/// name and an address, and at most 100 distinct preassigned roles. Returns
+/// the normalised address.
+fn invitation_shape(
+    scope: &Scope,
+    input: &InvitationInput,
+) -> std::result::Result<String, InvitationError> {
+    if scope.impersonator().is_some() {
+        return Err(InvitationError::Access(Error::Refused(
+            IMPERSONATING_INVITE.into(),
+        )));
+    }
+    let mut errors = Vec::new();
+    errors.extend(validate_name(&input.name));
+    let email = match validate_email(&input.email) {
+        Ok(email) => Some(email),
+        Err(error) => {
+            errors.push(error);
+            None
+        }
+    };
+    let Some(email) = email.filter(|_| errors.is_empty()) else {
+        return Err(InvitationError::Validation(errors));
+    };
+    if input.roles.len() > 100
+        || input.roles.iter().any(|role| *role <= 0)
+        || input
+            .roles
+            .iter()
+            .enumerate()
+            .any(|(at, role)| input.roles[..at].contains(role))
+    {
+        return Err(InvitationError::Access(Error::Invalid));
+    }
+    Ok(email)
+}
+
 pub(crate) fn digest(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
@@ -212,7 +276,7 @@ impl UserService {
         tx.after_commit(move || {
             tokio::spawn(async move {
                 if let Err(error) = mailer.deliver_linked_for(tenant, &message, Some(&link)).await {
-                    eprintln!("mail: user invitation {id} was not delivered: {error}");
+                    bilibi_module_registry::server_log!(Warning,"mail: user invitation {id} was not delivered: {error}");
                     let restore = async {
                         let mut client = db.get().await?;
                         let mut tx = mutations.begin(&mut client, Context::system(tenant, crate::sign_in::PRINCIPAL, "user.invitation.reissue_withdrawn")).await?;
@@ -224,7 +288,7 @@ impl UserService {
                         match restored { Ok(()) => tx.commit().await?, Err(Error::Conflict) => tx.rollback().await?, Err(error) => return Err(error) }
                         Ok::<(), Error>(())
                     }.await;
-                    if let Err(error) = restore { eprintln!("mail: user invitation {id} could not be restored: {error}"); }
+                    if let Err(error) = restore { bilibi_module_registry::server_log!(Warning,"mail: user invitation {id} could not be restored: {error}"); }
                 }
             });
         });
@@ -239,36 +303,7 @@ impl UserService {
         scope: &Scope,
         input: &InvitationInput,
     ) -> std::result::Result<Invitation, InvitationError> {
-        if scope.impersonator().is_some() {
-            return Err(InvitationError::Access(Error::Refused(
-                IMPERSONATING_INVITE.into(),
-            )));
-        }
-        let mut errors = Vec::new();
-        errors.extend(validate_name(&input.name));
-        let email = match validate_email(&input.email) {
-            Ok(email) => Some(email),
-            Err(error) => {
-                errors.push(error);
-                None
-            }
-        };
-        if !errors.is_empty() {
-            return Err(InvitationError::Validation(errors));
-        }
-        if input.roles.len() > 100
-            || input.roles.iter().any(|role| *role <= 0)
-            || input
-                .roles
-                .iter()
-                .enumerate()
-                .any(|(at, role)| input.roles[..at].contains(role))
-        {
-            return Err(InvitationError::Access(Error::Invalid));
-        }
-        let (name, email) = (input.name.trim().to_owned(), email.expect("validated"));
-        let raw_token = token()?;
-        let token_hash = digest(&raw_token);
+        invitation_shape(scope, input)?;
         let mut client = self.db.get().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
@@ -277,6 +312,127 @@ impl UserService {
                 scope.mutation_context("user.invitation.create"),
             )
             .await?;
+        let invitation = self.invite_member_in(&mut tx, scope, input).await?;
+        tx.commit().await?;
+        Ok(invitation)
+    }
+
+    /// What [`UserService::invite_member`] would refuse, read without
+    /// writing: the fields, the invite capability, an address already in the
+    /// workspace and a preassigned role the inviter may not give. An agent's
+    /// review shows it; the write checks all of it again. `Ok(true)` when it
+    /// replaces an open invitation to the same address.
+    pub async fn check_member_invitation(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        input: &InvitationInput,
+    ) -> std::result::Result<bool, InvitationError> {
+        let email = invitation_shape(scope, input)?;
+        let scope = self.fresh(client, scope).await?;
+        bilibi_authz::authorize_key(client, &scope, INVITE).await?;
+        if self.already_member(client, &scope, &email).await? {
+            return Err(InvitationError::Validation(vec![field_error(
+                "email",
+                "already belongs to this workspace",
+            )]));
+        }
+        let offered = self.grantable_roles(client, &scope).await?;
+        if let Some(role) = input
+            .roles
+            .iter()
+            .find(|role| !offered.iter().any(|offered| offered.id == **role))
+        {
+            return Err(InvitationError::Validation(vec![field_error(
+                "roles",
+                format!("include role {role}, which you cannot give"),
+            )]));
+        }
+        Ok(client
+            .query_opt(
+                "SELECT 1 FROM user_invitations WHERE tenant_id=$1 AND email=$2 AND accepted_at IS NULL AND revoked_at IS NULL",
+                &[&scope.tenant(), &email],
+            )
+            .await?
+            .is_some())
+    }
+
+    /// The roles an inviter may preassign: those of the companies they see
+    /// whose every grant they hold at least as far (a full-access role only
+    /// for a full-access inviter). Nothing without role assignment.
+    pub(crate) async fn grantable_roles(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Vec<bilibi_authz::roles::RoleSummary>> {
+        match bilibi_authz::authorize_key(client, scope, bilibi_authz::roles::UPDATE).await {
+            Ok(()) => {}
+            Err(Error::Forbidden) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        }
+        let companies = self.sso_grants.visible_companies(client, scope).await?;
+        let roles = bilibi_authz::roles::list(
+            client,
+            scope,
+            &companies,
+            &bilibi_authz::roles::Query {
+                search: String::new(),
+                sort: bilibi_authz::roles::Sort::Name,
+                descending: false,
+                page: 1,
+                page_size: bilibi_authz::roles::MAX_PAGE_SIZE,
+            },
+        )
+        .await?
+        .entries;
+        let grants = bilibi_authz::roles::grants_of(
+            client,
+            scope,
+            &roles.iter().map(|role| role.id).collect::<Vec<_>>(),
+        )
+        .await?;
+        let actor = bilibi_authz::effective_capabilities_of(client, scope, scope.user()).await?;
+        Ok(roles
+            .into_iter()
+            .filter(|role| match grants.get(&role.id) {
+                Some((true, _)) => actor.grant_all,
+                Some((false, capabilities)) => capabilities
+                    .iter()
+                    .all(|(key, reach)| actor.may_give(key, *reach)),
+                None => false,
+            })
+            .collect())
+    }
+
+    async fn already_member(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        email: &str,
+    ) -> Result<bool> {
+        Ok(client
+            .query_opt(
+                "SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.kind='staff' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND lower(i.email)=$2 AND u.deleted_at IS NULL",
+                &[&scope.tenant(), &email],
+            )
+            .await?
+            .is_some())
+    }
+
+    /// [`UserService::invite_member`] inside the caller's audited transaction
+    /// (an agent plan's commit, which may carry several invitations): the same
+    /// checks, role grants with their step-up, and the email once the caller
+    /// commits.
+    pub async fn invite_member_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        input: &InvitationInput,
+    ) -> std::result::Result<Invitation, InvitationError> {
+        let email = invitation_shape(scope, input)?;
+        let name = input.name.trim().to_owned();
+        let raw_token = token()?;
+        let token_hash = digest(&raw_token);
         let scope = self.fresh(tx.sql(), scope).await?;
         bilibi_authz::authorize_key(tx.sql(), &scope, INVITE).await?;
         let days = self
@@ -289,15 +445,7 @@ impl UserService {
             .clamp(1, 60) as i32;
         let tenant = scope.tenant();
         let inviter = scope.user();
-        if tx
-            .sql()
-            .query_opt(
-                "SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.kind='staff' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND lower(i.email)=$2 AND u.deleted_at IS NULL",
-                &[&tenant, &email],
-            )
-            .await?
-            .is_some()
-        {
+        if self.already_member(tx.sql(), &scope, &email).await? {
             return Err(InvitationError::Validation(vec![field_error(
                 "email",
                 "already belongs to this workspace",
@@ -376,7 +524,7 @@ impl UserService {
         for role in &input.roles {
             self.sso_grants
                 .assign_role_with_in(
-                    &mut tx,
+                    tx,
                     &scope,
                     invitation.user,
                     *role,
@@ -395,12 +543,55 @@ impl UserService {
                     .deliver_linked_for(tenant, &message, Some(&link))
                     .await
                 {
-                    eprintln!("mail: user invitation {id} was not delivered: {error}");
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "mail: user invitation {id} was not delivered: {error}"
+                    );
                 }
             });
         });
-        tx.commit().await?;
         Ok(invitation)
+    }
+
+    /// The name, email and preassigned roles of `user`'s open invitation,
+    /// with each role's name, so Invite User can send it again with other
+    /// roles: [`Self::invite_member`] with the same email replaces the open
+    /// invitation. `None` once the person accepted or the invitation was
+    /// revoked.
+    pub async fn pending_member_invitation(
+        &self,
+        scope: &Scope,
+        user: i64,
+    ) -> Result<Option<(InvitationInput, Vec<(i64, String)>)>> {
+        let client = self.db.get().await?;
+        let scope = self.fresh(&**client, scope).await?;
+        bilibi_authz::authorize_key(&**client, &scope, INVITE).await?;
+        let Some(row) = client
+            .query_opt(
+                "SELECT u.name,inv.email FROM users u JOIN user_invitations inv ON inv.tenant_id=u.tenant_id AND inv.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='invited' AND u.deleted_at IS NULL AND inv.accepted_at IS NULL AND inv.revoked_at IS NULL ORDER BY inv.id DESC LIMIT 1",
+                &[&scope.tenant(), &user],
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut named: Vec<(i64, String)> =
+            bilibi_authz::roles::assignments(&**client, &scope, user)
+                .await?
+                .into_iter()
+                .map(|assignment| (assignment.role.id, assignment.role.name))
+                .collect();
+        named.sort_unstable();
+        named.dedup();
+        let roles = named.iter().map(|(id, _)| *id).collect();
+        Ok(Some((
+            InvitationInput {
+                name: row.get(0),
+                email: row.get(1),
+                roles,
+            },
+            named,
+        )))
     }
 
     /// Revokes one open invitation and removes its still-pending tenant
@@ -422,6 +613,23 @@ impl UserService {
                 scope.mutation_context("user.invitation.revoke"),
             )
             .await?;
+        self.revoke_member_invitation_in(&mut tx, scope, invitation)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// [`UserService::revoke_member_invitation`] inside the caller's audited
+    /// transaction (an agent plan's commit); the caller commits.
+    pub async fn revoke_member_invitation_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        invitation: i64,
+    ) -> std::result::Result<(), InvitationError> {
+        if invitation <= 0 {
+            return Err(InvitationError::Link);
+        }
         let scope = self.fresh(tx.sql(), scope).await?;
         bilibi_authz::authorize_key(tx.sql(), &scope, INVITE).await?;
         let tenant = scope.tenant();
@@ -468,8 +676,48 @@ impl UserService {
             Error::NotFound => InvitationError::Link,
             other => InvitationError::Access(other),
         })?;
-        tx.commit().await?;
         Ok(())
+    }
+
+    /// The workspace's open invitations, newest first, for an agent to find
+    /// the one to revoke. Needs the user list capability, as the Users page
+    /// that marks them does.
+    pub async fn open_member_invitations(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Vec<OpenInvitation>> {
+        bilibi_authz::authorize_key(client, scope, crate::contributions::LIST).await?;
+        Ok(client
+            .query(
+                &format!("{OPEN_INVITATION} ORDER BY v.created_at DESC,v.id DESC LIMIT 500"),
+                &[&scope.tenant()],
+            )
+            .await?
+            .iter()
+            .map(open_invitation)
+            .collect())
+    }
+
+    /// One open invitation of the workspace by its ID, for the review of its
+    /// revoke. Needs the invite capability, as the revoke does: an inviter may
+    /// read back the name and address of an invitation they could withdraw.
+    pub(crate) async fn open_member_invitation(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        invitation: i64,
+    ) -> Result<Option<OpenInvitation>> {
+        let scope = self.fresh(client, scope).await?;
+        bilibi_authz::authorize_key(client, &scope, INVITE).await?;
+        Ok(client
+            .query_opt(
+                &format!("{OPEN_INVITATION} AND v.id=$2"),
+                &[&scope.tenant(), &invitation],
+            )
+            .await?
+            .as_ref()
+            .map(open_invitation))
     }
 
     /// Accepts an invitation with the already authenticated platform sign-in.

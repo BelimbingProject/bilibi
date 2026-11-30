@@ -49,6 +49,8 @@ struct ConnectionView {
     /// When it last made a request; `None` until it has.
     last_used: Option<Instant>,
     approved_client: String,
+    /// The other tenant it works in, by name; `None` in the person's own.
+    working_in: Option<String>,
     enabled: bool,
     toggle: Html,
 }
@@ -169,6 +171,7 @@ impl AiStatus {
                         })
                         .transpose()?,
                     approved_client: row.approved_client.clone(),
+                    working_in: row.working_in.clone(),
                     enabled,
                     toggle: Html::render(&Toggle {
                         on: enabled,

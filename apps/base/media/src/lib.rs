@@ -32,7 +32,7 @@ pub use attachments::{
 };
 pub use owner::{Subject, SubjectAction, SubjectOwner, Subjects, SUBJECTS};
 pub use quarantine::{
-    QuarantinePage, QuarantineQuery, QuarantinedFile, LIST_CAP as QUARANTINE_LIST_CAP,
+    QuarantinePage, QuarantineQuery, QuarantinedFile, ScanCounts, LIST_CAP as QUARANTINE_LIST_CAP,
     MANAGE as QUARANTINE_MANAGE, VIEW as QUARANTINE_VIEW,
 };
 pub use reconcile::{MissingFile, Reconciliation};
@@ -880,6 +880,8 @@ inventory::submit! {
             ("base-media-005-system-uploader", include_str!("../migrations/005-system-uploader.sql")),
             ("base-media-006-draft-cap", include_str!("../migrations/006-draft-cap.sql")),
             ("base-media-007-release-draft", include_str!("../migrations/007-release-draft.sql")),
+            ("base-media-008-scan-listing-index", include_str!("../migrations/008-scan-listing-index.sql")),
+            ("base-media-009-filename-trigram", include_str!("../migrations/009-filename-trigram.sql")),
         ],
         services: &[
             Service { id: "base/media.install-policy", factory: |_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(install::InstallPolicy)))) },

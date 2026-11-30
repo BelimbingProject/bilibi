@@ -9,7 +9,7 @@ use bilibi_agent_api::{
 use bilibi_authz::{authorize_proof, effective_capabilities};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Settings, Target, ValueType};
+use bilibi_settings::{Definition, Editor, ScopeKind, Settings, Target, ValueType};
 use bilibi_step_up::StepUp;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -49,7 +49,7 @@ fn field(key: &str) -> bilibi_agent_api::Result<Field> {
         .definitions()
         .lookup(key)
         .map_err(|_| AgentError::NotFound)?;
-    let Setting::Definition(definition) = owned.setting else {
+    let Some(definition) = owned.setting.definition() else {
         return Err(AgentError::NotFound);
     };
     let editor = definition.editor.as_ref().ok_or(AgentError::NotFound)?;
@@ -154,9 +154,7 @@ impl ReadHandler for List {
                 .definitions()
                 .tenant_admin()
                 .filter_map(|owned| {
-                    let Setting::Definition(definition) = owned.setting else {
-                        return None;
-                    };
+                    let definition = owned.setting.definition()?;
                     let editor = definition.editor.as_ref()?;
                     if editor
                         .capability
@@ -356,9 +354,14 @@ impl WriteHandler for Change {
                     .definitions()
                     .tenant_admin()
                     .filter(|owned| {
-                        matches!(owned.setting, Setting::Definition(definition)
-                            if !definition.encrypted && definition.editor.as_ref().is_some_and(|editor|
-                                editor.capability.is_none_or(|capability| capabilities.contains(capability))))
+                        owned.setting.definition().is_some_and(|definition| {
+                            !definition.encrypted
+                                && definition.editor.as_ref().is_some_and(|editor| {
+                                    editor
+                                        .capability
+                                        .is_none_or(|capability| capabilities.contains(capability))
+                                })
+                        })
                     })
                     .map(|owned| owned.pattern)
                     .collect();
@@ -516,9 +519,44 @@ fn customisation_choices(reads: &[Value]) -> Vec<bilibi_labels::Choice> {
 fn no_input() -> Value {
     json!({})
 }
+/// The Company customisations rows: each delegated setting this tenant
+/// overrides. A setting keeps no revision of its own, so a row is told apart
+/// by its place in the list and shows no change time.
+fn customisation_rows(value: &Value) -> Vec<bilibi_labels::CustomisationRow> {
+    let settings = value["settings"].as_array().into_iter().flatten();
+    settings
+        .zip(1..)
+        .filter(|(setting, _)| setting["set_for_tenant"] == true)
+        .filter_map(|(setting, position)| {
+            Some(bilibi_labels::CustomisationRow {
+                description: format!(
+                    "{}: {}",
+                    setting["group"].as_str().unwrap_or_default(),
+                    setting["label"].as_str()?
+                ),
+                audit_kind: "base/settings",
+                audit_id: position,
+                revision: 0,
+                input: json!({"key": setting["key"].as_str()?}),
+            })
+        })
+        .collect()
+}
 inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/settings_editor.customisations", Provenance { module: "base/settings_editor", source: file!(), line: line!() }, &bilibi_labels::CustomisationSection {
-    title: "Tenant settings",
-    undo: None,
+    title: "Company settings",
+    personal: false,
+    audit_kinds: &[bilibi_labels::AuditKind { kind: "base/settings", filter: &[("scope", "tenant")], name: &["key"] }],
+    undo: Some(bilibi_labels::Undo {
+        read: "base.settings_editor.tenant.list",
+        read_input: no_input,
+        action: Some(bilibi_labels::UndoAction {
+            operation: "base.settings_editor.tenant.restore",
+            event: "customisation.settings",
+            label: "Restore standard setting",
+            detail: "The setting follows the installation's value or its standard value again.",
+        }),
+        rows: customisation_rows,
+    }),
     changes: Some(bilibi_labels::Changes {
         purpose: "Set how a module behaves for this tenant, where its owner lets tenant administrators decide.",
         limits: "Only settings their modules delegate to tenant administrators, each within its declared type and range. An operator sets encrypted values in System Settings; their value is never shown.",
@@ -600,11 +638,8 @@ fn receipt_correction(change: &Value, current: &Value) -> Option<bilibi_labels::
     let key = current["key"].as_str()?;
     let mut input = json!({"key":key,"receipt":change["mutation_id"]});
     let before = &change["before"];
-    let (contract, event) = if before.is_null() {
-        (
-            "base.settings_editor.tenant.restore",
-            "customisation.receipt_setting_restore",
-        )
+    let contract = if before.is_null() {
+        "base.settings_editor.tenant.restore"
     } else {
         if before["is_encrypted"] != false {
             return None;
@@ -618,16 +653,9 @@ fn receipt_correction(change: &Value, current: &Value) -> Option<bilibi_labels::
             return None;
         }
         input["value"] = json!(text);
-        (
-            "base.settings_editor.tenant.set",
-            "customisation.receipt_setting_set",
-        )
+        "base.settings_editor.tenant.set"
     };
-    Some(bilibi_labels::ReceiptCorrection {
-        contract,
-        event,
-        input,
-    })
+    Some(bilibi_labels::ReceiptCorrection { contract, input })
 }
 
 fn receipt_filter() -> Value {
@@ -641,12 +669,7 @@ inventory::submit! {
             undo: Some(bilibi_labels::ReceiptUndo { capability: TENANT_MANAGE, correction: receipt_correction }), read: Some(receipt_settings), project: project_receipt })
 }
 inventory::submit! {
-    Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.settings_editor.receipt_set",
+    Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.settings_editor.customisations_restore",
         Provenance { module: "base/settings_editor", source: file!(), line: line!() },
-        &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.receipt_setting_set", contract: "base.settings_editor.tenant.set" })
-}
-inventory::submit! {
-    Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.settings_editor.receipt_restore",
-        Provenance { module: "base/settings_editor", source: file!(), line: line!() },
-        &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.receipt_setting_restore", contract: "base.settings_editor.tenant.restore" })
+        &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.settings", contract: "base.settings_editor.tenant.restore" })
 }
