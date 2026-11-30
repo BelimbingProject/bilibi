@@ -269,6 +269,10 @@ async fn walkthrough() -> Result<()> {
         "bootstrap.background",
         std::sync::Arc::new(pool.background()),
     )?;
+    services.provide(
+        bilibi_database::NOTIFICATIONS,
+        Arc::new(pool.notifications()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     bilibi_database::seeds::run(db, &modules, services.catalog()?, &services).await?;
