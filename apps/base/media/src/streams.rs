@@ -5,7 +5,11 @@
 //! a scan, an owner's own use) waits for one of [`MAX_LOADS`] slots.
 use crate::{storage, Error, FileStream, Media, Result, Stored, StreamFile, EXTERNAL};
 use serde_json::Value;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::Semaphore;
 use tokio_postgres::GenericClient;
 
 /// Files sent at once by the media routes. Each holds an open file and a
@@ -25,6 +29,28 @@ fn filename(row: &Stored) -> String {
         .original_filename
         .clone()
         .unwrap_or_else(|| row.key.rsplit('/').next().unwrap_or("download").into())
+}
+
+pub struct PublicAssetSource {
+    roots: Value,
+    row: Stored,
+    streams: Arc<Semaphore>,
+}
+
+impl PublicAssetSource {
+    pub async fn open(self) -> Result<FileStream> {
+        let permit = self.streams.try_acquire_owned().map_err(|_| Error::Busy)?;
+        let opened = storage::open(&self.roots, &self.row.disk, &self.row.key)
+            .await?
+            .ok_or(Error::StorageUnavailable)?;
+        Ok(FileStream {
+            filename: filename(&self.row),
+            mime_type: self.row.asset.mime_type,
+            len: opened.size(),
+            reader: opened.into_reader(),
+            permit,
+        })
+    }
 }
 
 impl Media {
@@ -139,8 +165,24 @@ impl Media {
         tenant: i64,
         id: i64,
     ) -> Result<FileStream> {
+        self.prepare_tenant_public_asset(client, tenant, id)
+            .await?
+            .open()
+            .await
+    }
+
+    pub async fn prepare_tenant_public_asset(
+        &self,
+        client: &(impl GenericClient + Sync),
+        tenant: i64,
+        id: i64,
+    ) -> Result<PublicAssetSource> {
         let row = self.public_stored(client, tenant, id).await?;
-        self.stream(client, &row).await
+        Ok(PublicAssetSource {
+            roots: self.disks(client).await?,
+            row,
+            streams: self.streams.clone(),
+        })
     }
 
     async fn public_stored(

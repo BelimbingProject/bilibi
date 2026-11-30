@@ -20,7 +20,7 @@ mod report;
 mod sanitise;
 mod smtp;
 
-pub use branded::{BrandFuture, BrandSource, MailBrand};
+pub use branded::{BrandFuture, BrandSource, LogoFuture, MailBrand, PreparedBrand};
 pub use delivery::{
     reference, DeliveryReport, DeliveryReports, ObserveFuture, Observer, Outcome, OBSERVERS,
     REFERENCE_HEADER, REPORTS,
@@ -171,15 +171,21 @@ impl Mailer {
     pub async fn parse_limits(&self, db: &Db) -> Result<ParseLimits> {
         Ok(self.limits(db).await?.into())
     }
-    pub async fn render(&self, db: &Db, message: &Message) -> Result<Rendered> {
+    pub async fn render(&self, db: &mut Db, message: &Message) -> Result<Rendered> {
         if self.settings.is_none() {
             return render(message, &self.sender, self.limits);
         }
-        let client = db
-            .get()
-            .await
-            .map_err(|_| Error::Config("mail settings unavailable".into()))?;
-        self.render_on(client, message).await
+        let (from, limits, brand) = {
+            let client = db
+                .get()
+                .await
+                .map_err(|_| Error::Config("mail settings unavailable".into()))?;
+            let from = self.sender(client).await;
+            let (limits, brand) = self.prepare_message(client, message).await?;
+            (from, limits, brand)
+        };
+        db.release();
+        Self::render_message(message, &from, limits, brand, None).await
     }
     /// [`Mailer::render`] on the caller's connection or transaction, so a
     /// write can render the mail it will send without another connection.
@@ -188,26 +194,38 @@ impl Mailer {
         client: &tokio_postgres::Client,
         message: &Message,
     ) -> Result<Rendered> {
-        self.render_message(client, message, &self.sender(client).await, None)
-            .await
+        let from = self.sender(client).await;
+        let (limits, brand) = self.prepare_message(client, message).await?;
+        Self::render_message(message, &from, limits, brand, None).await
     }
 
-    async fn render_message(
+    async fn prepare_message(
         &self,
         client: &tokio_postgres::Client,
         message: &Message,
-        from: &Address,
-        action: Option<&str>,
-    ) -> Result<Rendered> {
+    ) -> Result<(Limits, Option<PreparedBrand>)> {
         let limits = self.limits_on(client).await?;
         if self.settings.is_none() || message.html.is_some() {
-            return render(message, from, limits);
+            return Ok((limits, None));
         }
         let brand = match self.brand.get() {
             Some(source) => source.current(client).await,
-            None => MailBrand::default(),
+            None => PreparedBrand::default(),
         };
-        branded::render(message, from, limits, &brand, action)
+        Ok((limits, Some(brand)))
+    }
+
+    async fn render_message(
+        message: &Message,
+        from: &Address,
+        limits: Limits,
+        brand: Option<PreparedBrand>,
+        action: Option<&str>,
+    ) -> Result<Rendered> {
+        match brand {
+            Some(brand) => branded::render(message, from, limits, &brand.finish().await, action),
+            None => render(message, from, limits),
+        }
     }
 
     /// The installation sender: the configured address under the adopter's
@@ -267,7 +285,7 @@ impl Mailer {
         let Some(settings) = &self.settings else {
             return self.deliver(db, message).await;
         };
-        let rendered = {
+        let (from, limits, brand) = {
             let client = db
                 .get()
                 .await
@@ -279,8 +297,11 @@ impl Mailer {
             } else {
                 self.sender(client).await
             };
-            self.render_message(client, message, &from, action).await?
+            let (limits, brand) = self.prepare_message(client, message).await?;
+            (from, limits, brand)
         };
+        db.release();
+        let rendered = Self::render_message(message, &from, limits, brand, action).await?;
         self.deliver_rendered(db, rendered).await
     }
 

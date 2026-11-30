@@ -41,6 +41,7 @@ pub use scan::{ScanFacts, ScanFuture, ScanState, Scanner, Verdict, PRINCIPAL, SC
 pub use signing::Signer;
 pub use staging::{StagedUpload, Staging, StagingRequest};
 pub use storage::EXTERNAL;
+pub use streams::PublicAssetSource;
 pub use upload::{Rules, Upload};
 
 use bilibi_database::{Change, Context, MutationBoundary, MutationTransaction};
