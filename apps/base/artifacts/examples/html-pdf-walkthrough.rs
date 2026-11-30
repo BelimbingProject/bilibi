@@ -283,9 +283,7 @@ async fn main() -> Result<()> {
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><rect width="60" height="60" fill="#ff00ff"/></svg>"##,
     )?;
     let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
-    let mut unit = pool.open();
-    let db = &mut unit;
-    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::install(&mut pool.open()).await?;
     // Three consecutive free ports; pick a base outside the ephemeral range.
     let base: u16 = std::env::var("BILIBI_PDF_DEMO_PORT")
         .ok()
