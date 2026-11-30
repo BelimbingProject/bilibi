@@ -422,9 +422,7 @@ impl UserService {
     /// [`UserService::invite_member`] inside the caller's audited transaction
     /// (an agent plan's commit, which may carry several invitations): the same
     /// checks, role grants with their step-up, and the email once the caller
-    /// commits. An open invitation from an earlier transaction is replaced;
-    /// an address this same transaction already invited is refused, so one
-    /// plan never sends a person two links.
+    /// commits.
     pub async fn invite_member_in(
         &self,
         tx: &mut bilibi_database::MutationTransaction<'_>,
@@ -451,20 +449,6 @@ impl UserService {
             return Err(InvitationError::Validation(vec![field_error(
                 "email",
                 "already belongs to this workspace",
-            )]));
-        }
-        if tx
-            .sql()
-            .query_opt(
-                "SELECT 1 FROM user_invitations WHERE tenant_id=$1 AND email=$2 AND accepted_at IS NULL AND revoked_at IS NULL AND xmin=pg_current_xact_id()::xid AND created_at=transaction_timestamp()",
-                &[&tenant, &email],
-            )
-            .await?
-            .is_some()
-        {
-            return Err(InvitationError::Validation(vec![field_error(
-                "email",
-                "is already invited by an earlier step of this plan",
             )]));
         }
         let tenant_name: String = tx

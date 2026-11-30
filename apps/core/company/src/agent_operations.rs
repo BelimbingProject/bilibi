@@ -495,6 +495,19 @@ impl WriteHandler for Update {
                     errors.push(FieldError::new("jurisdiction", fact_rule("jurisdiction")));
                 }
             }
+            for edit in facts.iter().filter(|edit| edit.field == "code") {
+                let code = edit.value.trim();
+                let taken = client
+                    .query_opt(
+                        "SELECT id FROM companies WHERE tenant_id=$1 AND code=$2 AND id<>$3",
+                        &[&scope.tenant(), &code, &company_id],
+                    )
+                    .await?
+                    .is_some();
+                if taken || !client.reserve_preview_value("core.company.code", code) {
+                    errors.push(FieldError::new("code", "has already been taken"));
+                }
+            }
             if !errors.is_empty() {
                 return Err(invalid(errors));
             }

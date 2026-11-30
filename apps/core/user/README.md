@@ -65,7 +65,7 @@ Agents reach the same writes through reviewed operations (`src/invitations_agent
 
 - One invitation per step: a plan, or one `review_entries` spreadsheet, carries several, committed together in one audited transaction, and one code covers the plan.
 - The review offers only the roles the page offers (`grantable_roles`: roles of companies the inviter sees whose every grant the inviter holds), and the commit repeats Authz's escalation check per role.
-- One step per address: the commit refuses an address an earlier step of the same plan already invited (field `email`) and the plan rolls back. An open invitation from an earlier transaction is still replaced.
+- One step per address: the review refuses a step whose address an earlier step of the same plan already invites (field `email`), so a plan with a repeat is never approved or committed. An open invitation from an earlier plan is still replaced.
 - A revoke needs only `admin.user.invite`: its review reads the one invitation by ID, so the inviter sees its name and address without `admin.user.list`.
 - Each email goes out after the plan commits; a refused plan sends none.
 

@@ -3,6 +3,7 @@
 //! the page's checks, role grants (with their step-up) and email through
 //! `UserService`, in the plan's one audited transaction.
 use crate::{
+    accounts::validate_email,
     contributions::{INVITE, LIST},
     memberships::InvitationError,
     InvitationInput, UserService,
@@ -207,6 +208,16 @@ impl WriteHandler for Write {
                     review(self, &**pooled, scope, input).await?
                 }
             };
+            if matches!(self, Self::Create) {
+                let email = validate_email(&bilibi_agent_api::text_field(input, "email"))
+                    .map_err(|error| refusal(InvitationError::Validation(vec![error])))?;
+                if !client.reserve_preview_value("core.user.invitation.email", &email) {
+                    return Err(bilibi_agent_api::invalid(
+                        "email",
+                        "is already invited by an earlier step of this plan",
+                    ));
+                }
+            }
             Ok(facts.into())
         })
     }
@@ -294,5 +305,5 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/user.invitations", Pro
         Operation { key: "core.user.invitation.revoke", title: "Withdraw an invitation", summary: "Withdraw an open invitation so its link stops working, and remove the account it was holding.", keywords: &["invitation", "revoke", "withdraw", "cancel", "member"], capability: INVITE, input: revoke_schema, output: write_output, handler: Handler::SafeWrite(&Write::Revoke), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[Guide { key: "core.user.invitation", title: "Inviting members", summary: "How to invite people to this workspace and give them roles.", keywords: &["invite", "invitation", "member", "user", "role", "onboard"], capability: INVITE,
-        body: "Invite each person with one core.user.invitation.create step (name, email and optional roles); put several steps in one plan or one review_entries call so the person approves them together. Name roles by their code (base.authz_agent.role.list lists them); to make a new role first, use base.authz_agent.role.create in an earlier plan. You can only preassign a role whose every capability you hold, and a full-access role only with full access yourself. Preassigning roles is a two-factor (step-up) operation: a commit may answer step_up_required; ask the person for the current code from their authenticator app and commit the same plan again with step_up_code, which covers every invitation in that plan. Each person gets an email with a link that expires after the workspace's invitation period; inviting the same address again replaces the open invitation. Keep one step per address in a plan: a commit refuses an address an earlier step of the same plan already invited (field email), and the whole plan is then undone and sends nothing. core.user.invitation.list shows open invitations and core.user.invitation.revoke withdraws one. Invitations are never sent while viewing as someone else." }],
+        body: "Invite each person with one core.user.invitation.create step (name, email and optional roles); put several steps in one plan or one review_entries call so the person approves them together. Name roles by their code (base.authz_agent.role.list lists them); to make a new role first, use base.authz_agent.role.create in an earlier plan. You can only preassign a role whose every capability you hold, and a full-access role only with full access yourself. Preassigning roles is a two-factor (step-up) operation: a commit may answer step_up_required; ask the person for the current code from their authenticator app and commit the same plan again with step_up_code, which covers every invitation in that plan. Each person gets an email with a link that expires after the workspace's invitation period; inviting the same address again replaces the open invitation. Keep one step per address in a plan: the review refuses a step whose address an earlier step of the same plan already invites (field email), so remove the repeat before asking the person to approve. core.user.invitation.list shows open invitations and core.user.invitation.revoke withdraws one. Invitations are never sent while viewing as someone else." }],
 }) }
