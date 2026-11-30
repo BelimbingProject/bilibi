@@ -150,6 +150,17 @@ impl AgentAccess {
         })
         .await?;
         tx.commit().await?;
+        if let Some(session) = connection.enabled_session.as_deref() {
+            let _ = self
+                .reviews
+                .cancel_connection_session(
+                    id,
+                    session,
+                    None,
+                    "The AI connection returned to its own tenant.",
+                )
+                .await;
+        }
         self.connections_changed_for(tenant, user);
         Ok(())
     }
@@ -359,7 +370,27 @@ impl WriteHandler for SwitchTenant {
             })
             .await?;
             let (home_tenant, home_user) = (connection.tenant, connection.user);
-            tx.after_commit(move || access.connections_changed_for(home_tenant, home_user));
+            let committing = scope
+                .agent()
+                .and_then(|agent| agent.trace().strip_prefix("review-"))
+                .map(str::to_owned);
+            let holder = connection.enabled_session.clone();
+            let reviews = access.reviews.clone();
+            tx.after_commit(move || {
+                access.connections_changed_for(home_tenant, home_user);
+                if let Some(session) = holder {
+                    tokio::spawn(async move {
+                        let _ = reviews
+                            .cancel_connection_session(
+                                id,
+                                &session,
+                                committing.as_deref(),
+                                "The AI connection moved to another tenant.",
+                            )
+                            .await;
+                    });
+                }
+            });
             let name = tenant_name(tx.sql(), target).await?;
             Ok(json!({"tenant":{"id":target,"name":name},"summary":format!("This connection now works in “{name}”. Your next request runs there.")}).into())
         })

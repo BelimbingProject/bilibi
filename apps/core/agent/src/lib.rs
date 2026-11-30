@@ -1397,6 +1397,7 @@ impl AgentAccess {
                 .cancel_connection_session(
                     id,
                     &previous_session,
+                    None,
                     "The AI connection switch changed.",
                 )
                 .await;
