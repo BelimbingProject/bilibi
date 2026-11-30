@@ -157,16 +157,6 @@ pub trait Owner: Send + Sync + 'static {
     fn read_requires_desk(&self) -> bool {
         true
     }
-    /// Lock owner records needed to prove access before locking an artifact.
-    /// The proof is repeated in each transaction that reads or publishes bytes.
-    fn lock_access<'a>(
-        &'a self,
-        _tx: &'a MutationTransaction<'_>,
-        _scope: &'a Scope,
-        _company: OrganisationId,
-    ) -> ProofFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
-    }
     /// Check the owner's current policy on the operation's own connection or
     /// transaction. This client can also read settings and other owner data.
     fn authorize<'a>(
@@ -1055,9 +1045,6 @@ impl<O: Owner> Owned<'_, O> {
             return Err(Error::Invalid);
         }
         let mut tx = self.begin(client, "artifacts.reserve").await?;
-        self.owner
-            .lock_access(&tx, self.scope, self.company)
-            .await?;
         self.authorize(tx.sql(), Operation::Create, Some(&reference))
             .await?;
         if retention.is_some() {
@@ -1107,9 +1094,6 @@ impl<O: Owner> Owned<'_, O> {
         self.audit(&tx, &row, "artifacts.reserve").await?;
         tx.commit().await?;
         let mut tx = self.begin(client, "artifacts.publish").await?;
-        self.owner
-            .lock_access(&tx, self.scope, self.company)
-            .await?;
         if let Some(source) = source {
             self.check_copy_source(&tx, source).await?;
         }
@@ -1212,9 +1196,6 @@ impl<O: Owner> Owned<'_, O> {
                 .batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 .await?;
         }
-        self.owner
-            .lock_access(&tx, self.scope, self.company)
-            .await?;
         let row = self.fetch(&tx, id).await?;
         let refused = self
             .authorize(tx.sql(), Operation::Read, Some(&row.metadata.reference))
