@@ -3,7 +3,12 @@
 use super::*;
 
 impl SetupPage {
-    pub(super) async fn invite(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    pub(super) async fn invite(
+        &mut self,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         if !self.may(scope, bilibi_tenancy::SETUP).await? {
             self.inviting = None;
             self.flash(StatusKind::Error, MEMBERS_DENIED);
@@ -29,59 +34,44 @@ impl SetupPage {
             ..InviteDraft::default()
         };
         let setup = self.setup(scope).await?;
-        if !draft.roles.is_empty() {
-            let offered = if self.may(scope, bilibi_tenancy::SETUP).await? {
-                let client = self.pages.db.get().await?;
-                self.staff_roles(&**client, &setup)
-                    .await?
-                    .into_iter()
-                    .map(|role| role.id)
-                    .collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
-            if draft.roles.iter().any(|role| !offered.contains(role)) {
-                self.inviting = Some(InviteDraft {
-                    error: "One of those roles can no longer be given. Choose again.".into(),
-                    ..draft
-                });
-                return Ok(());
-            }
-        }
-        let input = InvitationInput {
-            name: draft.name.clone(),
-            email: draft.email.clone(),
-            roles: draft.roles.clone(),
+        let call = Call {
+            scope: &setup,
+            credential,
+            service: SETUP_PAGES,
+            event: INVITE,
+            contract: INVITATION_CREATE,
         };
-        match self.pages.users.invite_member(&setup, &input).await {
+        let input = json!({"name": draft.name, "email": draft.email, "role_ids": draft.roles});
+        match self.pages.contracts.submit(&call, input).await {
             Ok(_) => {
                 self.inviting = None;
                 self.flash(
                     StatusKind::Success,
-                    format!("Invitation sent to {}.", input.email.trim()),
+                    format!("Invitation sent to {}.", draft.email.trim()),
                 );
             }
-            Err(InvitationError::Validation(errors)) => {
+            Err(ContractError::InvalidInput(errors)) => {
                 let mut draft = draft;
-                for error in errors {
-                    draft
-                        .errors
-                        .entry(error.field.to_owned())
-                        .or_default()
-                        .push(error.message);
+                for (field, messages) in errors {
+                    let field = if field.starts_with("role_ids") {
+                        "roles".to_owned()
+                    } else {
+                        field
+                    };
+                    draft.errors.entry(field).or_default().extend(messages);
                 }
                 self.inviting = Some(draft);
             }
-            Err(InvitationError::Access(
+            Err(ContractError::Backend(
                 error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
             )) => return Err(error),
-            Err(InvitationError::Access(Error::Forbidden)) => {
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.inviting = Some(InviteDraft {
                     error: MEMBERS_DENIED.into(),
                     ..draft
                 });
             }
-            Err(InvitationError::Access(Error::Refused(reason))) => {
+            Err(ContractError::Backend(Error::Refused(reason))) => {
                 self.inviting = Some(InviteDraft {
                     error: reason,
                     ..draft

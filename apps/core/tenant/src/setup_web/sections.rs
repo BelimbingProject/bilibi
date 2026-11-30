@@ -474,7 +474,16 @@ impl SetupPage {
                             .map(|role| Choice::new(&role.name, role.id.to_string()))
                             .collect(),
                     )
-                    .values(draft.roles.iter().map(ToString::to_string).collect()),
+                    .values(draft.roles.iter().map(ToString::to_string).collect())
+                    .errors(
+                        draft
+                            .errors
+                            .get("roles")
+                            .into_iter()
+                            .flatten()
+                            .map(|error| bilibi_ui::error_sentence("Roles", error))
+                            .collect(),
+                    ),
             )?);
         }
         let mut actions = render(Button {

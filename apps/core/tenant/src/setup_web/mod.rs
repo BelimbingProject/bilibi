@@ -33,7 +33,7 @@ use bilibi_ui::{
     Modal, MultiSelect, PageCounts, PageVariant, Pagination, Restricted, SectionHeading,
     StatusKind, TableEmpty, NO_FLASH,
 };
-use bilibi_user::{InvitationError, InvitationInput, Membership};
+use bilibi_user::Membership;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -57,6 +57,7 @@ const PAGE_SIZES: &[u64] = &[25];
 const SETTING_SET: &str = "base.settings_editor.tenant.set";
 const SETTING_RESTORE: &str = "base.settings_editor.tenant.restore";
 const SETTINGS_LIST: &str = "base.settings_editor.tenant.list";
+const INVITATION_CREATE: &str = "core.user.invitation.create";
 const INVITATION_REVOKE: &str = "core.user.invitation.revoke";
 const COMPANY_UPDATE: &str = "core.company.update";
 const COMPANY_LIST: &str = "core.company.list";
@@ -431,7 +432,7 @@ impl SetupPage {
                     .await?;
             }
             "cancel_invite" => self.inviting = None,
-            "invite" => self.invite(scope, value).await?,
+            "invite" => self.invite(scope, credential, value).await?,
             "request_revoke" => {
                 let invitation = params::positive_id(get("id")).ok_or(Error::Invalid)?;
                 if !self.may(scope, bilibi_tenancy::SETUP).await? {

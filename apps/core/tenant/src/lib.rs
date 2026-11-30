@@ -407,8 +407,8 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     method:bilibi_module_registry::contributions::Method::Get, path:"/tenancy/tenants/{id}", service:SETUP_PAGES, operation:"tenant", access:bilibi_module_registry::contributions::Access::OperatorCapability(bilibi_tenancy::SETUP), framed:true,
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, SETUP_PAGES, bilibi_module_registry::Provenance { module:"core/tenant", source:file!(), line:line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service:SETUP_PAGES, contracts:&[("save_setting","base.settings_editor.tenant.set"),("restore_setting","base.settings_editor.tenant.restore"),("confirm_revoke","core.user.invitation.revoke"),("save_company","core.company.update")],
-    pending:bilibi_module_registry::contributions::Pending::Events { events:&["invite"], reason:"Inviting gives roles by id, as Core User's own invite page does through its facade; core.user.invitation.create names roles by code and cannot give a tenant's custom roles, which have none" },
+    service:SETUP_PAGES, contracts:&[("invite","core.user.invitation.create"),("save_setting","base.settings_editor.tenant.set"),("restore_setting","base.settings_editor.tenant.restore"),("confirm_revoke","core.user.invitation.revoke"),("save_company","core.company.update")],
+    pending:bilibi_module_registry::contributions::Pending::None,
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PAGES, bilibi_module_registry::Provenance { module:"core/tenant", source:file!(), line:line!() }, &bilibi_module_registry::contributions::PageWrites {
     service:PAGES, contracts:&[("save_field",RENAME),("create",CREATE),("confirm_suspend",SUSPEND),("confirm_reactivate",REACTIVATE),("confirm_owner",ADD_OWNER)], pending:bilibi_module_registry::contributions::Pending::None,

@@ -365,7 +365,6 @@ Each gap is a `Pending` declaration in the owning module, with its reason. A for
 | `core/company.pages` | Company edits, lifecycle, activities, departments, reference types; the create form records activities `core.company.create` does not take |
 | `core/geonames.pages` | Postcode corrections |
 | `core/user.pages`, `core/user.query-pages`, `core/user.administration-pages` | Accounts, passwords, 2FA, notifications, saved queries and account administration |
-| `core/tenant.setup-pages` (`invite`) | A tenant's setup from the operator console: inviting gives roles by id through Core User's facade, while `core.user.invitation.create` names roles by code and cannot give a tenant's custom roles |
 
 ## Agent connection context
 

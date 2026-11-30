@@ -265,7 +265,7 @@ async fn main() -> Result<(), Error> {
         .get()
         .await?
         .query_one(
-            "SELECT id FROM roles WHERE tenant_id=$1 AND name='manager'",
+            "SELECT id FROM roles WHERE tenant_id=$1 AND name='manager' AND code IS NULL",
             &[&CUSTOMER],
         )
         .await?
@@ -338,7 +338,7 @@ async fn main() -> Result<(), Error> {
             &authority,
             &[PlannedOperation {
                 key: "core.user.invitation.create".into(),
-                input: json!({"name":"Siti Rahman","email":"siti.rahman@customer.example.test"}),
+                input: json!({"name":"Siti Rahman","email":"siti.rahman@customer.example.test","role_ids":[role]}),
             }],
         )
         .await;
@@ -350,6 +350,16 @@ async fn main() -> Result<(), Error> {
         "core.user.invitation.create invites into tenant 2",
         invited.is_ok(),
     );
+    let assigned: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_invitations v JOIN principal_roles p ON p.tenant_id=v.tenant_id AND p.user_id=v.user_id WHERE v.tenant_id=$1 AND v.email=$2 AND p.role_id=$3)",
+            &[&CUSTOMER, &"siti.rahman@customer.example.test", &role],
+        )
+        .await?
+        .get(0);
+    checks.check("the plan assigns the custom manager role by ID", assigned);
     let open = registry
         .read(&db, &setup, "core.user.invitation.list", &json!({}))
         .await;
