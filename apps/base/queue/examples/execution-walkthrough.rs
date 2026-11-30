@@ -610,8 +610,12 @@ async fn main() -> Result<()> {
         )
         .await?;
     match command.as_str() {
-        "enqueue" => {
-            let mode = std::env::args().nth(2).unwrap_or_else(|| "complete".into());
+        "enqueue" | "heartbeat-proof" => {
+            let mode = if command == "heartbeat-proof" {
+                "heartbeat".into()
+            } else {
+                std::env::args().nth(2).unwrap_or_else(|| "complete".into())
+            };
             let job = queue
                 .enqueue_for(
                     &mut tx,
@@ -622,6 +626,46 @@ async fn main() -> Result<()> {
                 .await?;
             tx.commit().await?;
             println!("enqueued job={} mode={mode} user={user}", job.id());
+            if command == "heartbeat-proof" {
+                db.release();
+                pool.resize(1);
+                let executor = Executor::from_services(
+                    &services,
+                    &pool,
+                    Config {
+                        concurrency: 1,
+                        poll_interval: Duration::from_millis(100),
+                        lease_seconds: 3,
+                        max_runtime: Duration::from_secs(15),
+                    },
+                )?;
+                let (stop, stopped) = tokio::sync::watch::channel(false);
+                let running = tokio::spawn(executor.run(stopped));
+                let observer = pool.clone();
+                let id = job.id();
+                let observed = tokio::spawn(async move {
+                    tokio::time::timeout(Duration::from_secs(7), async move {
+                        loop {
+                            let unit = observer.open();
+                            let client = unit.get().await.map_err(Error::from)?;
+                            let renewed: bool = client.query_one(
+                                "SELECT state='executing' AND lease_expires_at > attempted_at + interval '4 seconds' FROM base_queue_jobs WHERE id=$1",
+                                &[&id],
+                            ).await?.get(0);
+                            drop(unit);
+                            if renewed {
+                                return Ok::<(), Error>(());
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    }).await.map_err(|_| Error::Internal)?
+                });
+                let observed = observed.await.map_err(|_| Error::Internal)?;
+                let _ = stop.send(true);
+                running.await.map_err(|_| Error::Internal)??;
+                observed?;
+                println!("one-slot heartbeat and concurrent read succeeded");
+            }
         }
         "cancel" | "retry" => {
             let id = std::env::args()

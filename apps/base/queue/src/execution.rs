@@ -816,6 +816,7 @@ impl Executor {
             let work: HandlerFuture<'_> = Box::pin(async {
                 match executor.prepare(&db, &claim).await {
                     Ok((execution, handler, args)) => {
+                        db.release();
                         handler.0.perform(&mut db, &execution, args).await
                     }
                     Err(Error::Unauthorized | Error::Forbidden) => Outcome::Cancel("actor_refused"),
