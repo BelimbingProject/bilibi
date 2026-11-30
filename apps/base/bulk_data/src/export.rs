@@ -556,8 +556,9 @@ impl BulkData {
 
     /// Marks exports as their person sees them now: `stopped` when Queue
     /// ended the job of one still running after its row is read again (a
-    /// read outside a snapshot may have seen it before its job finished), `expired` past its file's expiry,
-    /// and `downloadable` only for a completed, unexpired file whose access
+    /// read outside a snapshot may have seen it before its job finished),
+    /// `expired` past its file's expiry, and `downloadable` only for a
+    /// completed, unexpired file whose access
     /// fingerprint still matches. What the person may see is read once for
     /// every export given.
     async fn mark(
