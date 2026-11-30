@@ -78,13 +78,26 @@ impl AgentAccess {
         own: Scope,
     ) -> std::result::Result<Scope, OAuthError> {
         let mut scope = match connection.acting {
-            Some((tenant, user)) => match self.users.acting_scope(tx, &own, tenant, user).await {
-                Ok(scope) => scope,
-                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {
-                    return Err(OAuthError::TenantUnavailable)
+            Some((tenant, user)) => {
+                let admitted = match connection.enabled_session.as_deref() {
+                    Some(session) => self
+                        .sessions
+                        .authority_of(tx, connection.tenant, connection.user, session)
+                        .await?
+                        .is_some_and(|authority| authority.admits_tenant(tenant)),
+                    None => false,
+                };
+                if !admitted {
+                    return Err(OAuthError::TenantUnavailable);
                 }
-                Err(error) => return Err(error.into()),
-            },
+                match self.users.acting_scope(tx, &own, tenant, user).await {
+                    Ok(scope) => scope,
+                    Err(
+                        Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid,
+                    ) => return Err(OAuthError::TenantUnavailable),
+                    Err(error) => return Err(error.into()),
+                }
+            }
             None => own,
         };
         if let Some(company) = connection.acting_company {
