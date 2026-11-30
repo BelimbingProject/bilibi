@@ -216,10 +216,7 @@ impl Ports {
         }
         Ok(Self { providers, facts })
     }
-    /// Read facts one provider after another on the caller's unit of work
-    /// (ADR 37), omitting failures and timeouts. Each provider receives its
-    /// own read-only transaction with a database statement timeout and a
-    /// 100 ms deadline; one that runs out leaves its connection closed.
+    /// Read facts concurrently within one 100 ms deadline, omitting failures.
     pub async fn record_facts(
         &self,
         db: &mut bilibi_database::Db,
@@ -227,40 +224,73 @@ impl Ports {
         kind: &str,
         id: &str,
     ) -> Vec<RecordFactValue> {
+        use futures_util::FutureExt;
         use std::time::Duration;
-        let mut values = Vec::new();
-        for fact in self.facts.iter().filter(|fact| fact.record_kind == kind) {
-            let read = async {
-                let client = db.get_mut().await.ok()?;
-                let tx = client
-                    .build_transaction()
-                    .read_only(true)
-                    .start()
-                    .await
-                    .ok()?;
-                tx.batch_execute("SET LOCAL statement_timeout = '75ms'")
-                    .await
-                    .ok()?;
-                let value: RecordFactValue = self
-                    .call(&*tx, scope, fact.port, &serde_json::json!({"id": id}))
-                    .await
-                    .ok()?;
-                if value.label.is_empty()
-                    || value.label.chars().count() > 80
-                    || value.value.chars().count() > 160
-                {
-                    return None;
-                }
-                Some(value)
-            };
-            match tokio::time::timeout(Duration::from_millis(100), read).await {
-                Ok(Some(value)) => values.push(value),
-                Ok(None) => {}
-                // The abandoned read may still be running on the connection.
-                Err(_) => db.discard(),
-            }
-        }
-        values
+        let providers: Vec<_> = self
+            .facts
+            .iter()
+            .filter(|fact| fact.record_kind == kind)
+            .enumerate()
+            .filter_map(|(index, fact)| {
+                self.providers
+                    .get(fact.port)
+                    .map(|provider| (index, *provider))
+            })
+            .collect();
+        let scope = scope.clone();
+        let id = id.to_owned();
+        let mut values = db
+            .parallel(
+                providers,
+                4,
+                tokio::time::Instant::now() + Duration::from_millis(100),
+                move |db, (index, provider)| {
+                    let scope = scope.clone();
+                    let id = id.clone();
+                    Box::pin(async move {
+                        let value = std::panic::AssertUnwindSafe(async {
+                            let client = db.get_mut().await.ok()?;
+                            let tx = client
+                                .build_transaction()
+                                .read_only(true)
+                                .start()
+                                .await
+                                .ok()?;
+                            tx.batch_execute("SET LOCAL statement_timeout = '75ms'")
+                                .await
+                                .ok()?;
+                            let answer = provider
+                                .call(
+                                    PortClient::from(&*tx),
+                                    &scope,
+                                    serde_json::json!({"id": id}),
+                                )
+                                .await
+                                .ok()?;
+                            let value: RecordFactValue = serde_json::from_value(answer).ok()?;
+                            if value.label.is_empty()
+                                || value.label.chars().count() > 80
+                                || value.value.chars().count() > 160
+                            {
+                                return None;
+                            }
+                            tx.rollback().await.ok()?;
+                            Some(value)
+                        })
+                        .catch_unwind()
+                        .await;
+                        if value.is_err() {
+                            db.discard();
+                        }
+                        let value = value.ok().flatten();
+                        (index, value)
+                    })
+                },
+            )
+            .await
+            .unwrap_or_default();
+        values.sort_by_key(|(index, _)| *index);
+        values.into_iter().filter_map(|(_, value)| value).collect()
     }
     /// Whether a mounted module provides `id`, for a page that withholds a
     /// control rather than offering one that would answer `Unavailable`.

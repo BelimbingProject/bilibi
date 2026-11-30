@@ -19,8 +19,11 @@
 //! shape is refused.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, MutationBoundary, Result};
-use bilibi_module_registry::Services;
-use bilibi_ports::{PortError, Ports, SERVICE};
+use bilibi_module_registry::{Contribution, Provenance, Services};
+use bilibi_ports::{
+    Port, PortClient, PortError, PortFuture, PortProvider, Ports, RecordFact, RecordFactValue,
+    PORTS, RECORD_FACTS, SERVICE,
+};
 use bilibi_tenancy::Authentication;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -29,6 +32,38 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const ORDER_LINE: &str = "port_reference/orders.order_line";
+struct SlowFact;
+impl PortProvider for SlowFact {
+    fn call<'a>(
+        &'a self,
+        client: PortClient<'a>,
+        scope: &'a bilibi_tenancy::Scope,
+        _request: serde_json::Value,
+    ) -> PortFuture<'a> {
+        Box::pin(async move {
+            if scope.tenant() != 1 {
+                return Err(Error::Forbidden);
+            }
+            bilibi_ports::on_client!(client, |client| client
+                .query_one("SELECT pg_sleep(0.065)", &[])
+                .await)?;
+            bilibi_ports::answer(&RecordFactValue {
+                label: "Slow".into(),
+                value: "ready".into(),
+            })
+        })
+    }
+}
+static SLOW_FACT: SlowFact = SlowFact;
+const FACT_SOURCE: Provenance = Provenance {
+    module: "core/company",
+    source: file!(),
+    line: line!(),
+};
+inventory::submit! { Contribution::new(PORTS, "core/company.walkthrough_fact_one", FACT_SOURCE, &Port { provider: &SLOW_FACT }) }
+inventory::submit! { Contribution::new(PORTS, "core/company.walkthrough_fact_two", FACT_SOURCE, &Port { provider: &SLOW_FACT }) }
+inventory::submit! { Contribution::new(RECORD_FACTS, "core/company.walkthrough_fact_one", FACT_SOURCE, &RecordFact { record_kind: "walkthrough/facts", port: "core/company.walkthrough_fact_one" }) }
+inventory::submit! { Contribution::new(RECORD_FACTS, "core/company.walkthrough_fact_two", FACT_SOURCE, &RecordFact { record_kind: "walkthrough/facts", port: "core/company.walkthrough_fact_two" }) }
 
 /// This consumer's view of the documented request and answer; the answer
 /// carries more fields than it reads.
@@ -120,6 +155,19 @@ async fn main() -> Result<()> {
     let viewer = authentication
         .authenticate(&**client, 1, 2, "ports".into())
         .await?;
+
+    let started = std::time::Instant::now();
+    let facts = ports
+        .record_facts(db, &admin, "walkthrough/facts", "1")
+        .await;
+    assert_eq!(
+        facts.len(),
+        2,
+        "both delayed facts must finish within the shared deadline"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_millis(100));
+    println!("PASS: both delayed record facts finish within the shared deadline");
+    let client = db.get_mut().await?;
 
     if !ports.available(ORDER_LINE) {
         show(

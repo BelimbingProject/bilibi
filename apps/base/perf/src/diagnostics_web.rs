@@ -36,22 +36,34 @@ impl Pages {
         bilibi_authz::authorize_operator(&**c, scope, VIEW).await?;
         Ok(())
     }
-    async fn rows(&self, db: &Db) -> (Vec<Row>, bool) {
+    async fn rows(&self, db: &mut Db) -> (Vec<Row>, bool) {
         let mut rows = Vec::new();
         let mut unavailable = false;
-        // Together on the page's one connection (ADR 37), each under its own
-        // deadline; a provider that panics or fails marks the list partial.
-        let reads = self.providers.iter().map(|&provider| {
-            let settings = &self.settings;
-            std::panic::AssertUnwindSafe(tokio::time::timeout(
-                PROVIDER_TIMEOUT,
-                (provider.read)(db, settings),
-            ))
-            .catch_unwind()
-        });
-        for result in futures_util::future::join_all(reads).await {
+        let settings = self.settings.clone();
+        let reads = db
+            .parallel(
+                self.providers.as_ref().clone(),
+                4,
+                tokio::time::Instant::now() + PROVIDER_TIMEOUT,
+                move |db, provider| {
+                    let settings = settings.clone();
+                    Box::pin(async move {
+                        let result = std::panic::AssertUnwindSafe((provider.read)(db, &settings))
+                            .catch_unwind()
+                            .await;
+                        if result.is_err() {
+                            db.discard();
+                        }
+                        result
+                    })
+                },
+            )
+            .await;
+        let reads = reads.unwrap_or_default();
+        unavailable |= reads.len() != self.providers.len();
+        for result in reads {
             match result {
-                Ok(Ok(Ok(found))) => rows.extend(found),
+                Ok(Ok(found)) => rows.extend(found),
                 _ => unavailable = true,
             }
         }
@@ -191,7 +203,7 @@ impl State {
             columns,
         })
     }
-    async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn body(&self, db: &mut Db, scope: &Scope) -> Result<String> {
         self.pages.authorize(db, scope).await?;
         let client = db.get().await?;
         let locale = self
