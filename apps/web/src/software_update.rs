@@ -141,6 +141,7 @@ pub async fn software_update(pool: &bilibi_database_pool::Pool, args: &[String])
     }
     print_review(&preview["instance"], facts);
 
+    db.release();
     let code = prompt_code()?;
     let presented = scope.clone().presenting_step_up(&code);
     let committed = plans
@@ -283,6 +284,7 @@ async fn follow(registry: &Registry, db: &mut Db, scope: &Scope, job_id: i64) ->
             Ok(reply) => reply,
             Err(error) => {
                 eprintln!("Waiting for the database after the switch: {error}");
+                db.discard();
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -308,7 +310,10 @@ async fn follow(registry: &Registry, db: &mut Db, scope: &Scope, job_id: i64) ->
             }
         }
         match job["state"].as_str().unwrap_or("") {
-            "queued" | "running" => tokio::time::sleep(Duration::from_secs(1)).await,
+            "queued" | "running" => {
+                db.release();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
             "done" => {
                 println!(
                     "Done: {}",

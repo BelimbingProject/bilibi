@@ -303,7 +303,7 @@ impl Reviews {
 
     pub async fn status(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &bilibi_tenancy::Scope,
         id: &str,
         wait_seconds: u64,
@@ -313,11 +313,17 @@ impl Reviews {
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
         self.end_orphaned(db, scope.tenant(), scope.user()).await?;
-        let read = || async {
+        async fn read(
+            db: &Db,
+            scope: &bilibi_tenancy::Scope,
+            id: &str,
+            connection: i64,
+            session: &[u8],
+        ) -> Result<Value> {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let row = client.query_opt(
                 "SELECT status,outcome,browser_session_hash=$5 FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4",
-                &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
+                &[&id, &scope.tenant(), &scope.user(), &connection, &session],
             ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::NotFound)?;
             if !row.get::<_, bool>(2) {
                 return Err(Error::Forbidden);
@@ -325,12 +331,13 @@ impl Reviews {
             Ok::<Value, Error>(
                 json!({"review_id":id,"status":row.get::<_,String>(0),"outcome":row.get::<_,Option<Value>>(1)}),
             )
-        };
-        let first = read().await?;
+        }
+        let mut receiver = self.changed.subscribe();
+        let first = read(db, scope, id, agent.connection(), session).await?;
         if !matches!(first["status"].as_str(), Some("open" | "refused")) || wait_seconds == 0 {
             return Ok(first);
         }
-        let mut receiver = self.changed.subscribe();
+        db.release();
         let wait = Duration::from_secs(wait_seconds.min(25));
         let _ = tokio::time::timeout(wait, async {
             loop {
@@ -340,7 +347,7 @@ impl Reviews {
             }
         })
         .await;
-        read().await
+        read(db, scope, id, agent.connection(), session).await
     }
 }
 
