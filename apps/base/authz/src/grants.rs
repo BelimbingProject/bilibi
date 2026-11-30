@@ -295,7 +295,8 @@ impl Grants {
     /// tenant-wide full-access assignment, so it is never left without
     /// someone who can administer it. A tenant with no full-access account
     /// keeps its last tenant-wide Tenant Owner (`tenant_owner`) the same way.
-    /// Only an assignment held directly counts, never one through a group.
+    /// For Tenant Owner only an assignment held directly counts, never one
+    /// through a group.
     async fn validate_removal(
         &self,
         client: &(impl GenericClient + Sync),
@@ -314,7 +315,7 @@ impl Grants {
         // still-invited holder cannot administer the tenant.
         let another: bool = client
             .query_one(
-                "SELECT EXISTS(SELECT 1 FROM authz_roles_for($1,NULL,NULL) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id JOIN users u ON u.tenant_id=p.tenant_id AND u.id=p.user_id AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL WHERE (r.grant_all OR ($4 AND r.is_system AND r.code='tenant_owner')) AND p.company_id IS NULL AND p.via IS NULL AND NOT (p.user_id=$2 AND p.role_id=$3))",
+                "SELECT EXISTS(SELECT 1 FROM authz_roles_for($1,NULL,NULL) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id JOIN users u ON u.tenant_id=p.tenant_id AND u.id=p.user_id AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL WHERE (r.grant_all OR ($4 AND r.is_system AND r.code='tenant_owner' AND p.via IS NULL)) AND p.company_id IS NULL AND NOT (p.user_id=$2 AND p.role_id=$3))",
                 &[&actor.tenant(), &user, &role, &tenant_owner],
             )
             .await?
