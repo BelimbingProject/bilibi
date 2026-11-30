@@ -52,7 +52,8 @@ pub(super) fn application_version(
     })
 }
 
-/// A nightly says when it was built: `build ddmm-hh:mm` in the top-bar time
+/// A nightly (`nightly-YYYY-MM-DD`, or `nightly-YYYY-MM-DD-HHMM` when one day
+/// has several) says when it was built: `build ddmm-hh:mm` in the top-bar time
 /// zone from the record's `built_at` instant, or `build ddmm` from the tag's
 /// date when the record has no valid `built_at`.
 fn nightly_badge(
@@ -60,8 +61,16 @@ fn nightly_badge(
     built: Option<jiff::Timestamp>,
     display: &DisplayContext,
 ) -> Option<VersionBadge> {
-    let date = nightly.parse::<jiff::civil::Date>().ok()?;
-    if nightly != date.to_string() || nightly.len() != 10 {
+    let (day, time) = nightly.split_at_checked(10)?;
+    let date = day.parse::<jiff::civil::Date>().ok()?;
+    let time_ok = time.is_empty()
+        || time.strip_prefix('-').is_some_and(|hhmm| {
+            hhmm.len() == 4
+                && hhmm.bytes().all(|byte| byte.is_ascii_digit())
+                && &hhmm[..2] < "24"
+                && &hhmm[2..] < "60"
+        });
+    if day != date.to_string() || !time_ok {
         return None;
     }
     let Some(built) = built else {
