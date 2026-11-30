@@ -850,17 +850,6 @@ impl RoleCreate {
             selected_capabilities: Vec::new(),
         })
     }
-    fn suggested_code(name: &str) -> String {
-        let code = name
-            .chars()
-            .flat_map(char::to_lowercase)
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect::<String>();
-        code.split('_')
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("_")
-    }
     async fn permission_choices(&self, scope: &Scope) -> Result<bilibi_ui::PermissionChoices> {
         let options = self.visible_permissions(scope).await?;
         Ok(bilibi_ui::PermissionChoices {
@@ -1011,7 +1000,7 @@ impl LiveState<Scope, Error> for RoleCreate {
                                 description,
                             };
                             if !self.editing_code {
-                                self.role.code = Self::suggested_code(&self.role.name);
+                                self.role.code = roles::suggested_code(&self.role.name);
                             }
                             self.company_query = company_search;
                         }
@@ -1042,7 +1031,7 @@ impl LiveState<Scope, Error> for RoleCreate {
                                 description: description.trim().to_owned(),
                             };
                             if !self.editing_code {
-                                self.role.code = Self::suggested_code(&self.role.name);
+                                self.role.code = roles::suggested_code(&self.role.name);
                             }
                             // The source's `validate_inclusion`: a value the
                             // picker never offered is a field error.

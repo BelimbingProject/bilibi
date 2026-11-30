@@ -97,11 +97,21 @@ async fn role(
     scope: &Scope,
     id: i64,
 ) -> bilibi_agent_api::Result<roles::RoleDetails> {
+    role_named(client, scope, id, "role_id").await
+}
+
+/// [`role`], refusing an unknown id under the input `field` that named it.
+async fn role_named(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    id: i64,
+    field: &str,
+) -> bilibi_agent_api::Result<roles::RoleDetails> {
     let bound = bound()?;
     let companies = bound.grants.visible_companies(client, scope).await?;
     roles::get(client, scope, &companies, id)
         .await?
-        .ok_or_else(|| bilibi_agent_api::invalid("role_id", "is not a role of this tenant"))
+        .ok_or_else(|| bilibi_agent_api::invalid(field, "is not a role of this tenant"))
 }
 
 /// The escalation guard (`core/user` account page), as `Grants` rechecks
@@ -124,6 +134,7 @@ async fn guard(
 
 enum Read {
     Roles,
+    Capabilities,
     AutomationConsents,
     SystemPrincipals,
 }
@@ -161,6 +172,7 @@ impl ReadHandler for Read {
                         "total": page.total_entries,
                     })
                 }
+                Self::Capabilities => grantable(bound, &**client, scope).await?,
                 Self::SystemPrincipals => principals::list(bound, &**client, scope).await?,
                 Self::AutomationConsents => consent::list(bound, &**client, scope).await?,
             };
@@ -169,7 +181,150 @@ impl ReadHandler for Read {
     }
 }
 
+/// The staff capabilities this person may put on a role: those they hold
+/// across the tenant, as the Roles page's permission picker offers them.
+async fn grantable(
+    bound: &Bound,
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+) -> bilibi_agent_api::Result<Value> {
+    let held =
+        bilibi_authz::effective_capabilities_in_company(client, scope, scope.user(), None).await?;
+    let capabilities = bound
+        .grants
+        .vocabulary()
+        .capabilities
+        .iter()
+        .filter(|(key, owned)| {
+            !matches!(
+                owned.definition.audience,
+                bilibi_authz::Audience::Portal | bilibi_authz::Audience::Owner
+            ) && held.reaches(key, Reach::All)
+        })
+        .map(|(key, owned)| {
+            json!({
+                "key": key,
+                "module": owned.provenance.module,
+                "reach": owned.definition.reach,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"capabilities": capabilities}))
+}
+
+/// Whether `key` is a registered capability a custom staff role may hold.
+fn staff(grants: &Grants, key: &str) -> bool {
+    grants
+        .vocabulary()
+        .capabilities
+        .get(key)
+        .is_some_and(|owned| {
+            !matches!(
+                owned.definition.audience,
+                bilibi_authz::Audience::Portal | bilibi_authz::Audience::Owner
+            )
+        })
+}
+
+/// The capabilities a new role starts with: a copy of `copy_from_role_id`'s
+/// (each at its source reach) and the listed `capabilities` (all records),
+/// by key. A full-access role has no list to copy.
+async fn starting_capabilities(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<(Option<RoleSummary>, Vec<(String, Reach)>)> {
+    let grants = &bound()?.grants;
+    let mut chosen = std::collections::BTreeMap::new();
+    let source = match input.get("copy_from_role_id") {
+        None | Some(Value::Null) => None,
+        Some(_) => {
+            let details = role_named(
+                client,
+                scope,
+                positive(input, "copy_from_role_id")?,
+                "copy_from_role_id",
+            )
+            .await?;
+            if details.role.grant_all {
+                return Err(bilibi_agent_api::invalid(
+                    "copy_from_role_id",
+                    "is a full-access role; its access cannot be copied into a custom role",
+                ));
+            }
+            for held in details.capabilities {
+                if !staff(grants, &held.key) {
+                    return Err(bilibi_agent_api::invalid(
+                        "copy_from_role_id",
+                        format!("grants {}, which a custom staff role cannot hold", held.key),
+                    ));
+                }
+                chosen.insert(held.key, held.reach);
+            }
+            Some(details.role)
+        }
+    };
+    for (at, key) in input["capabilities"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        let key = key.as_str().unwrap_or_default();
+        if !staff(grants, key) {
+            return Err(bilibi_agent_api::invalid(
+                &format!("capabilities[{at}]"),
+                "is not a staff capability; list them with base.authz_agent.capability.list",
+            ));
+        }
+        chosen.insert(key.to_owned(), Reach::All);
+    }
+    Ok((source, chosen.into_iter().collect()))
+}
+
+/// The role the create input names, trimmed as the Roles page trims it. The
+/// company defaults to the connection's current company; the code to the
+/// one the name suggests.
+fn new_role(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<roles::NewRole> {
+    let name = bilibi_agent_api::text_field(input, "name")
+        .trim()
+        .to_owned();
+    let code = match bilibi_agent_api::text_field(input, "code").trim() {
+        "" => roles::suggested_code(&name),
+        code => code.to_owned(),
+    };
+    let company_id = match input.get("company_id") {
+        None | Some(Value::Null) => scope.current_company().map(|id| id.get()),
+        Some(_) => Some(positive(input, "company_id")?),
+    };
+    Ok(roles::NewRole {
+        company_id,
+        name,
+        code,
+        description: bilibi_agent_api::text_field(input, "description")
+            .trim()
+            .to_owned(),
+    })
+}
+
+fn role_errors(errors: roles::RoleErrors) -> bilibi_agent_api::Error {
+    let mut fields = std::collections::BTreeMap::new();
+    for (field, messages) in [
+        ("company_id", errors.company_id),
+        ("name", errors.name),
+        ("code", errors.code),
+        ("description", errors.description),
+    ] {
+        if !messages.is_empty() {
+            fields.insert(field.to_owned(), messages);
+        }
+    }
+    bilibi_agent_api::Error::InvalidInput(fields)
+}
+
 enum Write {
+    CreateRole,
     PrincipalRole,
     GrantAllRole,
     PrincipalCapability,
@@ -188,6 +343,55 @@ async fn review(
 ) -> bilibi_agent_api::Result<Value> {
     let bound = bound()?;
     match write {
+        Write::CreateRole => {
+            let role = new_role(scope, input)?;
+            let (source, capabilities) = starting_capabilities(client, scope, input).await?;
+            let errors = bound
+                .grants
+                .check_role_create(client, scope, &role, &capabilities)
+                .await?;
+            if !errors.is_empty() {
+                return Err(role_errors(errors));
+            }
+            let summary = match &source {
+                Some(source) => format!(
+                    "Create the {} role with a copy of the {} role's {} capabilities",
+                    role.name,
+                    source.name,
+                    capabilities.len()
+                ),
+                None if capabilities.is_empty() => {
+                    format!("Create the {} role with no capabilities", role.name)
+                }
+                None => format!(
+                    "Create the {} role with {} capabilities",
+                    role.name,
+                    capabilities.len()
+                ),
+            };
+            // Each capability reads as its key, with its reach only when it
+            // is narrower than all records.
+            let granted = capabilities
+                .iter()
+                .map(|(key, reach)| match reach {
+                    Reach::All => key.clone(),
+                    reach => format!("{key} ({})", reach.label().to_lowercase()),
+                })
+                .collect::<Vec<_>>();
+            let mut facts = json!({
+                "summary": summary,
+                "company_id": role.company_id, "name": role.name, "code": role.code,
+                "capabilities": granted,
+                "step_up": if capabilities.is_empty() { vec![] } else { vec![STEP_UP_ROLE_CAPABILITY] },
+            });
+            if !role.description.is_empty() {
+                facts["description"] = json!(role.description);
+            }
+            if let Some(source) = &source {
+                facts["copied_from"] = json!(source.name);
+            }
+            Ok(facts)
+        }
         Write::SystemPrincipal => principals::review(bound, client, scope, input).await,
         Write::AutomationConsent => consent::review(client, scope, input).await,
         Write::PrincipalRole | Write::GrantAllRole => {
@@ -365,6 +569,24 @@ impl WriteHandler for Write {
             let facts = review(self, tx.sql(), scope, input).await?;
             let grants = bound()?.grants.clone();
             match self {
+                Self::CreateRole => {
+                    let role = new_role(scope, input)?;
+                    let (_, capabilities) = starting_capabilities(tx.sql(), scope, input).await?;
+                    return match grants
+                        .create_role_in(tx, scope, &role, &capabilities)
+                        .await?
+                    {
+                        bilibi_authz::grants::CreatedRole::Created(id) => {
+                            let mut facts = facts;
+                            facts["role_id"] = json!(id);
+                            facts["path"] = json!(format!("/authz/roles/{id}"));
+                            Ok(facts.into())
+                        }
+                        bilibi_authz::grants::CreatedRole::Refused(errors) => {
+                            Err(role_errors(errors))
+                        }
+                    };
+                }
                 Self::SystemPrincipal => {
                     let principal = facts["principal"].as_str().ok_or(Error::Internal)?;
                     let key = facts["capability"].as_str().ok_or(Error::Internal)?;
@@ -439,6 +661,19 @@ fn list_schema() -> Value {
 fn assignment_schema() -> Value {
     json!({"type":"object","properties":{"company_id":{"type":"integer","nullable":true,"minimum":1},"valid_from":{"type":"string","nullable":true,"format":"date"},"valid_until":{"type":"string","nullable":true,"format":"date"},"purpose":{"type":"string","maxLength":1000}}})
 }
+fn create_role_schema() -> Value {
+    json!({"type":"object","required":["name"],"properties":{
+        "name":{"type":"string","maxLength":255},
+        "code":{"type":"string","maxLength":255,"description":"Lowercase letters, digits and underscores. Omit to use the one the name suggests (Sales Staff: sales_staff)."},
+        "description":{"type":"string","maxLength":1000},
+        "company_id":{"type":"integer","minimum":1,"description":"The company that owns the role. Omit for your current company."},
+        "copy_from_role_id":{"type":"integer","minimum":1,"description":"Start with a copy of this role's capabilities, each at the same reach. A full-access role cannot be copied."},
+        "capabilities":{"type":"array","items":capability_schema(),"description":"Capability keys to grant on all records, added to any copy. List the ones you may grant with base.authz_agent.capability.list."}
+    }})
+}
+fn capabilities_output() -> Value {
+    json!({"type":"object","description":"capabilities: each staff capability you may grant to a role, with key, module and reach (whether it can be limited to own or team records)."})
+}
 fn principal_role_schema() -> Value {
     json!({"type":"object","required":["user_id","role_id","assigned"],"properties":{"user_id":id_schema(),"role_id":id_schema(),"assigned":{"type":"boolean"},"assignment":assignment_schema()}})
 }
@@ -478,6 +713,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/authz_agent", Provenan
     operations: &[
         Operation { key:principals::LIST, title:"List system principal access", summary:"Inspect every installed system principal's declared capabilities, this tenant's stored rules and effective access.", keywords:&["system","principal","automation","grant"], capability:SYSTEM_LIST, input:empty_schema, output:principals::output_schema, handler:Handler::Read(&Read::SystemPrincipals),channels:Channels::Every,step_up:&[] },
         Operation { key:principals::SET, title:"Change system principal access", summary:"Allow, deny or clear a stored rule within an installed principal's declared bounds. Requires the latest stored rule as expected_rule; refuses stale reviews. Clearing restores any standing grant.", keywords:&["system","principal","automation","grant","withdraw","deny"], capability:SYSTEM_LIST, input:principals::input_schema, output:review_output, handler:Handler::SafeWrite(&Write::SystemPrincipal),channels:Channels::Every,step_up:&[STEP_UP_SYSTEM] },
+        Operation { key:"base.authz_agent.capability.list", title:"List capabilities you may grant", summary:"Every staff capability you hold across the tenant and so may put on a role, with its module and whether it can be limited to own or team records.", keywords:&["capability","permission","access","role","grant"], capability:LIST, input:empty_schema, output:capabilities_output, handler:Handler::Read(&Read::Capabilities),channels:Channels::Every,step_up:&[] },
+        Operation { key:"base.authz_agent.role.create", title:"Create a role", summary:"Create a custom role owned by a company, empty, as a copy of another role's capabilities or with listed capabilities. You can only grant what you hold. Step-up: base.authz.role_capability.set when it starts with capabilities.", keywords:&["role","create","new","copy","duplicate","access"], capability:roles::CREATE, input:create_role_schema, output:review_output, handler:Handler::SafeWrite(&Write::CreateRole),channels:Channels::Every,step_up:&[STEP_UP_ROLE_CAPABILITY] },
         Operation { key:"base.authz_agent.role.list", title:"List roles", summary:"The tenant's authorization roles with their ids, codes and whether they grant full access.", keywords:&["role","authorization","access"], capability:LIST, input:list_schema, output:roles_output, handler:Handler::Read(&Read::Roles),channels:Channels::Every,step_up:&[] },
         Operation { key:consent::LIST, title:"List automation consent", summary:"List installation-wide schedules and event subscriptions that want to act in this tenant, with this tenant's consent state.", keywords:&["schedule","events","automation","consent"], capability:SYSTEM_LIST, input:empty_schema, output:consents_output, handler:Handler::Read(&Read::AutomationConsents),channels:Channels::Every,step_up:&[] },
         Operation { key:consent::SET, title:"Change automation consent", summary:"Grant or withdraw this tenant's consent for all installation-wide schedules or all event subscriptions through Authz's audited system-principal grant.", keywords:&["schedule","events","automation","consent","grant","withdraw"], capability:SYSTEM_LIST, input:consent_schema, output:review_output, handler:Handler::SafeWrite(&Write::AutomationConsent),channels:Channels::Every,step_up:&[STEP_UP_SYSTEM] },
@@ -487,7 +724,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/authz_agent", Provenan
         Operation { key:"base.authz_agent.role_capability.set", title:"Change a role's capabilities", summary:"Grant or remove one capability on a custom role, or change how far it reaches (own, team or all records). System roles are refused. Step-up: base.authz.role_capability.set.", keywords:&["role","capability","grant"], capability:UPDATE, input:role_capability_schema, output:review_output, handler:Handler::SafeWrite(&Write::RoleCapability),channels:Channels::Every,step_up:&[STEP_UP_ROLE_CAPABILITY] },
     ],
     guides: &[Guide { key:"base.authz_agent", title:"Roles, capability grants and automation consent", summary:"Who may do what in this tenant, including whether scheduled work and event subscriptions may act here.", keywords:&["role","capability","grant","access","core_admin","schedule","events","automation","consent"], capability:LIST,
-        body:"Read base.authz_agent.system_principal.list to inspect installed system principals and their declared capability bounds. Change a pair through reviewed base.authz_agent.system_principal.set with principal, capability, rule (allow, deny or clear), and expected_rule copied from the latest read. Allow requires grant authority and the capability without a company bound; deny requires grant authority; clear requires revoke authority and restores any standing grant. A deny wins. Declaration grants nothing. List roles with base.authz_agent.role.list to find a role id. Read base.authz_agent.automation_consent.list before changing whether installation-wide scheduled work or event subscriptions may act in this tenant; change either group through one reviewed base.authz_agent.automation_consent.set plan. Changes are reviewed plans: plan, show the review to the person, then commit. You can only grant what your person holds; a full-access role such as Core Administrator only if your person has full access. Every change is a two-factor (step-up) operation: a commit may answer step_up_required naming the operation; then ask the person for the current code from their authenticator app and commit the same plan again with step_up_code. A code is used once and opens a window for this connection, so further changes soon after may pass without one, unless the tenant asks every time. Impersonation is never available to agents." }],
+        body:"Read base.authz_agent.system_principal.list to inspect installed system principals and their declared capability bounds. Change a pair through reviewed base.authz_agent.system_principal.set with principal, capability, rule (allow, deny or clear), and expected_rule copied from the latest read. Allow requires grant authority and the capability without a company bound; deny requires grant authority; clear requires revoke authority and restores any standing grant. A deny wins. Declaration grants nothing. List roles with base.authz_agent.role.list to find a role id. Create a custom role with base.authz_agent.role.create: give a name (the code follows from it), an optional description, and either copy_from_role_id to start from another role's capabilities or capabilities to list them; base.authz_agent.capability.list names the ones you may grant. For everyday access without administration, copy a role that already gives it (such as Staff, when base.authz_agent.role.list lists it) rather than choosing keys by their names. Then give it to people with base.authz_agent.principal_role.set or with the roles of a core.user.invitation.create. Read base.authz_agent.automation_consent.list before changing whether installation-wide scheduled work or event subscriptions may act in this tenant; change either group through one reviewed base.authz_agent.automation_consent.set plan. Changes are reviewed plans: plan, show the review to the person, then commit. You can only grant what your person holds; a full-access role such as Core Administrator only if your person has full access. Every change is a two-factor (step-up) operation: a commit may answer step_up_required naming the operation; then ask the person for the current code from their authenticator app and commit the same plan again with step_up_code. A code is used once and opens a window for this connection, so further changes soon after may pass without one, unless the tenant asks every time. Impersonation is never available to agents." }],
 }) }
 
 inventory::submit! { Contribution::new(

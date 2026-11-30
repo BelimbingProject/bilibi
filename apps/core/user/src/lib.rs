@@ -24,6 +24,7 @@ mod identity;
 mod identity_lifecycle;
 pub mod impersonation;
 mod inbox;
+mod invitations_agent;
 mod memberships;
 pub mod notifications;
 mod ownership;
@@ -75,7 +76,8 @@ pub use identity_lifecycle::{
     IdentityLifecycleError, IdentityRecovery, RETENTION_DAYS_KEY as IDENTITY_RETENTION_DAYS_KEY,
 };
 pub use memberships::{
-    Invitation, InvitationAcceptance, InvitationError, InvitationInput, INVITATION_DAYS_KEY,
+    Invitation, InvitationAcceptance, InvitationError, InvitationInput, OpenInvitation,
+    INVITATION_DAYS_KEY,
 };
 pub use notifications::{unread, Notifications};
 pub use ownership::{OwnershipError, OwnershipOffer, OwnershipState, OFFER_MINUTES};
@@ -338,6 +340,7 @@ inventory::submit! {
             users.step_up.bind_session(authenticator)?;
             bilibi_company::bind_work_access(users.clone())?;
             desks_agent::bind(users.clone())?;
+            invitations_agent::bind(users.clone())?;
             preference_operations::bind(users.clone())?;
             reset::bind(users.settings.clone())?;
             two_factor::bind(users.clone())?;

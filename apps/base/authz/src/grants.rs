@@ -689,32 +689,66 @@ impl Grants {
         if !errors.is_empty() {
             return Ok(CreatedRole::Refused(errors));
         }
-        let company = role
-            .company_id
-            .and_then(|id| OrganisationId::new(id).ok())
-            .ok_or(Error::Invalid)?;
-        if !capabilities.is_empty() {
-            let errors = {
-                let client = self.db.get().await?;
-                self.validate_role_create(&**client, actor, company, role, capabilities)
-                    .await?
-            };
-            if !errors.is_empty() {
-                return Ok(CreatedRole::Refused(errors));
-            }
-            self.step_up
-                .require(
-                    actor,
-                    step_up::ROLE_CAPABILITY,
-                    &format!("create role:{}", role.code),
-                )
-                .await?;
-        }
+        let capabilities = capabilities
+            .iter()
+            .map(|key| (key.clone(), Reach::All))
+            .collect::<Vec<_>>();
         let mut client = self.db.get().await?;
         let mut tx = self
             .boundary
             .begin(&mut client, actor.mutation_context("authz.role.create"))
             .await?;
+        let created = self
+            .create_role_in(&mut tx, actor, role, &capabilities)
+            .await?;
+        if let CreatedRole::Created(_) = created {
+            tx.commit().await?;
+        }
+        Ok(created)
+    }
+
+    /// Whether [`Grants::create_role_in`] would create `role` with
+    /// `capabilities`, read without writing: the same field errors, company
+    /// proof and escalation guard, for an agent's review.
+    pub async fn check_role_create(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+        role: &NewRole,
+        capabilities: &[(String, Reach)],
+    ) -> Result<RoleErrors> {
+        let errors = crate::roles::validate(role);
+        if !errors.is_empty() {
+            return Ok(errors);
+        }
+        let company = role
+            .company_id
+            .and_then(|id| OrganisationId::new(id).ok())
+            .ok_or(Error::Invalid)?;
+        self.validate_role_create(client, actor, company, role, capabilities)
+            .await
+    }
+
+    /// [`Grants::create_role_with_capabilities`] inside the caller's audited
+    /// transaction (an agent plan's commit), with each capability at its own
+    /// reach (a copied role keeps its source's reach). The same field errors,
+    /// company proof, escalation guard and step-up; a refusal writes nothing,
+    /// and the caller commits.
+    pub async fn create_role_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        role: &NewRole,
+        capabilities: &[(String, Reach)],
+    ) -> Result<CreatedRole> {
+        let errors = crate::roles::validate(role);
+        if !errors.is_empty() {
+            return Ok(CreatedRole::Refused(errors));
+        }
+        let company = role
+            .company_id
+            .and_then(|id| OrganisationId::new(id).ok())
+            .ok_or(Error::Invalid)?;
         let tenant = actor.tenant();
         // Serialize creates in the tenant so the uniqueness answer holds until
         // the insert; a refused create writes nothing and is rolled back.
@@ -730,24 +764,31 @@ impl Grants {
         if !errors.is_empty() {
             return Ok(CreatedRole::Refused(errors));
         }
+        if !capabilities.is_empty() {
+            self.step_up
+                .require(
+                    actor,
+                    step_up::ROLE_CAPABILITY,
+                    &format!("create role:{}", role.code),
+                )
+                .await?;
+        }
         let role = role.clone();
         let owner = company.get();
         let id = tx.mutate(|sql|Box::pin(async move {
             let id:i64=sql.query_one("INSERT INTO roles(tenant_id,company_id,name,code,description,is_system,grant_all) VALUES($1,$2,$3,$4,$5,false,false) RETURNING id",&[&tenant,&owner,&role.name,&role.code,&role.description]).await?.get(0);
             Ok((id,vec![Change{kind:"authz.role".into(),id,old:json!({}),new:json!({"company_id":owner,"name":role.name,"code":role.code,"description":role.description,"is_system":false,"grant_all":false})}]))
         })).await?;
-        for key in capabilities
+        let capabilities = capabilities
             .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-        {
-            let key = key.clone();
+            .map(|(key, reach)| (key.clone(), reach.code()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for (key, reach) in capabilities {
             tx.mutate(|sql| Box::pin(async move {
-                let reach = Reach::All.code();
                 sql.execute("INSERT INTO role_capabilities(tenant_id,role_id,capability,reach) VALUES($1,$2,$3,$4)", &[&tenant,&id,&key,&reach]).await?;
                 Ok(((), vec![Change {kind:"authz.role_capability".into(), id, old:json!({"capability":key,"granted":false,"reach":null}), new:json!({"capability":key,"granted":true,"reach":reach})}]))
             })).await?;
         }
-        tx.commit().await?;
         Ok(CreatedRole::Created(id))
     }
     async fn validate_role_create(
@@ -756,7 +797,7 @@ impl Grants {
         actor: &Scope,
         company: OrganisationId,
         role: &NewRole,
-        capabilities: &[String],
+        capabilities: &[(String, Reach)],
     ) -> Result<RoleErrors> {
         self.verify_user(client, actor, actor.user()).await?;
         authorize_key(client, actor, crate::roles::CREATE).await?;
@@ -784,9 +825,10 @@ impl Grants {
         }
         if errors.is_empty() && !capabilities.is_empty() {
             authorize_key(client, actor, crate::roles::UPDATE).await?;
-            for key in capabilities {
+            for (key, reach) in capabilities {
                 self.staff_key(key, false)?;
-                Self::verify_role_capability_reach(client, actor, key, Reach::All).await?;
+                self.reach_supported(key, *reach)?;
+                Self::verify_role_capability_reach(client, actor, key, *reach).await?;
             }
         }
         Ok(errors)

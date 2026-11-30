@@ -365,6 +365,21 @@ impl RoleErrors {
     }
 }
 
+/// The code a role's name suggests: lowercase ASCII words joined by
+/// underscores. The Roles page fills it in until the person edits it, and an
+/// agent's create uses it when no code is given.
+pub fn suggested_code(name: &str) -> String {
+    let code = name
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect::<String>();
+    code.split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
 /// The source's `form_changeset`: required company/name/code, length bounds
 /// and the code alphabet. Uniqueness and the company's standing are the
 /// write's to decide.

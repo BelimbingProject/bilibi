@@ -195,9 +195,9 @@ current company](#the-current-company)), `core.company.duplicates` and
 [Duplicate candidates](#duplicate-candidates) and
 [Company hierarchies](#company-hierarchies)) and `core.company.create`
 (a reviewed safe write: preview shares create's validation and code check, then reserves its code within the ordered plan; commit re-previews each operation and writes through the plan's transaction), plus `core.company.update` (a reviewed
-custom-field-only write using the supplied Company version, a nonempty `fields`
+write using the supplied Company version, a nonempty `fields`
 patch, null to clear an optional field, and commit-time reach, restriction,
-version and value checks). Preview requires Company view permission before it
+version and value checks). Its `fields` take the Company's own facts (`name`, `code`, `legal_name`, `registration_number`, `tax_id`, `jurisdiction`, `email`, `phone`, `website`, `revenue`) beside contributed and custom fields; each fact goes through the page's own inline edit (`edit_in`) on the plan's transaction, one field at a time, and the contributed fields follow at the resulting version. Preview refuses a `code` another company holds or an earlier step of the plan reserved, as create does. Preview requires Company view permission before it
 shows before/after values;
 the result returns the Company ID, new version and path for Get readback. The
 `core.company` guide documents both. A restricted
