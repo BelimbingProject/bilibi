@@ -6,14 +6,22 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use tokio_postgres::GenericClient;
 
+/// A named principal, and the platform operator running a tenant's setup,
+/// hold no roles in the tenant, so no role's restriction can be shown not to
+/// bind them: every restriction in the tenant applies.
+pub(crate) fn holds_no_roles(scope: &Scope) -> bool {
+    scope.principal().is_some() || scope.setup_operator().is_some()
+}
+
 /// All restrictions for an actor, in one fresh database read. Any restricting
 /// role wins, including alongside an admin/grant_all role. A named principal
-/// holds no roles, so every restriction in its tenant applies to it.
+/// holds no roles, so every restriction in its tenant applies to it, as for
+/// the operator running the tenant's setup.
 pub async fn restricted(
     client: &impl GenericClient,
     scope: &Scope,
 ) -> Result<BTreeMap<String, HashSet<String>>> {
-    let rows = if scope.principal().is_some() {
+    let rows = if holds_no_roles(scope) {
         client
             .query(SYSTEM_RESTRICTIONS, &[&scope.tenant()])
             .await?
@@ -32,7 +40,7 @@ pub async fn restriction_modes(
     scope: &Scope,
 ) -> Result<BTreeMap<String, BTreeMap<String, &'static str>>> {
     let tenant = scope.tenant();
-    let rows = if scope.principal().is_some() {
+    let rows = if holds_no_roles(scope) {
         client
             .query(
                 "SELECT table_id,field_id,bool_and(mode='mask') FROM field_restrictions WHERE tenant_id=$1 GROUP BY table_id,field_id",
@@ -68,7 +76,7 @@ pub async fn restricted_read(
     client: &dyn ReadClient,
     scope: &Scope,
 ) -> Result<BTreeMap<String, HashSet<String>>> {
-    let rows = if scope.principal().is_some() {
+    let rows = if holds_no_roles(scope) {
         client
             .query(SYSTEM_RESTRICTIONS, &[&scope.tenant()])
             .await?

@@ -746,10 +746,10 @@ pub async fn restrictions_for(
     if table.is_empty() || table.len() > 200 {
         return Err(Error::Invalid);
     }
-    // A principal holds no roles, so no role's restriction can be shown to
-    // hold for it: every field any role in the tenant is restricted from stays
-    // withheld.
-    if scope.principal().is_some() {
+    // A principal or a tenant-setup operator holds no roles, so no role's
+    // restriction can be shown not to bind it: every field any role in the
+    // tenant is restricted from stays withheld.
+    if fields::holds_no_roles(scope) {
         return Ok(client.query("SELECT DISTINCT field_id FROM field_restrictions WHERE tenant_id=$1 AND table_id=$2",&[&scope.tenant(),&table]).await?.iter().map(|row|row.get(0)).collect());
     }
     let mut users = vec![scope.user()];

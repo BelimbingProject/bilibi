@@ -30,8 +30,8 @@ use bilibi_ui::{
     ColumnType, ColumnsOutcome, CommitStates, CommitStatus, ConfirmDialog, CreateButton,
     EmptyState, Field, FlashGroup, FlashMap, FlexRow, FlexTable, Form, Header, Html, IconButton,
     IconKind, InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, LivePanelStack,
-    Modal, MultiSelect, PageCounts, PageVariant, Pagination, SectionHeading, StatusKind,
-    TableEmpty, NO_FLASH,
+    Modal, MultiSelect, PageCounts, PageVariant, Pagination, Restricted, SectionHeading,
+    StatusKind, TableEmpty, NO_FLASH,
 };
 use bilibi_user::{InvitationError, InvitationInput, Membership};
 use serde_json::{json, Value};

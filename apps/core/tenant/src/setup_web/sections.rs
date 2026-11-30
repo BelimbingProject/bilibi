@@ -298,24 +298,25 @@ impl SetupPage {
                     _ => company.tax_id.clone(),
                 };
                 let key = format!("company-{}-{field}", company.id);
-                let mut inline = InlineField::new(
-                    key.replace('_', "-"),
-                    field,
-                    label,
-                    if masked.contains(field) {
-                        String::new()
-                    } else {
-                        value
-                    },
-                )
-                .version(company.version)
-                .status(self.statuses.get(&key));
+                if masked.contains(field) {
+                    row = row.slot(
+                        field,
+                        render(
+                            Restricted::new(key.replace('_', "-"))
+                                .reason("Restricted by this tenant"),
+                        )?,
+                    );
+                    continue;
+                }
+                let mut inline = InlineField::new(key.replace('_', "-"), field, label, value)
+                    .version(company.version)
+                    .status(self.statuses.get(&key));
                 inline.id_value = company.id.to_string();
                 inline.save_event = "save_company".into();
                 if field != "name" {
                     inline = inline.allow_empty();
                 }
-                if company.archived() || masked.contains(field) {
+                if company.archived() {
                     inline = inline.readonly();
                 }
                 row = row.slot(field, render(InlineEdit { field: inline })?);
