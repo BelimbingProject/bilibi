@@ -1010,5 +1010,7 @@ bilibi_menu::contribute!(
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/integration.pages", bilibi_module_registry::Provenance { module: "base/integration", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/integration.pages",
     contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Exchange actions write through the Integration facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
+        events: &["delete"],
+        reason: "ADR 01 follow-up: API exchange deletion.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

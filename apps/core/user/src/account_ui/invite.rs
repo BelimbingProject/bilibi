@@ -3,7 +3,8 @@
 //! `?user=<id>` (Change roles on an invited row of Users) starts from that
 //! open invitation; sending it again replaces it with the new roles.
 use super::*;
-use crate::{contributions::INVITE, FieldError, InvitationError, InvitationInput};
+use crate::{contributions::INVITE, FieldError, InvitationInput};
+use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     BackLink, Button, ButtonVariant, Choice, Field, Header, InputKind, MultiSelect, PageVariant,
@@ -304,30 +305,51 @@ impl LiveState<Scope, Error> for Invite {
                         self.notice = "One of those roles can no longer be assigned.".into();
                         return self.view(request.scope).await;
                     }
-                    match self
-                        .pages
-                        .users
-                        .invite_member(request.scope, &self.input)
-                        .await
-                    {
-                        Ok(_) => {
-                            self.invited = true;
-                            self.errors.clear();
+                    self.errors = crate::memberships::validate_invitation_input(&self.input);
+                    if !self.errors.is_empty() {
+                        return self.view(request.scope).await;
+                    }
+                    let call = Call {
+                        scope: request.scope,
+                        credential: request.credential,
+                        service: "core/user.pages",
+                        event: "invite",
+                        contract: crate::invitations_agent::CREATE,
+                    };
+                    let input = serde_json::json!({
+                        "name": self.input.name.trim(),
+                        "email": self.input.email.trim(),
+                        "role_ids": self.input.roles,
+                    });
+                    match self.pages.contracts.submit(&call, input).await {
+                        Ok(_) => self.invited = true,
+                        Err(ContractError::InvalidInput(errors)) => {
+                            for (field, messages) in errors {
+                                let label = match field.as_str() {
+                                    "name" => "name",
+                                    "email" => "email",
+                                    _ => "roles",
+                                };
+                                self.errors.extend(messages.into_iter().map(|message| {
+                                    FieldError {
+                                        field: label,
+                                        message,
+                                    }
+                                }));
+                            }
                         }
-                        Err(InvitationError::Validation(errors)) => self.errors = errors,
-                        Err(InvitationError::Access(Error::Unauthorized)) => {
-                            return Err(Error::Unauthorized);
+                        Err(ContractError::Backend(
+                            error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+                        )) => {
+                            return Err(error);
                         }
-                        Err(InvitationError::Access(Error::Forbidden)) => {
+                        Err(
+                            ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
+                        ) => {
                             self.notice =
                                 "You do not have permission to send this invitation.".into()
                         }
-                        Err(InvitationError::Access(error @ Error::StepUpRequired { .. })) => {
-                            return Err(error);
-                        }
-                        Err(InvitationError::Access(Error::Refused(reason))) => {
-                            self.notice = reason
-                        }
+                        Err(ContractError::Backend(Error::Refused(reason))) => self.notice = reason,
                         Err(_) => self.notice = "The invitation was not sent. Try again.".into(),
                     }
                 } else {

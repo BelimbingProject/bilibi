@@ -843,6 +843,9 @@ fn choice(
     .version(company.version)
     .status(status)
     .allow_empty();
+    if name == "legal_entity_type_id" {
+        field.save_event = "save_legal_entity_type".into();
+    }
     field.id_value = company.id.to_string();
     field.editable = editable;
     render(&InlineChoice {
@@ -1594,6 +1597,7 @@ pub(super) async fn detail(
         .allow_empty()
         .status(statuses.get(name));
         field.id_value = id.to_string();
+        field.save_event = "save_structured_field".into();
         field.editable = editable;
         field.class = "font-mono text-xs".into();
         field.input_class = "font-mono text-xs".into();

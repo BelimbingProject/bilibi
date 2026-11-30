@@ -1,14 +1,113 @@
 //! The company's time zone on its own page: `localization.timezone` at
 //! Company scope, owned by Base Datetime. This module adds no setting, no
-//! validator and no capability; it reads and writes that one definition through
-//! Base Settings, like System Settings does, so both doors share the validator,
-//! `admin.company.update` and the `settings.company.save` audit action.
+//! validator and no capability. Both doors call the same write through Base
+//! Settings and audit the Company setting change.
 use crate::{organisation, WriteError, UPDATE};
+use bilibi_agent_api::{
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
+    DEFINITIONS,
+};
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_datetime::TIMEZONE_KEY;
+use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{ScopeKind, Settings, Target};
 use bilibi_tenancy::{ReadClient, Scope};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::sync::{Arc, OnceLock};
+
+pub(crate) const SET: &str = "core.company.time_zone.set";
+static SETTINGS: OnceLock<Arc<Settings>> = OnceLock::new();
+
+pub(crate) fn bind(settings: Arc<Settings>) -> bilibi_module_registry::Result<()> {
+    SETTINGS.set(settings).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service("duplicate company time zone binding".into())
+    })
+}
+
+fn input(value: &Value) -> bilibi_agent_api::Result<(i64, Option<&str>)> {
+    let company = value["company_id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| bilibi_agent_api::invalid("company_id", "must be a positive ID"))?;
+    let zone = value["time_zone"].as_str();
+    if zone.is_some_and(|zone| !bilibi_datetime::valid_timezone(zone)) {
+        return Err(bilibi_agent_api::invalid(
+            "time_zone",
+            "must be a valid IANA time zone",
+        ));
+    }
+    Ok((company, zone))
+}
+
+struct Set;
+
+impl WriteHandler for Set {
+    fn owner(&self) -> &'static str {
+        "core/company"
+    }
+
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (company, zone) = input(value)?;
+            super::agent_operations::authorize_update_target(client, scope, company).await?;
+            Ok(json!({"company_id": company, "time_zone": zone, "inherits_tenant": zone.is_none()}).into())
+        })
+    }
+
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (company, zone) = input(value)?;
+            let settings = SETTINGS.get().ok_or(Error::Internal)?;
+            write(settings, tx, scope, company, zone)
+                .await
+                .map_err(|error| match error {
+                    WriteError::Access(error) => error,
+                    WriteError::Archived => Error::Forbidden,
+                    _ => Error::Internal,
+                })?;
+            Ok(json!({"company_id": company, "time_zone": zone, "inherits_tenant": zone.is_none()}).into())
+        })
+    }
+}
+
+fn input_schema() -> Value {
+    json!({"type":"object","required":["company_id","time_zone"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "time_zone":{"type":"string","nullable":true,"description":"IANA zone name, e.g. Asia/Kuala_Lumpur. Null follows the tenant default."}
+    }})
+}
+
+fn output_schema() -> Value {
+    json!({"type":"object","description":"The company ID, requested time zone and whether it follows the tenant default."})
+}
+
+inventory::submit! { Contribution::new(DEFINITIONS, "core/company.time_zone", Provenance {
+    module: "core/company", source: file!(), line: line!()
+}, &Definitions {
+    operations: &[Operation {
+        key: SET,
+        title: "Set a company's time zone",
+        summary: "Choose the company's default time zone or clear its override so it follows the tenant.",
+        keywords: &["company", "time zone", "localization"],
+        capability: UPDATE,
+        input: input_schema,
+        output: output_schema,
+        handler: Handler::SafeWrite(&Set),
+        channels: Channels::Every,
+        step_up: &[],
+    }],
+    guides: &[],
+}) }
 
 /// What the page shows for one company.
 pub(crate) struct TimeZone {
@@ -80,6 +179,7 @@ pub(crate) async fn write(
     zone: Option<&str>,
 ) -> std::result::Result<(), WriteError> {
     organisation::authorize_target(tx.sql(), scope, company, UPDATE).await?;
+    organisation::require_writable(tx.sql(), scope, company, true).await?;
     let target = Target::Company(
         bilibi_party_ids::OrganisationId::new(company).map_err(|_| Error::Invalid)?,
     );

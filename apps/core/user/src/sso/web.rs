@@ -891,7 +891,7 @@ route!(
     Access::SignedIn,
     Company
 );
-inventory::submit! {Contribution::new(PAGE_WRITES,SERVICE,Provenance{module:"core/user",source:file!(),line:line!()},&PageWrites{service:SERVICE,contracts:&[("configure",config::CONFIGURE),("link",agent::LINK),("unlink",agent::UNLINK)],pending:Pending::Events { events: &["scim-rotate", "scim-revoke"], reason: "SCIM credentials are browser-only identity infrastructure; token lifecycle calls the User facade without exposing credentials to agent contracts." }})}
+inventory::submit! {Contribution::new(PAGE_WRITES,SERVICE,Provenance{module:"core/user",source:file!(),line:line!()},&PageWrites{service:SERVICE,contracts:&[("configure",config::CONFIGURE),("link",agent::LINK),("unlink",agent::UNLINK)],pending:Pending::HumanOnly { events: &["scim-rotate", "scim-revoke"], reason: "SCIM credential issue, rotation and revocation belong to the person." }})}
 
 fn agent_error(error: bilibi_agent_api::Error) -> Error {
     match error {

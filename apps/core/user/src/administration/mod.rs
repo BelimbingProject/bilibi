@@ -176,6 +176,6 @@ inventory::submit! {
 // the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, SERVICE, bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: SERVICE,
-    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("reset_two_factor", crate::two_factor::recovery::RESET), ],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Invitation and membership administration still write through the User facade." },
+    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("reset_two_factor", crate::two_factor::recovery::RESET), ("revoke", crate::invitations_agent::REVOKE), ],
+    pending: bilibi_module_registry::contributions::Pending::Temporary { events: &["delete"], reason: "ADR 01 follow-up: removing a member still writes through the User facade.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

@@ -766,7 +766,7 @@ fn validate_update_fields(fields: &crate::CompanyFieldValues) -> bilibi_agent_ap
     }
 }
 
-async fn authorize_update_target(
+pub(crate) async fn authorize_update_target(
     client: &dyn OperationClient,
     scope: &Scope,
     company_id: i64,

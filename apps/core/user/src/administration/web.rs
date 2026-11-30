@@ -16,7 +16,7 @@ use super::{
     list_users, Entry, Membership, Options, Sort, MAX_PAGE, MAX_ROLE_IDS, MAX_SEARCH_BYTES,
     PAGE_SIZES,
 };
-use crate::{contributions, AccountError, InvitationError, UserService};
+use crate::{contributions, AccountError, UserService};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
@@ -1117,22 +1117,32 @@ impl Index {
                 let Some(invitation) = entry.invitation else {
                     return Ok(());
                 };
+                let call = bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: super::SERVICE,
+                    event: "revoke",
+                    contract: crate::invitations_agent::REVOKE,
+                };
                 match self
                     .pages
-                    .users
-                    .revoke_member_invitation(scope, invitation)
+                    .contracts
+                    .submit(&call, serde_json::json!({"invitation_id": invitation}))
                     .await
                 {
-                    Ok(()) => self
+                    Ok(_) => self
                         .flash
                         .success(format!("{}'s invitation was revoked.", entry.name)),
-                    Err(InvitationError::Access(Error::Forbidden)) => self
+                    Err(
+                        bilibi_agent_api::Error::Forbidden
+                        | bilibi_agent_api::Error::Backend(Error::Forbidden),
+                    ) => self
                         .flash
                         .error("You do not have permission to revoke invitations."),
-                    Err(InvitationError::Link) => {
+                    Err(bilibi_agent_api::Error::InvalidInput(_)) => {
                         self.flash.error("That invitation no longer exists.")
                     }
-                    Err(InvitationError::Access(error)) => return Err(error),
+                    Err(bilibi_agent_api::Error::Backend(error)) => return Err(error),
                     Err(_) => self.flash.error(format!(
                         "{}'s invitation was not revoked. Reload the page and try again.",
                         entry.name

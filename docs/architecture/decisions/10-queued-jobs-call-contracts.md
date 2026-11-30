@@ -49,6 +49,6 @@ No agent approval round-trip occurs: the person reviewed the job when they start
 
 ## Consequences
 
-- Receiving the file is not a contract yet: Artifacts takes bytes on a plain connection and a plan's input is bounded at 1 MiB, so the Imports page's `receive` event is a listed allowance (`Pending::Events`). Agents work on runs their person uploaded until agent-supplied files land.
+- Receiving the file is not a contract yet: Artifacts takes bytes on a plain connection and a plan's input is bounded at 1 MiB, so the Imports page's `receive` event has a temporary allowance. Agents work on runs their person uploaded until agent-supplied files land.
 - A row written by a job is attributed to the person, not to an agent connection that started the run; the run's own start is attributed as it happened.
 - Step-up at the start of a run, agent-supplied files and scheduled exports are later phases of issue 133. No Core record has an owner yet, so owner reassignment is proven through the same path on Core Person's kind, not on an owner field.

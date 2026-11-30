@@ -1187,15 +1187,19 @@ impl CompanyPage {
                     ("status".into(), "".into()),
                 ]))
             }
-            "save_contributed_field" if self.operation == "detail" => {
+            "save_field" | "save_contributed_field" if self.operation == "detail" => {
                 let id = get("id").parse().map_err(|_| Error::Invalid)?;
                 let field = get("field").to_owned();
                 let version = get("version").parse::<i64>().map_err(|_| Error::Invalid)?;
-                if self.id != Some(id)
-                    || crate::field_contributions::field(&field)
+                let event = get("type");
+                let allowed = if event == "save_field" {
+                    crate::FACTS.contains(&field.as_str())
+                } else {
+                    crate::field_contributions::field(&field)
                         .map_err(|_| Error::Internal)?
-                        .is_none()
-                {
+                        .is_some()
+                };
+                if self.id != Some(id) || !allowed {
                     return Err(Error::Invalid);
                 }
                 let mut fields = serde_json::Map::new();
@@ -1220,7 +1224,7 @@ impl CompanyPage {
                             scope,
                             credential,
                             service: "core/company.pages",
-                            event: "save_contributed_field",
+                            event,
                             contract: "core.company.update",
                         },
                         input,
@@ -1231,7 +1235,10 @@ impl CompanyPage {
                     Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized);
                     }
-                    Err(bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound)) => {
+                    Err(
+                        bilibi_agent_api::Error::Forbidden
+                        | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
+                    ) => {
                         self.notice = "You no longer have permission to change this company, or the company is archived.".into();
                         CommitStatus::Error(self.notice.clone())
                     }
@@ -1337,33 +1344,59 @@ impl CompanyPage {
                 } else {
                     None
                 };
-                let status = match self.company.set_time_zone(scope, id, zone).await {
-                    Ok(()) => {
+                let call = Call {
+                    scope,
+                    credential,
+                    service: "core/company.pages",
+                    event: get("type"),
+                    contract: crate::time_zone::SET,
+                };
+                let status = match self
+                    .contracts
+                    .submit(
+                        &call,
+                        serde_json::json!({"company_id": id, "time_zone": zone}),
+                    )
+                    .await
+                {
+                    Ok(_) => {
                         self.close_zone_picker();
                         CommitStatus::Saved
                     }
-                    Err(crate::WriteError::Access(Error::Unauthorized)) => {
+                    Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized);
                     }
-                    Err(crate::WriteError::Access(Error::Forbidden | Error::NotFound)) => {
+                    Err(
+                        bilibi_agent_api::Error::Forbidden
+                        | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
+                    ) => {
                         self.notice = "You no longer have permission to change this company, or the company is archived.".into();
                         CommitStatus::Error(self.notice.clone())
                     }
-                    Err(crate::WriteError::Access(Error::Invalid)) => {
+                    Err(bilibi_agent_api::Error::InvalidInput(_)) => {
                         CommitStatus::Error("Choose a time zone from the list.".into())
                     }
                     Err(_) => CommitStatus::failure(),
                 };
                 self.statuses.put("time_zone", status);
             }
-            "save_field" if self.operation == "detail" => {
+            "save_legal_entity_type" | "save_structured_field" if self.operation == "detail" => {
                 let id = get("id").parse().map_err(|_| Error::Invalid)?;
                 if self.id != Some(id) {
                     return Err(Error::Invalid);
                 }
+                let field = if get("type") == "save_legal_entity_type" {
+                    "legal_entity_type_id"
+                } else {
+                    let field = get("field");
+                    if !["metadata", "scope_activities"].contains(&field) {
+                        return Err(Error::Invalid);
+                    }
+                    field
+                };
                 let edit = Edit {
                     id,
-                    field: get("field").into(),
+                    field: field.into(),
                     value: get("value").into(),
                     version: get("version").parse().map_err(|_| Error::Invalid)?,
                 };

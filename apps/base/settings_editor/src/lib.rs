@@ -175,5 +175,7 @@ inventory::submit! {
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/settings_editor.pages", bilibi_module_registry::Provenance { module: "base/settings_editor", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/settings_editor.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Saving and restoring settings write through the Settings facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
+        events: &["save_settings", "save_image_setting", "remove_image_setting", "restore_defaults"],
+        reason: "ADR 01 follow-up: Saving or restoring settings, including files and secrets.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

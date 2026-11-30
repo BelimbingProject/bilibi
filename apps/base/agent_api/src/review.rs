@@ -103,6 +103,8 @@ pub struct Reviews {
 pub struct BrowserReview {
     pub id: String,
     pub connection: i64,
+    pub tenant: i64,
+    pub user: i64,
     pub card: Value,
     pub status: String,
     pub agent_self_report: Option<String>,
@@ -164,23 +166,31 @@ impl Reviews {
         Ok(())
     }
 
-    /// Open a review only for its owning account and tenant. A pending review's
-    /// originating AI connection is re-proved separately before the card may
-    /// call a tool; a terminal review exposes only its ended state.
+    /// Open the owning account's review. A connection may also open a review
+    /// from its working tenant in the exact browser session that holds it.
+    /// The browser page re-proves that connection before serving card data.
     pub async fn browser(&self, scope: &bilibi_tenancy::Scope, id: &str) -> Result<BrowserReview> {
+        if scope.impersonator().is_some() {
+            return Err(Error::Forbidden);
+        }
+        let session = scope
+            .browser_session_fingerprint()
+            .ok_or(Error::Forbidden)?;
         self.end_orphaned(scope.tenant(), scope.user()).await?;
         let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client.query_opt(
-            "SELECT connection_id,card,status,agent_self_report,client_identity FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
-            &[&id, &scope.tenant(), &scope.user()],
+            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
+            &[&id, &scope.tenant(), &scope.user(), &session],
         ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         Ok(BrowserReview {
             id: id.to_owned(),
             connection: row.get(0),
-            card: row.get(1),
-            status: row.get(2),
-            agent_self_report: row.get(3),
-            client_identity: row.get(4),
+            tenant: row.get(1),
+            user: row.get(2),
+            card: row.get(3),
+            status: row.get(4),
+            agent_self_report: row.get(5),
+            client_identity: row.get(6),
         })
     }
 

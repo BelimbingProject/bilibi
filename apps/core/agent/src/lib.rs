@@ -1312,23 +1312,25 @@ impl AgentAccess {
         Ok(summaries)
     }
 
-    /// Reconstruct the originating connection's stable claims for its owning
-    /// account while the browser-session switch that enabled it remains live.
-    /// Browser review pages call this before every card request; the owner may
-    /// use another signed-in session, but another account, switch-off, sign-out
-    /// and expiry all fail closed. `scope` is the membership the connection
-    /// works in now (its own, or the other one it switched to); the claims and
-    /// the holder session stay the connection's own.
+    /// Prove the browser may use the review's originating connection. When
+    /// the working membership differs from the browser's, only the exact
+    /// session that holds the AI switch may open that review. The connection
+    /// must still work in the review's tenant and account.
     pub async fn review_claims(
         &self,
         scope: &Scope,
         connection: i64,
+        tenant: i64,
+        user: i64,
     ) -> std::result::Result<AgentClaims, OAuthError> {
         self_service(scope)?;
+        let session = scope
+            .browser_session_fingerprint()
+            .ok_or(OAuthError::InvalidGrant)?;
         let client = self.db.get().await?;
         let row = client.query_opt(
-            "SELECT tenant_id,user_id,organisation_id,person_id,enabled_session_id FROM core_agent_connections WHERE id=$1 AND COALESCE(acting_tenant_id,tenant_id)=$2 AND COALESCE(acting_user_id,user_id)=$3 AND revoked_at IS NULL AND enabled_session_id IS NOT NULL",
-            &[&connection, &scope.tenant(), &scope.user()],
+            "SELECT tenant_id,user_id,organisation_id,person_id,enabled_session_id FROM core_agent_connections WHERE id=$1 AND COALESCE(acting_tenant_id,tenant_id)=$2 AND COALESCE(acting_user_id,user_id)=$3 AND revoked_at IS NULL AND enabled_session_id IS NOT NULL AND (($2=$4 AND $3=$5) OR (tenant_id=$4 AND user_id=$5 AND enabled_session_id=encode($6,'hex')))",
+            &[&connection, &tenant, &user, &scope.tenant(), &scope.user(), &session],
         ).await?.ok_or(OAuthError::InvalidGrant)?;
         let enabled_session: String = row.get(4);
         if !self
@@ -1840,5 +1842,15 @@ inventory::submit! {
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/agent.pages", bilibi_module_registry::Provenance { module: "core/agent", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/agent.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Approving devices and revoking connections write through Agent Access; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Multiple(&[
+        bilibi_module_registry::contributions::Pending::Temporary {
+            events: &["confirm_revoke", "switch_off"],
+            reason: "Connection revocation and switch-off still use the owner facade.",
+            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+        },
+        bilibi_module_registry::contributions::Pending::HumanOnly {
+            events: &["lookup", "approve", "deny", "switch_on", "app-frame"],
+            reason: "Connection consent, switch-on and review card decisions belong to the person.",
+        },
+    ]),
 }) }

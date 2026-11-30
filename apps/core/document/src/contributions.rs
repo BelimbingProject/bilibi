@@ -487,5 +487,5 @@ inventory::submit! { Contribution::new(PAGE_WRITES, "core/document.pages", prove
         ("copy", "core.document.copy"),
         ("merge", "core.document.merge"),
     ],
-    pending: Pending::Events { events: &["upload", "copy_file", "quick_create", "close_modal", "close_quick"], reason: "Storing a file (upload, copy, Quick add) and discarding the one a closed dialog stored take bytes outside a contract; Artifacts bounds contract input at 1 MiB. Agent-supplied files: issue 133." },
+    pending: Pending::Temporary { events: &["upload", "copy_file", "quick_create", "close_modal", "close_quick"], reason: "Storing a file (upload, copy, Quick add) and discarding the one a closed dialog stored take bytes outside a contract; Artifacts bounds contract input at 1 MiB. Agent-supplied files: issue 133.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

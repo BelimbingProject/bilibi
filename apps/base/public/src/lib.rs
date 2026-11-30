@@ -304,7 +304,7 @@ inventory::submit! { Contribution::new(ROUTES, "base/public.site", provenance!()
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
     service: PAGES,
     contracts: &[("save_site", SITE_SET), ("add", HOSTNAME_ADD), ("make_primary", HOSTNAME_ADD), ("confirm_remove", HOSTNAME_REMOVE)],
-    pending: Pending::Events { events: &["store_logo"], reason: "Storing a logo image puts its bytes into Media outside a contract; the site save that uses it is the site.set contract." },
+    pending: Pending::Temporary { events: &["store_logo"], reason: "Storing a logo image puts its bytes into Media outside a contract; the site save that uses it is the site.set contract.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }
 bilibi_menu::contribute!(
     "base/public",
