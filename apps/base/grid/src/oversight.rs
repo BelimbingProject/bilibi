@@ -589,7 +589,7 @@ impl OversightQueries {
             "each child read of a probe is audited, and the probe's own transaction never commits",
         );
         let mut audit_alive = true;
-        timeout_at(deadline, audit.get())
+        timeout_at(deadline, audit.try_get())
             .await
             .map_err(|_| QueryError::TooHeavy(TOTAL_TIMEOUT))?
             .map_err(Error::from)?;
@@ -693,15 +693,11 @@ impl OversightQueries {
             Some(result) if audit_alive => result,
             _ => {
                 // The audit connection was lost: the unit takes a fresh one.
-                let wait = audit.timeouts().wait.unwrap_or(child_budget);
-                let replacement = timeout(wait, audit.get())
+                let replacement: Result<(), QueryError> = audit
+                    .try_get()
                     .await
-                    .map_err(|_| QueryError::TooHeavy("oversight summary audit checkout timed out"))
-                    .and_then(|result| {
-                        result
-                            .map(|_| ())
-                            .map_err(|error| Error::from(error).into())
-                    });
+                    .map(|_| ())
+                    .map_err(|error| Error::from(error).into());
                 match replacement {
                     Ok(()) => {
                         audit_alive = true;

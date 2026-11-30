@@ -15,7 +15,7 @@
 //! once more callers than connections do that, each waits out the pool and
 //! is refused (#406, #539). The note is keyed by the Tokio task, or by the
 //! thread for the future a `block_on` drives (a walkthrough's `main`).
-use deadpool_postgres::{ClientWrapper, HookError, Object, Pool, PoolError, Status, Timeouts};
+use deadpool_postgres::{ClientWrapper, HookError, Object, Pool, PoolError, Status};
 use std::{
     collections::HashMap,
     future::Future,
@@ -174,11 +174,17 @@ impl Db {
             cancel_on_drop: false,
         }
     }
-    async fn acquire(&self, site: Site) -> Result<Held, PoolError> {
+    async fn acquire(&self, site: Site, wait: bool) -> Result<Held, PoolError> {
         // Reserve before yielding: joined futures must not both pass the
         // check while waiting for the pool. Failure or cancellation drops it.
         let mark = Mark::reserve(Holder::current(), self.kind, site)?;
-        let object = self.pool.get().await?;
+        let object = if wait {
+            self.pool.get().await?
+        } else {
+            let mut timeouts = self.pool.timeouts();
+            timeouts.wait = Some(std::time::Duration::ZERO);
+            self.pool.timeout_get(&timeouts).await?
+        };
         mark.complete();
         Ok(Held {
             object,
@@ -193,7 +199,19 @@ impl Db {
         async move {
             let held = self
                 .connection
-                .get_or_try_init(|| self.acquire(site))
+                .get_or_try_init(|| self.acquire(site, true))
+                .await?;
+            Ok(&*held.object)
+        }
+    }
+    /// Takes the unit's connection without waiting for a free pool slot.
+    #[track_caller]
+    pub fn try_get(&self) -> impl Future<Output = Result<&ClientWrapper, PoolError>> + Send + '_ {
+        let site = Location::caller();
+        async move {
+            let held = self
+                .connection
+                .get_or_try_init(|| self.acquire(site, false))
                 .await?;
             Ok(&*held.object)
         }
@@ -218,7 +236,7 @@ impl Db {
                 self.discard();
             }
             if self.connection.get().is_none() {
-                let held = self.acquire(site).await?;
+                let held = self.acquire(site, true).await?;
                 // Nothing else can reach the cell while it is borrowed mutably.
                 let _ = self.connection.set(held);
             }
@@ -332,9 +350,6 @@ impl Db {
     /// The pool this unit draws from, as System Info shows it.
     pub fn status(&self) -> Status {
         self.pool.status()
-    }
-    pub fn timeouts(&self) -> Timeouts {
-        self.pool.timeouts()
     }
 }
 

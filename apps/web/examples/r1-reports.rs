@@ -1936,17 +1936,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
            BEGIN IF NEW.event = 'tenancy.oversight.read' AND NEW.tenant_id BETWEEN 10001 AND 10008 THEN PERFORM pg_sleep(0.3); END IF; RETURN NEW; END $$;
          CREATE TRIGGER r1_delay_oversight_child BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION r1_delay_oversight_child();"
     ).await?;
-    let oversight = app.services.get::<grid::OversightQueries>(grid::OVERSIGHT_QUERIES)?;
+    let oversight = app
+        .services
+        .get::<grid::OversightQueries>(grid::OVERSIGHT_QUERIES)?;
     let proof = oversight.prove(db, &manager).await?;
     let started = std::time::Instant::now();
-    let timed_children = oversight.read(db, &proof, "reference_items", &grid::OversightSpec::Summary(grid::SummarySpec {
-        filters: vec![], groupings: vec![], measures: vec![], timezone: "UTC".into(), max_groups: 1, bounds: grid::Bounds::default(),
-    })).await;
+    let timed_children = oversight
+        .read(
+            db,
+            &proof,
+            "reference_items",
+            &grid::OversightSpec::Summary(grid::SummarySpec {
+                filters: vec![],
+                groupings: vec![],
+                measures: vec![],
+                timezone: "UTC".into(),
+                max_groups: 1,
+                bounds: grid::Bounds::default(),
+            }),
+        )
+        .await;
     let elapsed = started.elapsed();
     client.batch_execute("DROP TRIGGER r1_delay_oversight_child ON base_audit_actions; DROP FUNCTION r1_delay_oversight_child(); DELETE FROM base_tenancy_oversight WHERE tenant_id BETWEEN 10001 AND 10008;").await?;
     checks.check(
         "eight delayed oversight children finish concurrently",
-        elapsed < Duration::from_millis(2100) && timed_children.as_ref().is_ok_and(|result| result.children.iter().filter(|child| (10001..=10008).contains(&child.tenant) && child.outcome == "ok").count() == 8),
+        elapsed < Duration::from_millis(2100)
+            && timed_children.as_ref().is_ok_and(|result| {
+                result
+                    .children
+                    .iter()
+                    .filter(|child| {
+                        (10001..=10008).contains(&child.tenant) && child.outcome == "ok"
+                    })
+                    .count()
+                    == 8
+            }),
         format!("{elapsed:?}: {timed_children:?}"),
     );
     let mut oversight_summary = summary_draft("Oversight check", vec![]);
@@ -1961,6 +1985,55 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         ..oversight_summary.clone()
     };
+    let single_pool = bilibi_database_pool::pool_with(
+        reports_url.as_str(),
+        bilibi_database_pool::PoolLimits {
+            size: 4,
+            wait: Duration::from_secs(5),
+            independent: 1,
+        },
+    )?;
+    let single_oversight = grid::OversightQueries::new(
+        app.services.get("base/settings.store")?,
+        app.services.get(bilibi_tenancy::OVERSIGHT)?,
+        Arc::new(single_pool.independent()),
+    );
+    let (ready, held) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let independent = single_pool.independent();
+    let holder = tokio::spawn(async move {
+        let audit = independent.open("the walkthrough fills the independent audit pool");
+        let acquired = audit.get().await.is_ok();
+        let _ = ready.send(acquired);
+        let _ = released.await;
+    });
+    assert!(held.await.unwrap_or(false));
+    let saturated = {
+        let client = db.get_mut().await?;
+        let tx = client.transaction().await?;
+        let spec = grid::OversightSpec::Summary(grid::SummarySpec {
+            filters: vec![],
+            groupings: vec![],
+            measures: vec![],
+            timezone: "UTC".into(),
+            max_groups: 1,
+            bounds: grid::Bounds::default(),
+        });
+        let result = tokio::time::timeout(
+            Duration::from_millis(750),
+            single_oversight.probe_on(&tx, &manager, "reference_items", &spec),
+        )
+        .await;
+        tx.rollback().await?;
+        result
+    };
+    let _ = release.send(());
+    holder.await.map_err(|_| bilibi_database::Error::Internal)?;
+    checks.check(
+        "a saturated independent pool refuses an oversight probe promptly",
+        matches!(saturated, Ok(Err(_))),
+        format!("{saturated:?}"),
+    );
     let audit_counts = async || -> Result<(i64, i64), tokio_postgres::Error> {
         let counts = client
             .query_one(
