@@ -20,6 +20,7 @@ pub const CREATE: &str = "admin.user.create";
 pub const UPDATE: &str = "admin.user.update";
 pub const DELETE: &str = "admin.user.delete";
 pub const INVITE: &str = "admin.user.invite";
+pub const DESK_MANAGE: &str = "admin.user.desk.manage";
 pub use crate::two_factor::recovery::CAPABILITY as RESET_TWO_FACTOR;
 const READ: &[&str] = &[LIST, VIEW];
 const ALL: &[&str] = &[
@@ -29,6 +30,7 @@ const ALL: &[&str] = &[
     UPDATE,
     DELETE,
     INVITE,
+    DESK_MANAGE,
     RESET_TWO_FACTOR,
     crate::sso::config::MANAGE,
 ];
@@ -49,8 +51,8 @@ const fn role(
 // The two user-management roles, and the tenant owner's share.
 inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { module: "core/user", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[], verbs: &["invite", "two-factor-reset"],
-    // Listing, reading and inviting accounts are tenant setup (ADR 36).
-    capabilities: &[C::tenant(LIST).setup(), C::tenant(VIEW).setup(), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE), C::tenant(INVITE).setup(), C::tenant(RESET_TWO_FACTOR), C::platform(crate::reset::MANAGE_LIFETIME), C::tenant(crate::sso::config::MANAGE)],
+    // Listing, reading, inviting accounts and managing desks are tenant setup (ADR 36).
+    capabilities: &[C::tenant(LIST).setup(), C::tenant(VIEW).setup(), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(DELETE), C::tenant(INVITE).setup(), C::tenant(DESK_MANAGE).setup(), C::tenant(RESET_TWO_FACTOR), C::platform(crate::reset::MANAGE_LIFETIME), C::tenant(crate::sso::config::MANAGE)],
     roles: &[
         role("user_viewer", "User Viewer", "Read-only access to user management.", READ),
         role("user_editor", "User Editor", "Read-write access to user management.", ALL),

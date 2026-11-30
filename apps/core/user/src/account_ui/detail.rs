@@ -1291,6 +1291,7 @@ impl Detail {
             }),
             Err(Error::Unauthorized) => return Err(Error::Unauthorized),
             Err(Error::Forbidden) => self.flash.error(forbidden(&rule)),
+            Err(Error::Refused(message)) => self.flash.error(message),
             Err(_) => self
                 .flash
                 .error("The change was not saved. Reload the page and try again."),

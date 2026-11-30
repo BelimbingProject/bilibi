@@ -325,7 +325,7 @@ async fn main() -> Result<(), Failure> {
             )
             .await,
     );
-    client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'person_affiliations',f FROM roles CROSS JOIN unnest(ARRAY['work_email','work_phone']) f WHERE tenant_id=1 AND code IN ('viewer','staff') ON CONFLICT DO NOTHING", &[]).await?;
+    client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'person_affiliations',f FROM roles CROSS JOIN unnest(ARRAY['work_email','work_phone']) f WHERE tenant_id=1 AND code IN ('viewer','clerk') ON CONFLICT DO NOTHING", &[]).await?;
     show(
         "viewer contacts redacted",
         affiliations.read(&viewer, second.id).await?,

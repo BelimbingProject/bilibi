@@ -12,6 +12,7 @@ mod restrictions_web;
 pub mod roles;
 mod roles_web;
 mod setup;
+mod staff;
 mod step_up;
 mod step_up_web;
 pub mod vocabulary;
@@ -33,7 +34,8 @@ use tokio_postgres::{types::ToSql, GenericClient, Row};
 pub use vocabulary::{
     Audience, CapabilityDefinition, EngagementRole, OfferedCapabilities, OptionalCapabilities,
     RoleDefinition, StandingGrant, SystemPrincipalDefinition, Vocabulary, VocabularyContribution,
-    ENGAGEMENT_ROLES, OFFERED_CAPABILITIES, OPTIONAL_CAPABILITIES, STANDING_GRANTS, VOCABULARY,
+    ENGAGEMENT_ROLES, OFFERED_CAPABILITIES, OPTIONAL_CAPABILITIES, STAFF_ROLE, STANDING_GRANTS,
+    VOCABULARY,
 };
 
 /// Immutable deployment snapshot. Database grants/restrictions are never cached.

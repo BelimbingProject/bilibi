@@ -49,7 +49,7 @@ pub(crate) use provenance;
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &VocabularyContribution {
     domains: &["core"], verbs: &[],
     capabilities: &[C::tenant(VIEW), C::tenant(VIEW_ALL).with_reach(), C::tenant(MANAGE), C::tenant(MANAGE_ALL).with_reach(), C::tenant(crate::MANAGE_FEEDS), C::tenant(crate::SYSTEM_CREATE)],
-    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: OWNER_CAPABILITIES }],
+    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: OWNER_CAPABILITIES }, RoleDefinition::staff(OWNER_CAPABILITIES)],
     system_principals: &[],
 }) }
 

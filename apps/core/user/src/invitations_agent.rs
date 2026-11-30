@@ -65,6 +65,11 @@ async fn invitation(
     scope: &Scope,
     input: &Value,
 ) -> bilibi_agent_api::Result<(InvitationInput, Vec<bilibi_authz::roles::RoleSummary>)> {
+    // When neither `roles` nor `role_ids` is passed, default to Staff when
+    // the inviter may give it, as `/users/invite` starts with; an explicit
+    // empty list sends no role.
+    let omitted = input.get("roles").is_none_or(Value::is_null)
+        && input.get("role_ids").is_none_or(Value::is_null);
     let codes = input["roles"]
         .as_array()
         .map(Vec::as_slice)
@@ -73,12 +78,22 @@ async fn invitation(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let offered = if codes.is_empty() && ids.is_empty() {
+    let offered = if codes.is_empty() && ids.is_empty() && !omitted {
         Vec::new()
     } else {
         users()?.grantable_roles(client, scope).await?
     };
     let mut roles: Vec<bilibi_authz::roles::RoleSummary> = Vec::new();
+    if omitted {
+        roles.extend(
+            offered
+                .iter()
+                .find(|role| {
+                    role.is_system && role.code.as_deref() == Some(bilibi_authz::STAFF_ROLE)
+                })
+                .cloned(),
+        );
+    }
     for (key, values) in [("roles", codes), ("role_ids", ids)] {
         for (at, value) in values.iter().enumerate() {
             let field = format!("{key}[{at}]");
@@ -293,7 +308,7 @@ fn create_schema() -> Value {
     json!({"type":"object","required":["name","email"],"properties":{
         "name":{"type":"string","maxLength":255,"description":"The person's display name."},
         "email":{"type":"string","format":"email","maxLength":254,"description":"Where the invitation goes. An open invitation to the same address is replaced."},
-        "roles":{"type":"array","items":{"type":"string","maxLength":255},"description":"Codes of the roles to give, such as sales_staff; the access starts when the invitation is accepted. Find them with base.authz_agent.role.list. You can only give a role whose every capability you hold."},
+        "roles":{"type":"array","items":{"type":"string","maxLength":255},"description":"Codes of the roles to give, such as sales_staff; the access starts when the invitation is accepted. Find them with base.authz_agent.role.list. You can only give a role whose every capability you hold. Leave both roles and role_ids out to give Staff (every Domain, no Administration) when you may give it, as Invite User starts with; pass an empty list to send without a role."},
         "role_ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"IDs of roles to give, including custom roles without codes. Find them with base.authz_agent.role.list. Select each role once across roles and role_ids."}
     }})
 }

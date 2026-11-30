@@ -552,7 +552,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let client = db.get().await?;
         client
             .query_one(
-                "SELECT id FROM roles WHERE tenant_id=$1 AND code='staff'",
+                "SELECT id FROM roles WHERE tenant_id=$1 AND code='clerk'",
                 &[&scope.tenant()],
             )
             .await?

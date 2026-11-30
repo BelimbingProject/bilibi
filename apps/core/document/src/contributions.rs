@@ -72,6 +72,7 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &Vocab
     capabilities: &[C::tenant(VIEW), C::tenant(DOWNLOAD), C::tenant(MANAGE), C::tenant(MERGE), C::tenant(EMAIL_FAIL), C::tenant(SCAN_SETTLE), C::tenant(DISCARD_SETTLE), C::tenant(DELETION_SETTLE), C::portal(crate::PORTAL_VIEW)],
     roles: &[
         RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: CAPABILITIES },
+        RoleDefinition::staff(CAPABILITIES),
         // Every invited customer may read what staff shared with them; the
         // share, never the role, decides which documents that is.
         RoleDefinition { code: bilibi_portal::PORTAL_ROLE, name: "Portal customer", description: "Every customer an invitation admits: the documents shared with them", grant_all: false, capabilities: &[crate::PORTAL_VIEW] },

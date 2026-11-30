@@ -556,6 +556,69 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     assert!(matches!(last, Err(Error::Refused(_))), "{last:?}");
     println!("A narrower role administrator cannot remove a full-access role or deny a full-access account; the last full-access assignment stays.");
 
+    // The last Tenant Owner stays too. For a moment the tenant has no
+    // full-access account and one Tenant Owner, who cannot remove their own
+    // role; once another person holds it, they can.
+    let client = db.get().await?;
+    let owner_role: i64 = client
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=1 AND code='tenant_owner' AND is_system",
+            &[],
+        )
+        .await?
+        .get(0);
+    let set_aside = client
+        .query(
+            "DELETE FROM principal_roles p USING roles r WHERE r.tenant_id=p.tenant_id AND r.id=p.role_id AND (r.grant_all OR p.role_id=$1) AND p.tenant_id=1 RETURNING p.user_id,p.role_id",
+            &[&owner_role],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,$1,$2)",
+            &[&second.user(), &owner_role],
+        )
+        .await?;
+    drop(client);
+    let sole = grants
+        .assign_role(&second, second.user(), owner_role, false)
+        .await;
+    let client = db.get().await?;
+    client
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,$1,$2)",
+            &[&first.user(), &owner_role],
+        )
+        .await?;
+    drop(client);
+    let shared = grants
+        .assign_role(&second, second.user(), owner_role, false)
+        .await;
+    let client = db.get().await?;
+    client
+        .execute(
+            "DELETE FROM principal_roles WHERE tenant_id=1 AND role_id=$1",
+            &[&owner_role],
+        )
+        .await?;
+    for row in &set_aside {
+        client
+            .execute(
+                "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,$1,$2) ON CONFLICT DO NOTHING",
+                &[&row.get::<_, i64>(0), &row.get::<_, i64>(1)],
+            )
+            .await?;
+    }
+    drop(client);
+    assert!(
+        matches!(&sole, Err(Error::Refused(reason)) if reason.contains("last Tenant Owner")),
+        "{sole:?}"
+    );
+    assert!(shared.is_ok(), "{shared:?}");
+    println!(
+        "The only Tenant Owner cannot remove their own role; with a second Tenant Owner they can."
+    );
+
     let mut client = db
         .get_detached("the walkthrough's own checking connection")
         .await?;

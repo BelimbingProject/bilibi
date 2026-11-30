@@ -364,8 +364,12 @@ impl Pages {
             Some(id) => self.parties.organisation_name(&**client, scope, id).await?,
             None => None,
         };
+        let can_copy = copyable(&details)?
+            && crate::decide(&**client, scope, roles::CREATE)
+                .await?
+                .allowed;
         Ok((
-            render_role(&details, owner.as_ref(), columns)?,
+            render_role(&details, owner.as_ref(), columns, can_copy)?,
             details.role.name,
         ))
     }
@@ -406,19 +410,46 @@ fn section(id: &str, card: &str, title: &str, body: Html) -> Result<Html> {
     })
 }
 
+/// Whether Create role can start from this role. A grant-all role has
+/// nothing to copy: its copy would be a new full-access role, which Create
+/// role never makes. A role holding a portal permission is for customer
+/// accounts, and Create role makes staff roles only.
+fn copyable(details: &RoleDetails) -> Result<bool> {
+    let vocabulary = crate::vocabulary()?;
+    Ok(!details.role.grant_all
+        && !details.capabilities.iter().any(|granted| {
+            vocabulary
+                .capabilities
+                .get(granted.key.as_str())
+                .is_some_and(|owned| owned.definition.audience == crate::Audience::Portal)
+        }))
+}
+
 fn render_role(
     details: &RoleDetails,
     owner: Option<&NamedOrganisation>,
     columns: &ListColumns,
+    can_copy: bool,
 ) -> Result<String> {
     let role = &details.role;
     let owner_name = owner_name(role, owner);
-    let back = render(BackLink {
+    let mut back = Html::EMPTY;
+    if can_copy {
+        let href = format!("/authz/roles/create?copy={}", role.id);
+        back.push(&render(Button {
+            variant: ButtonVariant::Secondary,
+            href: &href,
+            id: "role-copy",
+            body: Html::text("Copy"),
+            ..Button::default()
+        })?);
+    }
+    back.push(&render(BackLink {
         href: "/authz/roles",
         id: "role-back",
         title: "Back to roles",
         ..BackLink::default()
-    })?;
+    })?);
     let mut html = render(Header {
         title: Html::text(&role.name),
         subtitle: role.code.as_deref().unwrap_or_default(),
@@ -554,6 +585,7 @@ fn render_create(
     created: bool,
     permission_search: &str,
     permissions: bilibi_ui::PermissionChoices,
+    copied: Option<&str>,
 ) -> Result<String> {
     let field = |key: &str, label: &str, value: &str, errors: &[String]| {
         Field::in_form("role", key)
@@ -589,9 +621,12 @@ fn render_create(
             ..FlashMap::default()
         },
     })?;
+    let copy_subtitle = copied.map(|name| {
+        format!("Starts with the permissions of {name} that you can give. Name the new role, then change what it can do.")
+    });
     html.push(&render(Header {
         title: Html::text("Create role"),
-        subtitle: CREATE_DESCRIPTION,
+        subtitle: copy_subtitle.as_deref().unwrap_or(CREATE_DESCRIPTION),
         actions: render(BackLink {
             href: "/authz/roles",
             id: "role-back",
@@ -643,8 +678,12 @@ fn render_create(
 
 /// The first paint shows the same picker and preselection the mounted form
 /// will, so nothing changes under the reader when the socket attaches.
-pub(crate) async fn create_view(pages: &Pages, scope: &Scope) -> Result<String> {
-    let form = RoleCreate::mount(pages.clone(), scope).await?;
+pub(crate) async fn create_view(
+    pages: &Pages,
+    scope: &Scope,
+    query: &HashMap<String, String>,
+) -> Result<String> {
+    let form = RoleCreate::mount(pages.clone(), scope, query).await?;
     let picker = form.picker(scope).await?;
     render_create(
         &form.role,
@@ -653,6 +692,7 @@ pub(crate) async fn create_view(pages: &Pages, scope: &Scope) -> Result<String> 
         false,
         &form.permission_search,
         form.permission_choices(scope).await?,
+        form.copied.as_deref(),
     )
 }
 
@@ -814,6 +854,8 @@ pub(crate) struct RoleCreate {
     editing_code: bool,
     permission_search: String,
     selected_capabilities: Vec<String>,
+    /// The name of the role `?copy=<id>` started from.
+    copied: Option<String>,
 }
 /// The owner company picker's state for one view.
 pub(crate) struct CompanyPicker {
@@ -822,7 +864,16 @@ pub(crate) struct CompanyPicker {
     chosen: Option<(i64, String)>,
 }
 impl RoleCreate {
-    pub(crate) async fn mount(pages: Pages, scope: &Scope) -> Result<Self> {
+    /// `?copy=<id>` starts from that role's permissions (Copy on a role's
+    /// page), for an actor who may read the role, less any the picker does
+    /// not offer this actor, so every selected one can be seen and unticked.
+    /// The label stays empty, and saving is the same audited create with the
+    /// same checks, so the copy is a custom role the tenant edits.
+    pub(crate) async fn mount(
+        pages: Pages,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<Self> {
         // Belimbing preselects nothing; the actor's current workplace is the one
         // choice that is certainly in scope, so it is offered first.
         let own = match scope.current_company() {
@@ -839,7 +890,7 @@ impl RoleCreate {
             company_id: own,
             ..NewRole::default()
         };
-        Ok(Self {
+        let mut form = Self {
             pages,
             role,
             company_query: String::new(),
@@ -848,7 +899,36 @@ impl RoleCreate {
             editing_code: false,
             permission_search: String::new(),
             selected_capabilities: Vec::new(),
-        })
+            copied: None,
+        };
+        if let Some(id) = query.get("copy") {
+            let id = params::positive_id(Some(id)).ok_or(Error::NotFound)?;
+            let client = form.pages.db.get().await?;
+            crate::authorize_key(&**client, scope, roles::VIEW).await?;
+            let companies = form
+                .pages
+                .grants
+                .visible_companies(&**client, scope)
+                .await?;
+            // Another tenant's id, a missing id and a role Copy is not shown
+            // for are the same answer: there is nothing here to copy.
+            let source = roles::get(&**client, scope, &companies, id)
+                .await?
+                .ok_or(Error::NotFound)?;
+            if !copyable(&source)? {
+                return Err(Error::NotFound);
+            }
+            drop(client);
+            let offered = form.visible_permissions(scope).await?;
+            form.selected_capabilities = source
+                .capabilities
+                .into_iter()
+                .map(|granted| granted.key)
+                .filter(|key| offered.iter().any(|option| &option.key == key))
+                .collect();
+            form.copied = Some(source.role.name);
+        }
+        Ok(form)
     }
     async fn permission_choices(&self, scope: &Scope) -> Result<bilibi_ui::PermissionChoices> {
         let options = self.visible_permissions(scope).await?;
@@ -966,7 +1046,8 @@ impl LiveState<Scope, Error> for RoleCreate {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(_) => return Err(Error::Invalid),
+                // `?copy=<id>` was read at mount; the form now holds the copy.
+                LiveInput::Params(_) => {}
                 LiveInput::Event(value) => {
                     match serde_json::from_value::<CreateEvent>(value.clone())
                         .map_err(|_| Error::Invalid)?
@@ -1082,6 +1163,7 @@ impl LiveState<Scope, Error> for RoleCreate {
                                     self.editing_code = false;
                                     self.permission_search.clear();
                                     self.selected_capabilities.clear();
+                                    self.copied = None;
                                     self.errors = RoleErrors::default();
                                     self.created = true;
                                 }
@@ -1104,6 +1186,7 @@ impl LiveState<Scope, Error> for RoleCreate {
                     self.created,
                     &self.permission_search,
                     self.permission_choices(request.scope).await?,
+                    self.copied.as_deref(),
                 )?,
                 ..LiveBody::default()
             })

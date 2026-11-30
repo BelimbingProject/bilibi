@@ -28,7 +28,8 @@ const fn role(
 inventory::submit! { Contribution::new(VOCABULARY, "core/affiliation", Provenance { module: "core/affiliation", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[], verbs: &["unlink", "prove"],
     capabilities: &[C::tenant(LIST), C::tenant(VIEW), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(UNLINK), C::tenant(PROVE), C::tenant(IMPORT)],
-    roles: &[role("tenant_owner", "Tenant Owner", CAPS)],
+    // Imports are under Administration.
+    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::staff(&[LIST, VIEW, CREATE, UPDATE, UNLINK, PROVE])],
     system_principals: &[],
 }) }
 

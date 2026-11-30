@@ -66,7 +66,7 @@ BEGIN
 
     -- System roles reconciled from the retired demo vocabulary in any tenant;
     -- one that an account still holds is an operator's grant and stays.
-    FOR r IN SELECT id, tenant_id, code FROM roles WHERE is_system AND code IN ('manager','viewer','staff','admin') ORDER BY tenant_id, id LOOP
+    FOR r IN SELECT id, tenant_id, code FROM roles WHERE is_system AND code IN ('manager','viewer','admin') ORDER BY tenant_id, id LOOP
         SELECT count(*) INTO held FROM principal_roles WHERE tenant_id=r.tenant_id AND role_id=r.id;
         IF held > 0 THEN
             INSERT INTO retired_demo(line) VALUES (format('kept role %s %s (tenant %s): %s account(s) hold it', r.id, r.code, r.tenant_id, held));

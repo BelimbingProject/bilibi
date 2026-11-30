@@ -209,7 +209,7 @@ The subject is `core.activity.activity:<id>` and the key `<id>:<version>`. The p
 ## Contributions
 
 - Step-up: `core.activity.feed_key.create`.
-- Capabilities: `core.activity.view`, `core.activity.manage`, `core.activity.all.view`, `core.activity.all.manage`, `core.activity.feed.manage` (revoke anyone's feed key). The `tenant_owner` role gets `view` and `manage` only.
+- Capabilities: `core.activity.view`, `core.activity.manage`, `core.activity.all.view`, `core.activity.all.manage`, `core.activity.feed.manage` (revoke anyone's feed key). The `tenant_owner` and `staff` roles get `view` and `manage` only.
 - Settings (Settings › Activities, tenant): `core.activity.reminder_minutes`, `core.activity.reminder_email`, `core.activity.imminent_hours`. Personal (user scope, set in My settings › Calendar): `core.activity.default_reminder_minutes`, `core.activity.default_reminder_email`.
 - Schedule `core/activity.reminders` and its Queue worker `core/activity-reminders`; Queue workers `core/activity-invites` and `core/activity-guest-reminders`.
 - Registry `core/activity.invitation_gates` (declared here; Domains contribute).

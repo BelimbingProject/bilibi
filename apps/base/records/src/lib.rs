@@ -64,7 +64,7 @@ const fn role(code: &'static str, name: &'static str) -> RoleDefinition {
 inventory::submit! { Contribution::new(VOCABULARY, "base/records", provenance!(), &VocabularyContribution {
     domains: &["base"], verbs: &["view"],
     capabilities: &[CapabilityDefinition::tenant(VIEW)],
-    roles: &[role("tenant_owner", "Tenant Owner"), role("auditor", "Auditor"), role("system_viewer", "System Viewer")],
+    roles: &[role("tenant_owner", "Tenant Owner"), role("auditor", "Auditor"), role("system_viewer", "System Viewer"), RoleDefinition::staff(&[VIEW])],
     system_principals: &[],
 }) }
 

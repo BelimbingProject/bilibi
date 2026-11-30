@@ -48,8 +48,8 @@ catalog restrictions cover audit evidence. Mutations and actions commit in one
 `subscribe()` publishes tenant, Affiliation, Person and Organisation IDs only
 after commit. Consumers filter by tenant and reauthorize; fan-out is in process.
 Existing installations run `bilibi-web authz-reconcile` explicitly to add the
-new capabilities to contributed roles. Manager/tenant-owner receive all
-commands, staff create/update, viewer read/list. Roles never follow from a
+new capabilities to contributed roles. Tenant Owner and the fixture's manager receive all
+commands, Staff all but import (Imports is under Administration), the fixture's clerk create/update, viewer read/list. Roles never follow from a
 business affiliation.
 
 ## Contact directory columns

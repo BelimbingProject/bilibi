@@ -107,7 +107,10 @@ impl Desks {
                 .await?;
         }
         let client = self.pages.db.get().await?;
-        let can_manage = if self.company {
+        let can_manage = if !bilibi_authz::holds_proof(&**client, scope, crate::DESK_MANAGE).await?
+        {
+            false
+        } else if self.company {
             bilibi_authz::holds_proof(&**client, scope, bilibi_company::UPDATE).await?
                 && bilibi_company::authorize_target(
                     &**client,
