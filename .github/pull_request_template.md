@@ -36,8 +36,8 @@ one line per function, `<path>: keep: <reason>`. Otherwise delete this section.
 ## Exceptions
 
 <!--
-Only when the Guard rails check lists a new escape hatch (`#[allow]`, `#[expect]`, `Pending::Every`, `Pending::Events`,
+Only when the Guard rails check lists a new escape hatch (`#[allow]`, `#[expect]`, `Pending::Every`, `Pending::Events`, `Pending::Temporary`, `Pending::HumanOnly`,
 `begin_view_state(`, `get_detached(`, `Html::raw(`, `|safe`): one line per file and hatch,
-`<path>: <hatch>: <why no other way works>`, with `<hatch>` as `allow`, `expect`, `Pending::Every`, `Pending::Events`,
+`<path>: <hatch>: <why no other way works>`, with `<hatch>` as `allow`, `expect`, `Pending::Every`, `Pending::Events`, `Pending::Temporary`, `Pending::HumanOnly`,
 `begin_view_state`, `get_detached`, `Html::raw` or `safe`. Otherwise delete this section.
 -->

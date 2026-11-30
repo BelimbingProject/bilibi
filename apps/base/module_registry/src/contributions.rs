@@ -721,19 +721,30 @@ pub struct PageWrites {
     pub pending: Pending,
 }
 
-/// Events that still write through the owner's facade. Each one is a listed
-/// gap in ADR 01; remove it when the event calls its contract.
+/// Event-specific exceptions to operation contracts.
 #[derive(Debug)]
 pub enum Pending {
     None,
-    Events {
+    Temporary {
+        events: &'static [&'static str],
+        reason: &'static str,
+        issue: &'static str,
+    },
+    HumanOnly {
         events: &'static [&'static str],
         reason: &'static str,
     },
-    /// Every event other than those in `contracts`: a page not yet migrated.
-    Every {
-        reason: &'static str,
-    },
+    Multiple(&'static [Pending]),
+}
+
+impl Pending {
+    pub fn entries(&self) -> &[Pending] {
+        match self {
+            Pending::None => &[],
+            Pending::Multiple(entries) => entries,
+            entry => std::slice::from_ref(entry),
+        }
+    }
 }
 
 fn validate_page_writes(entries: &[Entry]) -> Result<()> {
@@ -762,26 +773,42 @@ fn validate_page_writes(entries: &[Entry]) -> Result<()> {
             }
         }
         let mut events = BTreeSet::new();
-        match writes.pending {
-            Pending::None => {}
-            Pending::Every { reason } if reason_text(reason) => {}
-            Pending::Events {
-                events: pending,
-                reason,
-            } if !pending.is_empty() && reason_text(reason) => {
-                for event in pending {
-                    if event.is_empty() || !events.insert(event) {
-                        return Err(invalid(format!("{at} names an event twice")));
+        for allowance in writes.pending.entries() {
+            let (pending, reason) = match allowance {
+                Pending::Temporary {
+                    events,
+                    reason,
+                    issue,
+                } => {
+                    let number = issue
+                        .strip_prefix("https://github.com/BelimbingProject/bilibi/issues/")
+                        .unwrap_or("");
+                    if number.is_empty()
+                        || !number.bytes().all(|byte| byte.is_ascii_digit())
+                        || number.bytes().all(|byte| byte == b'0')
+                    {
+                        return Err(invalid(format!("{at} needs a valid follow-up issue")));
                     }
+                    (*events, *reason)
                 }
-            }
-            _ => {
+                Pending::HumanOnly { events, reason } => (*events, *reason),
+                _ => return Err(invalid(format!("{at} has an unclassified allowance"))),
+            };
+            if pending.is_empty() || !reason_text(reason) || reason.contains(['\n', '\r', '\t']) {
                 return Err(invalid(format!(
-                    "{at} needs its pending events and a reason of 1 to 200 characters"
-                )))
+                    "{at} needs events and a one-line reason of 1 to 200 characters"
+                )));
+            }
+            for event in pending {
+                if event.trim().is_empty() || *event == "*" || !events.insert(event) {
+                    return Err(invalid(format!("{at} names an invalid or duplicate event")));
+                }
             }
         }
     }
     Ok(())
 }
 inventory::submit! { Consumer::new::<PageWrites>(PAGE_WRITES, "base/module_registry", validate_page_writes) }
+/// Host-owned browser actions that do not dispatch through live page services.
+pub const HOST_WRITES: &str = "base/module_registry.host_writes";
+inventory::submit! { Consumer::new::<PageWrites>(HOST_WRITES, "base/module_registry", validate_page_writes) }

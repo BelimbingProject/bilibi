@@ -7,7 +7,7 @@
 //!
 //! Every write is a `base.bulk_data.*` contract (ADR 01), as agents call them,
 //! except receiving the file: Artifacts takes the bytes outside a contract,
-//! so the `receive` event is a listed allowance (`Pending::Events`).
+//! so the `receive` event is a listed allowance (`Pending::Temporary`).
 mod detail;
 mod export;
 mod index;
@@ -304,5 +304,5 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
         ("save_mapping", "base.bulk_data.mapping.save"),
         ("cancel_update", "base.bulk_data.update.cancel"),
     ],
-    pending: Pending::Events { events: &["receive"], reason: "Receiving a CSV stores it as a private artifact and opens its run: Artifacts takes bytes outside a contract, whose input is bounded at 1 MiB. Agent-supplied files come later (issue 133)." },
+    pending: Pending::Temporary { events: &["receive"], reason: "Receiving a CSV stores it as a private artifact and opens its run: Artifacts takes bytes outside a contract, whose input is bounded at 1 MiB. Agent-supplied files come later (issue 133).", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

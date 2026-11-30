@@ -918,8 +918,7 @@ inventory::submit! {
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/authz.pages", bilibi_module_registry::Provenance { module: "base/authz", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/authz.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Events {
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
         events: &["create-role", "restrict", "save_roles", "remove", "confirm", "save_field"],
-        reason: "ADR 01 follow-up: Role creation, field restrictions and step-up policy administration.",
-    },
+        reason: "ADR 01 follow-up: Role creation, field restrictions and step-up policy administration.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

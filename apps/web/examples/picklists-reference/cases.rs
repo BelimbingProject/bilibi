@@ -106,7 +106,7 @@ inventory::submit! { Contribution::new(ROUTES, "extensions/picklists_reference.c
 // cases in memory, so it has no agent contract.
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: MODULE, source: file!(), line: line!() }, &PageWrites {
     service: PAGES, contracts: &[],
-    pending: Pending::Every { reason: "Fixture case form: pick-list checks only, cases kept in memory." },
+    pending: Pending::Temporary { events: &["save_case"], reason: "Fixture case form checks pick lists and stores cases in memory.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }
 
 fn render(fragment: impl Template) -> Result<Html> {

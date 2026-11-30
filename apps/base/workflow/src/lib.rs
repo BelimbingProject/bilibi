@@ -223,8 +223,7 @@ bilibi_authz::VOCABULARY,"workflow.vocabulary",bilibi_module_registry::Provenanc
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/workflow.pages", bilibi_module_registry::Provenance { module: "base/workflow", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/workflow.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Events {
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
         events: &["execute"],
-        reason: "ADR 01 follow-up: Workflow engine transitions.",
-    },
+        reason: "ADR 01 follow-up: Workflow engine transitions.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

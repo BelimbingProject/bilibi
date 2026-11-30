@@ -461,10 +461,17 @@ impl UserService {
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/user.pages", bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/user.pages",
     contracts: &[("invite", crate::invitations_agent::CREATE), ("assign_selected_roles", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("confirm_role_assignments", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("request_remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("desk_assign", "core.user.desk.set"), ("desk_assign_many", "core.user.desk.set"), ("desk_confirm_remove", "core.user.desk.set")],
-    pending: bilibi_module_registry::contributions::Pending::Events {
-        events: &["save_field", "send_recovery", "delete", "unlink", "add_selected_capabilities", "deny_capability", "remove_capability", "confirm_offer_ownership", "confirm_accept_ownership", "change-password", "mark_read", "mark_all_read", "visit", "start", "confirm", "move", "verify"],
-        reason: "ADR 01 follow-up: Account administration and notification state. Authenticator setup and verification require the person.",
-    },
+    pending: bilibi_module_registry::contributions::Pending::Multiple(&[
+        bilibi_module_registry::contributions::Pending::Temporary {
+            events: &["save_field", "send_recovery", "delete", "unlink", "add_selected_capabilities", "deny_capability", "remove_capability", "confirm_offer_ownership", "confirm_accept_ownership", "mark_read", "mark_all_read", "visit"],
+            reason: "Account administration and notification state still use the owner facade.",
+            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+        },
+        bilibi_module_registry::contributions::Pending::HumanOnly {
+            events: &["change-password", "start", "confirm", "move", "verify"],
+            reason: "Password changes and authenticator setup and verification require the account holder.",
+        },
+    ]),
 }) }
 
 // ADR 01 gap, listed so it stays visible: these pages still write through
@@ -472,10 +479,9 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/user.query-pages", bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/user.query-pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Events {
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
         events: &["save", "duplicate", "delete"],
-        reason: "ADR 01 follow-up: Saved database query changes.",
-    },
+        reason: "ADR 01 follow-up: Saved database query changes.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }
 
 // Columns extend the list vocabulary.

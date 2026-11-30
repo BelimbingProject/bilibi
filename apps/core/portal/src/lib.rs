@@ -282,9 +282,9 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
 inventory::submit! { Contribution::new(PAGE_WRITES, PORTAL_PAGES, provenance!(), &PageWrites {
     service: PORTAL_PAGES,
     contracts: &[],
-    pending: Pending::Events {
+    pending: Pending::HumanOnly {
         events: &["start", "confirm", "move", "verify"],
-        reason: "ADR 01 follow-up: Human authenticator setup and code verification.",
+        reason: "Authenticator setup and code verification require the account holder.",
     },
 }) }
 

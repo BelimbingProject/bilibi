@@ -215,13 +215,12 @@ inventory::submit! {
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/audit_views.pages", bilibi_module_registry::Provenance { module: "base/audit_views", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/audit_views.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Events {
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
         events: &["toggle_retain"],
-        reason: "ADR 01 follow-up: Action log retention.",
-    },
+        reason: "ADR 01 follow-up: Action log retention.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/audit_views.integrity", bilibi_module_registry::Provenance { module: "base/audit_views", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/audit_views.integrity",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Events { events: &["verify"], reason: "Starting a verification and its job writes through the Audit facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Temporary { events: &["verify"], reason: "Starting a verification and its job writes through the Audit facade; no contract yet.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

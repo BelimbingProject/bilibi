@@ -20,7 +20,7 @@ use bilibi_database::{
     Db,
 };
 use bilibi_module_registry::{
-    contributions::{Embed, PageWrites, Pending, Route, EMBEDS, PAGE_WRITES, ROUTES},
+    contributions::{Embed, PageWrites, Pending, Route, EMBEDS, HOST_WRITES, PAGE_WRITES, ROUTES},
     Catalog, Entry, RegistryError,
 };
 use bilibi_session::Sessions;
@@ -165,31 +165,67 @@ impl Bindings {
     }
 }
 
+inventory::submit! { bilibi_module_registry::Contribution::new(HOST_WRITES, "base/agent_api.host", bilibi_module_registry::Provenance { module: "base/agent_api", source: file!(), line: line!() }, &PageWrites {
+    service: "base/agent_api.host",
+    contracts: &[
+        ("/session/tenant", "core.agent.tenant.switch"),
+        ("/session/company", "core.agent.company.switch"),
+        ("/preferences", "view-state"),
+        ("/api/pins/toggle", "view-state"),
+        ("/api/pins/reorder", "view-state"),
+    ],
+    pending: Pending::Multiple(&[
+        Pending::Temporary { events: &["/logout", "/portal/sign-out"], reason: "Ending the browser session remains a browser action.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+        Pending::HumanOnly { events: &["/admin/impersonate/{id}", "/admin/impersonate/leave"], reason: "Impersonation changes the person's browser identity." },
+    ]),
+}) }
+
 /// Validate and list the browser write declarations in a linked composition.
 pub fn inventory(catalog: &Catalog) -> bilibi_module_registry::Result<Vec<String>> {
     let definitions =
         RegisteredDefinitions::from_entries(catalog.entries::<Definitions>(DEFINITIONS)?)?;
     let bindings = Bindings::from_catalog(catalog, &definitions.operations)?;
     let mut rows = Vec::new();
-    for (service, writes) in bindings.writes {
-        rows.extend(
-            writes
-                .contracts
-                .iter()
-                .map(|&(event, key)| format!("{service}\t{event}\toperation\t{key}")),
-        );
-        match writes.pending {
-            Pending::None => {}
-            Pending::Every { .. } => {
-                return Err(RegistryError::Contribution(format!(
-                    "page writes {service} must name each pending event and explain why"
-                )));
+    let host_writes = catalog.entries::<PageWrites>(HOST_WRITES)?;
+    let host_writes = host_writes
+        .iter()
+        .map(|entry| {
+            entry
+                .get::<PageWrites>()
+                .map(|writes| (writes.service, writes))
+        })
+        .collect::<bilibi_module_registry::Result<Vec<_>>>()?;
+    let all_writes = bindings.writes.into_iter().chain(host_writes);
+    for (service, writes) in all_writes {
+        rows.extend(writes.contracts.iter().map(|&(event, key)| {
+            if key == "view-state" {
+                format!("{service}\t{event}\tview-state")
+            } else {
+                format!("{service}\t{event}\toperation\t{key}")
             }
-            Pending::Events { events, reason } => rows.extend(
-                events
-                    .iter()
-                    .map(|event| format!("{service}\t{event}\tpending\t{reason}")),
-            ),
+        }));
+        for allowance in writes.pending.entries() {
+            match allowance {
+                Pending::Temporary {
+                    events,
+                    reason,
+                    issue,
+                } => rows.extend(
+                    events
+                        .iter()
+                        .map(|event| format!("{service}\t{event}\ttemporary\t{reason}\t{issue}")),
+                ),
+                Pending::HumanOnly { events, reason } => rows.extend(
+                    events
+                        .iter()
+                        .map(|event| format!("{service}\t{event}\thuman-only\t{reason}")),
+                ),
+                _ => {
+                    return Err(RegistryError::Contribution(format!(
+                        "page writes {service} has an unclassified allowance"
+                    )))
+                }
+            }
         }
     }
     rows.extend(
@@ -249,7 +285,17 @@ impl PageContracts {
         let Some(writes) = self.bindings.writes.get(service) else {
             return Permit::Contracts(Vec::new());
         };
-        if matches!(writes.pending, Pending::Events { events, .. } if events.contains(&event)) {
+        if writes
+            .pending
+            .entries()
+            .iter()
+            .any(|allowance| match allowance {
+                Pending::Temporary { events, .. } | Pending::HumanOnly { events, .. } => {
+                    events.contains(&event)
+                }
+                _ => false,
+            })
+        {
             return Permit::Pending;
         }
         let contracts: Vec<_> = writes
@@ -258,13 +304,7 @@ impl PageContracts {
             .filter(|(name, _)| *name == event)
             .map(|(_, key)| *key)
             .collect();
-        if !contracts.is_empty() {
-            return Permit::Contracts(contracts);
-        }
-        match writes.pending {
-            Pending::Every { .. } => Permit::Pending,
-            _ => Permit::Contracts(Vec::new()),
-        }
+        Permit::Contracts(contracts)
     }
 
     /// A read contract, called directly: the same validation and logged

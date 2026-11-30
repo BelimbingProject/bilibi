@@ -889,8 +889,7 @@ bilibi_menu::contribute!(
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/schedule.pages", bilibi_module_registry::Provenance { module: "base/schedule", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/schedule.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Events {
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
         events: &["save_time", "run_now", "resume", "enable", "pause", "disable", "reset_time", "save_retention"],
-        reason: "ADR 01 follow-up: Schedule administration.",
-    },
+        reason: "ADR 01 follow-up: Schedule administration.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

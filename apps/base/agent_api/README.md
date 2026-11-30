@@ -345,13 +345,17 @@ inventory::submit! { Contribution::new(PAGE_WRITES, SERVICE, provenance!(), &Pag
 - A person's own view state (list columns, dashboard arrangement, theme, pins) is not business data: its owner opens `MutationBoundary::begin_view_state`, which the check leaves alone.
 - Writes made outside a live page event (agents, jobs, seeds, HTTP form posts) are not affected.
 
-### Allowance: pages not yet migrated
+### Browser action inventory
 
-Run `cargo run --locked -p bilibi-web --bin bilibi-web -- page-writes` in the composition you want to inspect. The output gives one row per service, event and operation key, or the reason the event still needs an allowance. It works without a database, including for mounted Domains and Extensions. The check rejects a page-wide allowance. For an existing gap, name each affected event and the reason in the owner’s `PageWrites` contribution. Remove it when the event starts calling the shared contract. [ADR 01](../../../docs/architecture/decisions/01-agent-first-operations.md) tracks the remaining migration.
+Run `cargo run --locked -p bilibi-web --bin bilibi-web -- page-writes` to list actions in the linked composition without a database. Each row names the service, event and shared operation, or classifies an exception:
+
+- `temporary` names the events, a reason and a follow-up issue. Remove the allowance when the events use shared operations. The remaining parity work is tracked in [issue 1011](https://github.com/BelimbingProject/bilibi/issues/1011); upload allowances also retain their earlier issue references.
+- `human-only` names the events and explains why the person must act directly. Consent, review decisions, credentials and impersonation remain human-owned.
+- `view-state` identifies a browser preference that changes only the person's view.
+
+Declare live exceptions in the owner's `PageWrites` using `Pending::Temporary` or `Pending::HumanOnly`; use `Pending::Multiple` when a service needs both. Registry validation rejects missing reasons, missing or invalid issue links, duplicate events and page-wide allowances. The inventory includes host actions that use browser sessions directly, as well as live page events. It does not change the checks or audit records for those actions.
 
 When AI switches workspace, open its browser review link in the session that enabled the connection. The review opens there and applies to the workspace where AI prepared it.
-
-The inventory covers live writes through the mutation boundary. The host also has a few browser-only forms for session and credential actions. These use the session directly, so they do not appear in the live event inventory.
 
 | Browser action | AI Connect operation or reason |
 |---|---|

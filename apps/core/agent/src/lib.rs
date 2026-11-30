@@ -1842,8 +1842,15 @@ inventory::submit! {
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/agent.pages", bilibi_module_registry::Provenance { module: "core/agent", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/agent.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Events {
-        events: &["lookup", "approve", "deny", "confirm_revoke", "switch_on", "switch_off", "app-frame"],
-        reason: "ADR 01 follow-up: Connection consent, connection controls and the human review card.",
-    },
+    pending: bilibi_module_registry::contributions::Pending::Multiple(&[
+        bilibi_module_registry::contributions::Pending::Temporary {
+            events: &["confirm_revoke", "switch_off"],
+            reason: "Connection revocation and switch-off still use the owner facade.",
+            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+        },
+        bilibi_module_registry::contributions::Pending::HumanOnly {
+            events: &["lookup", "approve", "deny", "switch_on", "app-frame"],
+            reason: "Connection consent, switch-on and review card decisions belong to the person.",
+        },
+    ]),
 }) }

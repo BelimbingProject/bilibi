@@ -560,6 +560,6 @@ inventory::submit! {
     Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "extensions/g4_page_columns.pages", Provenance {module:"extensions/g4_page_columns", source:file!(), line:line!()}, &bilibi_module_registry::contributions::PageWrites {
         service: "extensions/g4_page_columns.pages",
         contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete")],
-        pending: bilibi_module_registry::contributions::Pending::Events { events: &["restrict"], reason: "Walkthrough field restrictions use the Authz facade." },
+        pending: bilibi_module_registry::contributions::Pending::Temporary { events: &["restrict"], reason: "Walkthrough field restrictions use the Authz facade.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
     })
 }

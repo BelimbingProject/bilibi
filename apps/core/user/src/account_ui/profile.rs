@@ -24,10 +24,9 @@ inventory::submit! { bilibi_module_registry::Contribution::new(
     &bilibi_module_registry::contributions::PageWrites {
         service: SERVICE,
         contracts: &[("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
-        pending: bilibi_module_registry::contributions::Pending::Events {
+        pending: bilibi_module_registry::contributions::Pending::Temporary {
             events: &["save_profile", "save_profile_image", "remove_profile_image"],
-            reason: "Name, email and picture writes use the User facade. The landing choice uses the reviewed operations in the same profile save.",
-        },
+            reason: "Name, email and picture writes use the User facade. The landing choice uses the reviewed operations in the same profile save.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
     },
 ) }
 
