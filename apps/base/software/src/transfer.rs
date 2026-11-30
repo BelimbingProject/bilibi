@@ -188,7 +188,7 @@ impl Software {
                 format!("The uploaded release proof could not be saved for verification: {error}.")
             })?;
         }
-            let (tag, target) = release_proof::setup_identity_of(&filename).ok_or_else(|| "The file name does not carry its setup tag and target (bilibi-setup-vX.Y.Z-<target>.tar.gz, or bilibi-nightly-YYYY-MM-DD-<target>.tar.gz). Upload it under the name it was published with. Nothing was unpacked.".to_owned())?;
+            let (tag, target) = release_proof::setup_identity_of(&filename).ok_or_else(|| "The file name does not carry its setup tag and target (bilibi-setup-vX.Y.Z-<target>.tar.gz, or bilibi-nightly-YYYY-MM-DD[-HHMM]-<target>.tar.gz). Upload it under the name it was published with. Nothing was unpacked.".to_owned())?;
             policy.verify(
                 &paths,
                 &archive,

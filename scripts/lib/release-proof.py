@@ -20,13 +20,16 @@ from datetime import datetime, timezone
 
 PAYLOAD_TYPE = "application/vnd.bilibi.release.v1+json"
 PURPOSE = "https://bilibi.my/provenance/release/v1"
-# A release tag names one channel: a stable setup-vX.Y.Z or a nightly-YYYY-MM-DD.
-# A policy is pinned to one channel and never mixes the two.
+# A release tag names one channel: a stable setup-vX.Y.Z or a nightly-YYYY-MM-DD,
+# optionally with its build time as nightly-YYYY-MM-DD-HHMM so one day can have
+# several nightlies. A policy is pinned to one channel and never mixes the two.
 TAG = re.compile(r"setup-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
-NIGHTLY = re.compile(r"nightly-([0-9]{4})-([0-9]{2})-([0-9]{2})\Z")
-# The order of one policy's tags: a setup version or a nightly date. A tag of
-# the other channel has no order here, so it can never be compared or admitted.
-Order = tuple[int, int, int, int]
+NIGHTLY = re.compile(r"nightly-([0-9]{4})-([0-9]{2})-([0-9]{2})(?:-([0-9]{2})([0-9]{2}))?\Z")
+TAG_FORMS = "setup-vX.Y.Z, nightly-YYYY-MM-DD or nightly-YYYY-MM-DD-HHMM"
+# The order of one policy's tags: a setup version, or a nightly date and time
+# (a nightly without a time sorts before every timed nightly of its day). A tag
+# of the other channel has no order here, so it can never be compared or admitted.
+Order = tuple[int, int, int, int, int]
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z")
 KINDS = ("setup", "installer", "server-tools")
@@ -140,20 +143,21 @@ def channel(value: str) -> str:
         return "setup"
     if NIGHTLY.fullmatch(value):
         return "nightly"
-    refuse("the release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD")
+    refuse(f"the release tag must be {TAG_FORMS}")
 
 
 def order(value: str) -> Order:
-    """A tag's place in its channel: setup versions by number, nightlies by date."""
+    """A tag's place in its channel: setup versions by number, nightlies by date and time."""
     if match := TAG.fullmatch(value):
-        return (0, *(int(part) for part in match.groups()))
+        return (0, *(int(part) for part in match.groups()), 0)
     if match := NIGHTLY.fullmatch(value):
+        hour, minute = (int(match[4]), int(match[5])) if match[4] else (0, 0)
         try:
-            datetime(int(match[1]), int(match[2]), int(match[3]))
+            datetime(int(match[1]), int(match[2]), int(match[3]), hour, minute)
         except ValueError:
-            refuse(f"{value} is not a real date")
-        return (1, *(int(part) for part in match.groups()))
-    refuse("the release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD")
+            refuse(f"{value} is not a real date and time")
+        return (1, int(match[1]), int(match[2]), int(match[3]), hour * 60 + minute if match[4] else -1)
+    refuse(f"the release tag must be {TAG_FORMS}")
 
 
 def policy_order(minimum: str, tag: str) -> Order:

@@ -38,7 +38,7 @@ The release carries a sidecar DSSE envelope whose Ed25519 signature covers the e
 - the SHA-256 digest of the complete artifact;
 - the repository name and immutable ID pinned by the installation;
 - the workflow identity pinned by the installation;
-- the exact release tag, `setup-vX.Y.Z` or `nightly-YYYY-MM-DD`;
+- the exact release tag, `setup-vX.Y.Z` or `nightly-YYYY-MM-DD[-HHMM]`;
 - the artifact kind and target; and
 - the signing-key fingerprint.
 
@@ -52,7 +52,7 @@ The proof envelope can travel beside a GitHub release asset fetched through the 
 
 Root records each instance’s first proof policy from the terminal, with the operator UID and UTC time. On an existing instance without a pin, the operator sets a minimum tag newer than its previous releases. For operator signatures it records the public key fingerprint, repository name and immutable ID, workflow and minimum tag. For GitHub attestations it records the repository ID, workflow and minimum tag.
 
-**A tag names one channel, and a policy accepts one channel.** The tag is either a stable `setup-vX.Y.Z` or a `nightly-YYYY-MM-DD`, and the minimum tag fixes which: setup versions are ordered by number, nightlies by date. A tag of the other channel is refused rather than compared, because the two have no common order and comparing them would let a nightly pass a setup floor, or an old setup pass a nightly one. There is no mixing and no fallback between channels.
+**A tag names one channel, and a policy accepts one channel.** The tag is either a stable `setup-vX.Y.Z` or a `nightly-YYYY-MM-DD` (optionally `nightly-YYYY-MM-DD-HHMM`, so one day can have several), and the minimum tag fixes which: setup versions are ordered by number, nightlies by date and then time. A tag of the other channel is refused rather than compared, because the two have no common order and comparing them would let a nightly pass a setup floor, or an old setup pass a nightly one. There is no mixing and no fallback between channels.
 
 After bootstrap, only the installation owner may replace the policy, repository, workflow or public key, and every replacement requires fresh 2FA. There is no environment-variable override, automatic key discovery, repository-name lookup or ordinary settings-editor path. The change is audited and preserves the release high-water mark.
 
