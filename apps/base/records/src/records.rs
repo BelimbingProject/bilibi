@@ -550,14 +550,24 @@ impl Records {
             let mut seen = BTreeSet::new();
             let mut offset = 0;
             while seen.len() < limit && offset < SEARCH_SCAN {
+                let page_size = ((limit - seen.len()) as i64)
+                    .min(SEARCH_PAGE)
+                    .min(SEARCH_SCAN - offset);
                 let Some(page) = self
-                    .matches_on(tx, scope, kind.table, label_field, &needle, offset)
+                    .matches_on(
+                        tx,
+                        scope,
+                        kind.table,
+                        label_field,
+                        &needle,
+                        (offset, page_size),
+                    )
                     .await?
                 else {
                     break;
                 };
-                let last = (page.len() as i64) < SEARCH_PAGE;
-                offset += SEARCH_PAGE;
+                let last = (page.len() as i64) < page_size;
+                offset += page_size;
                 let page: Vec<Reference> =
                     page.into_iter().map(|id| Reference::new(key, id)).collect();
                 for resolved in self.resolve_on(tx, scope, &page).await? {
@@ -566,7 +576,7 @@ impl Records {
                     };
                     let selectable =
                         kind.owner.select(tx, scope, &resolved.id).await? == Access::Readable;
-                    if selectable && seen.len() < limit && seen.insert(resolved.id.clone()) {
+                    if selectable && seen.insert(resolved.id.clone()) {
                         hits.push(Hit {
                             label,
                             path: resolved.path,
@@ -586,9 +596,6 @@ impl Records {
         Ok(hits)
     }
 
-    /// One page of a kind's matches in key order, read in a read-only
-    /// transaction of its own under Grid's bounds and released before the
-    /// page is named. `None` when the reader may not read the table.
     /// One page of keys whose label contains `needle`, read in a savepoint
     /// so the picker's statement bounds end with it.
     async fn matches_on(
@@ -598,7 +605,7 @@ impl Records {
         table: &str,
         label_field: &str,
         needle: &str,
-        offset: i64,
+        (offset, page_size): (i64, i64),
     ) -> Result<Option<Vec<String>>> {
         tx.batch_execute("SAVEPOINT records_matches").await?;
         let page = async {
@@ -616,7 +623,7 @@ impl Records {
                         &scope.user(),
                         &scope.current_company().map(|company| company.get()),
                         &needle,
-                        &SEARCH_PAGE,
+                        &page_size,
                         &offset,
                     ],
                 )

@@ -1231,14 +1231,15 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
-    let agent = match authenticate(db, &app, request.headers(), &trace, None).await {
+    let headers = request.headers().clone();
+    let fields = body(request).await;
+    let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
-    db.release();
     let result = async {
-        let mut fields = body(request).await?;
+        let mut fields = fields?;
         let input = match fields.remove("input") {
             Some(input @ Value::Object(_)) => input,
             _ => return Err(invalid_request()),
@@ -1298,14 +1299,15 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
-    let agent = match authenticate(db, &app, request.headers(), &trace, None).await {
+    let headers = request.headers().clone();
+    let fields = body(request).await;
+    let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
-    db.release();
     let result = async {
-        let mut fields = body(request).await?;
+        let mut fields = fields?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
         let tenant = setup_tenant(&mut fields)?;
         targets = planned_targets(&app, &operations, None);
@@ -1339,14 +1341,15 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
-    let agent = match authenticate(db, &app, request.headers(), &trace, None).await {
+    let headers = request.headers().clone();
+    let fields = body(request).await;
+    let agent = match authenticate(db, &app, &headers, &trace, None).await {
         Ok(agent) => agent,
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
-    db.release();
     let result = async {
-        let mut fields = body(request).await?;
+        let mut fields = fields?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
         // The account holder's step-up code, sent after a `step_up_required`.
         let scope = match fields.remove("step_up_code") {
