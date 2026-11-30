@@ -734,6 +734,7 @@ async fn step_up_page(
         .headers_mut()
         .insert(STEP_UP_HEADER, HeaderValue::from_static("required"));
     *response.status_mut() = StatusCode::OK;
+    crate::perf::mark_signed_in(&mut response);
     Ok(response)
 }
 
@@ -818,8 +819,13 @@ async fn dispatch(
         }
         page => page?,
     };
+    let signed_in = scope.is_some();
     if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
-        return Ok(axum::response::Redirect::to(destination).into_response());
+        let mut response = axum::response::Redirect::to(destination).into_response();
+        if signed_in {
+            crate::perf::mark_signed_in(&mut response);
+        }
+        return Ok(response);
     }
     let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
     let shell = crate::shell::render(
@@ -881,6 +887,9 @@ async fn dispatch(
         );
     }
     *response.status_mut() = StatusCode::OK;
+    if signed_in {
+        crate::perf::mark_signed_in(&mut response);
+    }
     Ok(response)
 }
 
@@ -938,6 +947,7 @@ async fn download(
         .await?;
     let delivery = file.headers();
     let mut response = (StatusCode::OK, file.bytes).into_response();
+    *response.status_mut() = StatusCode::OK;
     for (name, value) in delivery {
         // `FileBody::headers` cleans every value; an unrepresentable one is a
         // host fault, not a reason to send the file under default headers.
@@ -946,6 +956,7 @@ async fn download(
             .headers_mut()
             .insert(HeaderName::from_static(name), value);
     }
+    crate::perf::mark_signed_in(&mut response);
     Ok(response)
 }
 

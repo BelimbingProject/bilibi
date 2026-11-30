@@ -23,12 +23,53 @@ pub struct PublicAsset {
 pub struct Assets;
 impl Assets {
     pub fn get(path: &str) -> Option<&'static StaticAsset> {
-        catalogue().iter().find(|asset| asset.path == path)
+        sprites()
+            .iter()
+            .chain(catalogue().iter())
+            .find(|asset| asset.path == path)
     }
 
     pub fn url(path: &str) -> &'static str {
         &Self::get(path).expect("registered UI asset").url
     }
+
+    /// Returns the versioned URL for an SVG icon sprite without initializing
+    /// the full asset catalogue (which renders templates that call `ui::icon`).
+    pub fn sprite_url(path: &str) -> &'static str {
+        &sprites()
+            .iter()
+            .find(|asset| asset.path == path)
+            .expect("registered icon sprite")
+            .url
+    }
+}
+
+fn sprites() -> &'static [StaticAsset; 4] {
+    static SPRITES: OnceLock<[StaticAsset; 4]> = OnceLock::new();
+    SPRITES.get_or_init(|| {
+        let mut list = Vec::with_capacity(4);
+        for (path, bytes) in [
+            (
+                "/assets/icons.svg",
+                &include_bytes!(concat!(env!("OUT_DIR"), "/icons.svg"))[..],
+            ),
+            (
+                "/assets/icons-solid.svg",
+                &include_bytes!(concat!(env!("OUT_DIR"), "/icons-solid.svg"))[..],
+            ),
+            (
+                "/assets/icons-mini.svg",
+                &include_bytes!(concat!(env!("OUT_DIR"), "/icons-mini.svg"))[..],
+            ),
+            (
+                "/assets/icons-micro.svg",
+                &include_bytes!(concat!(env!("OUT_DIR"), "/icons-micro.svg"))[..],
+            ),
+        ] {
+            add(&mut list, path, "image/svg+xml", bytes);
+        }
+        list.try_into().ok().expect("four icon sprites")
+    })
 }
 
 pub struct StaticAsset {

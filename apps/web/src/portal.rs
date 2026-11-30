@@ -186,6 +186,7 @@ async fn step_up_page(
         axum::http::HeaderValue::from_static("required"),
     );
     *response.status_mut() = StatusCode::OK;
+    crate::perf::mark_signed_in(&mut response);
     Ok(response)
 }
 
@@ -360,7 +361,9 @@ pub async fn dispatch(
         page => page?,
     };
     if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
-        return Ok(Redirect::to(destination).into_response());
+        let mut response = Redirect::to(destination).into_response();
+        crate::perf::mark_signed_in(&mut response);
+        return Ok(response);
     }
     if let Some(credential) = &credential {
         let client = app.db.get().await.map_err(Error::from)?;
@@ -401,6 +404,7 @@ pub async fn dispatch(
     .map_err(|_| Error::Internal)?;
     let mut response = axum::response::Html(html.as_str().to_owned()).into_response();
     *response.status_mut() = StatusCode::OK;
+    crate::perf::mark_signed_in(&mut response);
     Ok(response)
 }
 
@@ -591,5 +595,6 @@ pub async fn download(
             .headers_mut()
             .insert(HeaderName::from_static(name), value);
     }
+    crate::perf::mark_signed_in(&mut response);
     Ok(response)
 }
