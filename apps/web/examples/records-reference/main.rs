@@ -1260,7 +1260,8 @@ async fn main() -> Outcome {
     )
     .await?;
     if over_api["results"][0]["preview"]["result"]["record"]["path"] != "/companies/1"
-        || over_api["results"][0]["preview"]["result"]["record"]["url"] != format!("{origin}/companies/1")
+        || over_api["results"][0]["preview"]["result"]["record"]["url"]
+            != format!("{origin}/companies/1")
     {
         return Err(format!("HTTP plan preview failed: {over_api}").into());
     }

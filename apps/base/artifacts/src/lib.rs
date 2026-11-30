@@ -625,7 +625,7 @@ impl<O: Owner> Owned<'_, O> {
         let protected = match options.passwords() {
             None => None,
             Some((user, owner)) => {
-                let tool = self.store.protect_tool(&**client).await?;
+                let tool = self.store.protect_tool(client).await?;
                 db.release();
                 Some(protect::encrypt(&tool, bytes, user, owner).await?)
             }
@@ -700,7 +700,7 @@ impl<O: Owner> Owned<'_, O> {
         let reference = document.metadata.reference.clone();
         self.authorize(&**client, Operation::Create, Some(&reference))
             .await?;
-        let tool = self.store.protect_tool(&**client).await?;
+        let tool = self.store.protect_tool(client).await?;
         db.release();
         let encrypted = protect::encrypt(&tool, &document.bytes, user, owner).await?;
         let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;

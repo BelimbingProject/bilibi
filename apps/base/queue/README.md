@@ -94,11 +94,7 @@ transactions short and do external IO outside them. Cancellation waits for any
 already locked business transaction; it cannot undo a committed effect.
 At-least-once delivery requires an owner idempotency key, including for external
 IO and when a business commit succeeds before queue completion is recorded.
-When an owner's normal facade opens its own short transaction, keep an
-`Execution::begin` transaction open around that call as the fence. Company's
-locking `require_writable` guard is compatible with the captured desk proof;
-the facade needs no queue-specific write path. A job cannot archive the company
-its own fence covers: archiving waits for fenced jobs by design.
+When an owner opens its own transaction, call `Execution::fence` inside that transaction before its effect. A job cannot archive the company its own fence covers: archiving waits for fenced jobs by design.
 
 `Queue::enqueue_system_within` is the same system job enqueued from inside
 another actor's transaction, for a Platform delivery edge whose work is not

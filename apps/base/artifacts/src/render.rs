@@ -448,7 +448,7 @@ impl<O: HtmlOwner> Owned<'_, O> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.authorize(&**client, Operation::Create, Some(&reference))
             .await?;
-        let config = self.store.pdf_config(&**client, None).await?;
+        let config = self.store.pdf_config(client, None).await?;
         let setting = |key: &'static str| {
             let settings = &self.store.settings;
             let client = &**client;

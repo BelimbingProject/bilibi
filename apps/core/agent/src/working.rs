@@ -8,7 +8,9 @@
 //! Only the scope a request works in moves. Core User proves the acting
 //! membership again on every request; when it no longer holds, the
 //! connection returns to its own membership and the request is refused.
-use crate::{change, AgentAccess, AgentClaims, Connection, GrantLock, OAuthError, CONNECTION_COLUMNS};
+use crate::{
+    change, AgentAccess, AgentClaims, Connection, GrantLock, OAuthError, CONNECTION_COLUMNS,
+};
 use bilibi_agent_api::{
     Channels, Definitions, Error as ContractError, Handler, Operation, OperationClient,
     OperationFuture, ReadHandler, WriteHandler, DEFINITIONS, SIGNED_IN,
@@ -124,7 +126,9 @@ impl AgentAccess {
         claims: &AgentClaims,
     ) -> std::result::Result<(), OAuthError> {
         let client = db.get_mut().await?;
-        let connection = self.own_connection(&**client, claims, GrantLock::None).await?;
+        let connection = self
+            .own_connection(&**client, claims, GrantLock::None)
+            .await?;
         let mut tx = self
             .mutations
             .begin(

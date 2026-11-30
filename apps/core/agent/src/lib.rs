@@ -1207,7 +1207,11 @@ impl AgentAccess {
             .own_connection(
                 tx,
                 claims,
-                if lock { GrantLock::Shared } else { GrantLock::None },
+                if lock {
+                    GrantLock::Shared
+                } else {
+                    GrantLock::None
+                },
             )
             .await
             .map_err(unproven)?;
@@ -1285,7 +1289,9 @@ impl AgentAccess {
             None => UNSTATED.to_owned(),
         };
         let client = db.get_mut().await?;
-        let connection = self.own_connection(&**client, claims, GrantLock::None).await?;
+        let connection = self
+            .own_connection(&**client, claims, GrantLock::None)
+            .await?;
         let client_anew = |connection: &Connection| {
             client_identity.is_some_and(|client| connection.clients.get(client.as_str()).is_none())
         };
@@ -1299,7 +1305,9 @@ impl AgentAccess {
         context.client_identity = client_identity.map(|client| client.as_str().to_owned());
         context.agent_self_report = self_report.map(|report| report.as_str().to_owned());
         let mut tx = self.mutations.begin(&mut *client, context).await?;
-        let connection = self.own_connection(tx.sql(), claims, GrantLock::Exclusive).await?;
+        let connection = self
+            .own_connection(tx.sql(), claims, GrantLock::Exclusive)
+            .await?;
         let seen_anew = !connection.knows(&label);
         let report = self_report
             .filter(|_| connection.reports_anew(self_report))

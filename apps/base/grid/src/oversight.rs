@@ -235,7 +235,7 @@ impl OversightQueries {
         let child_spec = spec.clone();
         let children = db
             .parallel(
-                scope.children().iter().cloned().collect::<Vec<_>>(),
+                scope.children().to_vec(),
                 concurrency,
                 deadline,
                 move |child_db, grant| {
