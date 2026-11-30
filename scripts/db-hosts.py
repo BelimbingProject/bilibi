@@ -15,7 +15,8 @@ That holds only while the pool stays out of reach:
 
 A dev-dependency is allowed anywhere, and so is any package under a
 `fixtures/` folder (a Domain's walkthrough binary): a walkthrough's `main` is
-a host.
+a host. Runtime crates cannot depend on fixtures, which also contain
+raw checking connections for walkthrough assertions.
 Clippy (`clippy.toml`, `disallowed-methods`) refuses a raw
 `tokio_postgres::connect` beside the pool.
 
@@ -24,6 +25,7 @@ Domain or Extension checkout mounted in the Platform is checked with it.
 Usage: db-hosts.py
 """
 import json
+from pathlib import Path
 import subprocess
 import sys
 
@@ -64,16 +66,30 @@ def main():
         capture_output=True,
         text=True,
     ).stdout
+    metadata = json.loads(out)
+    workspace = Path(metadata["workspace_root"])
+
+    def fixture(path):
+        if not path:
+            return False
+        location = Path(path)
+        return location.is_relative_to(workspace) and "fixtures" in location.relative_to(workspace).parts
+
     failures = 0
-    for package in json.loads(out)["packages"]:
+    for package in metadata["packages"]:
+        is_fixture = fixture(package["manifest_path"])
         for dependency in package["dependencies"]:
+            if dependency.get("kind") == "dev":
+                continue
+            if fixture(dependency.get("path")) and not is_fixture:
+                print(
+                    f"::error file={package['manifest_path']}::{package['name']} uses {dependency['name']} at runtime. "
+                    "Walkthrough fixtures are dev-dependencies (ADR 37)."
+                )
+                failures += 1
+                continue
             allowed = ALLOWED.get(dependency["name"])
-            if (
-                allowed is None
-                or dependency.get("kind") == "dev"
-                or package["name"] in allowed
-                or "/fixtures/" in package["manifest_path"]
-            ):
+            if allowed is None or package["name"] in allowed or is_fixture:
                 continue
             why = WHY.get(
                 dependency["name"],
