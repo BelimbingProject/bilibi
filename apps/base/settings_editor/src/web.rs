@@ -923,7 +923,7 @@ impl Editor {
             body,
             ..Default::default()
         })?;
-        let gate = bilibi_ui::StepUpGate::action("Settings", "Confirm access", form)
+        let gate = bilibi_ui::StepUpGate::action("Settings", "Security check", form)
             .map_err(|_| Error::Internal)?;
         Ok(render(gate)?.to_string())
     }

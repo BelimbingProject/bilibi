@@ -119,7 +119,7 @@ impl LiveState<Scope, Error> for Choices {
             let html = View {
                 header: render(&Header {
                     title: Html::text(if self.confirm {
-                        "Confirm access"
+                        "Security check"
                     } else {
                         "My settings"
                     }),

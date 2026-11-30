@@ -97,7 +97,7 @@ async fn action_gate(
             ..Default::default()
         })?);
     }
-    let gate = StepUpGate::action(title, "Confirm access", body).map_err(|_| Error::Internal)?;
+    let gate = StepUpGate::action(title, "Security check", body).map_err(|_| Error::Internal)?;
     Ok(render(gate)?.to_string())
 }
 
