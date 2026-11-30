@@ -1121,7 +1121,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     service: "core/company.pages",
     contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("save_field", "core.company.update"), ("pick_time_zone", time_zone::SET), ("clear_time_zone", time_zone::SET), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update")],
     pending: bilibi_module_registry::contributions::Pending::Events {
-        events: &["save_legal_entity_type", "pick_parent", "remove_parent", "add_activity", "remove_activity", "apply_lifecycle", "create_company", "confirm_create_anyway"],
-        reason: "ADR 01 follow-up: legal entity type, parent, activities, lifecycle and company creation still write through the owner facade.",
+        events: &["save_legal_entity_type", "pick_parent", "remove_parent", "add_activity", "remove_activity", "apply_lifecycle", "create_company", "confirm_create_anyway", "save", "activate", "suspend", "deactivate", "delete", "save_head", "toggle_active", "designate", "create"],
+        reason: "Company administration still writes through the owner facade; follow-up: https://github.com/BelimbingProject/bilibi/issues/1011",
     },
 }) }
