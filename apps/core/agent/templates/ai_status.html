@@ -29,7 +29,7 @@
 {% call ui::section_heading(id="app-ai-connections-heading", title="Connected AI") %}{% endcall %}
 <ul class="divide-y divide-line">
 {% for connection in connections %}
-<li id="app-ai-connection-{{ connection.id }}" class="flex items-center justify-between gap-3 py-1.5"><span class="min-w-0"><span class="block truncate font-medium text-ink">{{ connection.name }}</span><span class="block text-ink-subtle">{% if let Some(used) = connection.last_used %}Last used {% call time::datetime(instant=used) %}{% endcall %}{% else %}Not used yet{% endif %} · approved from {{ connection.approved_client }}</span></span>{{ connection.toggle }}</li>
+<li id="app-ai-connection-{{ connection.id }}" class="flex items-center justify-between gap-3 py-1.5"><span class="min-w-0"><span class="block truncate font-medium text-ink">{{ connection.name }}</span><span class="block text-ink-subtle">{% if let Some(used) = connection.last_used %}Last used {% call time::datetime(instant=used) %}{% endcall %}{% else %}Not used yet{% endif %} · approved from {{ connection.approved_client }}{% if let Some(tenant) = connection.working_in %} · working in {{ tenant }}{% endif %}</span></span>{{ connection.toggle }}</li>
 {% endfor %}
 </ul>
 </section>

@@ -586,6 +586,31 @@ impl Sessions {
             Err(error) => Err(error),
         }
     }
+    /// The authority the live session stored as `id` was admitted with, when
+    /// it is live for this account (`None` otherwise). An AI connection's
+    /// tenant switch reads its holder session's authority this way, without
+    /// renewing browser activity.
+    pub async fn authority_of(
+        &self,
+        client: &(impl GenericClient + Sync),
+        tenant: i64,
+        user: i64,
+        id: &str,
+    ) -> Result<Option<AuthenticationAuthority>> {
+        if !self.is_live(client, tenant, user, id).await? {
+            return Ok(None);
+        }
+        client
+            .query_opt(
+                "SELECT authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id FROM sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND impersonator_id IS NULL",
+                &[&id, &tenant, &user],
+            )
+            .await?
+            .map(|row| {
+                AuthenticationAuthority::from_stored(row.get(0), row.get(1), row.get(2), row.get(3))
+            })
+            .transpose()
+    }
     /// The signed-in actor's own session, from the proof Tenancy sealed; a
     /// page uses it to protect the current row without holding the token.
     pub async fn identify(&self, client: &impl GenericClient, scope: &Scope) -> Result<String> {

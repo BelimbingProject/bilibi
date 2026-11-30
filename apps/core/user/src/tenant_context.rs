@@ -191,6 +191,9 @@ impl UserService {
                 target_scope.mutation_context("user.tenant.switch"),
             )
             .await?;
+        // Seat an operator-chosen owner before the session moves: linking
+        // its Person ends that membership's sessions.
+        self.seat_first_owner_in(&mut tx, &target_scope).await?;
         let current_id = bilibi_session::session_id(token);
         let next_id = bilibi_session::session_id(&new_token);
         let next_csrf = new_csrf.clone();
@@ -272,6 +275,135 @@ impl UserService {
         if ended {
             self.sessions.announce_tenant_switch(old);
         }
+        Ok(())
+    }
+}
+
+/// Why an AI connection could not move into another membership. The words
+/// go to the agent, which tells its person.
+#[derive(Debug, thiserror::Error)]
+pub enum AgentEntryRefusal {
+    #[error("That tenant is not one of your person's memberships.")]
+    Unavailable,
+    /// The holder's browser sign-in does not admit the target (it came from
+    /// another tenant's company sign-in, or the target accepts only its own).
+    #[error("Sign in to that tenant in the browser first: its sign-in policy does not accept the browser sign-in this AI connection belongs to.")]
+    BrowserSignIn,
+    #[error("That tenant needs a second factor your person has not set up. Ask its administrator for help.")]
+    EntryPolicy,
+    #[error(transparent)]
+    Other(#[from] Error),
+}
+
+/// The live staff membership of `tenant` that shares `current`'s portable
+/// identity, if any.
+async fn member_of(
+    sql: &(impl GenericClient + Sync),
+    current: &Scope,
+    tenant: i64,
+) -> bilibi_database::Result<Option<i64>> {
+    Ok(sql
+        .query_opt(
+            "SELECT other.id FROM users current JOIN users other ON other.identity_id=current.identity_id JOIN tenants t ON t.id=other.tenant_id JOIN user_identities i ON i.id=current.identity_id WHERE current.tenant_id=$1 AND current.id=$2 AND other.tenant_id=$3 AND current.kind='staff' AND other.kind='staff' AND current.status='active' AND current.deleted_at IS NULL AND other.status='active' AND other.deleted_at IS NULL AND t.status='active' AND t.deleted_at IS NULL AND i.status='active' AND i.deleted_at IS NULL",
+            &[&current.tenant(), &current.user(), &tenant],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
+impl UserService {
+    /// The other membership an AI connection may work in, checked as the
+    /// browser's tenant switcher checks it: a live staff membership of the
+    /// same identity in an active tenant, whose company sign-in policy and
+    /// the holder session's sign-in `authority` admit it. Returns that
+    /// membership's fresh scope; the caller seals the agent facet on it and
+    /// asks [`Self::require_agent_entry_factor`] next.
+    pub async fn agent_tenant_entry(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        current: &Scope,
+        authority: bilibi_session::AuthenticationAuthority,
+        target: i64,
+    ) -> std::result::Result<Scope, AgentEntryRefusal> {
+        if current.impersonator().is_some() || current.agent().is_none() || target <= 0 {
+            return Err(AgentEntryRefusal::Unavailable);
+        }
+        let user = member_of(sql, current, target)
+            .await?
+            .ok_or(AgentEntryRefusal::Unavailable)?;
+        let scope = self
+            .authentication
+            .authenticate(sql, target, user, String::new())
+            .await
+            .map_err(|_| AgentEntryRefusal::Unavailable)?;
+        if !self.password_sso_allowed(sql, &scope).await? || !authority.admits_tenant(target) {
+            return Err(AgentEntryRefusal::BrowserSignIn);
+        }
+        Ok(scope)
+    }
+
+    /// The target tenant's sign-in second-factor policy for an AI entering
+    /// it: when the policy asks, the agent request must carry the person's
+    /// current code as `step_up_code` on `entering` (the target scope with
+    /// the agent facet). A holder with no factor enrolled is refused.
+    pub async fn require_agent_entry_factor(
+        &self,
+        entering: &Scope,
+    ) -> std::result::Result<(), AgentEntryRefusal> {
+        if !self.step_up.required(entering, SIGN_IN).await? {
+            return Ok(());
+        }
+        if self.step_up.enrolled_methods(entering).await?.is_empty() {
+            return Err(AgentEntryRefusal::EntryPolicy);
+        }
+        self.step_up
+            .require(entering, SIGN_IN, "AI tenant entry")
+            .await
+            .map_err(AgentEntryRefusal::Other)
+    }
+
+    /// The per-request proof of an AI connection's acting membership: the
+    /// account `user` of `tenant` still shares `own`'s identity and is a live
+    /// staff member of an active tenant. Returns its fresh scope.
+    pub async fn acting_scope(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        own: &Scope,
+        tenant: i64,
+        user: i64,
+    ) -> bilibi_database::Result<Scope> {
+        if own.impersonator().is_some() || member_of(sql, own, tenant).await? != Some(user) {
+            return Err(Error::Unauthorized);
+        }
+        self.authentication
+            .authenticate(sql, tenant, user, String::new())
+            .await
+    }
+
+    /// Audits an AI connection entering another membership, attributed to
+    /// that membership with the agent facet, as the browser switch is.
+    pub async fn record_agent_tenant_switch(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        entered: &Scope,
+        from: i64,
+    ) -> bilibi_database::Result<()> {
+        record_action(
+            sql,
+            &Attribution::from_scope(entered),
+            None,
+            "user.tenant.switched",
+            json!({
+                "semantic": true,
+                "source": "TenantContext",
+                "summary": "Moved an AI connection into another tenant membership",
+                "surface": "agent.tenant",
+                "context": {"from": from, "to": entered.tenant()},
+                "result": "succeeded"
+            }),
+            false,
+        )
+        .await?;
         Ok(())
     }
 }

@@ -1041,12 +1041,16 @@ impl ConnectionsPage {
                             }
                             _ => "Revoked",
                         }
-                    } else if row.enabled {
-                        "On"
+                        .to_owned()
                     } else {
-                        "Off"
-                    }
-                    .to_owned(),
+                        let state = if row.enabled { "On" } else { "Off" };
+                        // A connection moved by `core.agent.tenant.switch`
+                        // still answers to this page's switch and Revoke.
+                        match &row.working_in {
+                            Some(tenant) => format!("{state} · Working in {tenant}"),
+                            None => state.to_owned(),
+                        }
+                    },
                     seen: row
                         .seen_agent_ids
                         .keys()

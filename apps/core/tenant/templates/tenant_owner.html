@@ -1,0 +1,8 @@
+{#- The Choose owner dialog of a tenant with no account: the owner choice
+    form, whose buttons sit inside it so a confirm carries its values.
+    Choosing an owner grants access and removes nothing, so the confirm is
+    primary, not the danger-styled confirm dialog. -#}
+{% import "dialog.html" as dialog %}
+{% call dialog::modal(id="tenant-owner-dialog", title=consequence, cancel_event="cancel_owner", width=bilibi_ui::ModalWidth::Compact, description=detail) %}
+{{ body }}
+{% endcall %}

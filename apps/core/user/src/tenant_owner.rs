@@ -60,8 +60,35 @@ impl From<tokio_postgres::Error> for FirstTenantOwnerError {
     }
 }
 
-fn tenant_owner_lock(tenant: i64) -> String {
+pub(crate) fn tenant_owner_lock(tenant: i64) -> String {
     format!("tenant-owner-id:{tenant}")
+}
+
+/// Who gives a prepared owner the owner role.
+pub(crate) enum OwnerGrant<'a> {
+    /// The deployment command's system transaction of the tenant.
+    Deployment,
+    /// An installation operator's own transaction (the Tenants page or an agent).
+    Operator(&'a bilibi_tenancy::Scope),
+}
+
+/// The owner invitation email, the same from the server command, the Tenants
+/// page and an agent.
+pub(crate) fn owner_message(
+    name: &str,
+    email: &str,
+    tenant_name: &str,
+    origin: &str,
+    raw_token: &str,
+    days: i32,
+) -> std::result::Result<Message, bilibi_mail::Error> {
+    Ok(Message::text(
+        Address::new(Some(name), email)?,
+        "You're invited to become a tenant owner",
+        format!(
+            "You are invited to become the owner of {tenant_name}.\n\nOpen this link to set up your sign-in:\n\n{origin}/accept/{raw_token}\n\nThe link works once and expires in {days} days. If you did not expect this, you can ignore this email.\n"
+        ),
+    ))
 }
 
 impl UserService {
@@ -178,13 +205,7 @@ impl UserService {
             } else {
                 pending.as_ref().ok_or(Error::Internal)?.get(4)
             };
-            let message = Message::text(
-                Address::new(Some(&name), &email)?,
-                "You're invited to become a tenant owner",
-                format!(
-                    "You are invited to become the owner of {tenant_name}.\n\nOpen this link to set up your sign-in:\n\n{origin}/accept/{raw_token}\n\nThe link works once and expires in {days} days. If you did not expect this, you can ignore this email.\n"
-                ),
-            );
+            let message = owner_message(&name, &email, tenant_name, origin, &raw_token, days)?;
             let rendered = self.mailer.render(&message).await?;
             let mut tx = self.mutations.adopt_deployment(
                 sql,
@@ -235,7 +256,8 @@ impl UserService {
                 (
                     self.invite_tenant_owner_in(
                         &mut tx,
-                        created.ok_or(Error::Internal)?.1,
+                        OwnerGrant::Deployment,
+                        (tenant, created.ok_or(Error::Internal)?.1),
                         name,
                         email,
                         token_hash,
@@ -270,16 +292,18 @@ impl UserService {
         Ok((tenant, invitation))
     }
 
-    async fn invite_tenant_owner_in(
+    /// The pending owner account, its invitation, the owner role and the
+    /// bootstrap receipt naming the company the owner is seated in.
+    pub(crate) async fn invite_tenant_owner_in(
         &self,
         tx: &mut MutationTransaction<'_>,
-        company: i64,
+        grant: OwnerGrant<'_>,
+        (tenant, company): (i64, i64),
         name: String,
         email: String,
         token_hash: Vec<u8>,
         days: i32,
     ) -> Result<Invitation> {
-        let tenant = tx.context().tenant;
         let invitation: Invitation = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -322,8 +346,7 @@ impl UserService {
             })
             .await?;
         let role = self
-            .sso_grants
-            .grant_first_tenant_owner_in(tx, tenant, invitation.user)
+            .grant_owner_in(tx, grant, tenant, invitation.user)
             .await?;
         let user = invitation.user;
         let invitation_id = invitation.id;
@@ -398,7 +421,41 @@ impl UserService {
         else {
             return Ok(());
         };
-        let company: i64 = row.get(0);
+        self.seat_owner_in(tx, tenant, user, row.get(0)).await
+    }
+
+    /// The owner role, from the deployment's system transaction of that
+    /// tenant or from an installation operator's own transaction.
+    pub(crate) async fn grant_owner_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        grant: OwnerGrant<'_>,
+        tenant: i64,
+        user: i64,
+    ) -> Result<i64> {
+        match grant {
+            OwnerGrant::Deployment => {
+                self.sso_grants
+                    .grant_first_tenant_owner_in(tx, tenant, user)
+                    .await
+            }
+            OwnerGrant::Operator(scope) => {
+                self.sso_grants
+                    .grant_operator_tenant_owner_in(tx, scope, tenant, user)
+                    .await
+            }
+        }
+    }
+
+    /// Gives an owner account with no Person its Person, an affiliation with
+    /// `company` and a desk there, on a transaction attributed to that owner.
+    pub(crate) async fn seat_owner_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        tenant: i64,
+        user: i64,
+        company: i64,
+    ) -> Result<()> {
         let scope = self
             .authentication
             .authenticate(tx.sql(), tenant, user, String::new())

@@ -2,9 +2,9 @@
 
 **Document Type:** Architecture decision record
 **Status:** Accepted; implemented
-**Agents:** codex/gpt-daybreak-blue-medium
+**Agents:** codex/gpt-daybreak-blue-medium (author), claude-code/opus-5.5-low (acting membership)
 **Scope:** OAuth agent connections, browser sessions and the AI status control
-**Last Updated:** 2026-11-02
+**Last Updated:** 2026-11-30
 
 OAuth approval establishes an AI connection once and does not expire. The explicit Approve action also switches that connection on for the exact signed-in browser session that approved it.
 
@@ -17,5 +17,7 @@ An editable AI review may open as a Bilibi browser page when the AI host cannot 
 The status-bar AI tag is grey when every connection is off and green when at least one is on. Its panel and the AI connections page show one switch per connection. Changes use the existing live connection-update channel, so the account's other open pages update too. A session's end (sign-out, termination or pruned expiry) wakes only the holders' panels, and an open panel re-checks once a minute for a session that lapsed unpruned.
 
 Approval is the first switch-on because it is already an explicit, guarded decision by the signed-in owner. Refusal does not change AI access. This chooses security over the convenience of a connection that stays active away from the browser. We rejected a fixed connection expiry because it leaves unattended access until an arbitrary date. We also rejected a device cookie because pairing a browser and AI client is harder to explain and cannot prove that the person still has a live signed-in session.
+
+A connection may work in another tenant membership of the same person without moving: the connection and the session holding its switch stay in the tenant where it was approved, and an acting membership on the connection says where its requests work. We chose this over moving the connection into the target membership, because a moved connection would leave the browser's AI page where the person sees and switches it, and the browser's own tenant switch would then end it. Entering the other membership checks what the browser's tenant switcher checks, and every request proves the membership again.
 
 The operating contract is in [Core Agent](../../../apps/core/agent/README.md).

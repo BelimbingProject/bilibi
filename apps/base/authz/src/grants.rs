@@ -1054,6 +1054,80 @@ impl Grants {
             .await
     }
 
+    /// The first owner of another tenant, prepared by an installation
+    /// operator: gives `user` of `tenant` the `tenant_owner` role as one
+    /// audited change attributed to the operator, and returns the role id.
+    /// It runs only on the operator's own person- or agent-attributed
+    /// transaction, holding operator standing and `admin.tenancy.tenant.create`,
+    /// for a tenant other than the operator's whose owner role nobody holds
+    /// yet. Core User, which calls it, has also proved the tenant has no
+    /// account; this check keeps the grant from ever adding a second owner.
+    pub async fn grant_operator_tenant_owner_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        tenant: i64,
+        user: i64,
+    ) -> Result<i64> {
+        let context = tx.context();
+        if context.actor.kind != "user"
+            || context.tenant != scope.tenant()
+            || context.actor.id != scope.user().to_string()
+            || tenant == scope.tenant()
+            || scope.impersonator().is_some()
+        {
+            return Err(Error::Forbidden);
+        }
+        crate::authorize_operator(tx.sql(), scope, bilibi_tenancy::CREATE).await?;
+        tx.sql()
+            .execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                &[&format!("tenant-first-owner:{tenant}")],
+            )
+            .await?;
+        self.reconcile_tenant_in(tx.sql(), tenant).await?;
+        let held = tx
+            .sql()
+            .query_opt(
+                "SELECT 1 FROM principal_roles p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id WHERE p.tenant_id=$1 AND r.code='tenant_owner' AND r.is_system LIMIT 1",
+                &[&tenant],
+            )
+            .await?
+            .is_some();
+        if held {
+            return Err(Error::Conflict);
+        }
+        let role: i64 = tx
+            .sql()
+            .query_opt(
+                "SELECT id FROM roles WHERE tenant_id=$1 AND code='tenant_owner' AND is_system AND NOT grant_all",
+                &[&tenant],
+            )
+            .await?
+            .map(|row| row.get(0))
+            .ok_or(Error::Internal)?;
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+                    &[&tenant, &user, &role],
+                )
+                .await?;
+                Ok((
+                    (),
+                    vec![Change {
+                        kind: "authz.principal_role".into(),
+                        id: role,
+                        old: json!({"user":user,"tenant":tenant,"assigned":false}),
+                        new: json!({"user":user,"tenant":tenant,"assigned":true}),
+                    }],
+                ))
+            })
+        })
+        .await?;
+        Ok(role)
+    }
+
     async fn grant_bootstrap_role_in(
         &self,
         tx: &mut MutationTransaction<'_>,
