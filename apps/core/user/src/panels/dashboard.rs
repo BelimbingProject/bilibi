@@ -1,8 +1,9 @@
 //! The dashboard entries (`dashboard.users`, `dashboard.people`):
 //! the current workplace's account counts as a stat strip, and its first five accounts
 //! on the shared flexible table. Both read `summary` once per refresh period
-//! the dashboard asks for, under `admin.user.list`; without it the strip shows
-//! em dashes and the table nothing, and neither reads.
+//! the dashboard asks for, under `admin.user.list`; without it, or without a
+//! current workplace, the strip shows em dashes and the table nothing (or the
+//! "Choose a desk" hint), and neither reads.
 use super::{event, render, summary, verified_badge, Listed, Strong, Summary};
 use crate::{contributions::LIST, web::Pages};
 use askama::Template;
@@ -17,10 +18,27 @@ use bilibi_ui::{
 };
 use std::time::Instant;
 
-/// The last read and when; `refresh` from the dashboard says how long it
-/// stands. `None` inside means the actor may not list accounts.
+/// What a panel shows: the workplace's accounts, or why it read nothing.
+enum Read {
+    /// The session has no current workplace (no desk): nothing to count.
+    NoDesk,
+    /// The actor may not list accounts.
+    Hidden,
+    Accounts(Summary),
+}
+impl Read {
+    fn accounts(&self) -> Option<&Summary> {
+        match self {
+            Self::Accounts(summary) => Some(summary),
+            Self::NoDesk | Self::Hidden => None,
+        }
+    }
+}
+
+/// The last read, for which workplace, and when; `refresh` from the dashboard
+/// says how long it stands.
 struct Cache {
-    read: Option<(i64, Option<Summary>, Instant)>,
+    read: Option<(Option<i64>, Read, Instant)>,
 }
 impl Cache {
     async fn summary(
@@ -29,17 +47,19 @@ impl Cache {
         pages: &Pages,
         scope: &Scope,
         args: &PanelArgs,
-    ) -> Result<&Option<Summary>> {
-        let company = scope.current_company().ok_or(Error::Forbidden)?.get();
+    ) -> Result<&Read> {
+        let company = scope.current_company().map(|company| company.get());
         let fresh = self.read.as_ref().is_some_and(|(cached, _, at)| {
             *cached == company && (args.refresh.is_zero() || at.elapsed() < args.refresh)
         });
         if !fresh {
-            let value = if pages.allowed(db, scope, LIST).await? {
-                let client = db.get().await?;
-                Some(summary(&**client, scope).await?)
-            } else {
-                None
+            let value = match company {
+                None => Read::NoDesk,
+                Some(company) if pages.allowed(db, scope, LIST).await? => {
+                    let client = db.get().await?;
+                    Read::Accounts(summary(&**client, scope, company).await?)
+                }
+                Some(_) => Read::Hidden,
             };
             self.read = Some((company, value, Instant::now()));
         }
@@ -71,7 +91,8 @@ impl LiveState<Scope, Error> for Stats {
                 .cache
                 .summary(request.db, &self.pages, request.scope, &self.args)
                 .await?;
-            let (total, verified, pending) = match read {
+            let accounts = read.accounts();
+            let (total, verified, pending) = match accounts {
                 Some(summary) => (
                     summary.total.to_string(),
                     summary.verified.to_string(),
@@ -83,7 +104,7 @@ impl LiveState<Scope, Error> for Stats {
             let html = render(&StatStrip {
                 id: &id,
                 title: "Users",
-                href: if read.is_some() && !self.args.editing {
+                href: if accounts.is_some() && !self.args.editing {
                     "/users"
                 } else {
                     ""
@@ -170,7 +191,8 @@ impl LiveState<Scope, Error> for People {
                 .cache
                 .summary(request.db, &self.pages, request.scope, &self.args)
                 .await?;
-            let users: &[Listed] = read.as_ref().map_or(&[], |s| s.users.as_slice());
+            let accounts = read.accounts();
+            let users: &[Listed] = accounts.map_or(&[], |s| s.users.as_slice());
             if rows_changed {
                 self.columns.load(users, Listed::key);
             }
@@ -193,13 +215,15 @@ impl LiveState<Scope, Error> for People {
             table.caption = "People in this workspace";
             table.framed = false;
             if users.is_empty() {
-                table.empty = Some(TableEmpty::Content(Html::text(if read.is_some() {
-                    "No accounts in this workspace yet."
-                } else {
-                    "—"
+                table.empty = Some(TableEmpty::Content(Html::text(match read {
+                    Read::Accounts(_) => "No accounts in this workspace yet.",
+                    Read::NoDesk => {
+                        "No current workplace. Choose a desk in the top bar to see it here."
+                    }
+                    Read::Hidden => "—",
                 })));
             }
-            let actions = if read.is_some() && !self.args.editing {
+            let actions = if accounts.is_some() && !self.args.editing {
                 render(&ActionLink {
                     id: "dashboard-users-open",
                     icon: "forward",

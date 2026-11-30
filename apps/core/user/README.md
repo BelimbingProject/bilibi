@@ -283,7 +283,9 @@ company, Person or tenant target.
   strip, total/verified/pending. `dashboard.people` (section `recent-users`):
   the current workplace's first five accounts on the FlexTable with "All users".
   Both are offered by `admin.user.list` and read once per refresh period; without the
-  capability they show an em dash and read nothing.
+  capability they show an em dash and read nothing. Without a current workplace (no desk)
+  they read nothing either and refuse nothing: the strip shows em dashes and the table
+  the "Choose a desk in the top bar" hint.
 
 ## Bootstrap administrator (`src/bootstrap.rs`)
 

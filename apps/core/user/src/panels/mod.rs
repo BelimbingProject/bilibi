@@ -99,7 +99,7 @@ pub(crate) async fn unlinked_accounts(
     Ok(rows.iter().map(Listed::from_row).collect())
 }
 
-/// The current workplace's account counts
+/// One workplace's account counts
 /// and first five accounts, in one statement.
 pub(crate) struct Summary {
     pub total: i64,
@@ -109,8 +109,8 @@ pub(crate) struct Summary {
 pub(crate) async fn summary(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
+    company: i64,
 ) -> Result<Summary> {
-    let company = scope.current_company().ok_or(Error::Forbidden)?.get();
     let rows = client
         .query(
             "SELECT u.id,u.name,i.email,i.email_verified_at,c.id,c.name,count(*) OVER () AS total,count(i.email_verified_at) OVER () AS verified FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$2 JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL ORDER BY u.id LIMIT 5",
