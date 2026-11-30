@@ -925,7 +925,6 @@ impl RoleCreate {
             if !copyable(&source)? {
                 return Err(Error::NotFound);
             }
-            drop(client);
             let offered = form.visible_permissions(db, scope).await?;
             form.selected_capabilities = source
                 .capabilities

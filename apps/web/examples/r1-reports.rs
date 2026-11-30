@@ -2271,7 +2271,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
                 // The waiting checkout is another request: its own unit in
-                // its own task, taking the pool's only slot (ADR 37).
+                // its own task, taking the pool's only slot (ADR 38).
                 let contender = {
                     let pool = app.pool.clone();
                     tokio::spawn(async move {
@@ -2371,7 +2371,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &[&2_i64],
     )
     .await?;
-    // Each child's audit commits on the independent pool (ADR 37): its one
+    // Each child's audit commits on the independent pool (ADR 38): its one
     // connection carries the short lock timeout, so the blocked audit is
     // refused at once instead of waiting out the child's time.
     let independent_size = app.pool.independent_status().max_size;

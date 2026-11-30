@@ -63,7 +63,7 @@ impl Proxies {
     /// The current list. A reading that fails keeps the last one.
     async fn current(&self, app: &App) -> Arc<TrustedProxies> {
         if self.due() {
-            // A unit of its own, ended before the request's (ADR 37).
+            // A unit of its own, ended before the request's (ADR 38).
             let value: bilibi_database::Result<serde_json::Value> = async {
                 let db = app.pool.open();
                 let client = db.get().await?;

@@ -584,7 +584,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[&second.user(), &owner_role],
         )
         .await?;
-    drop(client);
     let sole = grants
         .assign_role(db, &second, second.user(), owner_role, false)
         .await;
@@ -595,7 +594,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[&first.user(), &owner_role],
         )
         .await?;
-    drop(client);
     let shared = grants
         .assign_role(db, &second, second.user(), owner_role, false)
         .await;
@@ -614,7 +612,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
     }
-    drop(client);
     assert!(
         matches!(&sole, Err(Error::Refused(reason)) if reason.contains("last Tenant Owner")),
         "{sole:?}"

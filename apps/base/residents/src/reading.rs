@@ -11,7 +11,7 @@ pub type ReadFuture<'a> = Pin<Box<dyn Future<Output = Ended> + Send + 'a>>;
 /// closes, it fails, or [`Reading::cancelled`] resolves. A takeover may hand a
 /// new owner an event the old one was handling, so effects must be idempotent.
 ///
-/// `db` is the reading's unit of work (ADR 37), handed over with no
+/// `db` is the reading's unit of work (ADR 38), handed over with no
 /// connection held. Write each event through [`Reading::begin`] on it, then
 /// [`Db::release`] it before waiting for the next event, or the reading keeps
 /// a pooled connection waiting with it.

@@ -4,7 +4,7 @@ Bilibi serves one staff router and, when `PUBLIC_ORIGIN` and `PUBLIC_BIND_ADDR` 
 
 # Units of work
 
-**Web is the host: it opens one unit of work (`Db`) per request, live event, agent call, webhook, download and command, and hands it down; nothing below it reaches the pool (ADR 37, `apps/base/database/README.md`).**
+**Web is the host: it opens one unit of work (`Db`) per request, live event, agent call, webhook, download and command, and hands it down; nothing below it reaches the pool (ADR 38, `apps/base/database/README.md`).**
 
 - A page, download, link or action gets it as `request.db`; a live page gets one per event, refresh or wake, ended before the answer is written to the socket.
 - A door check that runs before the route (the public site's lookup and budget, trusted proxies, the agent rate gate) uses a short unit of its own that ends before the request's begins. Error pages read branding on a fresh unit after the handler's has ended.
@@ -89,7 +89,7 @@ Step-up (`apps/base/step_up/README.md`) is the same on every surface:
 - `StepUp { operation, inner }` checks `inner`, then `StepUp::require` for the declared `operation`. A GET that owes a check keeps its address and shell and mounts the 2FA prompt (the method choice when several are enrolled) in `StepUpGate`; the protected owner is not rendered. After proof, the live socket mounts the requested page in place. A protected live action uses the same gate. Any other HTTP method, an embed or a panel is refused with 403. Boot refuses a step-up of another step-up or of an undeclared operation. Menus and tile pickers check only `inner`.
 - A live socket on such a page rereads the window on each event and 15 s refresh without extending it. Once the window has run out, the socket reloads its address so the HTTP guard asks again.
 - When an owner's facade answers `Error::StepUpRequired` during a GET render or a live event, the browser goes to the prompt and comes back to the page; nothing acted.
-- `/api/v1` commit and the MCP `commit` tool take an optional `step_up_code` and answer `step_up_required` (`bilibi_step_up::refusal`): 403 on the API, an `isError` result on MCP.
+- `/api/v1` commit and the MCP `commit` tool take an optional `step_up_code` and answer `step_up_required` (`bilibi_step_up::refusal`, augmented with `confirm_id`, `confirm_url` and `status_operation` when step-up can be confirmed in Bilibi): 403 on the API, an `isError` result on MCP.
 - Base System supplies the live enforcement policy from the saved `instance.role`: Dev skips ordinary checks; role changes and other `.always()` operations always require a fresh code.
 
 A live page or panel event runs under the page-write permit its service declared (`PageWrites`, `base/agent_api.pages`): the host wraps the owner's `update` in `bilibi_database::page_write::during`, so a business transaction the declaration does not cover is refused before it writes. Refresh and params carry no permit. Contract: `apps/base/agent_api/README.md` (Page writes declaration and check).
@@ -104,7 +104,7 @@ scope, `X-CSRF-Token`. The secret rotates when the session switches identity
 the live socket likewise binds the identity, the secret and the current company it was opened under (`live::Identity`) and reloads its page, without acting, once they differ. The company is the one the page was rendered under: stamped as `data-company-id` on the shell root and sent by `live.js` as the `company` query of `/live`, so a reconnect after the session switched company reloads the page rather than re-rendering under a stale top bar. Owners must reauthorize mutations inside their transaction.
 The adapter receives the operation, proven optional scope, path/query values,
 bounded request body and presentation flag. HTML escaping belongs to the owner.
-An authenticated page uses the workspace shell by default. A page operation may return `PageChrome::StandaloneReview`; Web then keeps the same guarded live transport, CSRF and session binding but wraps it in [Base UI’s credential-style review layout](../base/ui/README.md#signed-in-standalone-reviews). Core Agent Access uses this for OAuth consent.
+An authenticated page uses the workspace shell by default. A page operation may return `PageChrome::StandaloneReview`; Web then keeps the same guarded live transport, CSRF and session binding but wraps it in [Base UI’s credential-style review layout](../base/ui/README.md#signed-in-standalone-reviews). Core Agent Access uses this for OAuth consent and `/ai/confirm/{confirm}`.
 
 Nothing on the staff site is anonymous: an anonymous page is a `base/public` page on the public site (see Public pages and links).
 
@@ -191,7 +191,7 @@ The host owns the machine endpoints; discovered pages cannot claim them
 - `/api/v1`: `GET hello` (optional `message`, at most 200 characters), `GET search` (`q`, `limit` 1–50, `kind` read|write,
   `include_unavailable`), `GET operations/{key}`, `GET guides/{key}`,
   `POST operations/{key}/call` (`{"input":{…}}`), `POST plans`
-  (`{"operations":[…]}`) and `POST plans/commit` (`{"operations":[…]}` with optional `step_up_code`),
+  (`{"operations":[…]}`) and `POST plans/commit` (`{"operations":[…]}` with optional `step_up_code` and `without_review`, refusing `without_review: true` with `403 review_required` and `settings_url` unless **Save without asking me** is active),
   with status codes and `{"error":…}` bodies. `call`, `plans` and `plans/commit` take an optional `tenant_id`: the platform operator's call then runs on that tenant's setup (`Plans::seal_tenant_setup` and `Plans::tenant_setup`, [ADR 36](../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)); a value that is not a positive id is a malformed request. Unknown paths and
   methods also answer JSON. Bodies are capped at 2 MiB.
 
@@ -206,7 +206,7 @@ resource, so an MCP-bound token is refused here, and an API token is refused
 at `/mcp`. `/mcp` uses the same `authenticate` and `Grant`; there is no second
 credential check anywhere in the host.
 
-**`hello` is the connection check** (`bilibi_agent_api::hello`; the `hello` tool at `/mcp`, `GET /api/v1/hello`). It answers `{"message", "server_name", "instance"}`: the caller's message (or `hello`), `Instance::server_name` and the instance object plans carry. It reads no business data and needs no capability, so each failure has one meaning: no answer at all is the transport, `401 invalid_token` is the sign-in, `403 ai_switched_off` is the connection's switch, and once `hello` works a refused `search` or operation is a permission answer. Every answer here is JSON: an HTML page, whatever its status, came from a firewall or CDN in front of Bilibi ([server installation](../../docs/server-install.md#a-firewall-identity-proxy-or-cdn-in-front-of-bilibi)). Its exchange row is `mcp.hello` or `agent_api.hello`.
+**`hello` is the connection check** (`bilibi_agent_api::hello`; the `hello` tool at `/mcp`, `GET /api/v1/hello`). It answers `{"message", "server_name", "instance"}` plus, for an agent connection, `save_without_asking`, `save_without_asking_until` and `settings_url`: the caller's message (or `hello`), `Instance::server_name`, the instance object plans carry, and the connection's live auto-save standing (`apps/base/agent_api/README.md`). It reads no business data and needs no capability, so each failure has one meaning: no answer at all is the transport, `401 invalid_token` is the sign-in, `403 ai_switched_off` is the connection's switch, and once `hello` works a refused `search` or operation is a permission answer. Every answer here is JSON: an HTML page, whatever its status, came from a firewall or CDN in front of Bilibi ([server installation](../../docs/server-install.md#a-firewall-identity-proxy-or-cdn-in-front-of-bilibi)). Its exchange row is `mcp.hello` or `agent_api.hello`.
 
 `GET /.well-known/bilibi` names what an app needs before it holds a credential: `api_base`, `mcp_endpoint`, `server_name` (`Instance::server_name`), `client_id` (the built-in device-grant client), `device_authorization_endpoint`, `verification_uri` (the `/oauth/device` page) and `instance`.
 
@@ -252,7 +252,7 @@ them, plus one tool per registered MCP App (`open_software`), which is that
 module's read operation under the tool's name and points the host at the
 card's `ui://` resource (`apps/base/agent_api/README.md`, "MCP Apps"). Business refusals are tool results with `isError: true` and these
 bodies (`invalid_input`, `forbidden`/`missing_capability`, `writes_not_enabled`,
-`plan_already_used`, …); wrong tool arguments and unknown tools are JSON-RPC
+`plan_already_used`, `review_required`, `step_up_required`, …); wrong tool arguments and unknown tools are JSON-RPC
 `-32602`. A grant that stops proving live inside a write transaction is `401`,
 as at `/api/v1`; storage failure is `503`. Commit results whose items carry a
 `path` get an absolute `url` from `APP_ORIGIN`. Each request is one exchange

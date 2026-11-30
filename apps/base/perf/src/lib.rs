@@ -17,13 +17,13 @@ pub use diagnostics::{
     Provider as DiagnosticProvider, ReadFuture as DiagnosticReadFuture, Row as DiagnosticRow,
     PROVIDERS as DIAGNOSTIC_PROVIDERS,
 };
-pub use observe::Finish;
+pub use observe::{Finish, Measured};
 pub use read::{
     Diagnostics, Filter, Health, Page, Recorded, Regression, Slowest, Store, Windows, PAGE_SIZES,
 };
 pub use recorder::{
     Config, Recorder, Stats, Submit, ENABLED, KEEP_DAYS, MAX_ROWS, MINIMUM_DURATION_MS,
-    SAMPLE_RATE, SLOW_THRESHOLD_MS,
+    SAMPLE_RATE, SERVER_TIMING, SLOW_THRESHOLD_MS,
 };
 pub use sample::{valid_identity, Kind, Outcome, Process, Sample, SizeClass};
 
@@ -68,6 +68,11 @@ inventory::submit! { Contribution::new(DEFINITIONS, ENABLED, provenance!(), &Set
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Global], default: || json!(true), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "Performance", label: "Performance history", help: "Keep a history of how fast pages and jobs run.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, SERVER_TIMING, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Boolean, scopes: &[ScopeKind::Global], default: || json!(false), nullable: false, encrypted: false,
+    minimum: None, maximum: None, validator: None,
+    editor: Some(Editor { group: "Performance", label: "Server-Timing header", help: "Send the Server-Timing response header on signed-in responses in Staging and Production. Dev always sends it; signed-out responses never do.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 setting!(
     diagnostics::KEEP_DAYS,

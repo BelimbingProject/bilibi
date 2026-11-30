@@ -112,7 +112,7 @@ impl Relay {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "The host keeps a dedicated LISTEN connection and exposes only notifications (ADR 37)."
+        reason = "The host keeps a dedicated LISTEN connection and exposes only notifications (ADR 38)."
     )]
     async fn read(
         &self,

@@ -57,6 +57,9 @@ inventory::submit! { Contribution::new(ROUTES, "core/agent.connections", provena
 inventory::submit! { Contribution::new(ROUTES, "core/agent.review", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/ai/reviews/{review}", service: "core/agent.pages", operation: "review", access: Access::SignedIn, framed: false,
 }) }
+inventory::submit! { Contribution::new(ROUTES, "core/agent.confirm", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: "/ai/confirm/{confirm}", service: "core/agent.pages", operation: "confirm", access: Access::SignedIn, framed: false,
+}) }
 // The status bar's AI tag and its panel (`src/ai_status.rs`). Web renders
 // every `EmbedContext::Shell` embed into the shell and mounts it as the panel
 // `#app-ai`; the panel shows only the signed-in person's own connections and

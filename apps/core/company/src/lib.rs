@@ -583,7 +583,7 @@ impl CompanyService {
     }
     /// [`CompanyService::save_as`] in the caller's transaction, which it
     /// commits: a queued job's fenced transaction (`Execution::begin`), so the
-    /// edit commits only while the job still holds its lease (ADR 37).
+    /// edit commits only while the job still holds its lease (ADR 38).
     pub async fn save_in(
         &self,
         tx: bilibi_database::MutationTransaction<'_>,

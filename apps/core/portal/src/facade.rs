@@ -213,7 +213,7 @@ pub struct PortalService {
     pub(crate) grants: Arc<Grants>,
     pub(crate) authentication: Arc<Authentication>,
     pub(crate) mailer: Arc<Mailer>,
-    /// Mail sent after a write commits, on a unit of its own (ADR 37).
+    /// Mail sent after a write commits, on a unit of its own (ADR 38).
     pub(crate) background: Arc<bilibi_database::Background>,
     pub(crate) templates: Arc<bilibi_templates::Templates>,
     pub(crate) delivery: crate::delivery::Desk,

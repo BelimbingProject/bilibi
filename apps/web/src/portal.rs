@@ -193,6 +193,7 @@ async fn step_up_page(
         axum::http::HeaderValue::from_static("required"),
     );
     *response.status_mut() = StatusCode::OK;
+    crate::perf::mark_signed_in(&mut response);
     Ok(response)
 }
 
@@ -277,7 +278,7 @@ pub async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -318,7 +319,7 @@ pub async fn dispatch(
     query: HashMap<String, String>,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let credential = token(&headers).ok();
@@ -384,7 +385,9 @@ pub async fn dispatch(
         page => page?,
     };
     if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
-        return Ok(Redirect::to(destination).into_response());
+        let mut response = Redirect::to(destination).into_response();
+        crate::perf::mark_signed_in(&mut response);
+        return Ok(response);
     }
     if let Some(credential) = &credential {
         let client = db.get().await.map_err(Error::from)?;
@@ -426,6 +429,7 @@ pub async fn dispatch(
     .map_err(|_| Error::Internal)?;
     let mut response = axum::response::Html(html.as_str().to_owned()).into_response();
     *response.status_mut() = StatusCode::OK;
+    crate::perf::mark_signed_in(&mut response);
     Ok(response)
 }
 
@@ -545,7 +549,7 @@ pub async fn sign_out(
     headers: HeaderMap,
     Form(form): Form<SignOut>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -580,7 +584,7 @@ pub async fn download(
     path: HashMap<String, String>,
     query: HashMap<String, String>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let credential = token(&headers).ok();
@@ -625,5 +629,6 @@ pub async fn download(
             .headers_mut()
             .insert(HeaderName::from_static(name), value);
     }
+    crate::perf::mark_signed_in(&mut response);
     Ok(response)
 }

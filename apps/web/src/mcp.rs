@@ -49,7 +49,7 @@ fn single_or_absent(headers: &HeaderMap, name: &str, accept: impl Fn(&str) -> bo
 }
 
 async fn handle(State(app): State<App>, request: Request) -> Response {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let headers = request.headers().clone();
@@ -189,6 +189,8 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         protocol::dispatch(db, &edge.registry, &edge.plans, Some(session), &message).await;
     if operation == "mcp.search" {
         outcome = page_hits(db, &app, &scope, &message, outcome).await;
+    } else if operation == "mcp.commit" {
+        outcome = step_up_confirm_link(db, &app, &scope, &message, outcome).await;
     }
     let targets = targets(&app, &message, &outcome);
     answer(
@@ -199,6 +201,29 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         &trace.reported,
         targets,
     )
+}
+
+async fn step_up_confirm_link(
+    db: &Db,
+    app: &App,
+    scope: &Scope,
+    message: &Value,
+    mut outcome: Outcome,
+) -> Outcome {
+    if let Outcome::Reply(reply) = &mut outcome {
+        if let Some(content) = reply.pointer_mut("/result/structuredContent") {
+            if content.get("error").and_then(Value::as_str) == Some("step_up_required") {
+                let operations: Vec<PlannedOperation> = message
+                    .pointer("/params/arguments/operations")
+                    .cloned()
+                    .and_then(|list| serde_json::from_value(list).ok())
+                    .unwrap_or_default();
+                api::attach_step_up_link(db, app, scope, &operations, content).await;
+                reply["result"] = protocol::tool_result(content.clone(), true);
+            }
+        }
+    }
+    outcome
 }
 
 async fn page_hits(

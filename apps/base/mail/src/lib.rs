@@ -247,7 +247,7 @@ impl Mailer {
     }
     /// Renders and sends `message`. The settings reads share the caller's
     /// unit of work; its connection goes back to the pool before the relay
-    /// is called, which can take seconds (ADR 37).
+    /// is called, which can take seconds (ADR 38).
     pub async fn deliver(&self, db: &mut Db, message: &Message) -> Result<Sent> {
         let rendered = self.render(db, message).await?;
         self.deliver_rendered(db, rendered).await

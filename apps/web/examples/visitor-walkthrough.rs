@@ -549,7 +549,7 @@ async fn control_server(
         let services = services.clone();
         get(move |Query(q): Query<HashMap<String, String>>| {
             let services = services.clone();
-            // Each staff request is a unit of work of its own (ADR 37).
+            // Each staff request is a unit of work of its own (ADR 38).
             let db = pool.open();
             async move {
                 let subject = q.get("subject").cloned().unwrap_or_default();

@@ -229,7 +229,7 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             // The door's own transaction when it gives one, else its unit's
-            // connection (ADR 37).
+            // connection (ADR 38).
             let facts = match client.transaction() {
                 Some(tx) => review(self, tx, scope, input).await?,
                 None => review(self, client.sql_client().await?, scope, input).await?,

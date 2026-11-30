@@ -2092,7 +2092,7 @@ pub async fn run<S: Side>(
     keepalive.tick().await;
     let mut last_heard = Instant::now();
     loop {
-        // Each event, wake or refresh is one unit of work (ADR 37), opened
+        // Each event, wake or refresh is one unit of work (ADR 38), opened
         // here and ended before the answer goes out to the browser.
         let mut unit = app.pool.open();
         let db = &mut unit;
@@ -2230,7 +2230,15 @@ pub async fn run<S: Side>(
                 if let Some((destination, return_to)) = session.prompt(db, &app, &token).await {
                     if let Ok((path, query)) = routes::local_address(&destination) {
                         result = session
-                            .mount(db, &app, &token, path.to_owned(), query, Some(return_to), None)
+                            .mount(
+                                db,
+                                &app,
+                                &token,
+                                path.to_owned(),
+                                query,
+                                Some(return_to),
+                                None,
+                            )
                             .await;
                     }
                 }

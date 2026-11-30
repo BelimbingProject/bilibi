@@ -586,14 +586,15 @@ pub async fn text_search_sql(
         matches.push(matching_keys(&catalog, root, &column, f.id));
     }
     let key = field("r", root, root.key());
-    // Reference every scope parameter even for sources that only use tenant.
+    // Reference every bound parameter, the term included: PostgreSQL cannot
+    // type a parameter the statement never mentions, as when no path is visible.
     let predicate = if matches.is_empty() {
         "false".into()
     } else {
         format!("{key} IN ({})", matches.join(" UNION ALL "))
     };
     Ok(format!(
-        "SELECT {key} FROM {} r CROSS JOIN (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company) actor WHERE {predicate}",
+        "SELECT {key} FROM {} r CROSS JOIN (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company, $4::text AS term) actor WHERE {predicate}",
         source(root)
     ))
 }

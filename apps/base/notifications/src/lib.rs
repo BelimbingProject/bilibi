@@ -134,7 +134,7 @@ pub struct TodoList {
 }
 pub type TodoFuture<'a> = Pin<Box<dyn Future<Output = Result<TodoList>> + Send + 'a>>;
 pub trait TodoSource: Send + Sync {
-    /// The reader's open items, read on the bell's unit of work (ADR 37).
+    /// The reader's open items, read on the bell's unit of work (ADR 38).
     fn read<'a>(&'a self, db: &'a mut bilibi_database::Db, scope: &'a Scope) -> TodoFuture<'a>;
 }
 impl NotificationBoundary {

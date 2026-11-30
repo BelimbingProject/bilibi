@@ -109,7 +109,7 @@ pub struct Boundary {
     generation: AtomicU64,
     settings: Arc<Settings>,
     /// For the window's closing flush, which runs after the request that
-    /// opened the window ended, on a unit of its own (ADR 37).
+    /// opened the window ended, on a unit of its own (ADR 38).
     pool: bilibi_database_pool::Pool,
 }
 impl Boundary {
@@ -314,6 +314,7 @@ pub(crate) fn guest() -> Attribution {
         agent_self_report: None,
         client_identity: None,
         actor_tenant: None,
+        saved_without_review: false,
     }
 }
 
@@ -350,7 +351,7 @@ async fn handle(
     verified: Verified,
 ) -> std::result::Result<(), Refused> {
     // On the delivery's own unit, with a handler's panic caught there: a
-    // spawned task would need a second unit while this one waits (ADR 37).
+    // spawned task would need a second unit while this one waits (ADR 38).
     db.isolated(async |db| handler.0.handle(db, &owned.delivery(), verified).await)
         .await
         .unwrap_or(Err(Refused))
@@ -383,7 +384,7 @@ async fn deliver(
     Path(identifier): Path<String>,
     request: Request,
 ) -> Response {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let boundary = app.webhooks.clone();

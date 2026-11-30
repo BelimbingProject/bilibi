@@ -324,7 +324,7 @@ impl UserService {
         let c = &f.connection;
         let redirect = format!("{}/login/sso/callback", self.origin);
         // The provider exchange is an outbound call: the unit's connection
-        // goes back to the pool meanwhile (ADR 37).
+        // goes back to the pool meanwhile (ADR 38).
         db.release();
         let identity = self
             .identities

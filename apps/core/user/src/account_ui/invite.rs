@@ -134,7 +134,6 @@ impl Invite {
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
-        drop(client);
         let can_invite = self.pages.allowed(db, scope, INVITE).await?;
         let roles = self.grantable_roles(db, scope).await?;
         let staff = roles

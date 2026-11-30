@@ -72,7 +72,9 @@ async fn main() -> Result<()> {
         Ok::<_, std::io::Error>(response.starts_with(b"HTTP/1.1 400 "))
     }).await.is_ok_and(|result| result.unwrap_or(false));
     let mut extra = [0; 1];
-    let pending = slow.try_read(&mut extra).is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
+    let pending = slow
+        .try_read(&mut extra)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
     slow.write_all(b"{}").await.map_err(internal)?;
     drop(slow);
     pool.resize(original_size);

@@ -1,4 +1,4 @@
-//! The unit of work (ADR 37): one request, live event, job attempt, tick or
+//! The unit of work (ADR 38): one request, live event, job attempt, tick or
 //! command, and the one pooled connection it may hold.
 //!
 //! A host opens a [`Db`] (`bilibi_database_pool::Pool::open`) and passes it
@@ -69,7 +69,7 @@ fn ask(checkouts: &[Checkout], kind: Kind, asked: Site) -> Result<(), PoolError>
                 let site = independent.site;
                 return Err(refused(format!(
                     "this task holds or is waiting for an independent connection (asked at {site}) and asked the pool at {asked}. \
-                     Take the unit's pooled connection before the independent one, never after (ADR 37)"
+                     Take the unit's pooled connection before the independent one, never after (ADR 38)"
                 )));
             }
             if let Some(pooled) = first(Kind::Pooled) {
@@ -77,7 +77,7 @@ fn ask(checkouts: &[Checkout], kind: Kind, asked: Site) -> Result<(), PoolError>
                 return Err(refused(format!(
                     "this task's unit of work already holds or is waiting for a pooled connection (asked at {site}) and another unit asked \
                      for one at {asked}. A host opens one unit per request, event, job or command and passes that `Db` down \
-                     (ADR 37): when more callers than connections do this, each waits out the pool and is refused (#406, #539)"
+                     (ADR 38): when more callers than connections do this, each waits out the pool and is refused (#406, #539)"
                 )));
             }
         }
@@ -86,14 +86,14 @@ fn ask(checkouts: &[Checkout], kind: Kind, asked: Site) -> Result<(), PoolError>
                 let site = independent.site;
                 return Err(refused(format!(
                     "this task already has an independent checkout at {site} and asked for another at \
-                     {asked}: finish one independent write before the next (ADR 37)"
+                     {asked}: finish one independent write before the next (ADR 38)"
                 )));
             }
             if let Some(pooled) = first(Kind::Pooled).filter(|entry| !entry.ready) {
                 let site = pooled.site;
                 return Err(refused(format!(
                     "this task is still waiting for its pooled checkout at {site} and asked for an independent one at {asked}. \
-                     Take the unit's pooled connection before the independent one (ADR 37)"
+                     Take the unit's pooled connection before the independent one (ADR 38)"
                 )));
             }
         }
@@ -153,7 +153,7 @@ struct Held {
 }
 
 /// This unit of work's database: at most one connection, taken on first use
-/// and returned when the unit ends (ADR 37). Take it as a parameter, never
+/// and returned when the unit ends (ADR 38). Take it as a parameter, never
 /// keep it in a field: `&Db` to read, `&mut Db` to open a transaction or to
 /// [`release`](Db::release) the connection before a slow wait.
 pub struct Db {
@@ -218,7 +218,7 @@ impl Db {
     }
     /// The unit's connection, borrowed exclusively: for a transaction, which
     /// then holds the unit until it ends, so nested work must take the
-    /// transaction (ADR 37).
+    /// transaction (ADR 38).
     #[track_caller]
     pub fn get_mut(
         &mut self,
@@ -364,7 +364,7 @@ impl Drop for Db {
 /// Writes that must commit even when the caller's unit of work rolls back
 /// (an audited reveal, a spent step-up code, a capture-failure diagnostic):
 /// a separate small pool the host sizes with `DATABASE_INDEPENDENT_POOL_SIZE`
-/// (ADR 37). Registry service [`INDEPENDENT`](crate::INDEPENDENT).
+/// (ADR 38). Registry service [`INDEPENDENT`](crate::INDEPENDENT).
 ///
 /// Take the unit's own connection first: a task holding an independent
 /// connection is refused a pooled one, so the two pools never wait on each
@@ -389,7 +389,7 @@ impl Independent {
 
 /// Work a module starts and never waits for (an alert mailed after a
 /// sign-in, a listener reacting to ended sessions): each runs in a new task
-/// on a fresh unit of work (ADR 37). Registry service
+/// on a fresh unit of work (ADR 38). Registry service
 /// [`BACKGROUND`](crate::BACKGROUND).
 ///
 /// Nothing is returned to wait on, so the starter can never hold its own

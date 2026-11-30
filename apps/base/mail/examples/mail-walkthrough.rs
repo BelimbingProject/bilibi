@@ -67,7 +67,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         !db.holds(),
         "standalone rendering must not take a connection"
     );
-    let proof_dir = std::env::temp_dir().join(format!("bilibi-mail-proof-{}", uuid::Uuid::new_v4()));
+    let proof_dir =
+        std::env::temp_dir().join(format!("bilibi-mail-proof-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&proof_dir)?;
     let mailbox = Arc::new(Mailbox::new(proof_dir.clone(), 3));
     let proof_mailer = Mailer::new(sender.clone(), mailbox.clone(), Limits::default());

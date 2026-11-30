@@ -234,7 +234,7 @@ own render route. `Owned::store_pdf` remains the only way to store bytes you mad
 elsewhere. Implement `HtmlOwner` (an `Owner` extension) on the trusted adapter:
 `render_html(client, scope, company, reference, data)` selects only the data the
 actor may see, reading its own records through `client` (the caller's
-connection, ADR 37), and returns a complete HTML document. Styles, images and fonts must be
+connection, ADR 38), and returns a complete HTML document. Styles, images and fonts must be
 embedded (`data:` URLs). Never print user-supplied HTML or URLs, and never log it.
 
 ```rust,ignore
@@ -367,7 +367,7 @@ Delivery is at least once, completion included: a failing callback retries the w
 job and the retry stores another artifact (retention owns cleanup), so key the
 business effect on `request_id` and do callback writes inside `execution.begin(..)`,
 which fences them against an expired or cancelled lease. Everything runs on
-the job's one unit of work (ADR 37): `pdf_request`, `render_html` and `pdf_data` get its connection as a read client for the owner's own records. Document rendering receives the prepared facts after the unit releases its connection; `pdf_rendered` gets the unit itself (`db`) for `execution.begin(..)`. `View` needs the Web host's `/pdf/render` route and
+the job's one unit of work (ADR 38): `pdf_request`, `render_html` and `pdf_data` get its connection as a read client for the owner's own records. Document rendering receives the prepared facts after the unit releases its connection; `pdf_rendered` gets the unit itself (`db`) for `execution.begin(..)`. `View` needs the Web host's `/pdf/render` route and
 `pdf.render_origin`, so a private host without HTTP renders `Inline` or `Document`.
 No Domain owner is wired yet: the production worker catalog stays empty.
 

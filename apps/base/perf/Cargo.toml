@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 bilibi-authz = { path = "../authz" }
 bilibi-database.workspace = true
-# The recorder's writer opens one unit of work per batch (ADR 37).
+# The recorder's writer opens one unit of work per batch (ADR 38).
 bilibi-database-pool.workspace = true
 futures-util.workspace = true
 bilibi-module-registry.workspace = true

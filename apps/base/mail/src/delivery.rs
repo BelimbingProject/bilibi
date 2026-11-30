@@ -53,7 +53,7 @@ pub type ObserveFuture<'a> = Pin<Box<dyn Future<Output = Result<bool>> + Send + 
 /// record's tenant itself and trusts nothing in the report.
 pub struct Observer {
     pub kind: &'static str,
-    /// Runs on the report's unit of work (ADR 37), which the host opened.
+    /// Runs on the report's unit of work (ADR 38), which the host opened.
     pub observe:
         for<'a> fn(&'a mut bilibi_database::Db, &'a str, &'a DeliveryReport) -> ObserveFuture<'a>,
 }

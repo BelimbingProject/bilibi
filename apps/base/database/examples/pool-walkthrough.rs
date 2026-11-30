@@ -1,4 +1,4 @@
-//! Manual unit-of-work walkthrough (ADR 37) on any reachable PostgreSQL
+//! Manual unit-of-work walkthrough (ADR 38) on any reachable PostgreSQL
 //! database; no test harness. It reads and writes no table: every statement is
 //! `SELECT 1` or `pg_backend_pid()`.
 use bilibi_database::{Db, Error, Result};
@@ -137,7 +137,7 @@ async fn backstop(url: &str) -> Result<()> {
             "the refusal waited for the pool"
         );
         assert_eq!(error.matches(concat!(file!(), ":")).count(), 2, "{error}");
-        assert!(error.contains("ADR 37"), "{error}");
+        assert!(error.contains("ADR 38"), "{error}");
     }
     println!("PASS second unit: refused at once in the same task, naming both call sites");
 
@@ -314,7 +314,7 @@ async fn main() -> Result<()> {
             assert!(waiting.as_mut().poll(cx).is_pending());
             assert!(matches!(
                 other.as_mut().poll(cx),
-                Poll::Ready(Err(error)) if error.to_string().contains("ADR 37")
+                Poll::Ready(Err(error)) if error.to_string().contains("ADR 38")
             ));
             assert!(matches!(
                 evidence.as_mut().poll(cx),

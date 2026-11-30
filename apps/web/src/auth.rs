@@ -459,7 +459,7 @@ pub async fn home(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let target = tenant_entry(&headers);
@@ -550,7 +550,7 @@ pub async fn login(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<LoginSubmission>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -794,7 +794,7 @@ pub async fn challenge_page(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let Some(token) = cookie(&headers, PENDING_COOKIE) else {
@@ -826,7 +826,7 @@ pub async fn challenge(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ChallengeSubmission>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -881,7 +881,7 @@ pub async fn forgot_page(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     if tenant_entry(&headers).is_none() && signed_in(db, &app, &headers).await {
@@ -917,7 +917,7 @@ pub async fn forgot(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ForgotSubmission>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -952,7 +952,7 @@ pub async fn reset_page(
     Path(token): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     if tenant_entry(&headers).is_none() && signed_in(db, &app, &headers).await {
@@ -1020,7 +1020,7 @@ pub async fn reset(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ResetSubmission>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -1164,7 +1164,7 @@ pub async fn resend_invitation(
     Path(raw_token): Path<String>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -1214,7 +1214,7 @@ pub async fn invitation_page(
     headers: HeaderMap,
     Path(raw_token): Path<String>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let invitation = match app.user.member_invitation(db, &raw_token).await {
@@ -1265,7 +1265,7 @@ pub async fn accept_invitation(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<InvitationSubmission>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -1390,7 +1390,7 @@ pub async fn sso_start(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(form): Query<SsoStart>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let address = api::client_address(peer.map(|Extension(ConnectInfo(peer))| peer), &headers);
@@ -1435,7 +1435,7 @@ pub async fn sso_callback(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let address = api::client_address(
@@ -1499,7 +1499,7 @@ pub async fn sso_backchannel(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(delivery): Form<LogoutDelivery>,
 ) -> Response {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let address = api::client_address(peer.map(|Extension(ConnectInfo(peer))| peer), &headers);

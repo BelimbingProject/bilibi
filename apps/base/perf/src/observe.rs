@@ -9,6 +9,14 @@ use crate::{
 use bilibi_database::timing::{self, Counters};
 use std::{future::Future, sync::Arc, time::Instant, time::SystemTime};
 
+/// Summary timings for an observed operation, exposed as HTTP `Server-Timing`.
+#[derive(Clone, Copy, Debug)]
+pub struct Measured {
+    pub duration_ms: f64,
+    pub db_ms: u64,
+    pub db_count: u64,
+}
+
 /// What the adapter concluded about the finished work.
 #[derive(Clone, Copy, Debug)]
 pub struct Finish {
@@ -85,12 +93,25 @@ impl Recorder {
         work: impl Future<Output = T> + 'a,
         finish: impl FnOnce(&T) -> Finish + 'a,
     ) -> impl Future<Output = T> + 'a {
+        let work = self.observe_measured(kind, identity, work, finish);
+        async move { work.await.0 }
+    }
+
+    /// Runs `work` like [`Self::observe`], also returning the measured wall
+    /// duration and database counters when `identity` was valid.
+    pub fn observe_measured<'a, T: 'a>(
+        &'a self,
+        kind: Kind,
+        identity: Option<&'a str>,
+        work: impl Future<Output = T> + 'a,
+        finish: impl FnOnce(&T) -> Finish + 'a,
+    ) -> impl Future<Output = (T, Option<Measured>)> + 'a {
         let work = Box::pin(work);
         async move {
             let Some(identity) =
                 identity.filter(|identity| kind != Kind::Runtime && valid_identity(kind, identity))
             else {
-                return work.await;
+                return (work.await, None);
             };
             let counters = Arc::new(Counters::default());
             let mut pending = Pending {
@@ -101,9 +122,14 @@ impl Recorder {
                 counters: counters.clone(),
                 finished: false,
             };
-            let result = timing::scope(counters, work).await;
+            let result = timing::scope(counters.clone(), work).await;
+            let measured = Measured {
+                duration_ms: pending.started.elapsed().as_secs_f64() * 1000.0,
+                db_ms: counters.millis(),
+                db_count: counters.count(),
+            };
             pending.record(finish(&result));
-            result
+            (result, Some(measured))
         }
     }
 }

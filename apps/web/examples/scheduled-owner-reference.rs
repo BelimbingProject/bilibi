@@ -103,7 +103,7 @@ impl OwnerWorker {
         company_id: Option<i64>,
     ) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?;
-        // The job's fenced transaction (ADR 37): the Company facade edits in
+        // The job's fenced transaction (ADR 38): the Company facade edits in
         // it and checks its business permission there.
         let client = db.get_mut().await?;
         let fence = execution.begin(client, "scheduled-reference.fence").await?;

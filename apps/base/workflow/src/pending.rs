@@ -69,7 +69,7 @@ impl Engine {
         sql.commit().await?;
         Ok(value)
     }
-    /// [`Self::pending_work`] in the caller's transaction (ADR 37).
+    /// [`Self::pending_work`] in the caller's transaction (ADR 38).
     pub(crate) async fn pending_work_on(
         &self,
         sql: &tokio_postgres::Transaction<'_>,

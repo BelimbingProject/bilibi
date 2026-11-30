@@ -66,7 +66,7 @@ pub async fn enter(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Path(id): Path<String>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -102,7 +102,7 @@ pub async fn leave(
     headers: HeaderMap,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;

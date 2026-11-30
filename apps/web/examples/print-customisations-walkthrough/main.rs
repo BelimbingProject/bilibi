@@ -315,7 +315,8 @@ async fn main() -> Result<()> {
     let (held, ready) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
     let holder = tokio::spawn(async move {
-        let unit = independent.open("the walkthrough occupies the independent pool for a preview admission check");
+        let unit = independent
+            .open("the walkthrough occupies the independent pool for a preview admission check");
         let _client = unit.get().await?;
         let _ = held.send(());
         let _ = released.await;
@@ -326,11 +327,14 @@ async fn main() -> Result<()> {
     assert_eq!(pool.independent_status().available, 0);
     assert_eq!(pool.independent_status().max_size, 1);
     db.get().await?;
-    let step_up = app.services.get::<bilibi_base::step_up::StepUp>("base/step_up.gate")?;
+    let step_up = app
+        .services
+        .get::<bilibi_base::step_up::StepUp>("base/step_up.gate")?;
     let step_result = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         step_up.required(&manager, "base.privacy.field.reveal"),
-    ).await?;
+    )
+    .await?;
     assert!(matches!(step_result, Err(Error::Pool(_))));
     let input = json!({
         "key":contract::KEY,"language":"en","company_id":1,
@@ -339,18 +343,22 @@ async fn main() -> Result<()> {
     let refused = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         contracts.read(db, &manager, "base.templates.print.preview", &input),
-    ).await?;
-    assert!(matches!(refused, Err(bilibi_agent_api::Error::Backend(Error::Pool(_)))), "unexpected preview result: {refused:?}");
+    )
+    .await?;
+    assert!(
+        matches!(
+            refused,
+            Err(bilibi_agent_api::Error::Backend(Error::Pool(_)))
+        ),
+        "unexpected preview result: {refused:?}"
+    );
     let _ = release.send(());
     holder.await??;
-    step_up.required(&manager, "base.privacy.field.reveal").await?;
+    step_up
+        .required(&manager, "base.privacy.field.reveal")
+        .await?;
     let draft = contracts
-        .read(
-            db,
-            &manager,
-            "base.templates.print.preview",
-            &input,
-        )
+        .read(db, &manager, "base.templates.print.preview", &input)
         .await?;
     let path = draft["result"]["preview_path"]
         .as_str()

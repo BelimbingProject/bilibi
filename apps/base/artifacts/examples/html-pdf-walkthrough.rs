@@ -161,7 +161,7 @@ async fn proxy(
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {
         while let Ok((mut browser, _)) = listener.accept().await {
-            // Each proxied request is a unit of work of its own (ADR 37).
+            // Each proxied request is a unit of work of its own (ADR 38).
             let (wire, db) = (wire.clone(), pool.open());
             tokio::spawn(async move {
                 let mut first = vec![0u8; 8192];

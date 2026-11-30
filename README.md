@@ -245,6 +245,7 @@ Base keeps one copy of the small helpers every module needs; [`apps/base/HELPERS
 
 - [`AGENTS.md`](AGENTS.md): how agents build and change this repository.
 - [`DESIGN.md`](DESIGN.md): the UI design rules.
+- [Onboarding guides](docs/guides/onboard/README.md): set up a company for selling and invoicing.
 - [`docs/architecture/`](docs/architecture/README.md): layers, modules, data, audit, security, and the decision records.
 - [`docs/versions.md`](docs/versions.md): versions and release tags, the software catalogue, and how the running program shows what it is made of.
 

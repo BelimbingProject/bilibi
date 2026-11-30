@@ -25,7 +25,7 @@ pub async fn stream(
     Path(id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let Some(id) = id
@@ -131,7 +131,7 @@ pub async fn attachment(
     Path(public_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let Ok(credential) = token(&headers) else {
@@ -204,7 +204,7 @@ pub async fn cleanup(
     hours: u64,
 ) -> bilibi_database::Result<()> {
     let services = services(pool)?;
-    // This command's unit of work (ADR 37).
+    // This command's unit of work (ADR 38).
     let mut db = pool.open();
     let media = services.get::<Media>("base/media.store")?;
     let client = db.get_mut().await?;
@@ -226,7 +226,7 @@ pub async fn cleanup(
 /// the stored assets whose file is gone, in every tenant. Changes nothing.
 pub async fn reconcile(pool: &bilibi_database_pool::Pool) -> bilibi_database::Result<()> {
     let media = services(pool)?.get::<Media>("base/media.store")?;
-    // This command's unit of work (ADR 37).
+    // This command's unit of work (ADR 38).
     let db = pool.open();
     let client = db.get().await?;
     let found = media.reconcile(&**client).await.map_err(|error| {

@@ -100,7 +100,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
 
     let pool_size = pool.status().max_size;
     // Another unit holds the only connection: a call that asked for one
-    // would be refused at once (ADR 37).
+    // would be refused at once (ADR 38).
     db.release();
     pool.resize(1);
     let other = pool.open();

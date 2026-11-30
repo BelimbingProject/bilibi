@@ -36,7 +36,7 @@ enum At<'a, 'b> {
 
 impl Privacy {
     /// Reveal inside an existing write. The disclosure audit commits separately
-    /// (an independent connection, ADR 37) so it survives rollback after the
+    /// (an independent connection, ADR 38) so it survives rollback after the
     /// value has been read.
     pub async fn reveal_field_in(
         &self,

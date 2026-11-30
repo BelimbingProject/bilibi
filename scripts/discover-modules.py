@@ -47,7 +47,7 @@ CONTAINER_FILE = 'bilibi.container.toml'
 RESERVED_IDS = {'base', 'core', 'web', 'src'}
 SNAKE = re.compile(r'[a-z][a-z0-9]*(_[a-z0-9]+)*')
 # Path packages the Platform itself owns besides discovered Base and Core
-# modules. `bilibi-database-pool` is the hosts' process pool (ADR 37), a crate
+# modules. `bilibi-database-pool` is the hosts' process pool (ADR 38), a crate
 # inside Database rather than a module of its own.
 PLATFORM_MANIFESTS = ('apps/web/Cargo.toml', 'apps/installer/Cargo.toml', 'apps/cli/Cargo.toml', 'fixtures/*/Cargo.toml',
                       'apps/base/database/pool/Cargo.toml')

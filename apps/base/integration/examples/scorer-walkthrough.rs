@@ -395,7 +395,7 @@ async fn main() -> Result<()> {
     db.release();
     pool.resize(1);
     // The in-flight delivery is one request and the revocation another: each
-    // its own unit of work (ADR 37).
+    // its own unit of work (ADR 38).
     let delivery = {
         let (connector, admin, mut other) = (connector.clone(), admin.clone(), pool.open());
         tokio::spawn(async move {

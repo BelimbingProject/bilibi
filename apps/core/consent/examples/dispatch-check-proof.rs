@@ -52,7 +52,7 @@ fn question(company: i64, contact: Contact, channel: Channel) -> Question {
 /// Whether a row lock of `mode` on company `id` is granted within a second
 /// on a connection of its own, then gives it back.
 /// Whether another session takes company `id` in `mode` within a second: its
-/// own unit of work in its own task, as another request would (ADR 37).
+/// own unit of work in its own task, as another request would (ADR 38).
 async fn lockable(pool: &bilibi_database_pool::Pool, id: i64, mode: &str) -> Result<bool> {
     let (pool, mode) = (pool.clone(), mode.to_owned());
     tokio::spawn(async move {

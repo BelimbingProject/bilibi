@@ -176,7 +176,7 @@ impl Index {
     }
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         self.columns.refresh_views(db, scope).await?;
-        // The reads below share the unit's one connection (ADR 37).
+        // The reads below share the unit's one connection (ADR 38).
         let masked = {
             let client = db.get().await?;
             withheld(client, scope).await?

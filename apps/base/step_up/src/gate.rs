@@ -233,14 +233,14 @@ pub struct Window {
 /// The installation owner supplies current enforcement policy. Missing binding fails closed.
 pub trait Enforcement: Send + Sync {
     /// Read on Step-up's own connection (`client`), which it holds for the
-    /// call: a hook never takes a connection of its own (ADR 37).
+    /// call: a hook never takes a connection of its own (ADR 38).
     fn enforced<'a>(&'a self, client: &'a tokio_postgres::Client) -> ProofFuture<'a, bool>;
 }
 
 type Registered = (Method, Arc<dyn Provider>);
 
 pub struct StepUp {
-    /// Step-up's own connections (ADR 37): what a check leaves behind must
+    /// Step-up's own connections (ADR 38): what a check leaves behind must
     /// stay when the caller's write rolls back.
     independent: Arc<Independent>,
     settings: Arc<Settings>,
@@ -668,6 +668,11 @@ impl StepUp {
         }
     }
 
+    /// Human-readable label of a declared operation, for browser confirmation screens.
+    pub fn operation_label(&self, key: &str) -> Option<&'static str> {
+        self.declared(key).map(|declared| declared.operation.label)
+    }
+
     /// For an `always` operation whose confirmation form takes a code itself.
     /// A recent browser check (including enrollment) cannot replace that code.
     /// Missing codes are audited refusals; presented codes use the normal gate.
@@ -703,6 +708,80 @@ impl StepUp {
             });
         }
         self.require(scope, key, target).await
+    }
+
+    /// Like [`Self::require_code`], for a browser confirmation acting on a
+    /// specific AI connection: spends the fresh 2FA code and also opens that
+    /// connection's sliding step-up window so subsequent protected writes in
+    /// the window do not ask again.
+    pub async fn require_code_for_connection(
+        &self,
+        scope: &Scope,
+        connection: i64,
+        key: &str,
+        target: &str,
+    ) -> Result<()> {
+        if connection <= 0 {
+            return Err(Error::Invalid);
+        }
+        self.require_code(scope, key, target).await?;
+        self.open_agent_window(scope, connection, None).await?;
+        Ok(())
+    }
+
+    /// Confirms a step-up operation for an AI connection from a browser
+    /// confirmation page (`/ai/confirm/{id}`): requires and spends a fresh 2FA
+    /// code, opens the connection's sliding step-up window, and records a
+    /// single-use 5-minute fresh check for `key` so an every-time operation can
+    /// also proceed once without pasting a code into chat.
+    pub async fn confirm_for_connection(
+        &self,
+        scope: &Scope,
+        connection: i64,
+        key: &str,
+        target: &str,
+    ) -> Result<()> {
+        if connection <= 0 {
+            return Err(Error::Invalid);
+        }
+        let declared = self.declared(key).ok_or(Error::Internal)?;
+        let outcome = if scope.step_up_code().is_none() {
+            let reason = if scope.impersonator().is_some() {
+                "impersonating"
+            } else if !self.providers()?.is_empty() {
+                if self.enrolled(scope).await? {
+                    "code_required"
+                } else {
+                    "not_enrolled"
+                }
+            } else {
+                "unavailable"
+            };
+            Outcome::Refused(reason)
+        } else {
+            self.check(scope, declared, target, Mode::EveryTime, true)
+                .await?
+        };
+        if matches!(outcome, Outcome::Passed(_)) {
+            self.open_agent_window(scope, connection, Some(declared.operation.key))
+                .await?;
+        }
+        self.audit_for_connection(
+            scope,
+            Some(connection),
+            declared,
+            target,
+            Mode::EveryTime,
+            &outcome,
+        )
+        .await?;
+        match outcome {
+            Outcome::Passed(_) => Ok(()),
+            Outcome::Refused(reason) | Outcome::Failed(reason) => Err(Error::StepUpRequired {
+                operation: declared.operation.key,
+                reason,
+            }),
+        }
     }
 
     /// Whether the web session's proof still covers `key`, without using it
@@ -795,7 +874,8 @@ impl StepUp {
             if spent == Spent::Accepted {
                 code.mark_accepted();
                 if let Some(agent) = scope.agent() {
-                    self.open_agent_window(scope, agent.connection()).await?;
+                    self.open_agent_window(scope, agent.connection(), None)
+                        .await?;
                 }
             }
             return Ok(match spent {
@@ -814,8 +894,12 @@ impl StepUp {
         let window = self.window(scope).await?;
         let (window_seconds, cap_seconds) = (window.window_minutes * 60, window.cap_hours * 3600);
         let state = match (scope.agent(), mode) {
-            // An agent's "ask every time" action needs the holder's code.
-            (Some(_), Mode::EveryTime) => WindowState::None,
+            // An agent's "ask every time" action needs a fresh code or a
+            // single-use browser confirmation for that exact operation.
+            (Some(agent), Mode::EveryTime) => {
+                self.consume_agent_fresh(scope, agent.connection(), declared.operation.key, extend)
+                    .await?
+            }
             (Some(agent), _) => {
                 self.agent_window(
                     scope,
@@ -868,8 +952,15 @@ impl StepUp {
     }
 
     /// Opens (or restarts) the window of this agent connection for its
-    /// holder, after the holder's code was accepted.
-    async fn open_agent_window(&self, scope: &Scope, connection: i64) -> Result<()> {
+    /// holder, after the holder's code was accepted. When `fresh_operation` is
+    /// given, also records a single-use 5-minute fresh check for that exact
+    /// operation.
+    async fn open_agent_window(
+        &self,
+        scope: &Scope,
+        connection: i64,
+        fresh_operation: Option<&str>,
+    ) -> Result<()> {
         let unit = self.connection();
         let client = unit.try_get().await?;
         client
@@ -880,11 +971,44 @@ impl StepUp {
             .await?;
         client
             .execute(
-                "INSERT INTO base_step_up_agent_windows(tenant_id,user_id,connection_id,checked_at,used_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT ON CONSTRAINT base_step_up_agent_windows_pkey DO UPDATE SET checked_at=now(),used_at=now()",
-                &[&scope.tenant(), &scope.user(), &connection],
+                "INSERT INTO base_step_up_agent_windows(tenant_id,user_id,connection_id,checked_at,used_at,fresh_operation,fresh_until) VALUES($1,$2,$3,now(),now(),$4,CASE WHEN $4::text IS NOT NULL THEN now()+make_interval(secs => $5::double precision) END) ON CONFLICT ON CONSTRAINT base_step_up_agent_windows_pkey DO UPDATE SET checked_at=now(),used_at=now(),fresh_operation=EXCLUDED.fresh_operation,fresh_until=EXCLUDED.fresh_until",
+                &[&scope.tenant(), &scope.user(), &connection, &fresh_operation, &(policy::FRESH_SECONDS as f64)],
             )
             .await?;
         Ok(())
+    }
+
+    async fn consume_agent_fresh(
+        &self,
+        scope: &Scope,
+        connection: i64,
+        operation: &str,
+        consume: bool,
+    ) -> Result<WindowState> {
+        let unit = self.connection();
+        let client = unit.try_get().await?;
+        let matched = if consume {
+            client
+                .execute(
+                    "UPDATE base_step_up_agent_windows SET fresh_operation=NULL,fresh_until=NULL WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND fresh_operation=$4 AND fresh_until>now()",
+                    &[&scope.tenant(), &scope.user(), &connection, &operation],
+                )
+                .await?
+                == 1
+        } else {
+            client
+                .query_opt(
+                    "SELECT 1 FROM base_step_up_agent_windows WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND fresh_operation=$4 AND fresh_until>now()",
+                    &[&scope.tenant(), &scope.user(), &connection, &operation],
+                )
+                .await?
+                .is_some()
+        };
+        Ok(if matched {
+            WindowState::Holds
+        } else {
+            WindowState::None
+        })
     }
 
     async fn agent_window(
@@ -925,6 +1049,19 @@ impl StepUp {
         mode: Mode,
         outcome: &Outcome,
     ) -> Result<()> {
+        self.audit_for_connection(scope, None, declared, target, mode, outcome)
+            .await
+    }
+
+    async fn audit_for_connection(
+        &self,
+        scope: &Scope,
+        connection: Option<i64>,
+        declared: &Declared,
+        target: &str,
+        mode: Mode,
+        outcome: &Outcome,
+    ) -> Result<()> {
         let (event, result, detail) = match outcome {
             // A code accepted opens (or restarts) the holder's window.
             Outcome::Passed("code") => (
@@ -949,9 +1086,9 @@ impl StepUp {
         });
         if let (Some(fields), Some(extra)) = (payload.as_object_mut(), detail.as_object()) {
             fields.extend(extra.clone());
-            if let Some(agent) = scope.agent() {
+            if let Some(conn) = scope.agent().map(|agent| agent.connection()).or(connection) {
                 // The agent acts for the account holder, who is the actor.
-                fields.insert("agent_connection".into(), json!(agent.connection()));
+                fields.insert("agent_connection".into(), json!(conn));
                 fields.insert("on_behalf_of".into(), json!(scope.user()));
             }
         }

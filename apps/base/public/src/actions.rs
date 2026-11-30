@@ -65,7 +65,7 @@ pub struct ActionRequest<'a> {
     pub path: &'a HashMap<String, String>,
     /// Each posted name's first value.
     pub fields: &'a HashMap<String, String>,
-    /// This request's unit of work (ADR 37), opened by the host.
+    /// This request's unit of work (ADR 38), opened by the host.
     pub db: &'a mut bilibi_database::Db,
 }
 

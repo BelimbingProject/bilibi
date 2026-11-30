@@ -22,7 +22,7 @@ fn parse(args: &[String]) -> Option<&str> {
 }
 
 pub async fn two_factor_reset(pool: &bilibi_database_pool::Pool, args: &[String]) -> Result<()> {
-    // This command's unit of work (ADR 37).
+    // This command's unit of work (ADR 38).
     let mut unit = pool.open();
     let db = &mut unit;
     let Some(email) = parse(args) else {

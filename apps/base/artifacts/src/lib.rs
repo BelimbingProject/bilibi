@@ -220,7 +220,7 @@ pub type PdfDataFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 
 /// Use `pdf::render` for text and tables. Never log document contents.
 pub trait PdfOwner: Owner {
     type PdfData: Send;
-    /// `client` is the caller's connection or transaction (ADR 37), for the
+    /// `client` is the caller's connection or transaction (ADR 38), for the
     /// owner's own records.
     fn pdf_data<'a>(
         &'a self,

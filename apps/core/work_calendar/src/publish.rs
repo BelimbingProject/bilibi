@@ -123,7 +123,7 @@ impl WorkCalendars {
         let mut failed = 0;
         for tenant in tenants {
             // Queue's fence rides each tenant's own transaction on the job's
-            // one connection (ADR 37): the job's row stays locked while it
+            // one connection (ADR 38): the job's row stays locked while it
             // commits, so a cancelled, expired or replaced claim tells nobody
             // more. One tenant failing keeps no other waiting: the retry
             // tells it.

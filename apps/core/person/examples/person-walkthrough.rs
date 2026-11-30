@@ -427,6 +427,44 @@ async fn main() -> Result<(), Failure> {
             )
             .await?,
     );
+    // A reader who may list contacts but not read affiliations still finds a
+    // contact by name; the work fields are simply not searched for them.
+    client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'admin.affiliation.list',false) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false", &[&viewer.tenant(), &viewer.user()]).await?;
+    let without_affiliations = people
+        .search(
+            &viewer,
+            &Search {
+                search: "Amina".into(),
+                ..Search::default()
+            },
+        )
+        .await?;
+    show(
+        "viewer without affiliation access searches by name",
+        &without_affiliations,
+    );
+    let with_affiliations = people
+        .search(
+            &manager,
+            &Search {
+                search: "Amina".into(),
+                ..Search::default()
+            },
+        )
+        .await?;
+    if without_affiliations.total == 0 || without_affiliations.total != with_affiliations.total {
+        return Err("a reader without affiliation access must find contacts by name".into());
+    }
+    let agent_search = registry
+        .call(
+            client,
+            &viewer,
+            "core.person.list",
+            &json!({"search":"Amina"}),
+        )
+        .await?;
+    show("agent search without affiliation access", &agent_search);
+    client.execute("DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability='admin.affiliation.list'", &[&viewer.tenant(), &viewer.user()]).await?;
     show(
         "viewer hidden email duplicate probe",
         people

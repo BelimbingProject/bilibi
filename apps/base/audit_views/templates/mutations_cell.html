@@ -3,8 +3,8 @@
 {%- match cell -%}
 {%- when Cell::Occurred(time) -%}
 <span class="whitespace-nowrap tabular-nums text-xs text-ink-muted">{{ time|safe }}</span>
-{%- when Cell::Actor { label, sub } -%}
-<div class="whitespace-nowrap text-sm font-medium text-ink">{{ label }}</div><div class="font-mono text-xs text-ink-muted">{{ sub }}</div>
+{%- when Cell::Actor { label, sub, saved_without_review } -%}
+<div class="whitespace-nowrap text-sm font-medium text-ink">{{ label }}</div><div class="font-mono text-xs text-ink-muted">{{ sub }}</div>{% if *saved_without_review %}<div class="mt-1">{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning, class="whitespace-nowrap") %}Saved without review{% endcall %}</div>{% endif %}
 {%- when Cell::Event { kind, label } -%}
 {% call ui::badge(kind=kind) %}{{ label }}{% endcall %}
 {%- when Cell::Subject { label, sub } -%}

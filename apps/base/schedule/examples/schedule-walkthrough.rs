@@ -666,14 +666,19 @@ async fn heartbeat_proof(
     tokio::time::timeout(Duration::from_secs(7), async {
         loop {
             let client = db.get().await?;
-            let state: String = client.query_one("SELECT state FROM base_queue_jobs WHERE id=$1", &[&id]).await?.get(0);
+            let state: String = client
+                .query_one("SELECT state FROM base_queue_jobs WHERE id=$1", &[&id])
+                .await?
+                .get(0);
             db.release();
             if state == "completed" {
                 return Ok::<(), Error>(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    }).await.map_err(|_| Error::Internal)??;
+    })
+    .await
+    .map_err(|_| Error::Internal)??;
     let _ = stop.send(true);
     worker.await.map_err(|_| Error::Internal)??;
     println!("one-slot scheduled heartbeat, read and completion succeeded");
@@ -1386,10 +1391,12 @@ async fn main() -> Result<()> {
         }
     };
     bilibi_database::migrate(db, &modules).await?;
-    let proof = (command == "heartbeat-proof").then(|| Arc::new(Proof {
-        started: tokio::sync::Notify::new(),
-        resume: tokio::sync::Notify::new(),
-    }));
+    let proof = (command == "heartbeat-proof").then(|| {
+        Arc::new(Proof {
+            started: tokio::sync::Notify::new(),
+            resume: tokio::sync::Notify::new(),
+        })
+    });
     let handler = Arc::new(Walkthrough {
         schedule: OnceLock::new(),
         proof: proof.clone(),
@@ -1428,7 +1435,15 @@ async fn main() -> Result<()> {
         "coalesce" => coalesce(&pool, &services, db).await,
         "overlap" => overlap(&pool, &services, db).await,
         "execute" => execute(&pool, &services, db, instant(0)?).await,
-        "heartbeat-proof" => heartbeat_proof(&pool, &services, db, proof.as_deref().ok_or(Error::Internal)?).await,
+        "heartbeat-proof" => {
+            heartbeat_proof(
+                &pool,
+                &services,
+                db,
+                proof.as_deref().ok_or(Error::Internal)?,
+            )
+            .await
+        }
         "each-tenant" => each_tenant(&pool, &services, db).await,
         "reconcile" => reconcile(&pool, &services, db).await,
         "worker" => live(&pool, &services, db).await,

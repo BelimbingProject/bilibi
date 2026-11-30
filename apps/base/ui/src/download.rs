@@ -16,7 +16,7 @@ pub struct DownloadRequest<'a, Context> {
     pub scope: &'a Context,
     pub path: &'a HashMap<String, String>,
     pub query: &'a HashMap<String, String>,
-    /// This request's unit of work (ADR 37): the one connection the owner
+    /// This request's unit of work (ADR 38): the one connection the owner
     /// reads through. Never keep it past `serve`.
     pub db: &'a mut bilibi_database::Db,
 }

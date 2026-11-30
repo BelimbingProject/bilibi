@@ -53,20 +53,27 @@ fn watch(path: &Path, module: &Path, assets: &Path) {
 // icons retain their fill-rule and clip-rule attributes.
 fn embed_icons(assets: &Path, output: &Path) {
     let mut code = String::new();
+    let mut sprites: [(&str, String); 4] = [
+        ("icons.svg", String::from("<svg xmlns=\"http://www.w3.org/2000/svg\"><symbol id=\"missing-icon\" viewBox=\"0 0 24 24\"><rect x=\"4.5\" y=\"4.5\" width=\"15\" height=\"15\" rx=\"2\" stroke-dasharray=\"3 3\"/></symbol>")),
+        ("icons-solid.svg", String::from("<svg xmlns=\"http://www.w3.org/2000/svg\">")),
+        ("icons-mini.svg", String::from("<svg xmlns=\"http://www.w3.org/2000/svg\">")),
+        ("icons-micro.svg", String::from("<svg xmlns=\"http://www.w3.org/2000/svg\">")),
+    ];
     for (constant, directories) in [
         (
             "HEROICONS",
             vec![
-                ("heroicons/24/outline", "", 24),
-                ("heroicons/24/solid", "-solid", 24),
-                ("heroicons/20/solid", "-mini", 20),
-                ("heroicons/16/solid", "-micro", 16),
+                ("heroicons/24/outline", "", 24, 0usize),
+                ("heroicons/24/solid", "-solid", 24, 1),
+                ("heroicons/20/solid", "-mini", 20, 2),
+                ("heroicons/16/solid", "-micro", 16, 3),
             ],
         ),
-        ("GLYPHS", vec![("product-icons", "", 24)]),
+        ("GLYPHS", vec![("product-icons", "", 24, 0usize)]),
     ] {
         let mut icons = Vec::new();
-        for (directory, suffix, size) in directories {
+        for (directory, suffix, size, sprite_idx) in directories {
+            let sprite_path = format!("/assets/{}", sprites[sprite_idx].0);
             for entry in
                 fs::read_dir(assets.join("vendor").join(directory)).expect("vendored SVG directory")
             {
@@ -91,12 +98,14 @@ fn embed_icons(assets: &Path, output: &Path) {
                     "{}",
                     path.display()
                 );
+                sprites[sprite_idx].1.push_str(&format!(
+                    "<symbol id=\"{name}\" viewBox=\"{view_box}\">{body}</symbol>"
+                ));
                 icons.push((
-                    name,
+                    name.clone(),
                     format!(
-                        "SvgIcon {{ name: {:?}, view_box: {view_box:?}, fill: {fill:?}, \
-                     stroke_width: {stroke_width:?}, size: {size}, body: {body:?} }}",
-                        format!("{}{suffix}", path.file_stem().unwrap().to_str().unwrap()),
+                        "SvgIcon {{ name: {name:?}, view_box: {view_box:?}, fill: {fill:?}, \
+                     stroke_width: {stroke_width:?}, size: {size}, sprite: {sprite_path:?}, body: {body:?} }}"
                     ),
                 ));
             }
@@ -112,6 +121,10 @@ fn embed_icons(assets: &Path, output: &Path) {
             code.push_str(",\n");
         }
         code.push_str("];\n");
+    }
+    for (filename, mut svg) in sprites {
+        svg.push_str("</svg>");
+        fs::write(output.join(filename), svg).expect("write SVG icon sprite");
     }
     let catalog: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(assets.join("vendor/product-icons/catalog.json"))

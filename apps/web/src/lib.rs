@@ -69,7 +69,7 @@ pub struct App {
     moved: Arc<routes::MovedRoutes>,
     credential_paths: Arc<CredentialPaths>,
     /// The process pool: the host opens one unit of work per request,
-    /// live event, job attempt and command from it (ADR 37).
+    /// live event, job attempt and command from it (ADR 38).
     pub pool: Pool,
     pub origin: Arc<str>,
     pub site: Site,
@@ -137,7 +137,7 @@ impl App {
     fn build(pool: &Pool, origin: &str, capture_logs: bool) -> Result<Self> {
         let modules = modules()?;
         let mut services = bilibi_module_registry::Services::default();
-        // Modules get the named separate connections, never the pool (ADR 37).
+        // Modules get the named separate connections, never the pool (ADR 38).
         services.provide("bootstrap.independent", Arc::new(pool.independent()))?;
         services.provide("bootstrap.background", Arc::new(pool.background()))?;
         services.provide(
@@ -481,6 +481,7 @@ pub fn public_router(app: App) -> Router {
 }
 
 fn finish_router(router: Router<App>, app: App, perf: Arc<bilibi_base::perf::Recorder>) -> Router {
+    let perf_mw = perf::Middleware::new(app.clone(), perf);
     let router = router
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), errors::pages))
@@ -496,7 +497,7 @@ fn finish_router(router: Router<App>, app: App, perf: Arc<bilibi_base::perf::Rec
                     is_textual,
                 )),
         )
-        .layer(middleware::from_fn_with_state(perf, perf::requests));
+        .layer(middleware::from_fn_with_state(perf_mw, perf::requests));
     // Outermost last. The staff door checks its one host first. The public
     // one first finds the client behind a trusted proxy, then looks the
     // hostname up, a database lookup spending the sender's lookup budget so
@@ -833,7 +834,7 @@ async fn logout(
     headers: HeaderMap,
     Form(form): Form<Logout>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -871,7 +872,7 @@ async fn upgrade(
     Query(options): Query<HashMap<String, String>>,
     ws: WebSocketUpgrade,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;

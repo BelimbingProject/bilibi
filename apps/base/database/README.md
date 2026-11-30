@@ -56,7 +56,7 @@ than opening or committing an inner transaction.
 
 # Units of work
 
-**The host opens one unit of work per request, live event, job attempt, tick or command and passes it down as `db`; module code never reaches the pool ([ADR 37](../../../docs/architecture/decisions/37-one-connection-per-unit-of-work.md), [src/unit.rs](src/unit.rs)).**
+**The host opens one unit of work per request, live event, job attempt, tick or command and passes it down as `db`; module code never reaches the pool ([ADR 38](../../../docs/architecture/decisions/38-one-connection-per-unit-of-work.md), [src/unit.rs](src/unit.rs)).**
 
 `bilibi_database::Db` is the unit: at most one pooled connection, taken on first use and kept until the unit ends or releases it. It is not `Clone`, and nothing in it yields a second connection.
 

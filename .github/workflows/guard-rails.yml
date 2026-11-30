@@ -1,6 +1,6 @@
 # Checks that turn a repeated review correction into a deterministic rule, with no
 # compile: forbidden code (scripts/forbidden-code.py), only host crates reaching
-# the process pool (scripts/db-hosts.py, ADR 37), ratchets that may only fall
+# the process pool (scripts/db-hosts.py, ADR 38), ratchets that may only fall
 # (scripts/ratchets.py) and the list of new escape hatches the pull request body
 # must explain under "## Exceptions" (scripts/exceptions.py). Its own workflow so it
 # re-runs when the body is edited. Clippy rules are clippy.toml and Cargo.toml.
@@ -27,7 +27,7 @@ jobs:
           fetch-depth: 0
       - name: No unit tests, no window.confirm
         run: python3 scripts/forbidden-code.py
-      - name: Only hosts reach the process pool (ADR 37)
+      - name: Only hosts reach the process pool (ADR 38)
         run: python3 scripts/db-hosts.py
       - name: Escape hatches may only shrink
         run: python3 scripts/ratchets.py --base "origin/${{ github.base_ref }}"

@@ -48,6 +48,8 @@ pub struct Context {
     /// records it as the row's `actor_tenant_id`; `None` for an actor of this
     /// tenant. Evidence only, never authority.
     pub actor_tenant: Option<i64>,
+    /// Whether this AI write ran under "Save without asking me", without a review card. Evidence only, never authority.
+    pub saved_without_review: bool,
 }
 impl Context {
     pub fn user(tenant: i64, user: i64, action: impl Into<String>) -> Self {
@@ -62,6 +64,7 @@ impl Context {
             client_identity: None,
             agent_connection: None,
             actor_tenant: None,
+            saved_without_review: false,
         }
     }
     /// A deployment command acting in one tenant as a named system principal
@@ -82,6 +85,7 @@ impl Context {
             client_identity: None,
             agent_connection: None,
             actor_tenant: None,
+            saved_without_review: false,
         }
     }
     fn validate(&self) -> Result<()> {
@@ -89,6 +93,7 @@ impl Context {
             || self.actor_tenant.is_some_and(|tenant| {
                 tenant <= 0 || tenant == self.tenant || self.actor.kind != "user"
             })
+            || (self.saved_without_review && self.agent_connection.is_none())
             || self.tenant <= 0
             || self.actor.kind.is_empty()
             || self.actor.id.is_empty()

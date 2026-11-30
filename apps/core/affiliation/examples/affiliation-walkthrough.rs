@@ -264,7 +264,7 @@ async fn main() -> Result<(), Failure> {
     );
     tx.sql().execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=$1 AND capability='admin.company.tenant-wide.manage'", &[&manager.user()]).await?;
     // A concurrent transfer is another request: its own unit of work in its
-    // own task, while the proof's transaction holds its locks (ADR 37).
+    // own task, while the proof's transaction holds its locks (ADR 38).
     let contended = {
         let (boundary, manager, mut other) = (boundary.clone(), manager.clone(), pool.open());
         tokio::spawn(async move {

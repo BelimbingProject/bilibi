@@ -1,4 +1,4 @@
-//! The unit of work's database (ADR 37), errors, the migration runner and
+//! The unit of work's database (ADR 38), errors, the migration runner and
 //! transactional mutation capture. The process pool itself lives in
 //! `bilibi-database-pool`, which only hosts depend on.
 mod notifications;
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 /// The types a unit's connection comes in, so no module depends on the pool
-/// crate itself (ADR 37: only `bilibi-database` and `bilibi-database-pool`
+/// crate itself (ADR 38: only `bilibi-database` and `bilibi-database-pool`
 /// may, `scripts/db-hosts.py`).
 pub use deadpool_postgres::{ClientWrapper, PoolError, Transaction as UnitTransaction};
 pub use notifications::{Notice, Notifications, Subscription, NOTIFICATIONS};
@@ -323,7 +323,7 @@ inventory::submit! {
         services: &[
             bilibi_module_registry::Service {id:"base/database.mutations", factory: |_| Ok(std::sync::Arc::new(MutationBoundary::default()))},
             // The host provides both from its pool (`bilibi-database-pool`); no
-            // module is ever given the pool itself (ADR 37).
+            // module is ever given the pool itself (ADR 38).
             bilibi_module_registry::Service {id: INDEPENDENT, factory: |services| services.get::<Independent>("bootstrap.independent").map(|value| value as bilibi_module_registry::Value)},
             bilibi_module_registry::Service {id: BACKGROUND, factory: |services| services.get::<Background>("bootstrap.background").map(|value| value as bilibi_module_registry::Value)},
         ],

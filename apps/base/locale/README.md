@@ -26,7 +26,7 @@ those rows directly, and do not keep a second locale list in a template or host.
   explicitly as an argument, or through the `BootstrapSource` Core Address
   binds once at boot (`Locales::bind_bootstrap`, K15), which `resolve` asks only
   when the caller supplied none and no global locale is stored. The source
-  reads on the connection `resolve` was given (ADR 37). Base never queries those tables; only `country_iso` and
+  reads on the connection `resolve` was given (ADR 38). Base never queries those tables; only `country_iso` and
   `languages` drive inference.
 - Unsupported locales are refused (`Invalid`), not silently replaced; `normalize`
   accepts case, `_`/`-` and bare-language variants.

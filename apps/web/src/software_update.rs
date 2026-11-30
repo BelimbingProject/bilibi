@@ -73,7 +73,7 @@ impl PlanAuthority for TerminalAuthority {
 }
 
 pub async fn software_update(pool: &bilibi_database_pool::Pool, args: &[String]) -> Result<()> {
-    // This command's unit of work (ADR 37).
+    // This command's unit of work (ADR 38).
     let mut unit = pool.open();
     let db = &mut unit;
     let Some(options) = parse(args) else {

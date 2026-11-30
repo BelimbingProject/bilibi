@@ -1,4 +1,4 @@
-# ADR 37: One connection per unit of work, held by the host and passed down
+# ADR 38: One connection per unit of work, held by the host and passed down
 
 **Document Type:** Architecture Decision Record
 **Status:** Proposed

@@ -176,7 +176,7 @@ impl WriteHandler for Replay {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             // The door's own transaction when it gives one, else its unit's
-            // connection (ADR 37).
+            // connection (ADR 38).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {

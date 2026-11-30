@@ -309,7 +309,7 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             // The door's own transaction when it gives one, else its unit's
-            // connection (ADR 37).
+            // connection (ADR 38).
             match client.transaction() {
                 Some(tx) => {
                     self.receipt_dependencies(tx.client(), scope, input, false)

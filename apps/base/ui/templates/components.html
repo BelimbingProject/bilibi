@@ -11,7 +11,7 @@
 {#- Only embedded, trusted SVG bodies pass safe; caller names/classes stay escaped. -#}
 {% macro icon(name, class="size-4") %}
 {%- let glyph = bilibi_ui::Icons::resolve(name) -%}
-<svg class="ui-icon {{ class }}" xmlns="http://www.w3.org/2000/svg" viewBox="{{ glyph.view_box }}" width="{{ glyph.size }}" height="{{ glyph.size }}" fill="{{ glyph.fill }}"{% if !glyph.stroke_width.is_empty() %} stroke="currentColor" stroke-width="{{ glyph.stroke_width }}"{% endif %} aria-hidden="true" focusable="false">{{ glyph.body()|safe }}</svg>
+<svg class="ui-icon {{ class }}" xmlns="http://www.w3.org/2000/svg" viewBox="{{ glyph.view_box }}" width="{{ glyph.size }}" height="{{ glyph.size }}" fill="{{ glyph.fill }}"{% if !glyph.stroke_width.is_empty() %} stroke="currentColor" stroke-width="{{ glyph.stroke_width }}"{% endif %} aria-hidden="true" focusable="false"><use href="{{ bilibi_ui::Assets::sprite_url(glyph.sprite()) }}#{{ glyph.name }}"></use></svg>
 {% endmacro %}
 
 {#- The wordmark (DESIGN.md, Character): the installation's own logo and name

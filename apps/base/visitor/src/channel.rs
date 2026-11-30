@@ -174,7 +174,7 @@ pub type ChannelFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 
 
 /// The conversation behind a visitor session. The host proves the origin, the
 /// token and the limits; every method here is the Domain's own decision.
-/// `db` is the unit of work the host opened for this step (ADR 37): read and
+/// `db` is the unit of work the host opened for this step (ADR 38): read and
 /// write the Domain's own records through it, never through a pool.
 /// `Forbidden`, `Unauthorized` and `NotFound` reach the visitor as one
 /// refusal, `Invalid` as a rejected value, anything else as unavailable.

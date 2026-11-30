@@ -1,4 +1,4 @@
-# The process pool (ADR 37). Only hosts depend on it: Web, the Base runtimes
+# The process pool (ADR 38). Only hosts depend on it: Web, the Base runtimes
 # that open a unit per job, tick or reading, and walkthroughs (as a
 # dev-dependency). `scripts/db-hosts.py` refuses any other dependent.
 [package]

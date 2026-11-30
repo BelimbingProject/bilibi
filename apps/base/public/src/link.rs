@@ -28,7 +28,7 @@ pub struct LinkRequest<'a> {
     pub content_type: Option<&'a str>,
     /// The bounded request body; empty for a GET.
     pub body: &'a [u8],
-    /// This request's unit of work (ADR 37), opened by the host.
+    /// This request's unit of work (ADR 38), opened by the host.
     pub db: &'a mut bilibi_database::Db,
 }
 impl LinkRequest<'_> {

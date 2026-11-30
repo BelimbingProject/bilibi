@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when a crate that is not a host can reach the process pool (ADR 37).
+"""Fail when a crate that is not a host can reach the process pool (ADR 38).
 
 Module and Domain code receives the unit of work (`bilibi_database::Db`) its
 host opened and never reaches the pool, so a missing connection is a compile
@@ -57,8 +57,8 @@ ALLOWED = {
     "postgres": set(),
 }
 WHY = {
-    "bilibi-web": "depend on the module that owns the facade; the web host runs modules (ADR 37)",
-    "bilibi-database-pool": "take the `Db` your caller passed; only a host opens units of work (ADR 37)",
+    "bilibi-web": "depend on the module that owns the facade; the web host runs modules (ADR 38)",
+    "bilibi-database-pool": "take the `Db` your caller passed; only a host opens units of work (ADR 38)",
 }
 
 
@@ -87,7 +87,7 @@ def main():
             if fixture(dependency.get("path")) and not is_fixture:
                 print(
                     f"::error file={package['manifest_path']}::{package['name']} uses {dependency['name']} at runtime. "
-                    "Walkthrough fixtures are dev-dependencies (ADR 37)."
+                    "Walkthrough fixtures are dev-dependencies (ADR 38)."
                 )
                 failures += 1
                 continue
@@ -96,7 +96,7 @@ def main():
                 continue
             why = WHY.get(
                 dependency["name"],
-                "reach PostgreSQL through the `Db` your caller passed; `bilibi_database` re-exports its connection types (ADR 37)",
+                "reach PostgreSQL through the `Db` your caller passed; `bilibi_database` re-exports its connection types (ADR 38)",
             )
             print(
                 f"::error file={package['manifest_path']}::{package['name']} depends on {dependency['name']}: {why}."

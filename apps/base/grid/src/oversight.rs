@@ -108,7 +108,7 @@ pub struct OversightQueries {
     settings: Arc<Settings>,
     tenancy: Arc<Oversight>,
     /// A probe's audit of each child read: it must commit although the
-    /// probe's own transaction never does (ADR 37).
+    /// probe's own transaction never does (ADR 38).
     independent: Arc<Independent>,
     cache: Arc<Mutex<HashMap<String, (Instant, OversightData)>>>,
 }

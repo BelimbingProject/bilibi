@@ -399,7 +399,7 @@ impl Software {
     /// starts it like the queue executor): settles outcomes every few
     /// seconds, so a job the installer finished while this program was
     /// restarting is recorded as soon as the new program is up. `db` is the
-    /// loop's unit of work (ADR 37), released between rounds.
+    /// loop's unit of work (ADR 38), released between rounds.
     pub async fn run_settling(
         self: Arc<Self>,
         mut db: Db,
@@ -469,7 +469,7 @@ impl Software {
             self.catalogue_url(&**client).await?
         };
         // The catalogue is read over the network: no connection is held
-        // meanwhile (ADR 37).
+        // meanwhile (ADR 38).
         db.release();
         let mut value = match self.catalogue.read(scope, &url).await {
             Ok(catalogue) => {

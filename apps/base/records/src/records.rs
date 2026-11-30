@@ -6,7 +6,7 @@
 //! (`redirect`), supplies survivor membership for holder reads (`matching`)
 //! and counts who points at a record (`referrers`). It reads no
 //! owner table directly and the owner never learns its holders. Every method
-//! runs on the caller's unit of work (ADR 37).
+//! runs on the caller's unit of work (ADR 38).
 use crate::declaration::{Access, Holder, PortalStepUp, RecordKind};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_grid::{

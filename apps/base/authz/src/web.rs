@@ -447,7 +447,9 @@ impl Page<Scope, Error> for Pages {
                     )
                     .await?
                 }
-                "role-create" => crate::roles_web::create_view(db, self, scope, request.query).await?,
+                "role-create" => {
+                    crate::roles_web::create_view(db, self, scope, request.query).await?
+                }
                 "role" => {
                     let (html, name) = self
                         .role_view(

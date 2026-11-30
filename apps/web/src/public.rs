@@ -257,7 +257,7 @@ pub(crate) async fn door(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(peer)| *peer);
     // The door's lookup is a unit of its own, ended before the request's
-    // begins (ADR 37).
+    // begins (ADR 38).
     let reached = {
         let db = app.pool.open();
         app.public
@@ -300,7 +300,7 @@ pub(crate) async fn listener(State(app): State<App>, request: Request, next: Nex
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(peer)| *peer);
-    // A unit of its own, ended before the request's (ADR 37).
+    // A unit of its own, ended before the request's (ADR 38).
     let admitted = app
         .public
         .admit(&app.pool.open(), &sender(peer, request.headers()))
@@ -320,7 +320,7 @@ async fn page(
     path: HashMap<String, String>,
     query: HashMap<String, String>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
@@ -385,7 +385,7 @@ async fn link(
     path: HashMap<String, String>,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
@@ -451,7 +451,7 @@ async fn act(
     path: HashMap<String, String>,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 37).
+    // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);

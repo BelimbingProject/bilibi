@@ -54,7 +54,10 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/step_up", layer: bilibi_module_registry::Layer::Base,
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/settings", "base/audit"],
-        migrations: &[("base-step-up-001-agent-windows", include_str!("../migrations/001-agent-windows.sql"))],
+        migrations: &[
+            ("base-step-up-001-agent-windows", include_str!("../migrations/001-agent-windows.sql")),
+            ("base-step-up-002-agent-fresh-check", include_str!("../migrations/002-agent-fresh-check.sql")),
+        ],
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| Ok(std::sync::Arc::new(StepUp::new(
             services.get(bilibi_database::INDEPENDENT)?,
             services.get("base/settings.store")?,

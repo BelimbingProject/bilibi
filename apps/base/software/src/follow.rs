@@ -19,7 +19,7 @@ pub(crate) struct Follow {
     sender: broadcast::Sender<Change>,
     started: AtomicBool,
     /// The listener runs on a unit of its own, beside its `LISTEN`
-    /// connection, which is outside the pool (ADR 37).
+    /// connection, which is outside the pool (ADR 38).
     background: std::sync::Arc<bilibi_database::Background>,
 }
 impl Follow {
@@ -66,10 +66,10 @@ async fn listen_once(
     sender: &broadcast::Sender<Change>,
 ) -> Result<(), tokio_postgres::Error> {
     // The listening connection is this follower's own, outside the pool: it
-    // stays open to hear notifications (ADR 37).
+    // stays open to hear notifications (ADR 38).
     #[expect(
         clippy::disallowed_methods,
-        reason = "the release follower's LISTEN connection stays open outside the pool (ADR 37)"
+        reason = "the release follower's LISTEN connection stays open outside the pool (ADR 38)"
     )]
     let (client, mut connection) = tokio_postgres::connect(url, NoTls).await?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();

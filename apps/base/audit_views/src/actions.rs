@@ -414,6 +414,7 @@ enum Cell {
     Actor {
         label: String,
         sub: String,
+        saved_without_review: bool,
     },
     Event {
         summary: String,
@@ -467,6 +468,7 @@ fn row(display: &DisplayContext, can_manage: bool, action: &ActionEntry) -> Resu
             cell(Cell::Actor {
                 label: present::actor_label(&action.into()),
                 sub: present::actor_sub(&action.into()),
+                saved_without_review: action.saved_without_review,
             })?,
         ),
         (
