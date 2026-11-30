@@ -56,19 +56,31 @@ async fn main() -> Result<()> {
     let original_size = pool.status().max_size;
     pool.resize(1);
     let mut slow = TcpStream::connect(&addr).await.map_err(internal)?;
-    slow.write_all(b"POST /oauth/register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n")
+    slow.write_all(format!("POST /oauth/register HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n").as_bytes())
         .await
         .map_err(internal)?;
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    let available = tokio::time::timeout(Duration::from_secs(2), async {
-        let probe = pool.open();
-        let available = probe.get().await.is_ok();
-        available
-    }).await.unwrap_or(false);
+    let mut interim = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+    let admitted = tokio::time::timeout(Duration::from_secs(5), slow.read_exact(&mut interim))
+        .await
+        .is_ok_and(|result| result.is_ok())
+        && &interim == b"HTTP/1.1 100 Continue\r\n\r\n";
+    let second = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut stream = TcpStream::connect(&addr).await?;
+        stream.write_all(format!("POST /oauth/register HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await?;
+        Ok::<_, std::io::Error>(response.starts_with(b"HTTP/1.1 400 "))
+    }).await.is_ok_and(|result| result.unwrap_or(false));
+    let mut extra = [0; 1];
+    let pending = slow.try_read(&mut extra).is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
     slow.write_all(b"{}").await.map_err(internal)?;
     drop(slow);
     pool.resize(original_size);
-    run.expect("a slow registration body leaves the only pool slot available", available, available);
+    run.expect(
+        "a slow registration body leaves the only pool slot available",
+        admitted && second && pending,
+        format!("admitted={admitted}, second={second}, first_pending={pending}"),
+    );
     let client = db.get().await?;
     let exchanges = || async {
         client
