@@ -11,6 +11,7 @@ pub struct SvgIcon {
     pub fill: &'static str,
     pub stroke_width: &'static str,
     pub size: u8,
+    pub sprite: &'static str,
     body: &'static str,
 }
 impl SvgIcon {
@@ -18,6 +19,10 @@ impl SvgIcon {
     /// Only the shared icon macro may render this trusted body with `safe`.
     pub fn body(&self) -> &'static str {
         self.body
+    }
+    /// Path of the versioned SVG sprite holding this icon's `<symbol>`.
+    pub fn sprite(&self) -> &'static str {
+        self.sprite
     }
 }
 
@@ -139,6 +144,7 @@ const MISSING: SvgIcon = SvgIcon {
     fill: "none",
     stroke_width: "1.5",
     size: 24,
+    sprite: "/assets/icons.svg",
     body:
         "<rect x=\"4.5\" y=\"4.5\" width=\"15\" height=\"15\" rx=\"2\" stroke-dasharray=\"3 3\"/>",
 };

@@ -17,7 +17,7 @@ pub use diagnostics::{
     Provider as DiagnosticProvider, ReadFuture as DiagnosticReadFuture, Row as DiagnosticRow,
     PROVIDERS as DIAGNOSTIC_PROVIDERS,
 };
-pub use observe::Finish;
+pub use observe::{Finish, Measured};
 pub use read::{
     Diagnostics, Filter, Health, Page, Recorded, Regression, Slowest, Store, Windows, PAGE_SIZES,
 };
