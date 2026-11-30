@@ -473,6 +473,7 @@ pub fn public_router(app: App) -> Router {
 }
 
 fn finish_router(router: Router<App>, app: App, perf: Arc<bilibi_base::perf::Recorder>) -> Router {
+    let perf_mw = perf::Middleware::new(app.clone(), perf);
     let router = router
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), errors::pages))
@@ -488,7 +489,7 @@ fn finish_router(router: Router<App>, app: App, perf: Arc<bilibi_base::perf::Rec
                     is_textual,
                 )),
         )
-        .layer(middleware::from_fn_with_state(perf, perf::requests));
+        .layer(middleware::from_fn_with_state(perf_mw, perf::requests));
     // Outermost last. The staff door checks its one host first. The public
     // one first finds the client behind a trusted proxy, then looks the
     // hostname up, a database lookup spending the sender's lookup budget so

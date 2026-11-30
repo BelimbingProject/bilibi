@@ -53,7 +53,7 @@ observer in `jobs.rs`) only say which identity and how it ended.
 - `submit` never awaits, never touches the database or settings and never
   fails. It returns `Accepted`, `Ignored` (off, below the minimum duration,
   outside the sample rate) or `Dropped` (queue full).
-- The policy (`perf.enabled`, minimum duration, sample rate) is atomics
+- The policy (`perf.enabled`, `perf.server_timing`, minimum duration, sample rate) is atomics
   refreshed in the background every 10 s, so a settings change is noticed by
   every process without a hot-path read.
 - One writer task (`Recorder::run`, started by the web app) batches rows on its

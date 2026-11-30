@@ -23,6 +23,7 @@ use tokio::{
 };
 
 pub const ENABLED: &str = "perf.enabled";
+pub const SERVER_TIMING: &str = "perf.server_timing";
 pub const MINIMUM_DURATION_MS: &str = "perf.minimum_duration_ms";
 pub const SAMPLE_RATE: &str = "perf.sample_rate";
 pub const SLOW_THRESHOLD_MS: &str = "perf.slow_threshold_ms";
@@ -78,6 +79,7 @@ impl Config {
 /// refreshed in the background; until the first refresh it holds the defaults.
 struct Policy {
     enabled: AtomicBool,
+    server_timing: AtomicBool,
     minimum_ms: AtomicU64,
     rate_bits: AtomicU64,
 }
@@ -131,6 +133,7 @@ impl Recorder {
             receiver: Mutex::new(Some(receiver)),
             policy: Policy {
                 enabled: AtomicBool::new(true),
+                server_timing: AtomicBool::new(false),
                 minimum_ms: AtomicU64::new(100),
                 rate_bits: AtomicU64::new(1.0f64.to_bits()),
             },
@@ -347,6 +350,12 @@ impl Recorder {
             }
         }
     }
+    /// Whether operators turned on the `Server-Timing` HTTP response header
+    /// for Staging/Production signed-in responses.
+    pub fn server_timing(&self) -> bool {
+        self.policy.server_timing.load(Ordering::Relaxed)
+    }
+
     /// A failed read keeps the previous policy: a database blip must not switch
     /// recording off, nor on.
     async fn refresh_policy(&self) {
@@ -355,13 +364,21 @@ impl Recorder {
             let setting = |key| self.settings.get_global(&**client, key);
             Ok::<_, Error>((
                 setting(ENABLED).await?,
+                setting(SERVER_TIMING).await?,
                 setting(MINIMUM_DURATION_MS).await?,
                 setting(SAMPLE_RATE).await?,
             ))
         };
-        if let Ok(Ok((enabled, minimum, rate))) = timeout(SETTINGS_TIMEOUT, read).await {
+        if let Ok(Ok((enabled, server_timing, minimum, rate))) =
+            timeout(SETTINGS_TIMEOUT, read).await
+        {
             if let Some(enabled) = enabled.as_bool() {
                 self.policy.enabled.store(enabled, Ordering::Relaxed);
+            }
+            if let Some(server_timing) = server_timing.as_bool() {
+                self.policy
+                    .server_timing
+                    .store(server_timing, Ordering::Relaxed);
             }
             if let Some(minimum) = minimum.as_u64() {
                 self.policy.minimum_ms.store(minimum, Ordering::Relaxed);
