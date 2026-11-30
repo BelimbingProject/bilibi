@@ -574,6 +574,11 @@ async fn concurrently(
     match finished {
         Ok(result) => {
             result?;
+            if answered != count {
+                return Err(
+                    format!("{door}: {answered} of {count} returned the expected result").into(),
+                );
+            }
             println!(
                 "   {door}: all {count} answered within {} s, {answered} with the expected result",
                 limit.as_secs()
@@ -738,7 +743,10 @@ async fn plan_doors(door: &Door) -> Outcome {
                     let (door, ops) = (door.clone(), ops.clone());
                     Box::pin(async move {
                         let plan = door.plan(mcp, &ops).await?;
-                        Ok(previewed(&plan))
+                        if !previewed(&plan) {
+                            return Err(format!("unexpected plan response: {plan}"));
+                        }
+                        Ok(true)
                     })
                 },
             )

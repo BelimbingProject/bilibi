@@ -83,15 +83,18 @@ impl Person<'_> {
             Err(error) => Err(error.to_string()),
         }
     }
-    async fn run(&self, db: &Db, id: i64) -> Run {
+    async fn run(&self, db: &mut Db, id: i64) -> Run {
         let client = db.get().await.expect("database");
-        self.bulk
+        let run = self
+            .bulk
             .run(&**client, &self.scope, id)
             .await
-            .expect("run")
+            .expect("run");
+        db.release();
+        run
     }
     /// Waits until no job works on the run.
-    async fn settle(&self, db: &Db, id: i64) -> Run {
+    async fn settle(&self, db: &mut Db, id: i64) -> Run {
         for _ in 0..1200 {
             let run = self.run(db, id).await;
             if !run.state.working() || run.stopped {
@@ -234,7 +237,7 @@ async fn main() -> Result<(), Failure> {
         .ok_or("the manager has no current workplace")?
         .get();
     println!("the manager files under workplace {company}");
-    let (mut stop, mut worker) = start(&pool, &app, 3)?;
+    let (mut stop, mut worker) = start(&pool, &app, 30)?;
     let sql = bilibi_walkthrough_fixture::checking().await?;
     // An unseeded database names no private document folder: keep the
     // uploads under this directory, as a local checkout's seed would.
@@ -524,7 +527,8 @@ async fn main() -> Result<(), Failure> {
         {"field": "organisation_id", "value": company.to_string()},
         {"field": "title", "column": "Role"}
     ]});
-    show("a parent that is not one of the person's completed contacts imports", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": children, "version": admin.run(db, children).await.version, "mapping": {"fields": [{"field": "person_id", "column": "Person ref", "parent_run": children}, {"field": "organisation_id", "value": company.to_string()}]}})).await);
+    let version = admin.run(db, children).await.version;
+    show("a parent that is not one of the person's completed contacts imports", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": children, "version": version, "mapping": {"fields": [{"field": "person_id", "column": "Person ref", "parent_run": children}, {"field": "organisation_id", "value": company.to_string()}]}})).await);
     counts(
         "affiliations",
         &admin
@@ -669,8 +673,8 @@ async fn main() -> Result<(), Failure> {
     worker.await?;
     let at = admin.run(db, restarted).await.progress();
     println!("worker stopped after {at} rows; starting another after the lease expires");
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    (stop, worker) = start(&pool, &app, 3)?;
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    (stop, worker) = start(&pool, &app, 30)?;
     let run = admin.settle(db, restarted).await;
     counts("restarted", &run);
     let twice: i64 = sql.query_one("SELECT count(*) FROM (SELECT email FROM persons WHERE tenant_id=1 AND email LIKE 'restart.%' GROUP BY email HAVING count(*)>1) twice", &[]).await?.get(0);

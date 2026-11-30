@@ -521,6 +521,7 @@ impl BulkData {
             .map_err(crate::artifact)?;
         let parsed = csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
         let (offered, _) = self.offered(&*client, &scope, registered).await?;
+        db.release();
         let mut work = Work {
             bulk: self,
             execution,
@@ -539,6 +540,7 @@ impl BulkData {
         let mut next = usize::try_from(run.next_row).map_err(|_| Error::Internal)?;
         let mut batch = Vec::new();
         while next < parsed.rows.len() && started.elapsed() < SLICE {
+            let client: &mut tokio_postgres::Client = db.get_mut().await?;
             let cells = &parsed.rows[next];
             let row = next as i32 + 1;
             let planned = work.plan(client, cells).await?;
@@ -570,7 +572,9 @@ impl BulkData {
                     next += 1;
                 }
             }
+            db.release();
         }
+        let client: &mut tokio_postgres::Client = db.get_mut().await?;
         std::mem::take(&mut work.written).analyze(client).await;
         if !batch.is_empty()
             && !self
