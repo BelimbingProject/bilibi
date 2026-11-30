@@ -64,6 +64,7 @@ async fn handle(
     {
         return failure(415, "Use application/scim+json.");
     }
+    db.release();
     let bytes = match to_bytes(request.into_body(), 2 * 1024 * 1024).await {
         Ok(b) => b,
         Err(_) => return failure(413, "The provisioning request is too large."),

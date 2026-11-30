@@ -643,6 +643,7 @@ async fn register(State(app): State<App>, request: Request) -> Response {
         Ok(false) => return rate_limited(),
         Err(error) => return oauth(Err(error.into())),
     }
+    db.release();
     let Ok(Json(value)) = Json::<Value>::from_request(request, &app).await else {
         return oauth(Err(OAuthError::InvalidClientMetadata));
     };
@@ -670,6 +671,7 @@ async fn device(State(app): State<App>, request: Request) -> Response {
         Ok(false) => return rate_limited(),
         Err(error) => return oauth(Err(error.into())),
     }
+    db.release();
     let Some(fields) = params(request).await else {
         return oauth(Err(OAuthError::InvalidRequest));
     };
@@ -737,6 +739,7 @@ async fn token(State(app): State<App>, request: Request) -> Response {
         Ok(false) => return oauth(Err(OAuthError::SlowDown)),
         Err(error) => return oauth(Err(error.into())),
     }
+    db.release();
     let Some(fields) = params(request).await else {
         return oauth(Err(OAuthError::InvalidRequest));
     };
@@ -1173,6 +1176,7 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
+    db.release();
     let result = async {
         let mut fields = body(request).await?;
         let input = match fields.remove("input") {
@@ -1239,6 +1243,7 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
+    db.release();
     let result = async {
         let mut fields = body(request).await?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
@@ -1279,6 +1284,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
+    db.release();
     let result = async {
         let mut fields = body(request).await?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;

@@ -48,7 +48,7 @@
 ### Concurrency inside one unit
 
 - Futures joined inside one unit (`join!`, `join_all`) share its one connection; PostgreSQL runs their statements one after another. They cannot open two transactions at once: that needs two `&mut` borrows.
-- Work that must run in parallel on separate connections is separate units, opened by a host (Queue's job slots).
+- Work that must run in parallel on separate connections uses separate units. Queue's host opens job slots; `Db::parallel` releases the parent connection before running at most four child units and cancels unfinished work at its deadline.
 
 ### Long-running work
 

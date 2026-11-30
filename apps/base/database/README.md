@@ -67,6 +67,7 @@ than opening or committing an inner transaction.
 | Part of the work to undo on its own | A savepoint of the caller's transaction, never a transaction of your own. |
 | A review that must run the owner’s write to calculate its answer | Use the plan’s preview savepoint. The same mutation code runs on the caller’s transaction, then the savepoint rolls back before the review returns. |
 | To wait on something slow outside the database (a model, an HTTP call, a scan, a long render) | `db.release()` first: the connection goes back to the pool and the next use takes one again. |
+| To run bounded child work concurrently | `db.parallel()` releases the parent connection, runs at most four child units, and returns completed results by the deadline. Each child connection closes when its task ends or is cancelled. |
 | A connection that carries session state (a session lock, a session setting) | `db.mark_session_state()`: when the unit lets it go it is closed, never returned. |
 | To drop a connection whose transaction could not be rolled back | `db.discard()`. |
 | A connection that was closed (a guard that could not end its session lock closes it, as the server may) | Nothing: the next `db.get_mut()` takes another. |

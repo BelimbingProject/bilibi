@@ -236,6 +236,41 @@ impl Db {
             drop(self.connection.take());
         }
     }
+    /// Runs bounded child units after releasing this unit's connection.
+    pub async fn parallel<I, T, R, F, Fut>(
+        &mut self,
+        items: I,
+        concurrency: usize,
+        deadline: tokio::time::Instant,
+        work: F,
+    ) -> Result<Vec<R>, tokio::task::JoinError>
+    where
+        I: IntoIterator<Item = T>,
+        I::IntoIter: Send,
+        T: Send + 'static,
+        R: Send + 'static,
+        F: Fn(Db, T) -> Fut + Send,
+        Fut: Future<Output = R> + Send + 'static,
+    {
+        self.release();
+        let mut pending = items.into_iter();
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut results = Vec::new();
+        loop {
+            while tasks.len() < concurrency.clamp(1, 4) {
+                let Some(item) = pending.next() else {
+                    break;
+                };
+                let mut child = Db::new(self.pool.clone(), self.kind);
+                child.mark_session_state();
+                tasks.spawn(work(child, item));
+            }
+            match tokio::time::timeout_at(deadline, tasks.join_next()).await {
+                Ok(Some(result)) => results.push(result?),
+                Ok(None) | Err(_) => return Ok(results),
+            }
+        }
+    }
     /// Closes the connection instead of returning it: it carries session
     /// state (a session lock or setting) the next unit must not inherit, or a
     /// transaction that could not be rolled back. The next use takes another.

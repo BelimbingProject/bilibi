@@ -1928,6 +1928,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &[&2_i64, &1_i64, &consent],
         )
         .await?;
+    client.batch_execute(
+        "INSERT INTO tenants(id,name,parent_id) SELECT n,'Timing child',1 FROM generate_series(10001,10008) n;
+         INSERT INTO base_tenancy_oversight(tenant_id,parent_id,active,tables)
+           SELECT n,1,true,'{\"reference_items\":{\"level\":\"rows\",\"withheld\":[],\"personal\":[]}}'::jsonb FROM generate_series(10001,10008) n;
+         CREATE FUNCTION r1_delay_oversight_child() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN IF NEW.event = 'tenancy.oversight.read' AND NEW.tenant_id BETWEEN 10001 AND 10008 THEN PERFORM pg_sleep(0.3); END IF; RETURN NEW; END $$;
+         CREATE TRIGGER r1_delay_oversight_child BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION r1_delay_oversight_child();"
+    ).await?;
+    let oversight = app.services.get::<grid::OversightQueries>(grid::OVERSIGHT_QUERIES)?;
+    let proof = oversight.prove(db, &manager).await?;
+    let started = std::time::Instant::now();
+    let timed_children = oversight.read(db, &proof, "reference_items", &grid::OversightSpec::Summary(grid::SummarySpec {
+        filters: vec![], groupings: vec![], measures: vec![], timezone: "UTC".into(), max_groups: 1, bounds: grid::Bounds::default(),
+    })).await;
+    let elapsed = started.elapsed();
+    client.batch_execute("DROP TRIGGER r1_delay_oversight_child ON base_audit_actions; DROP FUNCTION r1_delay_oversight_child(); DELETE FROM base_tenancy_oversight WHERE tenant_id BETWEEN 10001 AND 10008;").await?;
+    checks.check(
+        "eight delayed oversight children finish concurrently",
+        elapsed < Duration::from_millis(2100) && timed_children.as_ref().is_ok_and(|result| result.children.iter().filter(|child| (10001..=10008).contains(&child.tenant) && child.outcome == "ok").count() == 8),
+        format!("{elapsed:?}: {timed_children:?}"),
+    );
     let mut oversight_summary = summary_draft("Oversight check", vec![]);
     oversight_summary.definition.oversight = true;
     let oversight_rows = Draft {

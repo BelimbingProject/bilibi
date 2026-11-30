@@ -92,6 +92,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         Err(error) => return api::unavailable(&error).into_response(),
     }
     let mut trace = api::trace(&request);
+    db.release();
     let Ok(bytes) = axum::body::to_bytes(request.into_body(), api::API_BODY_LIMIT).await else {
         return api::error(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large").into_response();
     };

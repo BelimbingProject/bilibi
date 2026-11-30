@@ -216,6 +216,7 @@ impl OversightQueries {
         // Re-prove the directory too: reusing an old proof never caches grants.
         let scope = self.prove(db, scope.parent()).await?;
         let max_children = self.setting(db, "max_children").await? as usize;
+        let concurrency = self.setting(db, "concurrency").await? as usize;
         let child_ms = self.setting(db, "child_timeout_ms").await?;
         let total_ms = self.setting(db, "total_timeout_ms").await?;
         let cache_seconds = self.setting(db, "cache_seconds").await?;
@@ -228,39 +229,41 @@ impl OversightQueries {
         spec.bounds().check()?;
         let deadline = Instant::now() + Duration::from_millis(u64::from(total_ms));
         let mut results = BTreeMap::new();
-        // One child after another on this unit's one connection (ADR 37): a
-        // read that fanned out over more pooled connections while its caller
-        // waited could lock up the pool under load.
-        for grant in scope.children() {
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            let budget = Duration::from_millis(u64::from(child_ms)).min(deadline - now);
-            let result = timeout(
-                budget,
-                self.child(db, &scope, grant, root, &spec, cache_seconds),
-            )
-            .await;
-            let (outcome, data) = match result {
-                Ok(Ok(data)) => ("ok", Some(data)),
-                Err(_) => {
-                    // The abandoned read may still be running on the connection.
-                    db.discard();
-                    ("timed_out", None)
-                }
-                Ok(Err(error)) => (child_refusal(&error), None),
-            };
-            results.insert(
-                grant.tenant(),
-                ChildResult {
-                    tenant: grant.tenant(),
-                    name: grant.name().to_owned(),
-                    grant_version: grant.version(),
-                    outcome,
-                    data,
+        let children = db
+            .parallel(
+                scope.children().iter().cloned().collect::<Vec<_>>(),
+                concurrency,
+                deadline,
+                |mut child_db, grant| {
+                    let facade = self.clone();
+                    let proof = scope.clone();
+                    let root = root.to_owned();
+                    let spec = spec.clone();
+                    async move {
+                        let result = timeout(
+                            Duration::from_millis(u64::from(child_ms)),
+                            facade.child(&mut child_db, &proof, &grant, &root, &spec, cache_seconds),
+                        )
+                        .await;
+                        let (outcome, data) = match result {
+                            Ok(Ok(data)) => ("ok", Some(data)),
+                            Err(_) => ("timed_out", None),
+                            Ok(Err(error)) => (child_refusal(&error), None),
+                        };
+                        ChildResult {
+                            tenant: grant.tenant(),
+                            name: grant.name().to_owned(),
+                            grant_version: grant.version(),
+                            outcome,
+                            data,
+                        }
+                    }
                 },
-            );
+            )
+            .await
+            .map_err(|_| Error::Internal)?;
+        for child in children {
+            results.insert(child.tenant, child);
         }
         for grant in scope.children() {
             results
@@ -437,6 +440,7 @@ macro_rules! bound {
     };
 }
 bound!("max_children", "Maximum children per read", 50, 1, 500);
+bound!("concurrency", "Concurrent child reads", 4, 1, 4);
 bound!(
     "cache_seconds",
     "Reader cache lifetime (seconds; 0 disables)",
