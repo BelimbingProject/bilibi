@@ -713,11 +713,14 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
     if cursor.as_ref().is_some_and(|c| c.len() > 128) {
         return close(&mut socket, "refused").await;
     }
-    let first = authenticate(&mut app.pool.open(), &app, &token, Some(&origin)).await;
+    let mut hello = app.pool.open();
+    let first = authenticate(&mut hello, &app, &token, Some(&origin)).await;
     let Ok((mut scope, channel)) = first else {
+        drop(hello);
         return close(&mut socket, "refused").await;
     };
-    let policy = policy(&app.pool.open(), &app).await;
+    let policy = policy(&hello, &app).await;
+    drop(hello);
     let Ok(policy) = policy else {
         return close(&mut socket, "unavailable").await;
     };
@@ -776,10 +779,12 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                 }
             }
         };
+        let mut unit = app.pool.open();
         let reply = match message {
             Some(Ok(Message::Text(text))) => {
-                let policy = self::policy(&app.pool.open(), &app).await;
+                let policy = self::policy(&unit, &app).await;
                 let Ok(policy) = policy else {
+                    unit.release();
                     return close(&mut socket, "unavailable").await;
                 };
                 // The budget first, as for a chunk below: a frame over it is
@@ -790,6 +795,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                     policy.messages_per_minute,
                     frame_keys(&policy),
                 ) {
+                    unit.release();
                     refusals += 1;
                     if refusals >= REFUSALS_BEFORE_CLOSE {
                         return close(&mut socket, "rate_limited").await;
@@ -807,21 +813,24 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                 refusals = 0;
                 // The session must still hold, and the site still admit it,
                 // before any frame acts.
-                let checked = authenticate(&mut app.pool.open(), &app, &token, Some(&origin)).await;
+                let checked = authenticate(&mut unit, &app, &token, Some(&origin)).await;
                 match checked {
                     Ok((fresh, _)) => scope = fresh,
-                    Err(_) => return close(&mut socket, "ended").await,
+                    Err(_) => {
+                        unit.release();
+                        return close(&mut socket, "ended").await;
+                    }
                 }
                 if renewed_at.elapsed() >= Duration::from_secs(policy.session_seconds / 2) {
                     let renewed = async {
-                        let db = app.pool.open();
-                        let client = db.get().await?;
+                        let client = unit.get().await?;
                         boundary.visitors.renew(&**client, &scope).await
                     }
                     .await;
                     {
                         if let Ok(done) = renewed {
                             renewed_at = Instant::now();
+                            unit.release();
                             if !send(
                                 &mut socket,
                                 json!({"type": "renewed", "expires_in": done.expires_in}),
@@ -833,21 +842,21 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                         }
                     }
                 }
-                let sender = &slot.sender;
                 frame(
-                    &app,
+                    &mut unit,
+                    &slot,
                     &channel,
                     &scope,
                     &policy,
                     &text,
                     &mut receiving,
-                    sender,
                 )
                 .await
             }
             Some(Ok(Message::Binary(chunk))) => {
-                let policy = self::policy(&app.pool.open(), &app).await;
+                let policy = self::policy(&unit, &app).await;
                 let Ok(policy) = policy else {
+                    unit.release();
                     return close(&mut socket, "unavailable").await;
                 };
                 let chunks =
@@ -857,14 +866,18 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                     u32::try_from(chunks).unwrap_or(u32::MAX),
                     frame_keys(&policy),
                 ) {
+                    unit.release();
                     return close(&mut socket, "rate_limited").await;
                 }
-                let checked = authenticate(&mut app.pool.open(), &app, &token, Some(&origin)).await;
+                let checked = authenticate(&mut unit, &app, &token, Some(&origin)).await;
                 match checked {
                     Ok((fresh, _)) => scope = fresh,
-                    Err(_) => return close(&mut socket, "ended").await,
+                    Err(_) => {
+                        unit.release();
+                        return close(&mut socket, "ended").await;
+                    }
                 }
-                chunked(&app, &channel, &scope, &policy, &chunk, &mut receiving).await
+                chunked(&mut unit, &channel, &scope, &policy, &chunk, &mut receiving).await
             }
             Some(Ok(Message::Ping(data))) => {
                 if !put(&mut socket, Message::Pong(data)).await {
@@ -875,6 +888,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
             Some(Ok(Message::Pong(_))) => continue,
             _ => return,
         };
+        drop(unit);
         if let Some(reply) = reply {
             if !send(&mut socket, reply).await {
                 return;
@@ -951,13 +965,13 @@ fn ack(id: Option<u64>, reply: Option<Value>) -> Value {
 /// One text frame of an open session. A refusal never closes the socket; the
 /// session check before it does that.
 async fn frame(
-    app: &App,
+    db: &mut Db,
+    slot: &Slot,
     channel: &ChannelService,
     scope: &VisitorScope,
     policy: &Policy,
     text: &str,
     receiving: &mut Option<Receiving>,
-    sender: &str,
 ) -> Option<Value> {
     if text.len() > FRAME_LIMIT {
         return Some(failure(None, Error::Invalid));
@@ -973,11 +987,7 @@ async fn frame(
                 return Some(failure(id, Error::Invalid));
             }
             Some(
-                match channel
-                    .0
-                    .receive(&mut app.pool.open(), scope, Frame::Message(body))
-                    .await
-                {
+                match channel.0.receive(db, scope, Frame::Message(body)).await {
                     Ok(reply) => ack(id, reply),
                     Err(error) => failure(id, error),
                 },
@@ -987,11 +997,7 @@ async fn frame(
             if serde_json::to_vec(&body).map_or(true, |b| b.len() > TYPING_LIMIT) {
                 return Some(failure(None, Error::Invalid));
             }
-            match channel
-                .0
-                .receive(&mut app.pool.open(), scope, Frame::Typing(body))
-                .await
-            {
+            match channel.0.receive(db, scope, Frame::Typing(body)).await {
                 Ok(_) => None,
                 Err(error) => Some(failure(None, error)),
             }
@@ -1004,7 +1010,7 @@ async fn frame(
                 || !name_ok
                 || size == 0
                 || size as u64 > policy.upload_max_bytes
-                || !app.visitor.frames.allow_among(
+                || !slot.app.visitor.frames.allow_among(
                     &format!("upload:{}", scope.session()),
                     policy.uploads_per_minute,
                     frame_keys(policy),
@@ -1020,7 +1026,7 @@ async fn frame(
                 bytes: Vec::with_capacity(size.min(CHUNK)),
                 started: now,
                 touched: now,
-                reserved: Reserved::empty(app, sender),
+                reserved: Reserved::empty(&slot.app, &slot.sender),
             });
             Some(json!({"type": "upload_ready", "id": id}))
         }
@@ -1034,7 +1040,7 @@ async fn frame(
 /// reaches the channel only when every byte is here; its bytes are counted
 /// against the memory budget as they arrive ([`Reserved`]).
 async fn chunked(
-    app: &App,
+    db: &mut Db,
     channel: &ChannelService,
     scope: &VisitorScope,
     policy: &Policy,
@@ -1081,11 +1087,7 @@ async fn chunked(
     // The reservation is held until the channel has taken the file.
     let _reserved = done.reserved;
     Some(
-        match channel
-            .0
-            .receive(&mut app.pool.open(), scope, Frame::Upload(upload))
-            .await
-        {
+        match channel.0.receive(db, scope, Frame::Upload(upload)).await {
             Ok(reply) => ack(Some(id.into()), reply),
             Err(error) => failure(Some(id.into()), error),
         },
