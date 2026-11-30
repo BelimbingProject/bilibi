@@ -495,7 +495,7 @@ impl ConfirmPage {
                 title: if self.portal {
                     "Confirm it is you"
                 } else {
-                    "Confirm access"
+                    "Security check"
                 },
                 subtitle: match (self.enabled, self.portal) {
                     (true, _) => "Enter the 6-digit code from your authenticator app.",

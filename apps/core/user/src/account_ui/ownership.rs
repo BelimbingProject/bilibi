@@ -123,7 +123,7 @@ impl Ownership {
         }
         Ok(LiveBody {
             html: render(
-                &StepUpGate::action("Installation ownership", "Confirm access", body)
+                &StepUpGate::action("Installation ownership", "Security check", body)
                     .map_err(|_| Error::Internal)?,
             )?
             .to_string(),

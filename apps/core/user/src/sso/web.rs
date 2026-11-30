@@ -606,7 +606,7 @@ impl State {
         View {
             header: render(&Header {
                 title: Html::text(if self.confirm {
-                    "Confirm access"
+                    "Security check"
                 } else {
                     "Company sign-in"
                 }),
