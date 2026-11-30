@@ -532,7 +532,7 @@ impl AgentAccess {
         let conn = tx
             .sql()
             .query_opt(
-                "SELECT enabled_session_id,save_without_asking,save_without_asking_until::text FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE",
+                "SELECT enabled_session_id,save_without_asking,save_without_asking_until::text,acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE",
                 &[&connection_id, &conn_tenant, &conn_user],
             )
             .await?;
@@ -585,6 +585,28 @@ impl AgentAccess {
             drop(client);
             return self.load_confirmation(scope, id).await;
         };
+
+        let working_tenant: i64 = conn.get::<_, Option<i64>>(3).unwrap_or(conn_tenant);
+        let working_user: i64 = conn.get::<_, Option<i64>>(4).unwrap_or(conn_user);
+        let working_admitted = (working_tenant, working_user) == (tenant, user)
+            && (working_tenant == conn_tenant
+                || self
+                    .sessions
+                    .authority_of(tx.sql(), conn_tenant, conn_user, live_session)
+                    .await?
+                    .is_some_and(|authority| authority.admits_tenant(working_tenant)));
+        if !working_admitted {
+            tx.rollback().await?;
+            let _ = client
+                .execute(
+                    "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND status='pending'",
+                    &[&id, &tenant, &user],
+                )
+                .await;
+            drop(client);
+            let _ = self.confirmations.send(id.to_owned());
+            return self.load_confirmation(scope, id).await;
+        }
 
         let presenting = if kind == "step_up" && (step_up_tenant, step_up_user) != (tenant, user) {
             let admitted = if step_up_tenant == conn_tenant {

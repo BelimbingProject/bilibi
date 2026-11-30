@@ -69,8 +69,8 @@ pub(crate) async fn render_modal(
     pending: &PendingAutoSave,
 ) -> Result<Html> {
     let methods: Vec<ProofMethod> = pages
-        .step_up
-        .enrolled_methods(scope)
+        .access
+        .connection_enrolled_methods(scope, pending.id)
         .await?
         .into_iter()
         .map(|m| ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
@@ -183,6 +183,13 @@ pub(crate) async fn confirm(
         Err(OAuthError::InvalidRequest) => {
             pending.error = Some(
                 "Switch this AI connection on first, then turn on Save without asking me."
+                    .to_owned(),
+            );
+            Ok(ConfirmOutcome::Retry)
+        }
+        Err(OAuthError::TenantUnavailable) => {
+            pending.error = Some(
+                "The tenant this AI connection is working in is no longer available. Wait for it to return to your own tenant, then try again."
                     .to_owned(),
             );
             Ok(ConfirmOutcome::Retry)

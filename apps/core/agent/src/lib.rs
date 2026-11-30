@@ -1470,6 +1470,45 @@ impl AgentAccess {
         self.connections_changed(scope);
         Ok(())
     }
+    /// Enrolled 2FA methods for the tenant a live connection currently works in.
+    pub(crate) async fn connection_enrolled_methods(
+        &self,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Vec<bilibi_step_up::Method>> {
+        let acting = {
+            let client = self.db.get().await?;
+            client
+                .query_opt(
+                    "SELECT acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL",
+                    &[&id, &scope.tenant(), &scope.user()],
+                )
+                .await?
+                .and_then(|row| {
+                    row.get::<_, Option<i64>>(0)
+                        .zip(row.get::<_, Option<i64>>(1))
+                })
+        };
+        let Some((acting_tenant, acting_user)) = acting else {
+            return self.step_up.enrolled_methods(scope).await;
+        };
+        let target_scope = {
+            let client = self.db.get().await?;
+            match self
+                .users
+                .acting_scope(&**client, scope, acting_tenant, acting_user)
+                .await
+            {
+                Ok(target) => target,
+                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {
+                    return Ok(Vec::new());
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        self.step_up.enrolled_methods(&target_scope).await
+    }
+
     /// Turns "Save without asking me" on or off for one of the person's live
     /// connections. Only a signed-in browser session may call this: agents,
     /// impersonators and customers are refused. Turning it on requires the
@@ -1499,7 +1538,7 @@ impl AgentAccess {
         let row = tx
             .sql()
             .query_opt(
-                "SELECT enabled_session_id,save_without_asking,save_without_asking_until::text FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE",
+                "SELECT enabled_session_id,save_without_asking,save_without_asking_until::text,acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE",
                 &[&id, &tenant, &user],
             )
             .await?;
@@ -1509,18 +1548,21 @@ impl AgentAccess {
         };
         if enabled {
             let session: Option<String> = row.get(0);
-            let is_on = match session.as_deref() {
-                Some(session) => {
-                    self.sessions
+            let live_session = match session.as_deref() {
+                Some(session)
+                    if self
+                        .sessions
                         .is_live(tx.sql(), tenant, user, session)
-                        .await?
+                        .await? =>
+                {
+                    Some(session)
                 }
-                None => false,
+                _ => None,
             };
-            if !is_on {
+            let Some(live_session) = live_session else {
                 tx.rollback().await?;
                 return Err(OAuthError::InvalidRequest);
-            }
+            };
             if let Some(ts) = until {
                 let future: bool = tx
                     .sql()
@@ -1532,10 +1574,47 @@ impl AgentAccess {
                     return Err(OAuthError::InvalidRequest);
                 }
             }
+            let acting = row
+                .get::<_, Option<i64>>(3)
+                .zip(row.get::<_, Option<i64>>(4));
+            let step_up_scope = if let Some((acting_tenant, acting_user)) = acting {
+                let admitted = self
+                    .sessions
+                    .authority_of(tx.sql(), tenant, user, live_session)
+                    .await?
+                    .is_some_and(|authority| authority.admits_tenant(acting_tenant));
+                if !admitted {
+                    tx.rollback().await?;
+                    return Err(OAuthError::TenantUnavailable);
+                }
+                let mut target_scope = match self
+                    .users
+                    .acting_scope(tx.sql(), scope, acting_tenant, acting_user)
+                    .await
+                {
+                    Ok(target_scope) => target_scope,
+                    Err(
+                        Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid,
+                    ) => {
+                        tx.rollback().await?;
+                        return Err(OAuthError::TenantUnavailable);
+                    }
+                    Err(error) => {
+                        let _ = tx.rollback().await;
+                        return Err(error.into());
+                    }
+                };
+                if let Some(code) = scope.step_up_code() {
+                    target_scope = target_scope.presenting_step_up(code.expose());
+                }
+                target_scope
+            } else {
+                scope.clone()
+            };
             if let Err(error) = self
                 .step_up
                 .require_code_for_connection(
-                    scope,
+                    &step_up_scope,
                     id,
                     STEP_UP_SAVE_WITHOUT_ASKING,
                     &format!("agent_connection:{id}"),

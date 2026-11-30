@@ -61,6 +61,7 @@ fn enable_output_schema() -> Value {
         "x-plan-only": true,
         "properties": {
             "status": {"type": "string"},
+            "duration": {"type": "string"},
             "save_without_asking": {"type": "boolean"},
             "save_without_asking_until": {"type": "string", "nullable": true},
             "confirm_id": {"type": "string"},
@@ -126,19 +127,25 @@ fn status_output_schema() -> Value {
     })
 }
 
-fn resolve_until(
-    input: &Value,
-    timezone: &str,
-) -> bilibi_agent_api::Result<(Option<SystemTime>, String)> {
+fn parse_duration(input: &Value) -> bilibi_agent_api::Result<(&'static str, &'static str)> {
     match input
         .get("duration")
         .and_then(Value::as_str)
         .unwrap_or("1h")
     {
-        "1h" => {
-            let ts = SystemTime::now() + Duration::from_secs(3600);
-            Ok((Some(ts), "for 1 hour".to_owned()))
-        }
+        "1h" => Ok(("1h", "for 1 hour")),
+        "today" => Ok(("today", "until end of today")),
+        "until_off" => Ok(("until_off", "until turned off")),
+        _ => Err(invalid(
+            "duration",
+            "Must be \"1h\", \"today\", or \"until_off\".",
+        )),
+    }
+}
+
+fn resolve_until(duration: &str, timezone: &str) -> bilibi_agent_api::Result<Option<SystemTime>> {
+    match duration {
+        "1h" => Ok(Some(SystemTime::now() + Duration::from_secs(3600))),
         "today" => {
             let tz = jiff::tz::TimeZone::get(timezone).unwrap_or(jiff::tz::TimeZone::UTC);
             let now = jiff::Timestamp::now().to_zoned(tz.clone());
@@ -150,12 +157,9 @@ fn resolve_until(
                 .at(0, 0, 0, 0)
                 .to_zoned(tz)
                 .map_err(|_| AgentError::Backend(Error::Internal))?;
-            Ok((
-                Some(SystemTime::from(midnight.timestamp())),
-                "until end of today".to_owned(),
-            ))
+            Ok(Some(SystemTime::from(midnight.timestamp())))
         }
-        "until_off" => Ok((None, "until turned off".to_owned())),
+        "until_off" => Ok(None),
         _ => Err(invalid(
             "duration",
             "Must be \"1h\", \"today\", or \"until_off\".",
@@ -220,12 +224,12 @@ impl WriteHandler for EnableAutoSave {
             let access = access()?;
             let sql = client.sql_client().await?;
             let connection = calling_connection(access, sql, scope, false).await?;
-            let tz = company_timezone(access, sql, scope).await;
-            let (until, label) = resolve_until(input, &tz)?;
+            let (duration, label) = parse_duration(input)?;
             Ok(Output::from(json!({
                 "summary": format!("Allow {} to save without asking {label}", connection.agent_id),
                 "connection": connection.agent_id,
-                "save_without_asking_until": until.and_then(utc_rfc3339),
+                "duration": duration,
+                "save_without_asking_until": Value::Null,
                 "requires_2fa": true,
                 "effects": [
                     "Commit returns a short Bilibi link where the person enters their 2FA code; wait on core.agent.confirm.status.",
@@ -244,8 +248,9 @@ impl WriteHandler for EnableAutoSave {
         Box::pin(async move {
             let access = access()?;
             let connection = calling_connection(access, tx.sql(), scope, true).await?;
+            let (duration, _) = parse_duration(input)?;
             let tz = company_timezone(access, tx.sql(), scope).await;
-            let (until, _) = resolve_until(input, &tz)?;
+            let until = resolve_until(duration, &tz)?;
             let (created, cancelled) = access
                 .create_save_without_asking_confirmation_in(tx.sql(), scope, &connection, until)
                 .await
@@ -270,6 +275,7 @@ impl WriteHandler for EnableAutoSave {
             );
             Ok(Output::from(json!({
                 "status": "confirmation_required",
+                "duration": duration,
                 "save_without_asking": false,
                 "confirm_id": created.id,
                 "confirm_url": confirm_url,
