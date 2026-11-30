@@ -1185,6 +1185,12 @@ impl AgentAccess {
         };
         tx.batch_execute("SET LOCAL lock_timeout = DEFAULT").await?;
         tx.commit().await?;
+        if scope.tenant() != claims.tenant && scope.actor().person().is_none() {
+            drop(client);
+            if self.users.seat_acting_owner(&scope).await? {
+                return Box::pin(self.seal(claims, trace, self_report)).await;
+            }
+        }
         Ok(scope)
     }
     /// Records the identity an authenticated agent request stated for its
@@ -1308,7 +1314,9 @@ impl AgentAccess {
     /// account while the browser-session switch that enabled it remains live.
     /// Browser review pages call this before every card request; the owner may
     /// use another signed-in session, but another account, switch-off, sign-out
-    /// and expiry all fail closed.
+    /// and expiry all fail closed. `scope` is the membership the connection
+    /// works in now (its own, or the other one it switched to); the claims and
+    /// the holder session stay the connection's own.
     pub async fn review_claims(
         &self,
         scope: &Scope,
@@ -1317,13 +1325,13 @@ impl AgentAccess {
         self_service(scope)?;
         let client = self.db.get().await?;
         let row = client.query_opt(
-            "SELECT tenant_id,user_id,organisation_id,person_id,enabled_session_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL AND enabled_session_id IS NOT NULL",
+            "SELECT tenant_id,user_id,organisation_id,person_id,enabled_session_id FROM core_agent_connections WHERE id=$1 AND COALESCE(acting_tenant_id,tenant_id)=$2 AND COALESCE(acting_user_id,user_id)=$3 AND revoked_at IS NULL AND enabled_session_id IS NOT NULL",
             &[&connection, &scope.tenant(), &scope.user()],
         ).await?.ok_or(OAuthError::InvalidGrant)?;
         let enabled_session: String = row.get(4);
         if !self
             .sessions
-            .is_live(&**client, scope.tenant(), scope.user(), &enabled_session)
+            .is_live(&**client, row.get(0), row.get(1), &enabled_session)
             .await?
         {
             return Err(OAuthError::InvalidGrant);
@@ -1387,8 +1395,6 @@ impl AgentAccess {
             let _ = self
                 .reviews
                 .cancel_connection_session(
-                    tenant,
-                    user,
                     id,
                     &previous_session,
                     "The AI connection switch changed.",

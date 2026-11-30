@@ -1978,19 +1978,36 @@ pub struct Form<'a> {
 impl Form<'_> {
     /// Renders this form with `submit_event` as the event raised by submission.
     pub fn submit_event(&self, submit_event: &str) -> askama::Result<Html> {
+        self.with_attributes(submit_event, false)
+    }
+
+    /// Like [`Form::submit_event`], and marks the form
+    /// `data-preserve-newer-draft`: its typed values survive a socket remount
+    /// and a step-up return (`docs/live-pages.md`).
+    pub fn submit_event_keeping_draft(&self, submit_event: &str) -> askama::Result<Html> {
+        self.with_attributes(submit_event, true)
+    }
+
+    fn with_attributes(&self, submit_event: &str, keep_draft: bool) -> askama::Result<Html> {
         let form = Html::render(self)?;
-        if submit_event.is_empty() {
+        if submit_event.is_empty() && !keep_draft {
             return Ok(form);
         }
         let mut markup = form.as_str().to_owned();
         let opening_end = markup
             .find('>')
             .expect("the shared Form template renders an opening form tag");
-        let attribute = format!(
-            " data-submit-event=\"{}\"",
-            Html::text(submit_event).as_str()
-        );
-        markup.insert_str(opening_end, &attribute);
+        let mut attributes = String::new();
+        if !submit_event.is_empty() {
+            attributes.push_str(&format!(
+                " data-submit-event=\"{}\"",
+                Html::text(submit_event).as_str()
+            ));
+        }
+        if keep_draft {
+            attributes.push_str(" data-preserve-newer-draft");
+        }
+        markup.insert_str(opening_end, &attributes);
         Ok(Html::raw(markup))
     }
 }

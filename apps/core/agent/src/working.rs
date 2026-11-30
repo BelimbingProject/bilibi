@@ -140,7 +140,7 @@ impl AgentAccess {
                 Ok((
                     (),
                     vec![change(
-                        "agent.connection",
+                        "agent_connection",
                         id,
                         json!({"acting_tenant_id": from}),
                         json!({"acting_tenant_id": null, "reason": "tenant_unavailable"}),
@@ -349,7 +349,7 @@ impl WriteHandler for SwitchTenant {
                     Ok((
                         (),
                         vec![change(
-                            "agent.connection",
+                            "agent_connection",
                             id,
                             json!({"working_tenant_id": from}),
                             json!({"working_tenant_id": target, "acting_user_id": acting.map(|(_, user)| user)}),
@@ -358,7 +358,8 @@ impl WriteHandler for SwitchTenant {
                 })
             })
             .await?;
-            access.connections_changed_for(connection.tenant, connection.user);
+            let (home_tenant, home_user) = (connection.tenant, connection.user);
+            tx.after_commit(move || access.connections_changed_for(home_tenant, home_user));
             let name = tenant_name(tx.sql(), target).await?;
             Ok(json!({"tenant":{"id":target,"name":name},"summary":format!("This connection now works in “{name}”. Your next request runs there.")}).into())
         })
@@ -450,7 +451,7 @@ impl WriteHandler for SwitchCompany {
                     Ok((
                         (),
                         vec![change(
-                            "agent.connection",
+                            "agent_connection",
                             id,
                             json!({"company_id": before}),
                             json!({"company_id": to}),
@@ -459,6 +460,8 @@ impl WriteHandler for SwitchCompany {
                 })
             })
             .await?;
+            let (home_tenant, home_user) = (connection.tenant, connection.user);
+            tx.after_commit(move || access.connections_changed_for(home_tenant, home_user));
             record_action(
                 tx.sql(),
                 &Attribution::from_scope(scope),

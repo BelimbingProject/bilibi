@@ -9,7 +9,7 @@
 //! dialog or button and again before it writes, as the source checks `allowed?`
 //! on both. A refusal is a flash, never a page-clearing error. Parent names and
 //! sub-tenant counts are derived from the identity list, not from associations.
-use crate::owner_web::{OwnerDialogDraft, OwnerDraft, OWNER_NONE, OWNER_SELF};
+use crate::owner_web::{outcome, OwnerDialogDraft, OwnerDraft, OWNER_NONE, OWNER_SELF};
 use crate::{ADD_OWNER, CREATE, LIST, PAGES, REACTIVATE, SUSPEND};
 use askama::Template;
 use bilibi_agent_api::{
@@ -44,6 +44,9 @@ const DENIED: &str = "You do not have permission to create a tenant.";
 /// return rebuild from the address: without it the dialog closed under the
 /// person's typing and nothing was created (issue 995).
 const NEW: &str = "new";
+/// The address parameter that names the tenant whose Choose owner dialog is
+/// open, for the same remount and step-up return as `new`.
+const OWNER: &str = "owner";
 const MOVE_DENIED: &str = "You do not have permission to change a tenant's status.";
 const OWNER_DENIED: &str = "You do not have permission to choose a tenant's owner.";
 
@@ -424,7 +427,47 @@ impl TenantsPage {
         {
             self.create = Some(Draft::default());
         }
+        if let Some(id) = params::positive_id(query.get(OWNER).map(String::as_str)) {
+            if self.owning.is_none() {
+                if let Ok(draft) = self.owner_dialog(scope, id).await? {
+                    self.owning = Some(draft);
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// The Choose owner dialog of tenant `id`, or the refusal the person
+    /// reads. The name and the open choice come from the directory, never
+    /// from the event or the address.
+    async fn owner_dialog(
+        &self,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<std::result::Result<OwnerDialogDraft, &'static str>> {
+        if self.create_proof(scope).await?.is_none() {
+            return Ok(Err(OWNER_DENIED));
+        }
+        let tenant = match self
+            .pages
+            .contracts
+            .read(scope, crate::GET, &serde_json::json!({"tenant_id":id}))
+            .await
+        {
+            Ok(value) => value["result"].clone(),
+            Err(ContractError::NotFound) => return Ok(Err("That tenant no longer exists.")),
+            Err(error) => return Err(contract_error(error)),
+        };
+        if tenant["needs_owner"] != true || tenant["status"] != "active" {
+            return Ok(Err(
+                "This tenant already has accounts. Its people are invited from inside it.",
+            ));
+        }
+        Ok(Ok(OwnerDialogDraft {
+            id,
+            name: tenant["name"].as_str().ok_or(Error::Internal)?.into(),
+            owner: OwnerDraft::new(OWNER_SELF),
+        }))
     }
 
     /// The canonical address: the list's parameters and, while the dialog is
@@ -433,6 +476,9 @@ impl TenantsPage {
         let mut query = self.list.to_params();
         if self.create.is_some() {
             query.insert(NEW.into(), "1".into());
+        }
+        if let Some(draft) = &self.owning {
+            query.insert(OWNER.into(), draft.id.to_string());
         }
         query
     }
@@ -1005,42 +1051,20 @@ impl TenantsPage {
             }
             "request_owner" => {
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
-                if self.create_proof(scope).await?.is_none() {
-                    self.flash(StatusKind::Error, OWNER_DENIED);
-                    return Ok(false);
-                }
-                // The name and the open choice come from the directory, never
-                // from the event.
-                let tenant = match self
-                    .pages
-                    .contracts
-                    .read(scope, crate::GET, &serde_json::json!({"tenant_id":id}))
-                    .await
-                {
-                    Ok(value) => value["result"].clone(),
-                    Err(ContractError::NotFound) => {
-                        self.flash(StatusKind::Error, "That tenant no longer exists.");
-                        return Ok(true);
+                match self.owner_dialog(scope, id).await? {
+                    Ok(draft) => {
+                        self.owning = Some(draft);
+                        Ok(false)
                     }
-                    Err(error) => return Err(contract_error(error)),
-                };
-                if tenant["needs_owner"] != true || tenant["status"] != "active" {
-                    self.flash(
-                        StatusKind::Error,
-                        "This tenant already has accounts. Its people are invited from inside it.",
-                    );
-                    return Ok(true);
+                    Err(message) => {
+                        self.flash(StatusKind::Error, message);
+                        Ok(true)
+                    }
                 }
-                self.owning = Some(OwnerDialogDraft {
-                    id,
-                    name: tenant["name"].as_str().ok_or(Error::Internal)?.into(),
-                    owner: OwnerDraft::new(OWNER_SELF),
-                });
-                Ok(false)
             }
             "owner_changed" => {
                 if let Some(draft) = &mut self.owning {
-                    draft.owner.take(get("owner"), get("owner_email"));
+                    draft.take(get("owner"), get("owner_email"));
                 }
                 Ok(false)
             }
@@ -1052,6 +1076,7 @@ impl TenantsPage {
                 let Some(draft) = &mut self.owning else {
                     return Ok(false);
                 };
+                draft.take(get("owner"), get("owner_email"));
                 let Some(Some(email)) = draft.owner.input(scope) else {
                     return Ok(false);
                 };
@@ -1064,9 +1089,10 @@ impl TenantsPage {
                 };
                 let input = serde_json::json!({"tenant_id":draft.id,"owner_email":email});
                 match self.pages.contracts.submit(&call, input).await {
-                    Ok(_) => {
-                        let done = draft.owner.done(scope, &draft.name);
-                        self.reload = draft.owner.choice == OWNER_SELF;
+                    Ok(result) => {
+                        let (done, own) = outcome(scope, &draft.name, &result)
+                            .unwrap_or_else(|| ("The owner was chosen.".into(), true));
+                        self.reload = own;
                         self.owning = None;
                         self.flash(StatusKind::Success, done);
                         Ok(true)
@@ -1287,18 +1313,12 @@ impl TenantsPage {
                     contract: CREATE,
                 };
                 match self.pages.contracts.submit(&call, input).await {
-                    Ok(_) => {
-                        let message = match draft.owner.as_ref() {
-                            Some(owner) if owner.choice != OWNER_NONE => format!(
-                                "Tenant and companies created. {}",
-                                owner.done(scope, &draft.name)
-                            ),
-                            _ => "Tenant and companies created. Nobody can sign in to it until you choose its first owner.".into(),
+                    Ok(result) => {
+                        let (message, own) = match outcome(scope, &draft.name, &result) {
+                            Some((done, own)) => (format!("Tenant and companies created. {done}"), own),
+                            None => ("Tenant and companies created. Nobody can sign in to it until you choose its first owner.".into(), false),
                         };
-                        self.reload = draft
-                            .owner
-                            .as_ref()
-                            .is_some_and(|owner| owner.choice == OWNER_SELF);
+                        self.reload = own;
                         self.create = None;
                         self.flash(StatusKind::Success, message);
                         Ok(true)

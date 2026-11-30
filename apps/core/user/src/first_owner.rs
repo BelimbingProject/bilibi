@@ -422,14 +422,15 @@ impl UserService {
     /// Seats an operator's own owner membership at its first entry: its
     /// Person, an affiliation with the tenant's primary company and a desk
     /// there. `tx` belongs to that membership (a sign-in, the browser tenant
-    /// switch). Anything else, or a membership already seated, writes nothing.
+    /// switch). Anything else, or a membership already seated, writes nothing
+    /// and answers `false`.
     /// Call it before the entering session exists: linking the Person ends
     /// the membership's sessions (`save_links`).
     pub(crate) async fn seat_first_owner_in(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let context = tx.context();
         if context.tenant != scope.tenant()
             || context.actor.kind != "user"
@@ -437,7 +438,7 @@ impl UserService {
             || scope.impersonator().is_some()
             || scope.actor().person().is_some()
         {
-            return Ok(());
+            return Ok(false);
         }
         let Some(row) = tx
             .sql()
@@ -452,9 +453,34 @@ impl UserService {
             )
             .await?
         else {
-            return Ok(());
+            return Ok(false);
         };
         self.seat_owner_in(tx, scope.tenant(), scope.user(), row.get(0))
-            .await
+            .await?;
+        Ok(true)
+    }
+
+    /// Seats the operator's own owner membership an AI connection works in,
+    /// at its first request there: the same seating as the browser's first
+    /// entry, in a transaction of its own attributed to that membership with
+    /// the agent facet. `scope` is the acting scope Core User proved. Answers
+    /// whether it wrote, so the caller proves the request again with the
+    /// Person and desk. Call it with no other connection or transaction held.
+    pub async fn seat_acting_owner(&self, scope: &Scope) -> Result<bool> {
+        let mut client = self.db.get().await?;
+        let mut tx = self
+            .mutations
+            .begin(
+                &mut client,
+                scope.mutation_context("user.first_owner.seated"),
+            )
+            .await?;
+        if self.seat_first_owner_in(&mut tx, scope).await? {
+            tx.commit().await?;
+            Ok(true)
+        } else {
+            tx.rollback().await?;
+            Ok(false)
+        }
     }
 }

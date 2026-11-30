@@ -5,7 +5,8 @@ use crate::web::{fields, render};
 use askama::Template;
 use bilibi_database::Result;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{Choice, Field, Form, Html, InputKind, RadioGroup};
+use bilibi_ui::{Button, ButtonVariant, Choice, Field, Form, Html, InputKind, RadioGroup};
+use serde_json::Value;
 
 /// The radio values of the first owner choice.
 pub(crate) const OWNER_NONE: &str = "none";
@@ -106,19 +107,34 @@ impl OwnerDraft {
         html.push(&render(field)?);
         Ok(html)
     }
-    /// What the person reads after the owner was chosen.
-    pub(crate) fn done(&self, scope: &Scope, tenant: &str) -> String {
-        if self.choice == OWNER_SELF {
+}
+
+/// What the person reads after the owner was chosen, and whether they became
+/// an owner themselves (the top bar then needs a reload to list the tenant).
+/// It follows the committed result, not the radio: Core User decides by the
+/// address, so your own address typed as Someone else is still your sign-in.
+/// `None` when the commit named no owner.
+pub(crate) fn outcome(scope: &Scope, tenant: &str, result: &Value) -> Option<(String, bool)> {
+    let owner = &result["result"]["owner"];
+    if owner.is_null() {
+        return None;
+    }
+    if owner["kind"] == "own_sign_in" {
+        Some((
             format!(
                 "{} ({}) is an owner of {tenant}. Choose it from the tenant name in the top bar to work in it.",
                 scope.user_name, scope.email
-            )
-        } else {
+            ),
+            true,
+        ))
+    } else {
+        Some((
             format!(
                 "An owner invitation for {tenant} is on its way to {}.",
-                self.email.trim()
-            )
-        }
+                owner["email"].as_str().unwrap_or_default()
+            ),
+            false,
+        ))
     }
 }
 
@@ -129,8 +145,37 @@ pub(crate) struct OwnerDialogDraft {
     pub(crate) owner: OwnerDraft,
 }
 impl OwnerDialogDraft {
+    /// Takes the posted choice and address. The address belongs to Someone
+    /// else only: another choice drops it, so Make owner never refuses an
+    /// address the dialog no longer shows.
+    pub(crate) fn take(&mut self, choice: Option<&str>, email: Option<&str>) {
+        self.owner.take(choice, email);
+        if self.owner.choice != OWNER_OTHER {
+            self.owner.email.clear();
+        }
+    }
     pub(crate) fn render(&self, scope: &Scope) -> Result<Html> {
-        let body = render(Form {
+        let (confirm, working) = if self.owner.choice == OWNER_OTHER {
+            ("Send invitation", "Sending…")
+        } else {
+            ("Make owner", "Saving…")
+        };
+        let mut actions = render(Button {
+            id: "tenant-owner-dialog-cancel",
+            button_type: "button",
+            event: "cancel_owner",
+            body: Html::text("Cancel"),
+            ..Button::default()
+        })?;
+        actions.push(&render(Button {
+            id: "tenant-owner-dialog-confirm",
+            variant: ButtonVariant::Primary,
+            button_type: "submit",
+            working,
+            body: Html::text(confirm),
+            ..Button::default()
+        })?);
+        let body = Form {
             id: "tenant-owner-form",
             event: "owner_changed",
             change: true,
@@ -139,18 +184,14 @@ impl OwnerDialogDraft {
                 None,
                 "The owner can sign in to this tenant and invite its people.",
             )?,
+            actions,
             ..Form::default()
-        })?;
-        let (confirm, working) = if self.owner.choice == OWNER_OTHER {
-            ("Send invitation", "Sending…")
-        } else {
-            ("Make owner", "Saving…")
-        };
+        }
+        .submit_event_keeping_draft("confirm_owner")
+        .map_err(|_| bilibi_database::Error::Internal)?;
         render(OwnerDialog {
             consequence: &format!("Choose the first owner of {}.", self.name),
             detail: "Nobody can sign in to it yet. The choice is recorded in the audit trail.",
-            confirm,
-            working,
             body,
         })
     }
@@ -161,7 +202,5 @@ impl OwnerDialogDraft {
 struct OwnerDialog<'a> {
     consequence: &'a str,
     detail: &'a str,
-    confirm: &'a str,
-    working: &'a str,
     body: Html,
 }

@@ -238,7 +238,6 @@ impl UserService {
             })).await?;
         } else {
             let company = scope.current_company().ok_or(Error::Unauthorized)?.get();
-            self.seat_first_owner_in(tx, scope).await?;
             admit(
                 tx,
                 scope,

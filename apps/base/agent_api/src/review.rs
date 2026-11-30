@@ -232,20 +232,19 @@ impl Reviews {
     }
 
     /// End reviews when the connection switch moves away from the session
-    /// that created them. `session` is the stored session id
+    /// that created them, whichever membership the connection worked in when
+    /// it made them. `session` is the stored session id
     /// (`bilibi_session::session_id`, the token's SHA-256 in hex).
     pub async fn cancel_connection_session(
         &self,
-        tenant: i64,
-        user: i64,
         connection: i64,
         session: &str,
         reason: &str,
     ) -> Result<()> {
         let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client.query(
-            "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND browser_session_hash=sha256(convert_to($4,'UTF8')) AND status IN ('open','refused') RETURNING id",
-            &[&tenant, &user, &connection, &session, &reason],
+            "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$3::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE connection_id=$1 AND browser_session_hash=sha256(convert_to($2,'UTF8')) AND status IN ('open','refused') RETURNING id",
+            &[&connection, &session, &reason],
         ).await.map_err(bilibi_database::Error::from)?;
         for row in rows {
             let _ = self.changed.send(row.get(0));
