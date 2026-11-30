@@ -58,7 +58,7 @@ fn self_report_schema() -> Value {
 }
 
 /// A private message's proven caller: the sealed scope, the message's unit
-/// of work (ADR 36) and the credential authority plans reprove inside their
+/// of work (ADR 37) and the credential authority plans reprove inside their
 /// own transaction.
 pub struct Session<'a> {
     pub scope: &'a Scope,
@@ -374,7 +374,11 @@ async fn invoke(
             Ok(match tenant {
                 Some(tenant) => {
                     plans
-                        .preview(db, &plans.tenant_setup(session.authority, tenant), &operations)
+                        .preview(
+                            db,
+                            &plans.tenant_setup(session.authority, tenant),
+                            &operations,
+                        )
                         .await?
                 }
                 None => plans.preview(db, session.authority, &operations).await?,
@@ -397,7 +401,11 @@ async fn invoke(
                     let authority = plans.tenant_setup(session.authority, tenant);
                     plans.commit(db, &scope, &authority, &operations).await?
                 }
-                None => plans.commit(db, &scope, session.authority, &operations).await?,
+                None => {
+                    plans
+                        .commit(db, &scope, session.authority, &operations)
+                        .await?
+                }
             })
         }
         "review_status" if (1..=2).contains(&args.len()) => {

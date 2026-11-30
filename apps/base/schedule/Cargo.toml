@@ -10,7 +10,7 @@ askama.workspace = true
 bilibi-audit.workspace = true
 bilibi-authz = { path = "../authz" }
 bilibi-database.workspace = true
-# The scheduler opens one unit of work per poll (ADR 36).
+# The scheduler opens one unit of work per poll (ADR 37).
 bilibi-database-pool.workspace = true
 bilibi-datetime = { path = "../datetime" }
 bilibi-locale = { path = "../locale" }

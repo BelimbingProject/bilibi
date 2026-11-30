@@ -68,7 +68,7 @@ pub trait WebhookHandler: Send + Sync {
         delivery: &'a Delivery<'a>,
     ) -> WebhookFuture<'a, Verified>;
     /// Act on an authenticated delivery, idempotently, on the delivery's unit
-    /// of work (ADR 36). `Err` is a refusal.
+    /// of work (ADR 37). `Err` is a refusal.
     fn handle<'a>(
         &'a self,
         db: &'a mut bilibi_database::Db,

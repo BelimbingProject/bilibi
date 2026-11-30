@@ -144,7 +144,7 @@ impl Schedule {
     /// Each attempt is a run row; the occurrence finishes when the outcome is
     /// terminal (success, cancel, or the last retry). Recording is best effort
     /// and never changes the owner's outcome. The bookkeeping and the owner
-    /// share the attempt's unit of work (ADR 36), which the owner receives.
+    /// share the attempt's unit of work (ADR 37), which the owner receives.
     pub async fn run<F>(&self, db: &mut Db, execution: &Execution, args: Value, owner: F) -> Outcome
     where
         F: AsyncFnOnce(&mut Db, Value) -> Outcome,

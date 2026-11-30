@@ -1,12 +1,12 @@
-# ADR 36: One connection per unit of work, held by the host and passed down
+# ADR 37: One connection per unit of work, held by the host and passed down
 
 **Document Type:** Architecture Decision Record
 **Status:** Proposed
-**Agents:** claude-code/opus-5.5-xhigh
+**Agents:** claude-code/opus-5.5-xhigh, codex
 **Scope:** How request, live-event, job and command code reaches PostgreSQL, and the few connections that are separate on purpose
 **Last Updated:** 2026-11-30
 
-> The contract is [`apps/base/database/README.md`](../../../apps/base/database/README.md) ("Units of work"). Sources: [#406](https://github.com/BelimbingProject/bilibi/issues/406), [#539](https://github.com/BelimbingProject/bilibi/issues/539), [#755](https://github.com/BelimbingProject/bilibi/pull/755), [#758](https://github.com/BelimbingProject/bilibi/issues/758), [#994](https://github.com/BelimbingProject/bilibi/issues/994), [#925](https://github.com/BelimbingProject/bilibi/issues/925), [#951](https://github.com/BelimbingProject/bilibi/issues/951).
+> The contract is [`apps/base/database/README.md`](../../../apps/base/database/README.md) ("Units of work"). Sources: [#406](https://github.com/BelimbingProject/bilibi/issues/406), [#539](https://github.com/BelimbingProject/bilibi/issues/539), [#755](https://github.com/BelimbingProject/bilibi/pull/755), [#758](https://github.com/BelimbingProject/bilibi/issues/758), [#994](https://github.com/BelimbingProject/bilibi/issues/994), [#925](https://github.com/BelimbingProject/bilibi/issues/925), [#932](https://github.com/BelimbingProject/bilibi/issues/932), [#951](https://github.com/BelimbingProject/bilibi/issues/951).
 
 ## Context
 

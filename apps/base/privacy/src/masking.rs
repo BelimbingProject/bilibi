@@ -36,7 +36,7 @@ enum At<'a, 'b> {
 
 impl Privacy {
     /// Reveal inside an existing write. The disclosure audit commits separately
-    /// (an independent connection, ADR 36) so it survives rollback after the
+    /// (an independent connection, ADR 37) so it survives rollback after the
     /// value has been read.
     pub async fn reveal_field_in(
         &self,
@@ -122,7 +122,7 @@ impl Privacy {
         };
         // Rechecked in the recording transaction: a capability removed since
         // the read returns nothing.
-        let tx = recheck(&mut client, scope).await?;
+        let tx = recheck(client, scope).await?;
         record_action(
             &tx,
             scope,

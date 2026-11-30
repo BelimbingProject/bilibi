@@ -756,7 +756,7 @@ async fn dispatch(
     body: Bytes,
     head: bool,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let credential = token(&headers).ok();
@@ -910,7 +910,7 @@ async fn download(
     path: HashMap<String, String>,
     query: HashMap<String, String>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let credential = token(&headers).ok();

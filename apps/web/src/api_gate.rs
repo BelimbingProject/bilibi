@@ -182,7 +182,7 @@ fn flush(app: &App, closed: Counts) {
     if closed.is_empty() {
         return;
     }
-    // Recorded after the request, on a unit of its own (ADR 36).
+    // Recorded after the request, on a unit of its own (ADR 37).
     let pool = app.pool.clone();
     tokio::spawn(async move {
         let db = pool.open();

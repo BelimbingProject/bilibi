@@ -236,7 +236,7 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
     let gate = &app.api.gate;
     let bearer = bearer(request.headers()).is_some();
     let sender = sender_key(peer_address(&request));
-    // A unit of its own, ended before the request's (ADR 36).
+    // A unit of its own, ended before the request's (ADR 37).
     if let Err(error) = gate.open(&app.pool.open(), &app).await {
         return unavailable(&error).into_response();
     }
@@ -482,7 +482,7 @@ async fn protected_resource(State(app): State<App>) -> Response {
     )
 }
 async fn descriptor(State(app): State<App>) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let instance = match app.instance(db).await {
@@ -635,7 +635,7 @@ fn rate_limited() -> Response {
 /// RFC 7591 registration is intentionally unauthenticated. The same direct
 /// sender attribution and operator-set limiter as the token edge apply.
 async fn register(State(app): State<App>, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     match allowed(db, &app, "register", peer_address(&request)).await {
@@ -662,7 +662,7 @@ async fn register(State(app): State<App>, request: Request) -> Response {
 }
 
 async fn device(State(app): State<App>, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     match allowed(db, &app, "device", peer_address(&request)).await {
@@ -718,7 +718,7 @@ fn query_value(value: &str) -> String {
 }
 
 async fn token(State(app): State<App>, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     match app.secure_origin(db).await {
@@ -1034,7 +1034,7 @@ async fn body(request: Request<Body>) -> Result<Map<String, Value>, Refusal> {
 /// the transport, the grant and the AI switch before this ran, and it reads
 /// nothing, so its answer never depends on a capability.
 async fn hello(State(app): State<App>, uri: Uri, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
@@ -1060,7 +1060,7 @@ async fn hello(State(app): State<App>, uri: Uri, request: Request) -> Response {
 }
 
 async fn search(State(app): State<App>, uri: Uri, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
@@ -1122,7 +1122,7 @@ pub(crate) fn trace(request: &Request) -> Trace {
 }
 
 async fn describe(State(app): State<App>, Path(key): Path<String>, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
@@ -1143,7 +1143,7 @@ async fn describe(State(app): State<App>, Path(key): Path<String>, request: Requ
 }
 
 async fn guide(State(app): State<App>, Path(key): Path<String>, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
@@ -1164,7 +1164,7 @@ async fn guide(State(app): State<App>, Path(key): Path<String>, request: Request
 }
 
 async fn call(State(app): State<App>, Path(key): Path<String>, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
@@ -1230,7 +1230,7 @@ fn operations(value: Value) -> Result<Vec<PlannedOperation>, Refusal> {
 }
 
 async fn plan(State(app): State<App>, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
@@ -1253,7 +1253,11 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
             Some(tenant) => {
                 app.api
                     .plans
-                    .preview(db, &app.api.plans.tenant_setup(&authority, tenant), &operations)
+                    .preview(
+                        db,
+                        &app.api.plans.tenant_setup(&authority, tenant),
+                        &operations,
+                    )
                     .await
             }
             None => app.api.plans.preview(db, &authority, &operations).await,
@@ -1266,7 +1270,7 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
 }
 
 async fn commit(State(app): State<App>, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
@@ -1297,11 +1301,19 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             Some(tenant) => match app.api.plans.seal_tenant_setup(db, &scope, tenant).await {
                 Ok(scope) => {
                     let authority = app.api.plans.tenant_setup(&authority, tenant);
-                    app.api.plans.commit(db, &scope, &authority, &operations).await
+                    app.api
+                        .plans
+                        .commit(db, &scope, &authority, &operations)
+                        .await
                 }
                 Err(error) => Err(error),
             },
-            None => app.api.plans.commit(db, &scope, &authority, &operations).await,
+            None => {
+                app.api
+                    .plans
+                    .commit(db, &scope, &authority, &operations)
+                    .await
+            }
         };
         if let Ok(answer) = &committed {
             targets = planned_targets(&app, &operations, Some(answer));

@@ -35,7 +35,7 @@ pub(crate) const PAGE_SIZES: [u64; 4] = crate::query::PAGE_SIZES;
 pub(crate) struct Pages {
     pub geonames: Arc<Geonames>,
     pub importer: Arc<ReferenceImport>,
-    /// Runs an update the page started and polls (ADR 36).
+    /// Runs an update the page started and polls (ADR 37).
     pub background: Arc<bilibi_database::Background>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,

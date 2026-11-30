@@ -683,7 +683,7 @@ pub async fn save(
     headers: HeaderMap,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let (credential, scope) = writer(db, &app, &headers).await?;
@@ -736,7 +736,7 @@ pub async fn choose_company(
     peer: Option<axum::extract::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     axum::Form(form): axum::Form<CompanyForm>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     use axum::response::Redirect;
@@ -800,7 +800,7 @@ pub async fn choose_tenant(
     peer: Option<axum::extract::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     axum::Form(form): axum::Form<TenantForm>,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     use axum::response::Redirect;
@@ -900,7 +900,7 @@ pub async fn tenant_changed(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let credential = match token(&headers) {
@@ -935,7 +935,7 @@ pub async fn pins(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let scope = app.security.guard(db, &token(&headers)?).await?;
@@ -963,7 +963,7 @@ pub async fn toggle_pin(
     headers: HeaderMap,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let (credential, scope) = writer(db, &app, &headers).await?;
@@ -1021,7 +1021,7 @@ pub async fn reorder_pins(
     headers: HeaderMap,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let (credential, scope) = writer(db, &app, &headers).await?;

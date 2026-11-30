@@ -754,7 +754,7 @@ async fn finish_failed(
 
 /// Holds the request's finish guard, a session lock on the job's own
 /// connection. Dropping it without `release` closes that connection, which
-/// ends the guard; the unit then takes a fresh one (ADR 36).
+/// ends the guard; the unit then takes a fresh one (ADR 37).
 struct FinishGuard<'a>(&'a mut Db, i32, bool);
 impl<'a> FinishGuard<'a> {
     async fn take(db: &'a mut Db, id: i64) -> Result<Self> {

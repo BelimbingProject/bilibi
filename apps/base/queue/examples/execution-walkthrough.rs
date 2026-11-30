@@ -236,7 +236,7 @@ impl Specimen {
 
     async fn company_effect(&self, db: &mut Db, execution: &Execution) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?;
-        // The job's own transaction carries its fence (ADR 36): the owner's
+        // The job's own transaction carries its fence (ADR 37): the owner's
         // company checks and effect run inside it, on the job's one unit.
         let mut tx = execution
             .begin(db.get_mut().await?, "queue.specimen.company-effect")

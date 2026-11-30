@@ -49,7 +49,7 @@ fn single_or_absent(headers: &HeaderMap, name: &str, accept: impl Fn(&str) -> bo
 }
 
 async fn handle(State(app): State<App>, request: Request) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let headers = request.headers().clone();

@@ -230,7 +230,7 @@ pub async fn sign_in_page(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let Some(site) = site(db, &app).await? else {
@@ -273,7 +273,7 @@ pub async fn sign_in(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<SignInSubmission>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -461,7 +461,7 @@ pub async fn challenge_page(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let Some(site) = site(db, &app).await? else {
@@ -500,7 +500,7 @@ pub async fn challenge(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ChallengeSubmission>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -683,7 +683,7 @@ fn forgot_card(
 }
 /// `GET /portal/forgot`.
 pub async fn forgot_page(State(app): State<App>) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let Some(site) = site(db, &app).await? else {
@@ -704,7 +704,7 @@ pub async fn forgot(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ForgotSubmission>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -800,7 +800,7 @@ pub async fn reset_page(
     Path(token): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let Some(site) = site(db, &app).await? else {
@@ -843,7 +843,7 @@ pub async fn reset(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<ResetSubmission>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -997,7 +997,7 @@ pub async fn accept_page(
     State(app): State<App>,
     Path(token): Path<String>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let Some(site) = site(db, &app).await? else {
@@ -1040,7 +1040,7 @@ pub async fn accept(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<AcceptSubmission>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -1202,7 +1202,7 @@ fn register_card(
 /// `GET /portal/register`: 404 unless the portal is on and takes
 /// requests.
 pub async fn register_page(State(app): State<App>) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let Some(site) = access(&app)?
@@ -1244,7 +1244,7 @@ pub async fn register(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Form(submission): Form<RegisterSubmission>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
@@ -1351,7 +1351,7 @@ pub async fn verify_page(
     State(app): State<App>,
     Path(token): Path<String>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let access = access(&app)?;
@@ -1370,7 +1370,7 @@ pub async fn verify(
     headers: HeaderMap,
     Path(token): Path<String>,
 ) -> Result<Response, HttpError> {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;

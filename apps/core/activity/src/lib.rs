@@ -367,7 +367,7 @@ impl Activities {
         self.get_on(&**db.get().await?, scope, id).await
     }
     /// [`Activities::get`] on the caller's connection or transaction, for a
-    /// module that reads an activity inside its own write (ADR 36).
+    /// module that reads an activity inside its own write (ADR 37).
     pub async fn get_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),

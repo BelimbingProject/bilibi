@@ -1009,7 +1009,7 @@ async fn main() -> Result<(), Failure> {
     let gate = db.get().await?;
     gate.execute("SELECT pg_advisory_lock(4242)", &[]).await?;
     let (holiday, include, (waited, opened)) = tokio::join!(
-        // Two requests, each its own unit of work in its own task (ADR 36).
+        // Two requests, each its own unit of work in its own task (ADR 37).
         tokio::spawn({
             let (admin, mut db) = (admin.clone(), pool.open());
             async move { admin.commit(&mut db, &first).await }
@@ -1123,7 +1123,7 @@ async fn main() -> Result<(), Failure> {
     // The plan reads no rule version, so it commits past the gate.
     db.get().await?.batch_execute("CREATE FUNCTION walkthrough_read_gate() RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_lock_shared(4243); PERFORM pg_advisory_unlock_shared(4243); RETURN true; END $$; ALTER TABLE core_work_calendar_rules RENAME TO walkthrough_rules; CREATE VIEW core_work_calendar_rules AS SELECT * FROM walkthrough_rules WHERE walkthrough_read_gate()").await?;
     // The walkthrough's own connection holds the gate; the slow read is
-    // another request, its own unit of work in its own task (ADR 36).
+    // another request, its own unit of work in its own task (ADR 37).
     db.get()
         .await?
         .execute("SELECT pg_advisory_lock(4243)", &[])

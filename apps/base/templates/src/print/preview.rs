@@ -21,7 +21,7 @@ pub(crate) struct Previews {
     pub(crate) artifacts: Arc<Artifacts>,
     pub(crate) branding: Arc<Branding>,
     /// A staged preview is kept although an agent's read stages it, and that
-    /// read's door transaction never commits (ADR 36).
+    /// read's door transaction never commits (ADR 37).
     pub(crate) independent: Arc<bilibi_database::Independent>,
 }
 

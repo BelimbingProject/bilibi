@@ -22,7 +22,7 @@ async fn handle(
     Query(query): Query<HashMap<String, String>>,
     request: Request,
 ) -> Response {
-    // This request's unit of work (ADR 36).
+    // This request's unit of work (ADR 37).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let peer = request

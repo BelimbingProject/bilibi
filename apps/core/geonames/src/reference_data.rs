@@ -355,7 +355,7 @@ impl ReferenceImport {
     ) -> Result<DatasetReport, ImportError> {
         let url = target.url(options);
         // A dataset download takes minutes: no connection is held meanwhile
-        // (ADR 36).
+        // (ADR 37).
         db.release();
         let downloaded = download::download(
             &self.integration,

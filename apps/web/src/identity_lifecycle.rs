@@ -26,7 +26,7 @@ fn report(error: IdentityLifecycleError) -> Error {
 }
 
 pub async fn recover(pool: &bilibi_database_pool::Pool, args: &[String]) -> Result<()> {
-    // This command's unit of work (ADR 36).
+    // This command's unit of work (ADR 37).
     let mut unit = pool.open();
     let db = &mut unit;
     let Some((old, new)) = pair(args, "--email", "--new-email") else {
@@ -45,7 +45,7 @@ pub async fn recover(pool: &bilibi_database_pool::Pool, args: &[String]) -> Resu
 }
 
 pub async fn delete(pool: &bilibi_database_pool::Pool, args: &[String]) -> Result<()> {
-    // This command's unit of work (ADR 36).
+    // This command's unit of work (ADR 37).
     let mut unit = pool.open();
     let db = &mut unit;
     let Some((email, confirm)) = pair(args, "--email", "--confirm") else {
@@ -66,7 +66,7 @@ pub async fn delete(pool: &bilibi_database_pool::Pool, args: &[String]) -> Resul
 }
 
 pub async fn retention(pool: &bilibi_database_pool::Pool, args: &[String]) -> Result<()> {
-    // This command's unit of work (ADR 36).
+    // This command's unit of work (ADR 37).
     let mut unit = pool.open();
     let db = &mut unit;
     if !args.is_empty() {

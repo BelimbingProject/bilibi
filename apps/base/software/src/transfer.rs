@@ -263,7 +263,7 @@ impl Software {
     /// Runs beside the server for as long as it serves: downloads the
     /// release of each install job that waits for one, then wakes the
     /// installer.
-    /// `db` is the loop's unit of work (ADR 36), released between rounds.
+    /// `db` is the loop's unit of work (ADR 37), released between rounds.
     pub async fn run_downloads(
         self: Arc<Self>,
         mut db: Db,
@@ -424,7 +424,7 @@ impl Software {
             bytes: counted.clone(),
         };
         // The download's progress, read and written on this loop's own unit
-        // beside the stream (ADR 36); it ends the download when the job was
+        // beside the stream (ADR 37); it ends the download when the job was
         // cancelled.
         let ticker = {
             let db = &*db;

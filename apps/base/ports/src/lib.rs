@@ -217,7 +217,7 @@ impl Ports {
         Ok(Self { providers, facts })
     }
     /// Read facts one provider after another on the caller's unit of work
-    /// (ADR 36), omitting failures and timeouts. Each provider receives its
+    /// (ADR 37), omitting failures and timeouts. Each provider receives its
     /// own read-only transaction with a database statement timeout and a
     /// 100 ms deadline; one that runs out leaves its connection closed.
     pub async fn record_facts(

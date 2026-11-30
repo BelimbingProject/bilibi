@@ -289,8 +289,12 @@ impl PageContracts {
         let authority = self.authority(call, &session);
         page_write::contract(
             call.contract,
-            self.plans
-                .commit(db, call.scope, authority.as_ref(), std::slice::from_ref(&op)),
+            self.plans.commit(
+                db,
+                call.scope,
+                authority.as_ref(),
+                std::slice::from_ref(&op),
+            ),
         )
         .await
     }

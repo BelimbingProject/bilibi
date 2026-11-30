@@ -39,7 +39,7 @@ impl Pages {
     async fn rows(&self, db: &Db) -> (Vec<Row>, bool) {
         let mut rows = Vec::new();
         let mut unavailable = false;
-        // Together on the page's one connection (ADR 36), each under its own
+        // Together on the page's one connection (ADR 37), each under its own
         // deadline; a provider that panics or fails marks the list partial.
         let reads = self.providers.iter().map(|&provider| {
             let settings = &self.settings;

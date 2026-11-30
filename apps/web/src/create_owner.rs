@@ -58,7 +58,7 @@ fn usage() -> Error {
 }
 
 pub async fn create_owner(pool: &bilibi_database_pool::Pool, args: &[String]) -> Result<()> {
-    // This command's unit of work (ADR 36).
+    // This command's unit of work (ADR 37).
     let mut unit = pool.open();
     let db = &mut unit;
     let options = parse(args).ok_or_else(usage)?;

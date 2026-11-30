@@ -111,7 +111,7 @@ pub struct Privacy {
     queue: Arc<Queue>,
     step_up: Arc<bilibi_step_up::StepUp>,
     /// A reveal inside a write records its audit here, so the record stays
-    /// when the write rolls back (ADR 36).
+    /// when the write rolls back (ADR 37).
     independent: Arc<bilibi_database::Independent>,
     settings: Arc<bilibi_settings::Settings>,
     parties: Arc<bilibi_tenancy::PartyProofs>,

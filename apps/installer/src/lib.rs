@@ -142,7 +142,7 @@ impl Installer {
     /// it ends that connection.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the installer is a host process of its own, outside the app's pool: it owns its connections (ADR 36)"
+        reason = "the installer is a host process of its own, outside the app's pool: it owns its connections (ADR 37)"
     )]
     async fn connect(
         &self,
@@ -249,7 +249,7 @@ impl Installer {
     /// tables empty) is tried again with a fresh connection next time.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the installer is a host process of its own, outside the app's pool: it owns its connections (ADR 36)"
+        reason = "the installer is a host process of its own, outside the app's pool: it owns its connections (ADR 37)"
     )]
     fn heartbeat(&self, tenant: i64, id: i64) -> tokio::task::JoinHandle<()> {
         let url = self.database_url.clone();

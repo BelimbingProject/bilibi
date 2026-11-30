@@ -147,7 +147,7 @@ impl Activities {
         let client = db.get().await?;
         self.feed_key_on(client, scope).await
     }
-    /// [`Self::feed_key`] on the caller's connection or transaction (ADR 36).
+    /// [`Self::feed_key`] on the caller's connection or transaction (ADR 37).
     pub async fn feed_key_on(
         &self,
         client: &tokio_postgres::Client,

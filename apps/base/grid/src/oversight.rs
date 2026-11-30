@@ -108,7 +108,7 @@ pub struct OversightQueries {
     settings: Arc<Settings>,
     tenancy: Arc<Oversight>,
     /// A probe's audit of each child read: it must commit although the
-    /// probe's own transaction never does (ADR 36).
+    /// probe's own transaction never does (ADR 37).
     independent: Arc<Independent>,
     cache: Arc<Mutex<HashMap<String, (Instant, OversightData)>>>,
 }
@@ -228,7 +228,7 @@ impl OversightQueries {
         spec.bounds().check()?;
         let deadline = Instant::now() + Duration::from_millis(u64::from(total_ms));
         let mut results = BTreeMap::new();
-        // One child after another on this unit's one connection (ADR 36): a
+        // One child after another on this unit's one connection (ADR 37): a
         // read that fanned out over more pooled connections while its caller
         // waited could lock up the pool under load.
         for grant in scope.children() {
