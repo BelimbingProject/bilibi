@@ -37,6 +37,11 @@ use std::{
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "Each tenant is a separate customer with its own data.";
 const DENIED: &str = "You do not have permission to create a tenant.";
+/// The address parameter that says the Add Tenant dialog is open. The dialog
+/// lives in the mounted state, which a dropped socket's remount and a step-up
+/// return rebuild from the address: without it the dialog closed under the
+/// person's typing and nothing was created (issue 995).
+const NEW: &str = "new";
 const MOVE_DENIED: &str = "You do not have permission to change a tenant's status.";
 
 /// The source sorts in memory from `id` ascending; the URL carries a changed
@@ -392,6 +397,28 @@ impl TenantsPage {
 
     fn flash(&mut self, kind: StatusKind, message: impl Into<String>) {
         self.flash = Some((kind, message.into()));
+    }
+
+    /// Reopens the Add Tenant dialog an address names (`new=1`) for an actor
+    /// who may still create, keeping a draft that is already open.
+    async fn open_from(&mut self, scope: &Scope, query: &HashMap<String, String>) -> Result<()> {
+        if query.get(NEW).map(String::as_str) == Some("1")
+            && self.create.is_none()
+            && self.create_proof(scope).await?.is_some()
+        {
+            self.create = Some(Draft::default());
+        }
+        Ok(())
+    }
+
+    /// The canonical address: the list's parameters and, while the dialog is
+    /// open, `new=1`.
+    fn query(&self) -> HashMap<String, String> {
+        let mut query = self.list.to_params();
+        if self.create.is_some() {
+            query.insert(NEW.into(), "1".into());
+        }
+        query
     }
 
     /// Whether the actor may create a tenant: operator identity and `CREATE`,
@@ -1123,9 +1150,9 @@ impl Page<Scope, Error> for Pages {
             if request.operation != "tenants" {
                 return Err(Error::NotFound);
             }
-            let html = TenantsPage::new(self, request.query)?
-                .body(scope, true)
-                .await?;
+            let mut page = TenantsPage::new(self, request.query)?;
+            page.open_from(scope, request.query).await?;
+            let html = page.body(scope, true).await?;
             Ok(PageBody {
                 html,
                 live: true,
@@ -1135,12 +1162,13 @@ impl Page<Scope, Error> for Pages {
     }
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
-            request.scope.ok_or(Error::Unauthorized)?;
+            let scope = request.scope.ok_or(Error::Unauthorized)?;
             if request.operation != "tenants" {
                 return Err(Error::NotFound);
             }
-            let state: Box<dyn LiveState<Scope, Error>> =
-                Box::new(TenantsPage::new(self, request.query)?);
+            let mut page = TenantsPage::new(self, request.query)?;
+            page.open_from(scope, request.query).await?;
+            let state: Box<dyn LiveState<Scope, Error>> = Box::new(page);
             Ok(Some(state))
         })
     }
@@ -1154,6 +1182,7 @@ impl LiveState<Scope, Error> for TenantsPage {
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.open_from(request.scope, values).await?;
                     true
                 }
                 LiveInput::Event(value) => {
@@ -1163,7 +1192,7 @@ impl LiveState<Scope, Error> for TenantsPage {
             let html = self.body(request.scope, rows_changed).await?;
             Ok(LiveBody {
                 html,
-                query: self.list.to_params(),
+                query: self.query(),
                 notice: self.notice.clone(),
                 ..LiveBody::default()
             })
