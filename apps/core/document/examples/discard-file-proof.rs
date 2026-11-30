@@ -161,21 +161,16 @@ async fn main() -> Result<()> {
         .await?;
     tx.commit().await?;
 
-    let ledger = |artifact: &str| {
-        let artifact = artifact.to_owned();
-        let db = pool.open();
-        async move {
-            Ok::<_, Box<dyn std::error::Error>>(
-                db.get()
-                    .await?
-                    .query_opt(
-                        "SELECT id,state FROM core_document_files WHERE tenant_id=$1 AND artifact_id=$2",
-                        &[&tenant, &artifact],
-                    )
-                    .await?
-                    .map(|row| (row.get::<_, i64>(0), row.get::<_, String>(1))),
-            )
-        }
+    let ledger = async |artifact: &str| {
+        Ok::<_, Box<dyn std::error::Error>>(
+            client
+                .query_opt(
+                    "SELECT id,state FROM core_document_files WHERE tenant_id=$1 AND artifact_id=$2",
+                    &[&tenant, &artifact],
+                )
+                .await?
+                .map(|row| (row.get::<_, i64>(0), row.get::<_, String>(1))),
+        )
     };
     let (abandoned_id, _) = ledger(&abandoned).await?.ok_or("no ledger row")?;
     let (attached_id, _) = ledger(&attached).await?.ok_or("no ledger row")?;
