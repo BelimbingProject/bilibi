@@ -120,6 +120,8 @@ async fn main() -> Result<()> {
         Error::Internal
     })?;
     println!("created: {first:?}");
+    // The child units need the pool slot while the parent waits for them.
+    db.release();
     let (a, b) = tokio::join!(
         tokio::spawn({
             let mut db = pool.open();

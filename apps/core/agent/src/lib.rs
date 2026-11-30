@@ -271,6 +271,12 @@ async fn replace_connections(
         .collect();
     Ok((changes, cancelled))
 }
+enum GrantLock {
+    None,
+    Shared,
+    Exclusive,
+}
+
 /// `core/agent.grants`: the owner API behind the device, consent,
 /// token and connection pages and the host OAuth endpoints.
 pub struct AgentAccess {
@@ -1198,7 +1204,11 @@ impl AgentAccess {
             other => other,
         };
         let connection = self
-            .own_connection(tx, claims, lock)
+            .own_connection(
+                tx,
+                claims,
+                if lock { GrantLock::Shared } else { GrantLock::None },
+            )
             .await
             .map_err(unproven)?;
         let Some(session) = claims.enabled_session.as_deref() else {
@@ -1275,7 +1285,7 @@ impl AgentAccess {
             None => UNSTATED.to_owned(),
         };
         let client = db.get_mut().await?;
-        let connection = self.own_connection(&**client, claims, false).await?;
+        let connection = self.own_connection(&**client, claims, GrantLock::None).await?;
         let client_anew = |connection: &Connection| {
             client_identity.is_some_and(|client| connection.clients.get(client.as_str()).is_none())
         };
@@ -1289,7 +1299,7 @@ impl AgentAccess {
         context.client_identity = client_identity.map(|client| client.as_str().to_owned());
         context.agent_self_report = self_report.map(|report| report.as_str().to_owned());
         let mut tx = self.mutations.begin(&mut *client, context).await?;
-        let connection = self.own_connection(tx.sql(), claims, true).await?;
+        let connection = self.own_connection(tx.sql(), claims, GrantLock::Exclusive).await?;
         let seen_anew = !connection.knows(&label);
         let report = self_report
             .filter(|_| connection.reports_anew(self_report))
@@ -1816,11 +1826,15 @@ impl AgentAccess {
         &self,
         client: &impl tokio_postgres::GenericClient,
         claims: &AgentClaims,
-        lock: bool,
+        lock: GrantLock,
     ) -> std::result::Result<Connection, OAuthError> {
         let sql = format!(
             "SELECT {CONNECTION_COLUMNS} FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3{}",
-            if lock { " FOR UPDATE" } else { "" }
+            match lock {
+                GrantLock::None => "",
+                GrantLock::Shared => " FOR SHARE",
+                GrantLock::Exclusive => " FOR UPDATE",
+            }
         );
         let connection = client
             .query_opt(&sql, &[&claims.connection, &claims.tenant, &claims.user])
