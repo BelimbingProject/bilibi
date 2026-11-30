@@ -169,7 +169,7 @@ at most).
 `base_grid_ref_*`, capability `grid.reference.view`) are non-business stock data
 Grid owns so later slices have a catalog to run against: a one-link, many-links, a
 chained one-link after a many-link, an enum, decimals, dates, and a restrictable
-field (`reference_items.unit_cost`). Managers, viewers and staff gain the
+field (`reference_items.unit_cost`). The walkthrough fixture's managers, viewers and clerks gain the
 capability through the contributed role extension; run `authz-reconcile` after
 deploying. The tables are empty unless a walkthrough or fixture fills them.
 `reference_tasks` (`base_grid_ref_tasks`, capability `grid.reference.task.view`, which supports reach) has an owner and a team for the record reach walkthrough; no role holds it.
