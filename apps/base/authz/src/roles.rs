@@ -290,8 +290,10 @@ pub async fn grants_of(
 }
 
 /// The listed roles `scope`'s actor may give tenant-wide: none without
-/// [`UPDATE`]; then one that grants everything needs a grant-all actor, any
-/// other one an actor holding each of its grants tenant-wide at least as far
+/// [`UPDATE`]; for a platform operator on this tenant's setup (ADR 36), any
+/// full-access role or non-empty role whose capabilities are all staff ones;
+/// otherwise one that grants everything needs a grant-all actor, any other
+/// one an actor holding each of its grants tenant-wide at least as far
 /// ([`grants_of`]). A role the actor holds in one company only does not
 /// count. Assigning still rechecks this.
 pub async fn grantable(
@@ -303,6 +305,23 @@ pub async fn grantable(
         return Ok(std::collections::BTreeSet::new());
     }
     let grants = grants_of(client, scope, roles).await?;
+    if scope.setup_operator().is_some() {
+        let vocabulary = crate::vocabulary()?;
+        return Ok(grants
+            .into_iter()
+            .filter(|(_, (grant_all, capabilities))| {
+                *grant_all
+                    || (!capabilities.is_empty()
+                        && capabilities.iter().all(|(key, _)| {
+                            vocabulary
+                                .capabilities
+                                .get(key.as_str())
+                                .is_some_and(|cap| cap.definition.audience != crate::Audience::Portal)
+                        }))
+            })
+            .map(|(id, _)| id)
+            .collect());
+    }
     let actor = crate::effective_capabilities_in_company(client, scope, scope.user(), None).await?;
     Ok(grants
         .into_iter()
@@ -312,7 +331,7 @@ pub async fn grantable(
             } else {
                 capabilities
                     .iter()
-                    .all(|(key, reach)| actor.reaches(key, *reach))
+                    .all(|(key, reach)| actor.may_give(key, *reach))
             }
         })
         .map(|(id, _)| id)

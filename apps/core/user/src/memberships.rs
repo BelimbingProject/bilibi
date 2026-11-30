@@ -409,43 +409,15 @@ impl UserService {
         )
         .await?
         .entries;
-        let grants = bilibi_authz::roles::grants_of(
+        let grantable = bilibi_authz::roles::grantable(
             client,
             scope,
             &roles.iter().map(|role| role.id).collect::<Vec<_>>(),
         )
         .await?;
-        if scope.setup_operator().is_some() {
-            let vocabulary = bilibi_authz::vocabulary()?;
-            return Ok(roles
-                .into_iter()
-                .filter(|role| match grants.get(&role.id) {
-                    Some((true, _)) => true,
-                    Some((false, capabilities)) => {
-                        !capabilities.is_empty()
-                            && capabilities.iter().all(|(key, _)| {
-                                vocabulary
-                                    .capabilities
-                                    .get(key.as_str())
-                                    .is_some_and(|cap| {
-                                        cap.definition.audience != bilibi_authz::Audience::Portal
-                                    })
-                            })
-                    }
-                    None => false,
-                })
-                .collect());
-        }
-        let actor = bilibi_authz::effective_capabilities_of(client, scope, scope.user()).await?;
         Ok(roles
             .into_iter()
-            .filter(|role| match grants.get(&role.id) {
-                Some((true, _)) => actor.grant_all,
-                Some((false, capabilities)) => capabilities
-                    .iter()
-                    .all(|(key, reach)| actor.may_give(key, *reach)),
-                None => false,
-            })
+            .filter(|role| grantable.contains(&role.id))
             .collect())
     }
 
