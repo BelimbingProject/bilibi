@@ -1174,7 +1174,8 @@ impl Registry {
     /// Runs read operation `key` on the connection a read handler was handed,
     /// for a read that gathers other owners' reads. The same admission and
     /// logged capability decision as [`Registry::read`]; it takes no second
-    /// connection. Use [`Registry::call_in`] for transaction-required reads.
+    /// connection. A read that requires a transaction uses the one carried by
+    /// `client`. If you already have a SQL transaction, use [`Registry::call_in`].
     pub async fn call_on(
         &self,
         client: &dyn OperationClient,
