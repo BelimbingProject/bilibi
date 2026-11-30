@@ -289,10 +289,11 @@ pub async fn grants_of(
         .collect())
 }
 
-/// The listed roles `scope`'s actor may give: none without [`UPDATE`]; then
-/// one that grants everything needs a grant-all actor, any other one an actor
-/// holding each of its grants at least as far ([`grants_of`]). Assigning
-/// still rechecks this.
+/// The listed roles `scope`'s actor may give tenant-wide: none without
+/// [`UPDATE`]; then one that grants everything needs a grant-all actor, any
+/// other one an actor holding each of its grants tenant-wide at least as far
+/// ([`grants_of`]). A role the actor holds in one company only does not
+/// count. Assigning still rechecks this.
 pub async fn grantable(
     client: &impl GenericClient,
     scope: &Scope,
@@ -302,7 +303,7 @@ pub async fn grantable(
         return Ok(std::collections::BTreeSet::new());
     }
     let grants = grants_of(client, scope, roles).await?;
-    let actor = crate::effective_capabilities_of(client, scope, scope.user()).await?;
+    let actor = crate::effective_capabilities_in_company(client, scope, scope.user(), None).await?;
     Ok(grants
         .into_iter()
         .filter(|(_, (grant_all, capabilities))| {

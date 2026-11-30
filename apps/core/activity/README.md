@@ -22,7 +22,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 | --- | --- |
 | Creator, assignee, account guest | Always |
 | Anyone who may view the related record | Only when the activity is **shared** (`shared = true`, which needs a related record) |
-| Holder of `core.activity.all.view` | Every activity of the tenant (oversight; the `tenant_owner` and `staff` roles hold it). With reach "my team's" (#683), those assigned to someone in one of the reader's Core teams; "mine" adds nothing |
+| Holder of `core.activity.all.view` | Every activity of the tenant (oversight; no contributed role holds it). With reach "my team's" (#683), those assigned to someone in one of the reader's Core teams; "mine" adds nothing |
 
 - **Private is not "only me".** An unshared activity is still read by its creator, assignee and account guests, and by oversight readers. The operation schemas label `shared` (`x-bilibi-boolean-labels`) with exactly this audience, so the agent review card says it: Shared, "people who can view the related record can read it, as well as you, the assignee and invited colleagues"; Private, "not shown to readers of the related record; you, the assignee, invited colleagues and people allowed to oversee activities can still read it". A new note about a contact (a related person) opens as Shared; every other new activity opens as Private; an explicit choice always wins.
 - The same rule answers every read: `get`, the list, panels, the agent operations, `base/records` pills and the bell. A shared activity counts when the related record's owner answers `Readable` for the reader (`RecordOwner::authorize`).
@@ -209,7 +209,7 @@ The subject is `core.activity.activity:<id>` and the key `<id>:<version>`. The p
 ## Contributions
 
 - Step-up: `core.activity.feed_key.create`.
-- Capabilities: `core.activity.view`, `core.activity.manage`, `core.activity.all.view`, `core.activity.all.manage`, `core.activity.feed.manage` (revoke anyone's feed key). The `tenant_owner` and `staff` roles get all five, so everyone with either role reads and changes every activity of the tenant, private ones included; copy Staff into a custom role without the `all` keys to narrow that.
+- Capabilities: `core.activity.view`, `core.activity.manage`, `core.activity.all.view`, `core.activity.all.manage`, `core.activity.feed.manage` (revoke anyone's feed key). The `tenant_owner` and `staff` roles get `view` and `manage` only.
 - Settings (Settings › Activities, tenant): `core.activity.reminder_minutes`, `core.activity.reminder_email`, `core.activity.imminent_hours`. Personal (user scope, set in My settings › Calendar): `core.activity.default_reminder_minutes`, `core.activity.default_reminder_email`.
 - Schedule `core/activity.reminders` and its Queue worker `core/activity-reminders`; Queue workers `core/activity-invites` and `core/activity-guest-reminders`.
 - Registry `core/activity.invitation_gates` (declared here; Domains contribute).

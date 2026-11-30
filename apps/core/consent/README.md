@@ -99,11 +99,20 @@ The crate root exports `Consent`, its inputs and its result types. Every method 
 | `record` | Add a grant or withdrawal with evidence |
 | `suppress` | Add an active suppression; repeating the same suppression is idempotent |
 | `lift` | Lift a suppression with a reason |
+| `suppression` | Read the one suppression about to be lifted (`core.consent.manage`) |
 | `for_person`, `history` | Read current standing and evidence for one company and person |
-| `suppressions` | Read the company suppression list |
+| `suppressions` | Read the company suppression list (`core.consent.suppressions.view`) |
 | `suppressions_on` | `suppressions` on the caller's connection or transaction, for a sender checking them in its dispatch transaction; same access rule and answer |
 
-The public capability keys are `core.consent.view`, `core.consent.record`, `core.consent.check` and `core.consent.manage`. The `tenant_owner` role holds all four. The `staff` role holds `record` and `check` only: `view` opens Suppressions and `manage` sets purposes, both under Administration.
+The public capability keys:
+
+| Key | Opens | `tenant_owner` | `staff` |
+| --- | --- | --- | --- |
+| `core.consent.view` | The Consent panel on a contact: `for_person`, `history`, `preview`, the purposes | Yes | Yes |
+| `core.consent.record` | Recording a grant or withdrawal | Yes | Yes |
+| `core.consent.check` | `check`, `check_many` and `suppress` | Yes | Yes |
+| `core.consent.suppressions.view` | The Suppressions page under Administration: `suppressions`, `suppressions_on` | Yes | No |
+| `core.consent.manage` | Lifting a suppression, on the panel or the page, and the Consent setting | Yes | No |
 
 ## Codes
 

@@ -1,6 +1,6 @@
 //! Running proof of the contributed Staff role (`bilibi_authz::STAFF_ROLE`):
 //! the composed catalog boots, its Staff holds the named everyday keys and
-//! none of the named Administration keys, and boot refuses a Staff key that
+//! none of the named withheld keys, and boot refuses a Staff key that
 //! opens an Administration page or that Tenant Owner lacks. Needs no
 //! database; exits non-zero on any unexpected outcome.
 //!
@@ -62,14 +62,19 @@ fn boot(extra: Option<&'static Contribution>) -> bilibi_module_registry::Result<
     Ok(vocabulary)
 }
 
-/// Administration pages the documented menu names, by the key each asks
-/// for: Users (`/users`), Roles (`/authz/roles`), Suppressions, and
-/// `admin.user.update`, which edits an account and gives or takes a desk.
-const ADMINISTRATION: &[&str] = &[
+/// Keys Staff must not hold. Administration pages the documented menu
+/// names, by the key each asks for: Users (`/users`), Roles
+/// (`/authz/roles`), Suppressions. `admin.user.update`, which edits an
+/// account and gives or takes a desk. `reports.manage`, which edits the
+/// Reports settings. `core.activity.all.view`, which reads other people's
+/// private activities (Core Activity's README: no contributed role holds it).
+const WITHHELD: &[&str] = &[
     "admin.user.list",
     "admin.user.update",
     "admin.authz.role.list",
-    "core.consent.view",
+    "core.consent.suppressions.view",
+    "reports.manage",
+    "core.activity.all.view",
 ];
 /// Work outside Administration that Staff is for: reading and keeping the
 /// shared business records, deleting included.
@@ -77,6 +82,7 @@ const EVERYDAY: &[&str] = &[
     "admin.company.list",
     "admin.company.delete",
     "admin.person.retire",
+    "core.consent.view",
     "products.view",
     "products.prices.manage",
     "teams.manage",
@@ -99,7 +105,7 @@ fn report(vocabulary: &Vocabulary) -> bool {
     for (module, keys) in &by_module {
         println!("  {module}: {}", keys.join(", "));
     }
-    let held: Vec<_> = ADMINISTRATION
+    let held: Vec<_> = WITHHELD
         .iter()
         .filter(|key| staff.capabilities.contains(*key))
         .collect();
@@ -107,7 +113,7 @@ fn report(vocabulary: &Vocabulary) -> bool {
         .iter()
         .filter(|key| !staff.capabilities.contains(*key))
         .collect();
-    println!("Administration keys Staff holds: {held:?}; everyday keys Staff lacks: {missing:?}");
+    println!("Withheld keys Staff holds: {held:?}; everyday keys Staff lacks: {missing:?}");
     held.is_empty() && missing.is_empty()
 }
 

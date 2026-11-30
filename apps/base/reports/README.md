@@ -33,7 +33,7 @@ Prepared files retain a deduplicated set of the reference ids and optional label
 
 ## Facade
 
-`Reports` (service `base/reports.reports`). Reads take a pool connection; writes take the caller's `MutationTransaction`. The `tenant_owner` and `staff` roles hold every capability named below (`reports.view`, `.author`, `.share`, `.export`, `.schedule`, `.manage`).
+`Reports` (service `base/reports.reports`). Reads take a pool connection; writes take the caller's `MutationTransaction`. The `tenant_owner` and `staff` roles hold `reports.view`, `.author`, `.share`, `.export` and `.schedule`; `tenant_owner` also holds `reports.manage`, which edits the Reports settings.
 
 | Call | Needs | Does |
 |---|---|---|

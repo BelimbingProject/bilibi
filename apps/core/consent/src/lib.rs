@@ -18,7 +18,9 @@ use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, OrganisationDirectory, ReadClient, Scope};
 use std::sync::Arc;
 
-pub use contributions::{CHECK, DEFAULT_NEW_ADDRESS, MANAGE, PURPOSES, RECORD, VIEW};
+pub use contributions::{
+    CHECK, DEFAULT_NEW_ADDRESS, MANAGE, PURPOSES, RECORD, SUPPRESSIONS_VIEW, VIEW,
+};
 pub use model::{
     normalise, Answer, Batch, Capture, Channel, Contact, DecisionInput, FieldError, NewAddress,
     Question, Reason, Recipient, Refusal, Source, SuppressionInput, ADDRESS_MAX, BATCH_MAX,
@@ -616,7 +618,8 @@ impl Consent {
         lock_writable(tx, &scope, before.company_id, true).await?;
         Ok(store::lift(tx, &scope, before, reason.trim()).await?)
     }
-    /// One suppression. Needs `core.consent.view`.
+    /// One suppression, for the person about to lift it. Needs
+    /// `core.consent.manage`.
     pub async fn suppression(
         &self,
         scope: &Scope,
@@ -625,15 +628,16 @@ impl Consent {
     ) -> Result<Suppression> {
         let client = self.db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
-        bilibi_authz::authorize_proof(&**client, &scope, VIEW).await?;
-        bilibi_company::authorize_work_target(&**client, &scope, company_id, VIEW).await?;
+        bilibi_authz::authorize_proof(&**client, &scope, MANAGE).await?;
+        bilibi_company::authorize_work_target(&**client, &scope, company_id, MANAGE).await?;
         let suppression = store::suppression_by_id(&**client, &scope, id, false).await?;
         if suppression.company_id != company_id {
             return Err(Error::NotFound);
         }
         Ok(suppression)
     }
-    /// A page of suppressions, newest first. Needs `core.consent.view`.
+    /// A page of suppressions, newest first. Needs
+    /// `core.consent.suppressions.view`.
     pub async fn suppressions(
         &self,
         scope: &Scope,
@@ -646,7 +650,7 @@ impl Consent {
     }
     /// [`Consent::suppressions`] on the caller's connection or transaction,
     /// for a sender that checks them inside its dispatch transaction: the
-    /// same access rule (`core.consent.view`) and answer.
+    /// same access rule (`core.consent.suppressions.view`) and answer.
     pub async fn suppressions_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
@@ -655,8 +659,9 @@ impl Consent {
         filter: &SuppressionFilter,
     ) -> Result<SuppressionPage> {
         let scope = self.fresh(client, scope).await?;
-        bilibi_authz::authorize_proof(client, &scope, VIEW).await?;
-        bilibi_company::authorize_work_target(client, &scope, company_id, VIEW).await?;
+        bilibi_authz::authorize_proof(client, &scope, SUPPRESSIONS_VIEW).await?;
+        bilibi_company::authorize_work_target(client, &scope, company_id, SUPPRESSIONS_VIEW)
+            .await?;
         store::suppressions(client, &scope, company_id, filter).await
     }
 }
