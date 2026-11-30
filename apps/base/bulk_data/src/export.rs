@@ -541,19 +541,7 @@ impl BulkData {
         end_read(tx, run).await
     }
 
-    /// [`BulkData::export`] on the caller's own client or transaction, for a
-    /// door that already holds one: no second connection is taken, and the
-    /// read sees the snapshot the caller gave it.
-    pub async fn export_on(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        id: i64,
-    ) -> Result<ExportRun> {
-        self.export_in(client, scope, id).await
-    }
-
-    async fn export_in(
+    pub(crate) async fn export_in(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
@@ -567,7 +555,8 @@ impl BulkData {
     }
 
     /// Marks exports as their person sees them now: `stopped` when Queue
-    /// ended the job of one still running, `expired` past its file's expiry,
+    /// ended the job of one still running after its row is read again (a
+    /// read outside a snapshot may have seen it before its job finished), `expired` past its file's expiry,
     /// and `downloadable` only for a completed, unexpired file whose access
     /// fingerprint still matches. What the person may see is read once for
     /// every export given.
@@ -591,8 +580,12 @@ impl BulkData {
                     .map(|status| status.id)
                     .collect();
             for run in runs.iter_mut() {
-                run.stopped = run.state == ExportState::Running
-                    && run.job_id.is_some_and(|job| ended.contains(&job));
+                if run.state == ExportState::Running
+                    && run.job_id.is_some_and(|job| ended.contains(&job))
+                {
+                    *run = load(client, scope, run.id, false).await?;
+                    run.stopped = run.state == ExportState::Running;
+                }
             }
         }
         let now = Timestamp::now();
@@ -1206,19 +1199,7 @@ impl BulkData {
         end_read(tx, runs).await
     }
 
-    /// [`BulkData::exports`] on the caller's own client or transaction, for a
-    /// door that already holds one: no second connection is taken, and the
-    /// read sees the snapshot the caller gave it.
-    pub async fn exports_on(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        limit: i64,
-    ) -> Result<Vec<ExportRun>> {
-        self.exports_in(client, scope, limit).await
-    }
-
-    async fn exports_in(
+    pub(crate) async fn exports_in(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,

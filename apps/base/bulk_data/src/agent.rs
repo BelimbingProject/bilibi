@@ -209,7 +209,7 @@ impl ReadHandler for Read {
                 }
                 Self::Export => {
                     let run = bulk
-                        .export_on(client, scope, id(input, "export_id")?)
+                        .export_in(client, scope, id(input, "export_id")?)
                         .await?;
                     let mut answer = json!(run);
                     answer["label"] = json!(bulk.label(&run.record_type));
@@ -219,7 +219,7 @@ impl ReadHandler for Read {
                     Output::Data(Data::Json(answer))
                 }
                 Self::Exports => {
-                    Output::Data(Data::Json(json!(bulk.exports_on(client, scope, 50).await?)))
+                    Output::Data(Data::Json(json!(bulk.exports_in(client, scope, 50).await?)))
                 }
                 Self::UpdateFields => {
                     let record_type = input["record_type"].as_str().ok_or(Error::Invalid)?;
