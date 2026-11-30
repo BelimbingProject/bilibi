@@ -1,7 +1,7 @@
 //! Manual mail walkthrough.
 //! Uses only example.test addresses and prints no credentials or tokens.
-use bilibi_mail::{render, Address, Attachment, Limits, ListUnsubscribe, Mailer, Message};
-use std::io::Write;
+use bilibi_mail::{render, Address, Attachment, Limits, ListUnsubscribe, Mailbox, Mailer, Message};
+use std::{io::Write, sync::Arc};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -67,19 +67,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         !db.holds(),
         "standalone rendering must not take a connection"
     );
-    let direct = mailer.deliver(db, &message).await?;
+    let proof_dir = std::env::temp_dir().join(format!("bilibi-mail-proof-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&proof_dir)?;
+    let mailbox = Arc::new(Mailbox::new(proof_dir.clone(), 3));
+    let proof_mailer = Mailer::new(sender.clone(), mailbox.clone(), Limits::default());
+    let direct = proof_mailer.deliver(db, &message).await?;
     assert_eq!(direct.message_id, rendered.message_id);
     assert!(
         !db.holds(),
         "standalone delivery must not take a connection"
     );
-    let workspace = mailer.deliver_for(db, 1, &message).await?;
+    let workspace = proof_mailer.deliver_for(db, 1, &message).await?;
     assert_eq!(workspace.message_id, rendered.message_id);
     assert!(
         !db.holds(),
         "standalone workspace delivery must not take a connection"
     );
-    let linked = mailer
+    let linked = proof_mailer
         .deliver_linked_for(db, 1, &message, Some("https://example.test/"))
         .await?;
     assert_eq!(linked.message_id, rendered.message_id);
@@ -87,6 +91,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         !db.holds(),
         "standalone linked delivery must not take a connection"
     );
+    assert_eq!(mailbox.entries()?.len(), 3);
+    std::fs::remove_dir_all(proof_dir)?;
     println!(
         "transport: {}; dev mailbox: {}",
         mailer.describe(),
