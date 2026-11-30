@@ -8,7 +8,7 @@ use bilibi_settings::{Settings, Target};
 use bilibi_templates::{
     PrintContract, PrintDefault, PrintFacts, PrintField, PrintKind, PrintValue,
 };
-use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::json;
 use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
@@ -132,7 +132,7 @@ impl Owner for WorkSheet {
 
     fn authorize<'a>(
         &'a self,
-        _: &'a dyn ProofClient,
+        _: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         _: Operation,

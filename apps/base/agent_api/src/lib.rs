@@ -365,6 +365,19 @@ pub trait WriteHandler: Send + Sync {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a>;
+    /// Use a rolled-back savepoint when the answer depends on executing the
+    /// same database writes as commit. This supports database work only.
+    fn simulates_preview(&self) -> bool {
+        false
+    }
+    fn simulate_preview<'a>(
+        &'a self,
+        _tx: &'a mut bilibi_database::MutationTransaction<'_>,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Err(Error::ChannelNotAllowed) })
+    }
     fn commit<'a>(
         &'a self,
         tx: &'a mut bilibi_database::MutationTransaction<'_>,
@@ -379,7 +392,8 @@ pub trait WriteHandler: Send + Sync {
     }
     /// Work that cannot run in the write's transaction (copying files through
     /// a store that commits on its own connections, say), staged before it
-    /// with no pooled connection held. The plan doors (`Plans::commit` and
+    /// after returning the plan's connection to the pool. The hook can use
+    /// the same unit for its own database work. The plan doors (`Plans::commit` and
     /// `Plans::submit`) call it only for a plan that passes every check its
     /// commit makes, on the scope that commit uses, and only for an operation
     /// whose input names no earlier step's new record. Stage only private
@@ -390,7 +404,12 @@ pub trait WriteHandler: Send + Sync {
     /// `MutationBoundary` as any write does, and clean up what nothing bound.
     /// Doors that already hold a transaction (queued jobs) do not call it:
     /// `commit_prepared` then gets `None` and must do without.
-    fn prepare<'a>(&'a self, _scope: &'a Scope, _input: &'a Value) -> PrepareFuture<'a> {
+    fn prepare<'a>(
+        &'a self,
+        _db: &'a mut bilibi_database::Db,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> PrepareFuture<'a> {
         Box::pin(async { Ok(None) })
     }
     /// `commit` with what `prepare` staged. It revalidates the staged work
@@ -1345,6 +1364,6 @@ inventory::submit! { bilibi_module_registry::Module {
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(reviews.clone())?;
         Ok(reviews)
     }},
-    bilibi_module_registry::Service {id:job::SERVICE,factory:|services|Ok(Arc::new(job::JobContracts::new(services.get("base/agent_api.registry")?)))},
+    bilibi_module_registry::Service {id:job::SERVICE,factory:|services|Ok(Arc::new(job::JobContracts::new(services.get("base/agent_api.registry")?,services.get("base/database.mutations")?)))},
     bilibi_module_registry::Service {id:page::SERVICE,factory:|services|Ok(Arc::new(page::PageContracts::new(services.get("base/agent_api.registry")?,services.get("base/agent_api.plans")?,services.get("base/session.sessions")?,&Catalog::discover(&bilibi_module_registry::discover()?)?)?))}],
 } }

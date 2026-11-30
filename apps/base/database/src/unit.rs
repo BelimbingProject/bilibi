@@ -44,9 +44,13 @@ enum Kind {
     Independent,
 }
 
-/// Where each holder took the connections it still has, oldest first. One
-/// map for the process: every pool's units are checked against each other.
-type Notes = HashMap<Holder, Vec<(Kind, Site)>>;
+/// Each holder's pending and completed checkouts across all process pools.
+type Notes = HashMap<Holder, Vec<Checkout>>;
+struct Checkout {
+    kind: Kind,
+    site: Site,
+    ready: bool,
+}
 static HELD: LazyLock<Mutex<Notes>> = LazyLock::new(Mutex::default);
 fn held() -> MutexGuard<'static, Notes> {
     HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -57,23 +61,21 @@ fn refused(message: String) -> PoolError {
     PoolError::PostCreateHook(HookError::message(message))
 }
 /// The backstop: whether `holder` may take a connection of `kind` now.
-fn ask(holder: Holder, kind: Kind, asked: Site) -> Result<(), PoolError> {
-    let map = held();
-    let Some(sites) = map.get(&holder) else {
-        return Ok(());
-    };
-    let first = |wanted: Kind| sites.iter().find(|(k, _)| *k == wanted).map(|(_, s)| *s);
+fn ask(checkouts: &[Checkout], kind: Kind, asked: Site) -> Result<(), PoolError> {
+    let first = |wanted: Kind| checkouts.iter().find(|entry| entry.kind == wanted);
     match kind {
         Kind::Pooled => {
             if let Some(independent) = first(Kind::Independent) {
+                let site = independent.site;
                 return Err(refused(format!(
-                    "this task holds an independent connection (taken at {independent}) and asked the pool at {asked}. \
+                    "this task holds or is waiting for an independent connection (asked at {site}) and asked the pool at {asked}. \
                      Take the unit's pooled connection before the independent one, never after (ADR 36)"
                 )));
             }
             if let Some(pooled) = first(Kind::Pooled) {
+                let site = pooled.site;
                 return Err(refused(format!(
-                    "this task's unit of work already holds a pooled connection (taken at {pooled}) and another unit asked \
+                    "this task's unit of work already holds or is waiting for a pooled connection (asked at {site}) and another unit asked \
                      for one at {asked}. A host opens one unit per request, event, job or command and passes that `Db` down \
                      (ADR 36): when more callers than connections do this, each waits out the pool and is refused (#406, #539)"
                 )));
@@ -81,9 +83,17 @@ fn ask(holder: Holder, kind: Kind, asked: Site) -> Result<(), PoolError> {
         }
         Kind::Independent => {
             if let Some(independent) = first(Kind::Independent) {
+                let site = independent.site;
                 return Err(refused(format!(
-                    "this task already holds an independent connection (taken at {independent}) and asked for another at \
+                    "this task already has an independent checkout at {site} and asked for another at \
                      {asked}: finish one independent write before the next (ADR 36)"
+                )));
+            }
+            if let Some(pooled) = first(Kind::Pooled).filter(|entry| !entry.ready) {
+                let site = pooled.site;
+                return Err(refused(format!(
+                    "this task is still waiting for its pooled checkout at {site} and asked for an independent one at {asked}. \
+                     Take the unit's pooled connection before the independent one (ADR 36)"
                 )));
             }
         }
@@ -97,9 +107,25 @@ struct Mark {
     site: Site,
 }
 impl Mark {
-    fn new(holder: Holder, kind: Kind, site: Site) -> Self {
-        held().entry(holder).or_default().push((kind, site));
-        Self { holder, kind, site }
+    fn reserve(holder: Holder, kind: Kind, site: Site) -> Result<Self, PoolError> {
+        let mut map = held();
+        let checkouts = map.entry(holder).or_default();
+        ask(checkouts, kind, site)?;
+        checkouts.push(Checkout {
+            kind,
+            site,
+            ready: false,
+        });
+        Ok(Self { holder, kind, site })
+    }
+
+    fn complete(&self) {
+        if let Some(checkout) = held()
+            .get_mut(&self.holder)
+            .and_then(|checkouts| checkouts.iter_mut().find(|entry| entry.kind == self.kind))
+        {
+            checkout.ready = true;
+        }
     }
 }
 impl Drop for Mark {
@@ -110,7 +136,7 @@ impl Drop for Mark {
         };
         if let Some(at) = sites
             .iter()
-            .position(|(kind, site)| *kind == self.kind && *site == self.site)
+            .position(|checkout| checkout.kind == self.kind && checkout.site == self.site)
         {
             sites.remove(at);
         }
@@ -147,12 +173,14 @@ impl Db {
         }
     }
     async fn acquire(&self, site: Site) -> Result<Held, PoolError> {
-        let holder = Holder::current();
-        ask(holder, self.kind, site)?;
+        // Reserve before yielding: joined futures must not both pass the
+        // check while waiting for the pool. Failure or cancellation drops it.
+        let mark = Mark::reserve(Holder::current(), self.kind, site)?;
         let object = self.pool.get().await?;
+        mark.complete();
         Ok(Held {
             object,
-            _mark: Mark::new(holder, self.kind, site),
+            _mark: mark,
         })
     }
     /// The unit's connection, taken from the pool on first use. Futures that

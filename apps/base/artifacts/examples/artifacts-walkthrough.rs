@@ -5,7 +5,7 @@ use bilibi_database::MutationBoundary;
 use bilibi_module_registry::Services;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
-use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::json;
 use std::{
     os::unix::fs::PermissionsExt,
@@ -23,7 +23,7 @@ impl Owner for Tickets {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -55,7 +55,7 @@ impl Owner for Substitute {
     }
     fn authorize<'a>(
         &'a self,
-        _: &'a dyn ProofClient,
+        _: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Scope,
         _: OrganisationId,
         _: Operation,

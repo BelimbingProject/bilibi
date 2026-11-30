@@ -308,6 +308,24 @@ async fn main() -> Result<(), Failure> {
         .ok_or("mapping fields")?
         .push(json!({"field":"cf_category","value":choice["code"]}));
     let id = manager.upload(db, "custom.csv", "Name,Email,Note,Amount,VIP\nCustom Import,custom-import@example.test,Original,999999999999999999.123456,Yes\nBad Import,bad-import@example.test,Bad,1e99,maybe\n").await?;
+    let registry = app.services.get::<Registry>("base/agent_api.registry")?;
+    let client = db.get_mut().await?;
+    let tx = client.transaction().await?;
+    let listed = registry
+        .call_in(
+            &tx,
+            &manager.scope,
+            "base.bulk_data.import.list",
+            &json!({}),
+        )
+        .await?;
+    check(
+        "the import list runs on the caller's open transaction",
+        listed["result"]
+            .as_array()
+            .is_some_and(|runs| runs.iter().any(|run| run["id"].as_i64() == Some(id))),
+    )?;
+    tx.rollback().await?;
     let executor = Executor::from_services(
         &app.services,
         &pool,

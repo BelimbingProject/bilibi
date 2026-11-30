@@ -229,7 +229,7 @@ impl Owner for DocumentFiles {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -414,7 +414,7 @@ impl Owner for DocumentFiles {
     /// document this person may manage now. Anything else is asked one by one.
     fn authorize_all<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,

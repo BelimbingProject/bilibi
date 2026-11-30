@@ -42,6 +42,7 @@
 
 - **Nested work joins the outer transaction.** A transaction borrows the unit's connection exclusively, so while it is open the compiler refuses any other use of `db`. A nested owner therefore takes the transaction (`&mut MutationTransaction`, `&Transaction`, or a client borrowed from it) and runs inside it, as the `_in` methods always did.
 - **A callee that must undo only its own part** takes a savepoint of the caller's transaction (`Transaction::savepoint`, or a `SAVEPOINT` the callee releases or rolls back itself, as Grid's bounded reads do). It never opens a transaction of its own.
+- A reviewed write that needs to run its mutation to calculate a preview uses `WriteHandler::simulate_preview`. The plan or job runs the preview through `MutationBoundary::simulate` or `MutationTransaction::simulate`, which roll back the savepoint and discard its callbacks.
 - A read handler or plan preview gets the client its door holds (`OperationClient`): the unit's connection, or the door's transaction. Read facades it calls take that client (the `_on` methods).
 
 ### Concurrency inside one unit
@@ -74,7 +75,7 @@ Each is named, owned by the host and enforced by its shape:
 | Crates (CI, `scripts/db-hosts.py`) | Only named host crates depend on `bilibi-database-pool`, where `Pool` and `Pool::open` live, or on `deadpool-postgres`. Any crate may use the pool crate in a walkthrough (a dev-dependency): a walkthrough's `main` is a host. |
 | Clippy (CI) | `tokio_postgres::connect` and `Config::connect` (a raw connection beside the pool), except at named host sites. |
 | Escape hatches (CI, `scripts/exceptions.py`) | A pull request that adds `Independent` or `Background` explains it under `## Exceptions`. |
-| Run time (backstop) | A task whose unit holds a connection that asks for another through a second unit, or that holds an independent connection and asks for a pooled one, is refused at once with both call sites. |
+| Run time (backstop) | A task that holds a connection or is waiting for one cannot start a second pooled checkout. The refusal names both call sites. The same check enforces checkout order for the independent pool. |
 
 ## Consequences
 

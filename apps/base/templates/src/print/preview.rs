@@ -8,7 +8,7 @@ use bilibi_module_registry::{
     Contribution, RegistryError,
 };
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::download::{Download, DownloadFuture, DownloadRequest, FileBody};
 use std::sync::{Arc, OnceLock};
 
@@ -44,7 +44,7 @@ impl Owner for PreviewOwner {
 
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         _: OrganisationId,
         operation: Operation,

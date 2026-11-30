@@ -65,6 +65,7 @@ than opening or committing an inner transaction.
 | To read | Take `db: &Db` and call `db.get().await?`. Futures sharing `&Db` share its one connection. |
 | A transaction | Take `db: &mut Db` and begin it on `db.get_mut().await?`. It borrows the unit exclusively, so nested work takes the transaction (`&mut MutationTransaction`, `&Transaction`), as the `_in` methods do. |
 | Part of the work to undo on its own | A savepoint of the caller's transaction, never a transaction of your own. |
+| A review that must run the owner’s write to calculate its answer | Use the plan’s preview savepoint. The same mutation code runs on the caller’s transaction, then the savepoint rolls back before the review returns. |
 | To wait on something slow outside the database (a model, an HTTP call, a scan, a long render) | `db.release()` first: the connection goes back to the pool and the next use takes one again. |
 | A connection that carries session state (a session lock, a session setting) | `db.mark_session_state()`: when the unit lets it go it is closed, never returned. |
 | To drop a connection whose transaction could not be rolled back | `db.discard()`. |
@@ -94,11 +95,11 @@ than opening or committing an inner transaction.
 
 ## The run-time backstop
 
-**A task whose unit holds a connection is refused a second through another unit, at once and naming both call sites.**
+**A task that holds a connection or is waiting for one is refused a second checkout through another unit. The refusal names both call sites.**
 
 - Why: once more callers than connections each hold one and ask for a second, every one of them waits out the pool and is refused (#406, #539). Types keep module code from doing it; the backstop catches a host that does.
 - A task holding an independent connection is refused a pooled one: the order is always the unit's own connection first, then the independent one, and only one independent at a time.
-- What counts as a task: the Tokio task, or the thread for the future a `block_on` drives. `tokio::join!` branches are one task.
+- A Tokio task includes every branch of its `tokio::join!`. When `block_on` drives the future directly, the thread identifies the task.
 
 ## The pool
 
