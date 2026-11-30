@@ -11,6 +11,8 @@ This module gives pages and agents the same reviewed doors for authorization cha
 | Operation | Capability | `Grants` call | Step-up operation(s) |
 |---|---|---|---|
 | `base.authz_agent.role.list` (read) | `admin.authz.role.list` | `roles::list` | — |
+| `base.authz_agent.capability.list` (read) | `admin.authz.role.list` | installed vocabulary and the actor's effective capabilities | — |
+| `base.authz_agent.role.create` | `admin.authz.role.create`, plus `admin.authz.role.update` when it starts with capabilities | `check_role_create` at review, `create_role_in` at commit | `base.authz.role_capability.set` when it starts with capabilities |
 | `base.authz_agent.system_principal.list` (read) | `admin.authz.system-principal.list` | installed vocabulary and `effective_system` | — |
 | `base.authz_agent.system_principal.set` | list, then grant for allow/deny or revoke for clear | `set_system_in` | `base.authz.system_principal.set` |
 | `base.authz_agent.automation_consent.list` (read) | `admin.authz.system-principal.list` | `effective_system` | — |
@@ -21,6 +23,8 @@ This module gives pages and agents the same reviewed doors for authorization cha
 | `base.authz_agent.role_capability.set` | `admin.authz.role.update` | `set_role_capability_in` | `base.authz.role_capability.set` |
 
 `base.authz_agent.role_capability.set` takes an optional `reach` (`own`, `team` or `all`, the default) for a key that supports record reach; the review names the reach before and after, and the actor must hold the key at least that far (`apps/base/authz/README.md`, "Record reach").
+
+`base.authz_agent.role.create` takes `name`, optional `code` (else the one the Roles page suggests from the name), `description` and `company_id` (else the current company), and starts the role with `copy_from_role_id`'s capabilities at their own reach, the listed `capabilities` at all records, or nothing. A full-access role cannot be copied, and a portal or installation-owner capability is refused. `base.authz_agent.capability.list` lists what the person may grant (the Roles page's permission picker). A key's name does not say whether it is administration, so for "everything except administration" the guide steers an agent to copy a role that already draws that line rather than filter keys.
 
 `base.authz_agent.principal_capability.set` takes the same optional `reach` for rule `allow` only: it is the account's reach for the key, capping its roles and team roles. The review shows `current_reach` and `reach`, and the actor must hold the key at least that far.
 

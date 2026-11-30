@@ -55,6 +55,18 @@ An administrator with `admin.user.invite` can prepare an account for an email ad
 
 `invite_member(scope, input)` always follows the same path whether the email address already has a sign-in or is new. It stores only a SHA-256 token digest, replaces any open invitation to the same address in that tenant, preassigns selected roles through Authz's normal escalation and step-up checks, and emails `/accept/{token}` after the transaction commits. The tenant setting `user.invitation_days` controls expiry from 1 to 60 days and defaults to 7. `/users/invite` is the administrator page; `/users` marks pending invitations and can revoke one through `revoke_member_invitation`.
 
+Agents reach the same writes through reviewed operations (`src/invitations_agent.rs`, guide `core.user.invitation`), each under `admin.user.invite` unless marked:
+
+| Operation | Calls | Step-up |
+|---|---|---|
+| `core.user.invitation.list` (read, `admin.user.list`) | `open_member_invitations` | — |
+| `core.user.invitation.create` | `check_member_invitation` at review, `invite_member_in` at commit | `base.authz.principal_role.set` with roles, plus `base.authz.grant_all_role.assign` for a full-access role |
+| `core.user.invitation.revoke` | `revoke_member_invitation_in` | — |
+
+- One invitation per step: a plan, or one `review_entries` spreadsheet, carries several, committed together in one audited transaction, and one code covers the plan.
+- The review offers only the roles the page offers (`grantable_roles`: roles of companies the inviter sees whose every grant the inviter holds), and the commit repeats Authz's escalation check per role.
+- Each email goes out after the plan commits; a refused plan sends none.
+
 `member_invitation(token)` returns only the tenant name and whether the bearer must use an existing sign-in. It never returns the invited address. For ordinary invitations, `accept_member_invitation(scope, token)` rechecks and holds the source tenant, staff membership, linked [Person](../person/README.md), portable identity and [browser session](../../base/session/README.md#guard-boundary) in the acceptance transaction. It links the invited membership only if the current sign-in email still matches the invitation. Refusals for impersonation or unavailable source authority record `user.invitation.accept.refused` in the source tenant. `accept_new_member_invitation(token, password)` creates the portable identity with the holder-chosen password. Expired, revoked, already accepted and wrong-email membership links return `InvitationError::Link`.
 
 The acceptance page offers a new link for any expired, still-pending invitation eligible for renewal. Revoked, accepted and unknown links have no resend action. `resend_member_invitation(token)` reissues to the original address. Renewal is audited and throttled. A delivery error restores the previous token and timestamps if the renewal is still pending. If the server restarts after renewal commits and before delivery, an administrator can issue a new invitation.

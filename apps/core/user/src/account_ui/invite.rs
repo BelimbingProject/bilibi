@@ -53,50 +53,8 @@ impl Invite {
         &self,
         scope: &Scope,
     ) -> Result<Vec<bilibi_authz::roles::RoleSummary>> {
-        if !self
-            .pages
-            .allowed(scope, bilibi_authz::roles::UPDATE)
-            .await?
-        {
-            return Ok(Vec::new());
-        }
         let client = self.pages.db.get().await?;
-        let companies = self
-            .pages
-            .grants
-            .visible_companies(&**client, scope)
-            .await?;
-        let roles = bilibi_authz::roles::list(
-            &**client,
-            scope,
-            &companies,
-            &bilibi_authz::roles::Query {
-                search: String::new(),
-                sort: bilibi_authz::roles::Sort::Name,
-                descending: false,
-                page: 1,
-                page_size: bilibi_authz::roles::MAX_PAGE_SIZE,
-            },
-        )
-        .await?
-        .entries;
-        let grants = bilibi_authz::roles::grants_of(
-            &**client,
-            scope,
-            &roles.iter().map(|role| role.id).collect::<Vec<_>>(),
-        )
-        .await?;
-        let actor = bilibi_authz::effective_capabilities_of(&**client, scope, scope.user()).await?;
-        Ok(roles
-            .into_iter()
-            .filter(|role| match grants.get(&role.id) {
-                Some((true, _)) => actor.grant_all,
-                Some((false, capabilities)) => capabilities
-                    .iter()
-                    .all(|(key, reach)| actor.reaches(key, *reach)),
-                None => false,
-            })
-            .collect())
+        self.pages.users.grantable_roles(&**client, scope).await
     }
 
     async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {

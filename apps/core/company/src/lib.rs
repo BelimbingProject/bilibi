@@ -335,7 +335,7 @@ const OPTIONAL: [&str; 4] = [
     "jurisdiction",
     "website",
 ];
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     pub id: i64,
@@ -400,11 +400,39 @@ pub async fn save_as(
     save_in(tx, scope, edit).await
 }
 
+/// The Company's own facts, as an inline edit and `core.company.update`
+/// name them.
+pub(crate) const FACTS: [&str; 10] = [
+    "name",
+    "code",
+    "legal_name",
+    "registration_number",
+    "tax_id",
+    "jurisdiction",
+    "email",
+    "phone",
+    "website",
+    "revenue",
+];
+
 async fn save_in(
     mut tx: bilibi_database::MutationTransaction<'_>,
     scope: &Scope,
     edit: &Edit,
 ) -> Result<()> {
+    edit_in(&mut tx, scope, edit).await?;
+    tx.commit().await
+}
+
+/// One inline edit of a Company fact inside the caller's audited transaction
+/// (the page's own, or an agent plan's for `core.company.update`): the same
+/// reach, restriction, value, version and archive checks; the caller commits.
+pub(crate) async fn edit_in(
+    tx: &mut bilibi_database::MutationTransaction<'_>,
+    scope: &Scope,
+    edit: &Edit,
+) -> Result<()> {
+    edit.validate()?;
     let scope = scope.clone();
     organisation::authorize_target(tx.sql(), &scope, edit.id, UPDATE).await?;
     if restrictions(tx.sql(), &scope).await?.contains(&edit.field) {
@@ -473,8 +501,7 @@ async fn save_in(
             (json!(old), json!(value))
         };
         Ok(((), vec![Change { kind: "company".into(), id, old: json!({&field:old}), new: json!({&field:new}) }]))
-    })).await?;
-    tx.commit().await
+    })).await
 }
 
 /// The Companies facade service (`core/company.companies`): every write

@@ -6,9 +6,11 @@
 //! `core.company.create` is a reviewed safe write (`admin.company.create`)
 //! whose preview shares create's defaults, validation and restricted-field
 //! refusal and whose commit writes through the plan's audited transaction.
-//! `core.company.update` is a reviewed custom-field-only write that checks
-//! company reach, current field restrictions, version and values again at
-//! commit, then reports the new version for a `core.company.get` readback.
+//! `core.company.update` is a reviewed write of the Company's own facts
+//! (through the page's inline edit), contributed and custom fields that
+//! checks company reach, current field restrictions, version and values
+//! again at commit, then reports the new version for a `core.company.get`
+//! readback.
 //! The facade masks every field the reader may not see, so such a field
 //! arrives as `{"restricted": true}`.
 use crate::{
@@ -475,7 +477,8 @@ impl WriteHandler for Update {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (company_id, version, fields) = parse_update(input)?;
+            let (company_id, version, mut fields) = parse_update(input)?;
+            let facts = take_facts(company_id, version, &mut fields)?;
             let current_version = authorize_update_target(client, scope, company_id).await?;
             if current_version != version {
                 return Err(bilibi_database::Error::Conflict.into());
@@ -483,10 +486,42 @@ impl WriteHandler for Update {
             validate_update_fields(&fields)?;
             let restricted =
                 crate::field_contributions::effective_restrictions_read(client, scope).await?;
-            let errors = crate::field_contributions::validate_restrictions(&fields, &restricted);
+            let mut errors =
+                crate::field_contributions::validate_restrictions(&fields, &restricted);
+            errors.extend(restricted_facts(&facts, &restricted));
+            for edit in facts.iter().filter(|edit| edit.field == "jurisdiction") {
+                let iso = edit.value.trim().to_ascii_uppercase();
+                if !iso.is_empty() && !organisation::known_country(client, &iso).await? {
+                    errors.push(FieldError::new("jurisdiction", fact_rule("jurisdiction")));
+                }
+            }
             if !errors.is_empty() {
                 return Err(invalid(errors));
             }
+            let held_facts = client
+                .query_opt(
+                    &format!(
+                        "SELECT {} FROM companies WHERE tenant_id=$1 AND id=$2",
+                        crate::FACTS.map(|fact| format!("{fact}::text")).join(",")
+                    ),
+                    &[&scope.tenant(), &company_id],
+                )
+                .await?
+                .ok_or(bilibi_database::Error::NotFound)?;
+            let fact_changes = facts
+                .iter()
+                .map(|edit| {
+                    let at = crate::FACTS
+                        .iter()
+                        .position(|fact| *fact == edit.field)
+                        .unwrap_or_default();
+                    json!({
+                        "field": edit.field,
+                        "from": held_facts.get::<_, Option<String>>(at),
+                        "to": Some(edit.value.trim()).filter(|value| !value.is_empty()),
+                    })
+                })
+                .collect::<Vec<_>>();
             // The plan service gives preview a read adapter backed by its own
             // transaction. Keep contributor reads on that connection rather
             // than checking out another pool connection while holding it.
@@ -508,17 +543,19 @@ impl WriteHandler for Update {
             let stored = crate::field_contributions::custom_preview(client, scope, &fields, &held)
                 .await?
                 .map_err(invalid)?;
-            let mut changes = fields
-                .iter()
-                .filter(|(field, _)| *field != crate::field_contributions::CUSTOM)
-                .map(|(field, to)| {
-                    json!({
-                        "field": field,
-                        "from": before.get(field).cloned().unwrap_or(Value::Null),
-                        "to": to,
-                    })
-                })
-                .collect::<Vec<_>>();
+            let mut changes = fact_changes;
+            changes.extend(
+                fields
+                    .iter()
+                    .filter(|(field, _)| *field != crate::field_contributions::CUSTOM)
+                    .map(|(field, to)| {
+                        json!({
+                            "field": field,
+                            "from": before.get(field).cloned().unwrap_or(Value::Null),
+                            "to": to,
+                        })
+                    }),
+            );
             changes.extend(stored.iter().map(|(key, to)| {
                 json!({
                     "field": crate::field_contributions::custom_name(key),
@@ -527,7 +564,7 @@ impl WriteHandler for Update {
                 })
             }));
             Ok(json!({
-                "summary": "Update contributed Company fields",
+                "summary": "Update Company fields",
                 "company_id": company_id,
                 "version": version,
                 "changes": changes,
@@ -542,7 +579,8 @@ impl WriteHandler for Update {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (company_id, version, fields) = parse_update(input)?;
+            let (company_id, version, mut fields) = parse_update(input)?;
+            let facts = take_facts(company_id, version, &mut fields)?;
             validate_update_fields(&fields)?;
             crate::organisation::authorize_target(tx.sql(), scope, company_id, UPDATE).await?;
             crate::organisation::require_writable(tx.sql(), scope, company_id, true)
@@ -554,9 +592,30 @@ impl WriteHandler for Update {
                 })?;
             let restricted =
                 crate::field_contributions::effective_restrictions(tx.sql(), scope).await?;
-            let errors = crate::field_contributions::validate_restrictions(&fields, &restricted);
+            let mut errors =
+                crate::field_contributions::validate_restrictions(&fields, &restricted);
+            errors.extend(restricted_facts(&facts, &restricted));
             if !errors.is_empty() {
                 return Err(invalid(errors));
+            }
+            // The page's own fact edit, one field at a time, each moving the
+            // version on; the contributed fields then follow at the last one.
+            let mut version = version;
+            for edit in &facts {
+                let edit = crate::Edit {
+                    version,
+                    ..edit.clone()
+                };
+                crate::edit_in(tx, scope, &edit)
+                    .await
+                    .map_err(|error| match error {
+                        bilibi_database::Error::Invalid => invalid(vec![FieldError::new(
+                            fact_key(&edit.field),
+                            fact_rule(&edit.field),
+                        )]),
+                        other => other.into(),
+                    })?;
+                version += 1;
             }
             let held = crate::field_contributions::custom_read(tx.sql(), scope, &[company_id])
                 .await?
@@ -595,7 +654,7 @@ fn parse_update(input: &Value) -> bilibi_agent_api::Result<(i64, i64, crate::Com
     if values.is_empty() {
         return Err(invalid(vec![FieldError::new(
             "fields",
-            "must contain at least one contributed field",
+            "must contain at least one field",
         )]));
     }
     Ok((
@@ -618,6 +677,71 @@ fn parse_update(input: &Value) -> bilibi_agent_api::Result<(i64, i64, crate::Com
             })
             .collect::<bilibi_agent_api::Result<_>>()?,
     ))
+}
+
+/// Takes the Company's own facts out of an update's `fields`, each as the
+/// inline edit the page sends (null or empty clears an optional fact).
+fn take_facts(
+    company_id: i64,
+    version: i64,
+    fields: &mut crate::CompanyFieldValues,
+) -> bilibi_agent_api::Result<Vec<crate::Edit>> {
+    let mut edits = Vec::new();
+    for fact in crate::FACTS {
+        let Some(value) = fields.remove(fact) else {
+            continue;
+        };
+        let value = match value {
+            Value::Null => String::new(),
+            Value::String(text) => text,
+            Value::Number(number) if fact == "revenue" => number.to_string(),
+            _ => {
+                return Err(invalid(vec![FieldError::new(fact, fact_rule(fact))]));
+            }
+        };
+        let edit = crate::Edit {
+            id: company_id,
+            field: fact.into(),
+            value,
+            version,
+        };
+        if edit.validate().is_err() {
+            return Err(invalid(vec![FieldError::new(fact, fact_rule(fact))]));
+        }
+        edits.push(edit);
+    }
+    Ok(edits)
+}
+
+fn restricted_facts(
+    facts: &[crate::Edit],
+    restricted: &std::collections::HashSet<String>,
+) -> Vec<FieldError> {
+    facts
+        .iter()
+        .filter(|edit| restricted.contains(&edit.field))
+        .map(|edit| FieldError::new(fact_key(&edit.field), "is restricted"))
+        .collect()
+}
+
+fn fact_key(field: &str) -> &'static str {
+    crate::FACTS
+        .into_iter()
+        .find(|fact| *fact == field)
+        .unwrap_or("fields")
+}
+
+/// What a fact's value must be, for a refused edit.
+fn fact_rule(fact: &str) -> &'static str {
+    match fact {
+        "name" => "must be 1 to 160 characters",
+        "code" => "must be 1 to 255 characters and not used by another company",
+        "email" => "must be an email address of at most 254 characters, or empty",
+        "phone" | "tax_id" => "must be at most 64 characters",
+        "jurisdiction" => "must be a known two-letter country code, or empty",
+        "revenue" => "must be a whole number of at least 0",
+        _ => "must be at most 255 characters",
+    }
 }
 
 fn validate_update_fields(fields: &crate::CompanyFieldValues) -> bilibi_agent_api::Result<()> {
@@ -736,10 +860,51 @@ fn update_schema() -> Value {
         }
     }
     fields.insert("custom".into(), custom_schema());
+    for (fact, schema) in [
+        (
+            "name",
+            crate::web::fields::NAME.input(json!({"maxLength":160})),
+        ),
+        (
+            "code",
+            crate::web::fields::CODE.input(json!({"maxLength":255})),
+        ),
+        (
+            "legal_name",
+            crate::web::fields::LEGAL_NAME.input(json!({"maxLength":255,"nullable":true})),
+        ),
+        (
+            "registration_number",
+            crate::web::fields::REGISTRATION_NUMBER.input(json!({"maxLength":255,"nullable":true})),
+        ),
+        (
+            "tax_id",
+            crate::web::fields::TAX_ID.input(json!({"maxLength":64,"nullable":true})),
+        ),
+        (
+            "jurisdiction",
+            crate::web::fields::JURISDICTION.input(json!({"maxLength":2,"nullable":true})),
+        ),
+        (
+            "email",
+            crate::web::fields::EMAIL.input(json!({"maxLength":254,"nullable":true})),
+        ),
+        (
+            "phone",
+            json!({"type":"string","maxLength":64,"nullable":true}),
+        ),
+        (
+            "website",
+            crate::web::fields::WEBSITE.input(json!({"maxLength":255,"nullable":true})),
+        ),
+        ("revenue", json!({"type":"integer","minimum":0})),
+    ] {
+        fields.insert(fact.into(), schema);
+    }
     json!({"type":"object","required":["company_id","version","fields"],"properties":{
         "company_id":{"type":"integer","minimum":1,"description":"The current Company, or another live Company when the actor has tenant-wide administration reach."},
         "version":{"type":"integer","minimum":1,"description":"The current Company version from core.company.get."},
-        "fields":{"type":"object","description":"A nonempty patch of contributed fields and custom (the organisation's own fields) only. Null clears an optional field.","properties":fields}
+        "fields":{"type":"object","description":"A nonempty patch: the Company's own facts (name, code, legal_name, registration_number, tax_id, jurisdiction, email, phone, website, revenue), contributed fields, and custom (the organisation's own fields). Null clears an optional field.","properties":fields}
     }})
 }
 
@@ -773,10 +938,10 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/company.agent", Proven
         Operation { key: "core.company.duplicates", title: "Find duplicate companies", summary: "Find scored candidates from company names, registration numbers, websites, email domains and phone numbers.", keywords: &["reuse", "match", "organisation"], capability: LIST, input: duplicates_schema, output: duplicates_output, handler: Handler::Read(&Lookup::Duplicates), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.hierarchy", title: "Read a company hierarchy", summary: "Read a bounded parent chain and subsidiary tree.", keywords: &["parent", "subsidiary", "tree"], capability: VIEW, input: get_schema, output: hierarchy_output, handler: Handler::Read(&Lookup::Hierarchy), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.create", title: "Create a company", summary: "Create an organisation in your tenant after searching for an existing company.", keywords: &["add", "organisation", "business"], capability: CREATE, input: create_schema, output: create_output, handler: Handler::SafeWrite(&Create), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.company.update", title: "Update contributed Company fields", summary: "Review and update static Extension-contributed fields on the current Company, or with tenant-wide administration reach.", keywords: &["edit", "update", "segment", "renewal", "choice"], capability: UPDATE, input: update_schema, output: update_output, handler: Handler::SafeWrite(&Update), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.company.update", title: "Update a Company's fields", summary: "Review and update the current Company's own facts (legal name, registration number, tax id, email, phone, website and the rest), its contributed fields and custom fields, or another Company's with tenant-wide administration reach.", keywords: &["edit", "update", "legal name", "registration", "tax", "email", "phone", "website", "segment", "choice"], capability: UPDATE, input: update_schema, output: update_output, handler: Handler::SafeWrite(&Update), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.list", title: "List companies", summary: "Find companies of your tenant by words of their name, code or legal name, one page at a time, with the fields you may see.", keywords: &["find", "search", "browse", "organisation", "business", "firm"], capability: LIST, input: list_schema, output: list_output, handler: Handler::Read(&List), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.get", title: "Read a company", summary: "One company of your tenant by id, with the fields you may see.", keywords: &["show", "detail", "organisation", "business", "firm"], capability: VIEW, input: get_schema, output: get_output, handler: Handler::Read(&Get), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.reachable", title: "List the companies you may work in", summary: "The workplaces assigned to you through desks; an archived one is read-only. Work access does not grant Company-record administration.", keywords: &["current", "switch", "context", "my company", "organisation"], capability: VIEW, input: empty_schema, output: reachable_output, handler: Handler::Read(&Reachable), channels: Channels::Every, step_up: &[] },
     ],
-    guides: &[Guide { key: "core.company", title: "Companies", summary: "What a company is in this tenant, and how to find, read and create one.", keywords: &["organisation", "business", "firm", "status"], capability: LIST, body:"Postal addresses are saved and linked through core.address, not a scalar field here. Search address or read guide core.address. Use core.address.company.list or core.address.person.list to find existing addresses; create_and_attach or attach links an office, billing or other address to its company or contact. Use one ordered plan for new companies, contacts, affiliations and addresses, with {\"$ref\":\"1.id\"} for the record created by step 1; review_entries accepts operations for linked steps.\n\nA company is an organisation recorded in your tenant. A company may have a parent company, and one company is the tenant's primary company.\n\nBefore creating, call core.company.duplicates with the known name, website, email, phone or registration_number. It returns scored candidates and matched facts, including archived companies. Use an existing company or supply create_anyway with candidate_ids and a reason of 1–500 characters. The create transaction rechecks these facts. core.company.hierarchy returns the parent chain and descendants up to the configured depth and 1,000 nodes; truncated means more relatives exist. Reuse the existing company rather than making a duplicate. Company roles are relationships, never legal entity types or access grants: a related company assigned vendor supplies the source company, and a company may hold customer and vendor roles at once as separate links. Discover core.company.relationship.* and core.company.relationship_role.* for list, read and reviewed writes (guide core.company.relationship). Contacts use core.affiliation.contact.create, never an HR employee record. Reuse an existing employer, or create it in an earlier step of the same plan and refer to its new ID. Use core.company.create through a dry run and explicit review before the write. Propose a code of at most 12 characters from whole name words, except truncate the first word to fit the limit. Omit company-only (M) markers and trailing legal forms such as Sdn Bhd, Berhad, Pte, Ltd, PLT, Inc, LLC and Corp; append _2, _3 and so on for collisions within 12 characters. The person may choose another, longer code. A missing code is generated and shown in the preview. Do not invent legal identifiers or a jurisdiction from a phone number; ask when the source is unclear.\n\nA company's status is one of pending, active, suspended or archived. Status changes only through the lifecycle actions on the company's page, never through an edit of its fields.\n\nTo find companies, call core.company.list with search words. To read one, call core.company.get with its id. To update contributed fields, first read the current version with core.company.get, then use core.company.update through a dry run and explicit review before the write. The operation changes only the supplied contributed fields; null clears an optional field. It rechecks current-company or tenant-wide administration reach, restrictions, version and values at commit. Use core.company.get for readback. core.company.reachable lists workplaces assigned through desks; extra desks do not widen Company-record administration. A field an administrator restricted reads as {\"restricted\": true}: the company has a value there, and you may not see it." }],
+    guides: &[Guide { key: "core.company", title: "Companies", summary: "What a company is in this tenant, and how to find, read and create one.", keywords: &["organisation", "business", "firm", "status"], capability: LIST, body:"Postal addresses are saved and linked through core.address, not a scalar field here. Search address or read guide core.address. Use core.address.company.list or core.address.person.list to find existing addresses; create_and_attach or attach links an office, billing or other address to its company or contact. Use one ordered plan for new companies, contacts, affiliations and addresses, with {\"$ref\":\"1.id\"} for the record created by step 1; review_entries accepts operations for linked steps.\n\nA company is an organisation recorded in your tenant. A company may have a parent company, and one company is the tenant's primary company.\n\nBefore creating, call core.company.duplicates with the known name, website, email, phone or registration_number. It returns scored candidates and matched facts, including archived companies. Use an existing company or supply create_anyway with candidate_ids and a reason of 1–500 characters. The create transaction rechecks these facts. core.company.hierarchy returns the parent chain and descendants up to the configured depth and 1,000 nodes; truncated means more relatives exist. Reuse the existing company rather than making a duplicate. Company roles are relationships, never legal entity types or access grants: a related company assigned vendor supplies the source company, and a company may hold customer and vendor roles at once as separate links. Discover core.company.relationship.* and core.company.relationship_role.* for list, read and reviewed writes (guide core.company.relationship). Contacts use core.affiliation.contact.create, never an HR employee record. Reuse an existing employer, or create it in an earlier step of the same plan and refer to its new ID. Use core.company.create through a dry run and explicit review before the write. Propose a code of at most 12 characters from whole name words, except truncate the first word to fit the limit. Omit company-only (M) markers and trailing legal forms such as Sdn Bhd, Berhad, Pte, Ltd, PLT, Inc, LLC and Corp; append _2, _3 and so on for collisions within 12 characters. The person may choose another, longer code. A missing code is generated and shown in the preview. Do not invent legal identifiers or a jurisdiction from a phone number; ask when the source is unclear.\n\nA company's status is one of pending, active, suspended or archived. Status changes only through the lifecycle actions on the company's page, never through an edit of its fields.\n\nTo find companies, call core.company.list with search words. To read one, call core.company.get with its id. To update a company's own facts (name, code, legal name, registration number, tax id, jurisdiction, email, phone, website, revenue), contributed fields or custom fields, first read the current version with core.company.get, then use core.company.update through a dry run and explicit review before the write. The operation changes only the supplied fields; null clears an optional field. It rechecks current-company or tenant-wide administration reach, restrictions, version and values at commit. Use core.company.get for readback. core.company.reachable lists workplaces assigned through desks; extra desks do not widen Company-record administration. A field an administrator restricted reads as {\"restricted\": true}: the company has a value there, and you may not see it." }],
 }) }
