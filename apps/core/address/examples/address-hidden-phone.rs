@@ -210,25 +210,19 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             &[],
         )
         .await?;
-    let commit = |input: Value| {
-        let boundary = boundary.clone();
-        let manager = manager.clone();
-        let mut db = pool.open();
-        async move {
-            let client = db.get_mut().await?;
-            let mut tx = boundary
-                .begin(client, manager.mutation_context("address.phone.proof"))
-                .await?;
-            update
-                .commit(&mut tx, &manager, &input)
-                .await
-                .map_err(|e| format!("{e:?}"))?;
-            tx.commit().await?;
-            Ok::<_, Box<dyn Failure>>(())
-        }
+    let commit = async |db: &mut bilibi_database::Db, input: Value| {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(client, manager.mutation_context("address.phone.proof"))
+            .await?;
+        update
+            .commit(&mut tx, &manager, &input)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        tx.commit().await?;
+        Ok::<_, Box<dyn Failure>>(())
     };
-    db.release();
-    commit(relabel).await?;
+    commit(db, relabel).await?;
     let after = addresses.read(db, &manager, created.id).await?;
     check(
         after.address.label.as_deref() == Some("Reception"),
@@ -246,13 +240,13 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     );
 
     // Visible now: a null phone keeps it too, and only "" clears it.
-    commit(json!({"address_id": created.id, "version": after.version, "address": {"label": "Reception", "line1": "1 Jalan Ampang", "phone": null}})).await?;
+    commit(db, json!({"address_id": created.id, "version": after.version, "address": {"label": "Reception", "line1": "1 Jalan Ampang", "phone": null}})).await?;
     let after = addresses.read(db, &manager, created.id).await?;
     check(
         after.address.phone.as_deref() == Some("+60 3 1234 5678"),
         &format!("a null phone keeps it ({:?})", after.address.phone),
     );
-    commit(json!({"address_id": created.id, "version": after.version, "address": {"label": "Reception", "phone": ""}})).await?;
+    commit(db, json!({"address_id": created.id, "version": after.version, "address": {"label": "Reception", "phone": ""}})).await?;
     let after = addresses.read(db, &manager, created.id).await?;
     check(
         after.address.phone.is_none(),

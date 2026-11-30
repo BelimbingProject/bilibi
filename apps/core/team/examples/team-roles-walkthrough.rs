@@ -236,25 +236,22 @@ async fn main() -> Result<(), Failure> {
             "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'teams.view'),(1,1,'teams.manage'),(1,1,'admin.authz.role.update'),(1,2,'teams.view') ON CONFLICT DO NOTHING",
         )
         .await?;
-    let role = |code: &'static str| {
-        let db = pool.open();
-        async move {
-            Ok::<i64, Failure>(
-                db.get()
-                    .await?
-                    .query_one(
-                        "SELECT id FROM roles WHERE tenant_id=1 AND code=$1",
-                        &[&code],
-                    )
-                    .await?
-                    .get(0),
-            )
-        }
+    let role = async |db: &bilibi_database::Db, code: &'static str| {
+        Ok::<i64, Failure>(
+            db.get()
+                .await?
+                .query_one(
+                    "SELECT id FROM roles WHERE tenant_id=1 AND code=$1",
+                    &[&code],
+                )
+                .await?
+                .get(0),
+        )
     };
     let (records, reports, full) = (
-        role("team_proof_records").await?,
-        role("team_proof_reports").await?,
-        role("admin").await?,
+        role(db, "team_proof_records").await?,
+        role(db, "team_proof_reports").await?,
+        role(db, "admin").await?,
     );
     let admin = login(db, &app, "admin@example.test").await?;
     let manager = login(db, &app, "manager@example.test").await?;

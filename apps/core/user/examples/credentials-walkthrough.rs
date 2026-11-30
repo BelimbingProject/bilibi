@@ -166,25 +166,21 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 .await
         )
     );
-    let sessions = |token: String| {
-        let db = pool.open();
-        async move {
-            db.get()
-                .await
-                .ok()?
-                .query_one(
-                    "SELECT count(*) FROM sessions WHERE id=$1",
-                    &[&bilibi_session::session_id(&token)],
-                )
-                .await
-                .ok()
-                .map(|r| r.get::<_, i64>(0))
-        }
+    let sessions = async |db: &bilibi_database::Db, token: &str| {
+        db.get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM sessions WHERE id=$1",
+                &[&bilibi_session::session_id(token)],
+            )
+            .await
+            .map(|row| row.get::<_, i64>(0))
+            .map_err(bilibi_database::Error::from)
     };
     println!(
         "current session kept: {:?}; other session ended: {}",
-        sessions(first.token.clone()).await,
-        sessions(second.token.clone()).await == Some(0)
+        sessions(db, &first.token).await?,
+        sessions(db, &second.token).await? == 0
     );
     println!(
         "old password login: {}",
@@ -286,7 +282,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "all sessions ended: {}",
-        sessions(first.token.clone()).await == Some(0)
+        sessions(db, &first.token).await? == 0
     );
     println!(
         "login with reset password: {}",
