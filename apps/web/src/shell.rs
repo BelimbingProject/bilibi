@@ -97,6 +97,15 @@ pub struct Rendered {
     pub brand: bilibi_ui::Brand,
 }
 
+/// Whether the rendered shell connects a live socket, and the body digest
+/// stamped on `#app` for initial HTTP loads so mount can skip re-rendering
+/// the shell when the body matches.
+#[derive(Clone, Copy)]
+pub enum LiveMode<'a> {
+    Static,
+    Live { body_digest: Option<&'a str> },
+}
+
 /// Renders `body` inside the full shell, the chromeless framed root, or as is
 /// for a public page outside a frame.
 pub async fn render(
@@ -104,10 +113,14 @@ pub async fn render(
     scope: Option<&Scope>,
     path: &str,
     chrome: PageChrome,
-    live: bool,
+    live: LiveMode<'_>,
     body: &str,
     topbar_actions: Html,
 ) -> Result<Rendered> {
+    let (live, body_digest) = match live {
+        LiveMode::Static => (false, ""),
+        LiveMode::Live { body_digest } => (true, body_digest.unwrap_or("")),
+    };
     let presentation = match scope {
         Some(scope) => Some(app.user.presentation(scope).await?),
         None => None,
@@ -121,6 +134,7 @@ pub async fn render(
         Framed {
             body,
             live,
+            body_digest,
             tenant_id: scope.map_or(0, Scope::tenant),
             user_id: scope.map_or(0, Scope::user),
             company_id: scope.and_then(|scope| scope.current_company().map(|id| id.get())),
@@ -140,6 +154,7 @@ pub async fn render(
             brand: &brand,
             instance: &instance,
             live,
+            body_digest,
             tenant_id: scope.tenant(),
             user_id: scope.user(),
             company_id: scope.current_company().map(|id| id.get()),
@@ -168,6 +183,7 @@ pub async fn render(
         AppShell {
             context: &context,
             live,
+            body_digest,
             body,
         }
         .render()
@@ -892,7 +908,7 @@ pub async fn tenant_changed(
         Some(&scope),
         TENANT_CHANGED_PATH,
         PageChrome::Workspace,
-        false,
+        LiveMode::Static,
         body.as_str(),
         Html::EMPTY,
     )

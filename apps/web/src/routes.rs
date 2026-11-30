@@ -723,7 +723,7 @@ async fn step_up_page(
         } else {
             requested.page.0.chrome(requested.route.operation)
         },
-        true,
+        crate::shell::LiveMode::Live { body_digest: None },
         gate.as_str(),
         bilibi_ui::Html::EMPTY,
     )
@@ -821,6 +821,7 @@ async fn dispatch(
     if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
         return Ok(axum::response::Redirect::to(destination).into_response());
     }
+    let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
     let shell = crate::shell::render(
         &app,
         scope.as_ref(),
@@ -830,7 +831,13 @@ async fn dispatch(
         } else {
             bound.page.0.chrome(bound.route.operation)
         },
-        page.live,
+        if page.live {
+            crate::shell::LiveMode::Live {
+                body_digest: body_digest.as_deref(),
+            }
+        } else {
+            crate::shell::LiveMode::Static
+        },
         &page.html,
         topbar_actions(&bound, framed),
     )

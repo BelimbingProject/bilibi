@@ -43,7 +43,7 @@ mod file_preview;
 mod live_transport;
 mod mail_frame;
 pub use file_preview::FilePreview;
-pub use live_transport::{LIVE_EVENT_LIMIT, LIVE_EVENT_TOO_LARGE};
+pub use live_transport::{body_digest, LIVE_EVENT_LIMIT, LIVE_EVENT_TOO_LARGE};
 pub use mail_frame::MailFrame;
 mod field_labels;
 mod page_search;
