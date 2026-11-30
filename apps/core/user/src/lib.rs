@@ -76,7 +76,8 @@ pub use identity_lifecycle::{
     IdentityLifecycleError, IdentityRecovery, RETENTION_DAYS_KEY as IDENTITY_RETENTION_DAYS_KEY,
 };
 pub use memberships::{
-    Invitation, InvitationAcceptance, InvitationError, InvitationInput, INVITATION_DAYS_KEY,
+    Invitation, InvitationAcceptance, InvitationError, InvitationInput, OpenInvitation,
+    INVITATION_DAYS_KEY,
 };
 pub use notifications::{unread, Notifications};
 pub use ownership::{OwnershipError, OwnershipOffer, OwnershipState, OFFER_MINUTES};

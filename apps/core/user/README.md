@@ -61,10 +61,12 @@ Agents reach the same writes through reviewed operations (`src/invitations_agent
 |---|---|---|
 | `core.user.invitation.list` (read, `admin.user.list`) | `open_member_invitations` | — |
 | `core.user.invitation.create` | `check_member_invitation` at review, `invite_member_in` at commit | `base.authz.principal_role.set` with roles, plus `base.authz.grant_all_role.assign` for a full-access role |
-| `core.user.invitation.revoke` | `revoke_member_invitation_in` | — |
+| `core.user.invitation.revoke` | `open_member_invitation` at review, `revoke_member_invitation_in` at commit | — |
 
 - One invitation per step: a plan, or one `review_entries` spreadsheet, carries several, committed together in one audited transaction, and one code covers the plan.
 - The review offers only the roles the page offers (`grantable_roles`: roles of companies the inviter sees whose every grant the inviter holds), and the commit repeats Authz's escalation check per role.
+- One step per address: the commit refuses an address an earlier step of the same plan already invited (field `email`) and the plan rolls back. An open invitation from an earlier transaction is still replaced.
+- A revoke needs only `admin.user.invite`: its review reads the one invitation by ID, so the inviter sees its name and address without `admin.user.list`.
 - Each email goes out after the plan commits; a refused plan sends none.
 
 `member_invitation(token)` returns only the tenant name and whether the bearer must use an existing sign-in. It never returns the invited address. For ordinary invitations, `accept_member_invitation(scope, token)` rechecks and holds the source tenant, staff membership, linked [Person](../person/README.md), portable identity and [browser session](../../base/session/README.md#guard-boundary) in the acceptance transaction. It links the invited membership only if the current sign-in email still matches the invitation. Refusals for impersonation or unavailable source authority record `user.invitation.accept.refused` in the source tenant. `accept_new_member_invitation(token, password)` creates the portable identity with the holder-chosen password. Expired, revoked, already accepted and wrong-email membership links return `InvitationError::Link`.

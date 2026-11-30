@@ -84,6 +84,20 @@ pub struct OpenInvitation {
     pub expired: bool,
 }
 
+const OPEN_INVITATION: &str = "SELECT v.id,v.user_id,u.name,v.email,to_char(v.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char(v.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),v.expires_at<=clock_timestamp() FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.tenant_id=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND u.status='invited' AND u.deleted_at IS NULL";
+
+fn open_invitation(row: &tokio_postgres::Row) -> OpenInvitation {
+    OpenInvitation {
+        id: row.get(0),
+        user: row.get(1),
+        name: row.get(2),
+        email: row.get(3),
+        sent_at: row.get(4),
+        expires_at: row.get(5),
+        expired: row.get(6),
+    }
+}
+
 /// The checks an invitation passes before any read: no impersonation, a
 /// name and an address, and at most 100 distinct preassigned roles. Returns
 /// the normalised address.
@@ -408,7 +422,9 @@ impl UserService {
     /// [`UserService::invite_member`] inside the caller's audited transaction
     /// (an agent plan's commit, which may carry several invitations): the same
     /// checks, role grants with their step-up, and the email once the caller
-    /// commits.
+    /// commits. An open invitation from an earlier transaction is replaced;
+    /// an address this same transaction already invited is refused, so one
+    /// plan never sends a person two links.
     pub async fn invite_member_in(
         &self,
         tx: &mut bilibi_database::MutationTransaction<'_>,
@@ -435,6 +451,20 @@ impl UserService {
             return Err(InvitationError::Validation(vec![field_error(
                 "email",
                 "already belongs to this workspace",
+            )]));
+        }
+        if tx
+            .sql()
+            .query_opt(
+                "SELECT 1 FROM user_invitations WHERE tenant_id=$1 AND email=$2 AND accepted_at IS NULL AND revoked_at IS NULL AND xmin=pg_current_xact_id()::xid AND created_at=transaction_timestamp()",
+                &[&tenant, &email],
+            )
+            .await?
+            .is_some()
+        {
+            return Err(InvitationError::Validation(vec![field_error(
+                "email",
+                "is already invited by an earlier step of this plan",
             )]));
         }
         let tenant_name: String = tx
@@ -635,21 +665,34 @@ impl UserService {
         bilibi_authz::authorize_key(client, scope, crate::contributions::LIST).await?;
         Ok(client
             .query(
-                "SELECT v.id,v.user_id,u.name,v.email,to_char(v.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char(v.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),v.expires_at<=clock_timestamp() FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.tenant_id=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND u.status='invited' AND u.deleted_at IS NULL ORDER BY v.created_at DESC,v.id DESC LIMIT 500",
+                &format!("{OPEN_INVITATION} ORDER BY v.created_at DESC,v.id DESC LIMIT 500"),
                 &[&scope.tenant()],
             )
             .await?
             .iter()
-            .map(|row| OpenInvitation {
-                id: row.get(0),
-                user: row.get(1),
-                name: row.get(2),
-                email: row.get(3),
-                sent_at: row.get(4),
-                expires_at: row.get(5),
-                expired: row.get(6),
-            })
+            .map(open_invitation)
             .collect())
+    }
+
+    /// One open invitation of the workspace by its ID, for the review of its
+    /// revoke. Needs the invite capability, as the revoke does: an inviter may
+    /// read back the name and address of an invitation they could withdraw.
+    pub(crate) async fn open_member_invitation(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        invitation: i64,
+    ) -> Result<Option<OpenInvitation>> {
+        let scope = self.fresh(client, scope).await?;
+        bilibi_authz::authorize_key(client, &scope, INVITE).await?;
+        Ok(client
+            .query_opt(
+                &format!("{OPEN_INVITATION} AND v.id=$2"),
+                &[&scope.tenant(), &invitation],
+            )
+            .await?
+            .as_ref()
+            .map(open_invitation))
     }
 
     /// Accepts an invitation with the already authenticated platform sign-in.
