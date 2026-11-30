@@ -327,12 +327,14 @@ impl ReferenceImport {
         let (filename, entry) = target.file();
         let destination = options.cache_dir.join(filename);
         let extracted = entry.as_ref().map(|entry| options.cache_dir.join(entry));
+        db.release();
         let backup = Backup::take(&destination)
             .await
             .map_err(|error| ImportError::Download(target.clone(), error))?;
         let result = self
             .attempt(db, &target, options, &destination, extracted.as_deref())
             .await;
+        db.release();
         match &result {
             Ok(_) => backup.discard().await,
             Err(_) => {
@@ -354,9 +356,6 @@ impl ReferenceImport {
         extracted: Option<&Path>,
     ) -> Result<DatasetReport, ImportError> {
         let url = target.url(options);
-        // A dataset download takes minutes: no connection is held meanwhile
-        // (ADR 37).
-        db.release();
         let downloaded = download::download(
             &self.integration,
             Request {
