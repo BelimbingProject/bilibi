@@ -348,12 +348,8 @@ async fn actor(
         .authenticate(client, tenant, user, "walkthrough".into())
         .await
 }
-async fn setting(
-    setup: &Setup,
-    client: &mut tokio_postgres::Client,
-    key: &str,
-    value: Value,
-) -> Result<()> {
+async fn setting(setup: &Setup, db: &mut Db, key: &str, value: Value) -> Result<()> {
+    let client = db.get_mut().await?;
     let operator = actor(setup, client, 1, 6).await?;
     let boundary = setup
         .services
@@ -365,10 +361,16 @@ async fn setting(
             operator.mutation_context("visitor.walkthrough.configure"),
         )
         .await?;
-    settings
-        .put(&mut tx, &operator, Target::Global, key, value)
-        .await?;
-    tx.commit().await?;
+    let result = async {
+        settings
+            .put(&mut tx, &operator, Target::Global, key, value)
+            .await?;
+        tx.commit().await?;
+        Ok::<(), Error>(())
+    }
+    .await;
+    db.release();
+    result?;
     if key.starts_with("visitor.") {
         // The host reuses a reading of the limits for a moment.
         tokio::time::sleep(bilibi_base::visitor::POLICY_FRESH + Duration::from_millis(200)).await;
@@ -400,8 +402,8 @@ async fn prepare_host(db: &mut Db, services: Arc<Services>) -> Result<Setup> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).map_err(internal)?;
     let setup = Setup { services, root };
     let disks = json!({"local": setup.root});
-    setting(&setup, client, "media.disks", disks).await?;
-    setting(&setup, client, "media.attachment_disk", json!("local")).await?;
+    setting(&setup, db, "media.disks", disks).await?;
+    setting(&setup, db, "media.attachment_disk", json!("local")).await?;
     setup
         .services
         .get::<Media>("base/media.store")?
@@ -865,12 +867,17 @@ async fn chunk(ws: &mut Socket, id: u32, offset: u32, bytes: &[u8]) {
     frame.extend_from_slice(bytes);
     ws.send(Message::Binary(frame.into())).await.expect("send");
 }
-async fn count(client: &tokio_postgres::Client, sql: &str) -> i64 {
-    client
-        .query_one(sql, &[])
-        .await
-        .map(|r| r.get(0))
-        .unwrap_or(-1)
+async fn count(db: &mut Db, sql: &str) -> i64 {
+    let result = match db.get().await {
+        Ok(client) => client
+            .query_one(sql, &[])
+            .await
+            .map(|r| r.get(0))
+            .unwrap_or(-1),
+        Err(_) => -1,
+    };
+    db.release();
+    result
 }
 
 async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
@@ -939,17 +946,16 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         .await;
     });
     let mut run = Run { failures: 0 };
-    let client = db.get_mut().await?;
     let visitors = setup
         .services
         .get::<Visitors>(bilibi_base::visitor::SERVICE)?;
-    let staff = actor(&setup, client, 1, 1).await?;
+    let staff = actor(&setup, &**db.get().await?, 1, 1).await?;
 
     // The cases below open many sessions from one address; the rate-limit
     // cases tighten this again.
     setting(
         &setup,
-        client,
+        db,
         "visitor.sessions_per_sender_per_minute",
         json!(10_000),
     )
@@ -976,8 +982,8 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
     run.expect(
         "the session is stored as a digest, never the token",
-        count(client, &format!("SELECT count(*) FROM visitor_sessions WHERE position('{token}' in encode(token_digest,'hex')) > 0 OR encode(token_digest,'hex') = '{token}'")).await == 0
-            && count(client, "SELECT count(*) FROM visitor_sessions").await == 1,
+        count(db, &format!("SELECT count(*) FROM visitor_sessions WHERE position('{token}' in encode(token_digest,'hex')) > 0 OR encode(token_digest,'hex') = '{token}'")).await == 0
+            && count(db, "SELECT count(*) FROM visitor_sessions").await == 1,
         "one row, 32-byte digest",
     );
     let refused_origins: [(&str, Option<&str>); 7] = [
@@ -1181,12 +1187,13 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
     let mut states = Vec::new();
     for _ in 0..300 {
-        states = client
+        states = db.get().await?
             .query("SELECT s.original_filename, s.scan_state, a.uploaded_by_principal FROM base_media_assets s JOIN base_media_attachments a ON a.media_asset_id = s.id WHERE a.subject_type = $1 ORDER BY a.id", &[&SUBJECT_KIND])
             .await?
             .iter()
             .map(|r| format!("{}={} by {}", r.get::<_, Option<String>>(0).unwrap_or_default(), r.get::<_, String>(1), r.get::<_, Option<String>>(2).unwrap_or_default()))
             .collect();
+        db.release();
         if states.len() == 2 && !states.iter().any(|s| s.contains("=pending")) {
             break;
         }
@@ -1231,7 +1238,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
 
     println!("== files of several chunks, and the memory files in transit may hold");
-    setting(&setup, client, "visitor.uploads_per_minute", json!(100)).await?;
+    setting(&setup, db, "visitor.uploads_per_minute", json!(100)).await?;
     say(
         &mut ws,
         json!({"type": "message", "id": 4, "body": {"text": "x".repeat(40_000)}}),
@@ -1249,19 +1256,20 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         .take(200_000)
         .collect();
     let several = send_file(&mut ws, 11, "long-note.txt", &long).await;
-    let stored: Option<i64> = client
+    let stored: Option<i64> = db.get().await?
         .query_opt(
             "SELECT s.file_size FROM base_media_assets s JOIN base_media_attachments a ON a.media_asset_id = s.id WHERE a.subject_type = $1 AND s.original_filename = 'long-note.txt'",
             &[&SUBJECT_KIND],
         )
         .await?
         .and_then(|row| row.get(0));
+    db.release();
     run.expect(
         "a 200,000-byte file sent as four chunks is acknowledged and stored whole",
         several.as_ref().is_some_and(|f| f["type"] == "ack") && stored == Some(200_000),
         format!("{several:?}; Media holds {stored:?} bytes"),
     );
-    setting(&setup, client, "visitor.upload_buffer_bytes", json!(2_048)).await?;
+    setting(&setup, db, "visitor.upload_buffer_bytes", json!(2_048)).await?;
     say(
         &mut ws,
         json!({"type": "upload", "id": 12, "name": "held.txt", "size": 1_500}),
@@ -1308,14 +1316,14 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     drop(second);
     setting(
         &setup,
-        client,
+        db,
         "visitor.upload_buffer_bytes",
         json!(268_435_456u64),
     )
     .await?;
     // One sender may hold one file's size limit of the budget, whatever the
     // number of its sessions and sockets.
-    setting(&setup, client, "visitor.upload_max_bytes", json!(2_048)).await?;
+    setting(&setup, db, "visitor.upload_max_bytes", json!(2_048)).await?;
     let share_a = open(&addr, "front-desk", Some(PAGE)).await.json();
     let share_b = open(&addr, "front-desk", Some(PAGE)).await.json();
     let mut near = socket_from(&addr, Some(PAGE), Some("203.0.113.40"))
@@ -1371,7 +1379,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         format!("same sender {shared:?}; another sender {apart:?}"),
     );
     drop((near, beside, far));
-    setting(&setup, client, "visitor.upload_max_bytes", json!(5_242_880)).await?;
+    setting(&setup, db, "visitor.upload_max_bytes", json!(5_242_880)).await?;
 
     println!("== renewal, expiry, ending");
     let renewed = post(
@@ -1441,9 +1449,10 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
     let silent = socket(&addr, Some(PAGE)).await.expect("upgrade");
     drop(silent);
-    client
+    db.get().await?
         .execute("UPDATE visitor_sessions SET expires_at = now() - interval '1 second' WHERE token_digest = sha256(convert_to($1, 'UTF8'))", &[&token])
         .await?;
+    db.release();
     say(
         &mut ws,
         json!({"type": "message", "id": 20, "body": {"text": "still there?"}}),
@@ -1482,8 +1491,9 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         "ready",
     );
     let ended = visitors
-        .revoke_subject(&**client, &staff, CHANNEL, &subject2)
+        .revoke_subject(&**db.get().await?, &staff, CHANNEL, &subject2)
         .await?;
+    db.release();
     let closed_by_staff = until(&mut live, "closed", 5).await;
     run.expect(
         "staff revoke one conversation: its open socket closes at once",
@@ -1572,9 +1582,9 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
     run.expect(
         "opening, ending and revoking are audited; no token or digest is",
-        count(client, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.opened'").await >= 4
-            && count(client, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.revoked'").await == 1
-            && count(client, "SELECT count(*) FROM base_audit_actions WHERE event LIKE 'visitor.%' AND payload::text LIKE '%vst_%'").await == 0,
+        count(db, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.opened'").await >= 4
+            && count(db, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.revoked'").await == 1
+            && count(db, "SELECT count(*) FROM base_audit_actions WHERE event LIKE 'visitor.%' AND payload::text LIKE '%vst_%'").await == 0,
         "guest actions for the tenant",
     );
 
@@ -1654,7 +1664,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
 
     println!("== rate limits");
-    setting(&setup, client, "visitor.messages_per_minute", json!(5)).await?;
+    setting(&setup, db, "visitor.messages_per_minute", json!(5)).await?;
     // Budgets are counted by the clock's minute; the cases below need twelve
     // quiet seconds inside the one they filled.
     early_in_minute(35).await;
@@ -1692,12 +1702,13 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
     // The session ends where this server is not told (another server's
     // revocation): the row changes and no revocation is announced here.
-    client
+    db.get().await?
         .execute(
             "UPDATE visitor_sessions SET revoked_at = now(), revoked_reason = 'staff' WHERE token_digest = sha256(convert_to($1, 'UTF8'))",
             &[&burst["token"].as_str().unwrap_or_default()],
         )
         .await?;
+    db.release();
     tokio::time::sleep(Duration::from_secs(12)).await;
     say(&mut rate, json!({"type": "typing", "body": {"n": 99}})).await;
     let unread = next(&mut rate, 3).await;
@@ -1715,20 +1726,20 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         proved.as_ref().is_some_and(|f| f["reason"] == "ended"),
         format!("{proved:?}"),
     );
-    setting(&setup, client, "visitor.messages_per_minute", json!(60)).await?;
+    setting(&setup, db, "visitor.messages_per_minute", json!(60)).await?;
     setting(
         &setup,
-        client,
+        db,
         "visitor.sessions_per_sender_per_minute",
         json!(2),
     )
     .await?;
-    let before = count(client, "SELECT count(*) FROM visitor_sessions").await;
+    let before = count(db, "SELECT count(*) FROM visitor_sessions").await;
     let mut statuses = Vec::new();
     for _ in 0..4 {
         statuses.push(open(&addr, "front-desk", Some(PAGE)).await.status);
     }
-    let after_count = count(client, "SELECT count(*) FROM visitor_sessions").await;
+    let after_count = count(db, "SELECT count(*) FROM visitor_sessions").await;
     run.expect(
         "new sessions per sender are limited; the refused ones stored nothing",
         statuses.contains(&429) && after_count - before <= 2,
@@ -1736,12 +1747,12 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
     setting(
         &setup,
-        client,
+        db,
         "visitor.sessions_per_sender_per_minute",
         json!(10_000),
     )
     .await?;
-    setting(&setup, client, "visitor.sockets_per_session", json!(1)).await?;
+    setting(&setup, db, "visitor.sockets_per_session", json!(1)).await?;
     let single = open(&addr, "front-desk", Some(PAGE)).await.json();
     let single_token = single["token"].as_str().unwrap_or_default().to_owned();
     let mut first = socket(&addr, Some(PAGE)).await.expect("upgrade");
@@ -1755,12 +1766,12 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         over.is_some_and(|f| f["reason"] == "rate_limited"),
         "closed rate_limited",
     );
-    setting(&setup, client, "visitor.sockets_per_session", json!(3)).await?;
+    setting(&setup, db, "visitor.sockets_per_session", json!(3)).await?;
 
     println!("== open sockets per sender");
     // Sockets that never say hello hold their place for the hello wait, as a
     // script holding places would.
-    setting(&setup, client, "visitor.sockets_per_sender", json!(2)).await?;
+    setting(&setup, db, "visitor.sockets_per_sender", json!(2)).await?;
     let mut held = Vec::new();
     for sender in ["2001:db8:1::1", "2001:db8:1::2"] {
         held.push(socket_from(&addr, Some(PAGE), Some(sender)).await);
@@ -1799,7 +1810,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         again.as_ref().err().map_or("opened", String::as_str),
     );
     drop((held, elsewhere, again));
-    setting(&setup, client, "visitor.sockets_per_sender", json!(20)).await?;
+    setting(&setup, db, "visitor.sockets_per_sender", json!(20)).await?;
 
     println!("== open sockets per site");
     for site in ["side-desk", "back-desk"] {
@@ -1809,7 +1820,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
             .unwrap()
             .insert(site.into(), (1, vec![PAGE.into()]));
     }
-    setting(&setup, client, "visitor.sockets_per_site", json!(1)).await?;
+    setting(&setup, db, "visitor.sockets_per_site", json!(1)).await?;
     let mut greeted = Vec::new();
     for site in ["side-desk", "side-desk", "back-desk"] {
         let session = open(&addr, site, Some(PAGE)).await.json();
@@ -1858,12 +1869,12 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         format!("{place:?}"),
     );
     drop(greeted);
-    setting(&setup, client, "visitor.sockets_per_site", json!(500)).await?;
+    setting(&setup, db, "visitor.sockets_per_site", json!(500)).await?;
 
     println!("== senders behind a proxy on another machine");
     setting(
         &setup,
-        client,
+        db,
         "visitor.sessions_per_sender_per_minute",
         json!(2),
     )
@@ -1877,16 +1888,10 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         unlisted == [200, 200, 429] && unlisted_other == [429, 429, 429],
         format!("first client {unlisted:?}, second client {unlisted_other:?}"),
     );
-    let everyone = setting(
-        &setup,
-        client,
-        "session.trusted_proxies",
-        json!("0.0.0.0/0"),
-    )
-    .await;
+    let everyone = setting(&setup, db, "session.trusted_proxies", json!("0.0.0.0/0")).await;
     let nonsense = setting(
         &setup,
-        client,
+        db,
         "session.trusted_proxies",
         json!("the load balancer"),
     )
@@ -1898,7 +1903,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
     setting(
         &setup,
-        client,
+        db,
         "session.trusted_proxies",
         json!("10.9.0.0/24, fd00:9::1"),
     )
@@ -1927,7 +1932,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         appended == [200, 200, 429] && appended_again == [429, 429, 429],
         format!("{appended:?}, then with another made-up first hop {appended_again:?}"),
     );
-    setting(&setup, client, "session.trusted_proxies", json!("")).await?;
+    setting(&setup, db, "session.trusted_proxies", json!("")).await?;
     let unlisted_again = open_through(&addr, "10.9.0.5", "203.0.113.41").await;
     run.expect(
         "emptying the list applies at once: the proxy is the sender again",
@@ -1936,7 +1941,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
     setting(
         &setup,
-        client,
+        db,
         "visitor.sessions_per_sender_per_minute",
         json!(10_000),
     )
@@ -2074,7 +2079,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     );
     run.expect(
         "no staff session row was created or touched by any of it",
-        count(client, "SELECT count(*) FROM sessions WHERE user_id IS NOT NULL AND last_activity > now() - interval '5 minutes'").await == 0,
+        count(db, "SELECT count(*) FROM sessions WHERE user_id IS NOT NULL AND last_activity > now() - interval '5 minutes'").await == 0,
         "sessions untouched",
     );
 

@@ -480,6 +480,7 @@ async fn review(
     }
 
     println!("-- 64 concurrent resolves on a pool of 16 connections");
+    db.release();
     let mut running = tokio::task::JoinSet::new();
     for _ in 0..64 {
         // Each resolve is a request of its own: its own unit in its own task.
