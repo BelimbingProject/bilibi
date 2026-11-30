@@ -282,7 +282,10 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
 inventory::submit! { Contribution::new(PAGE_WRITES, PORTAL_PAGES, provenance!(), &PageWrites {
     service: PORTAL_PAGES,
     contracts: &[],
-    pending: Pending::Every { reason: "The authenticator page enrols and moves the customer's own authenticator through the User facade, as the staff page does; no contract yet." },
+    pending: Pending::Events {
+        events: &["start", "confirm", "move", "verify"],
+        reason: "ADR 01 follow-up: Human authenticator setup and code verification.",
+    },
 }) }
 
 // A contact dropped on the page, or carried by "Non-local actions", opens the same

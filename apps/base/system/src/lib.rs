@@ -354,5 +354,8 @@ inventory::submit! {
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/system.pages", bilibi_module_registry::Provenance { module: "base/system", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/system.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Localization and instance settings write through the System facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Events {
+        events: &["save_locale", "save_instance", "save_installation_mode"],
+        reason: "ADR 01 follow-up: Installation settings.",
+    },
 }) }

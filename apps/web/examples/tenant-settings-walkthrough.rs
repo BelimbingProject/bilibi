@@ -253,7 +253,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into_iter()
         .next()
         .ok_or("device approval did not create a connection")?;
-    let claims = access.review_claims(&admin, connection.id).await?;
+    let claims = access
+        .review_claims(&admin, connection.id, admin.tenant(), admin.user())
+        .await?;
     let agent = access
         .seal(&claims, "tenant-settings-walkthrough", None)
         .await?;

@@ -215,7 +215,10 @@ inventory::submit! {
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/audit_views.pages", bilibi_module_registry::Provenance { module: "base/audit_views", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/audit_views.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Exporting the action log writes through the Audit Views facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Events {
+        events: &["toggle_retain"],
+        reason: "ADR 01 follow-up: Action log retention.",
+    },
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/audit_views.integrity", bilibi_module_registry::Provenance { module: "base/audit_views", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/audit_views.integrity",

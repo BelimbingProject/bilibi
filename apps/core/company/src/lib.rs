@@ -884,6 +884,7 @@ inventory::submit! {
                 let directory = services.get::<bilibi_principal_directory::PrincipalDirectory>("base/principal_directory.directory")?;
                 let settings: Arc<bilibi_settings::Settings> = services.get("base/settings.store")?;
                 policy::bind(settings.clone())?;
+                time_zone::bind(settings.clone())?;
                 agent_operations::bind(db.clone())?;
                 relationship_operations::bind(db.clone(), proofs.clone(), directory.clone())?;
                 Ok(Arc::new(CompanyService {
@@ -1118,9 +1119,9 @@ impl CompanyService {
 // the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/company.pages", bilibi_module_registry::Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/company.pages",
-    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update")],
+    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("save_field", "core.company.update"), ("pick_time_zone", time_zone::SET), ("clear_time_zone", time_zone::SET), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update")],
     pending: bilibi_module_registry::contributions::Pending::Events {
-        events: &["save_field", "pick_time_zone", "clear_time_zone", "pick_parent", "remove_parent", "add_activity", "remove_activity", "apply_lifecycle", "create_company", "confirm_create_anyway"],
-        reason: "Built-in facts (the parent picker included), activities, lifecycle and Company create still write through their owner facade.",
+        events: &["save_legal_entity_type", "pick_parent", "remove_parent", "add_activity", "remove_activity", "apply_lifecycle", "create_company", "confirm_create_anyway"],
+        reason: "ADR 01 follow-up: legal entity type, parent, activities, lifecycle and company creation still write through the owner facade.",
     },
 }) }

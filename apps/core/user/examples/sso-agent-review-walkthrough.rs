@@ -217,7 +217,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into_iter()
         .next()
         .ok_or("device approval created no agent connection")?;
-    let claims = access.review_claims(&browser_scope, connection.id).await?;
+    let claims = access
+        .review_claims(
+            &browser_scope,
+            connection.id,
+            browser_scope.tenant(),
+            browser_scope.user(),
+        )
+        .await?;
     let agent_scope = access
         .seal(&claims, "sso-agent-review-walkthrough", None)
         .await?;

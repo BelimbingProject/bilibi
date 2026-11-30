@@ -41,7 +41,9 @@ RATCHETS = [
         "name": "Pending::Every and Pending::Events",
         "pattern": re.compile(r"\bPending::(?:Every|Events)\b"),
         "suffixes": (".rs",),
-        "skip": ("apps/base/module_registry/",),
+        # These files define and consume the variants. Count the page
+        # contributors that grant exceptions, including mounted owners.
+        "skip": ("apps/base/module_registry/", "apps/base/agent_api/src/page.rs"),
         "message": "A `Pending` allowance lets a page write skip its operation contract. Declare the write in "
         "`PageWrites` and call `PageContracts::submit`, so agents, bulk runs and rules pass the same checks (ADR 01).",
     },

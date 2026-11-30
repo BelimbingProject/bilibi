@@ -612,6 +612,9 @@ python3 scripts/discover-modules.py --pin ||
   echo '::warning::The composition is not pinned, so records-equivalence will fail'
 cargo build --locked -p bilibi-web -p bilibi-walkthrough-fixture --bins
 
+step 'Browser write contracts are available to AI Connect'
+"$app" page-writes
+
 # Serves apps/core/geonames/sample in the layout `geonames-import` downloads.
 geonames_server() {
   local folder=$1 port=$2

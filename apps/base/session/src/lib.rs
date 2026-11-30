@@ -1046,5 +1046,8 @@ inventory::submit! { bilibi_module_registry::Ready { module: "base/session", che
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/session.pages", bilibi_module_registry::Provenance { module: "base/session", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/session.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Ending sessions writes through the Session facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Events {
+        events: &["terminate", "sign_out"],
+        reason: "ADR 01 follow-up: Ending browser sessions.",
+    },
 }) }

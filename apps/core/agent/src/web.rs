@@ -177,7 +177,7 @@ impl BrowserReviewPage {
             match self
                 .pages
                 .access
-                .review_claims(scope, review.connection)
+                .review_claims(scope, review.connection, review.tenant, review.user)
                 .await
             {
                 Ok(_) => {}
@@ -293,6 +293,8 @@ fn review_error(error: bilibi_agent_api::Error) -> Error {
 struct BrowserReviewAuthority {
     access: Arc<AgentAccess>,
     claims: crate::AgentClaims,
+    tenant: i64,
+    user: i64,
     trace: String,
     report: Option<SelfReport>,
     client: Option<ClientIdentity>,
@@ -309,6 +311,9 @@ impl PlanAuthority for BrowserReviewAuthority {
                 .await
                 .map_err(oauth_error)?
                 .with_client_identity(self.client.clone());
+            if (scope.tenant(), scope.user()) != (self.tenant, self.user) {
+                return Err(Error::Forbidden);
+            }
             Ok(PlanIdentity {
                 credential_binding: format!("agent-connection:{}", self.claims.connection),
                 scope,
@@ -352,6 +357,40 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                     ..LiveBody::default()
                 });
             }
+            let claims = self
+                .pages
+                .access
+                .review_claims(request.scope, review.connection, review.tenant, review.user)
+                .await
+                .map_err(oauth_error)?;
+            let report = review
+                .agent_self_report
+                .as_deref()
+                .and_then(SelfReport::parse);
+            let client = review
+                .client_identity
+                .as_deref()
+                .and_then(ClientIdentity::parse);
+            let trace = format!("review-{}", self.review);
+            let authority = BrowserReviewAuthority {
+                access: self.pages.access.clone(),
+                claims: claims.clone(),
+                tenant: review.tenant,
+                user: review.user,
+                trace: trace.clone(),
+                report: report.clone(),
+                client: client.clone(),
+            };
+            let agent_scope = self
+                .pages
+                .access
+                .seal(&claims, &trace, report.as_ref())
+                .await
+                .map_err(oauth_error)?
+                .with_client_identity(client);
+            if (agent_scope.tenant(), agent_scope.user()) != (review.tenant, review.user) {
+                return Err(Error::Forbidden);
+            }
             if message.get("method").and_then(Value::as_str) == Some("open") {
                 return self
                     .event(
@@ -382,35 +421,6 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                 .pointer("/params/arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let claims = self
-                .pages
-                .access
-                .review_claims(request.scope, review.connection)
-                .await
-                .map_err(oauth_error)?;
-            let report = review
-                .agent_self_report
-                .as_deref()
-                .and_then(SelfReport::parse);
-            let client = review
-                .client_identity
-                .as_deref()
-                .and_then(ClientIdentity::parse);
-            let trace = format!("review-{}", self.review);
-            let authority = BrowserReviewAuthority {
-                access: self.pages.access.clone(),
-                claims: claims.clone(),
-                trace: trace.clone(),
-                report: report.clone(),
-                client: client.clone(),
-            };
-            let agent_scope = self
-                .pages
-                .access
-                .seal(&claims, &trace, report.as_ref())
-                .await
-                .map_err(oauth_error)?
-                .with_client_identity(client);
             let session = mcp::Session {
                 db: &self.pages.db,
                 scope: &agent_scope,

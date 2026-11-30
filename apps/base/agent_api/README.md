@@ -339,7 +339,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, SERVICE, provenance!(), &Pag
 }) }
 ```
 
-- **Boot.** Module Registry refuses a malformed declaration (a service of another module, a duplicate contract or allowance, an allowance without a reason). `PageContracts` refuses a contract that is not a registered write, and a service no route or embed serves.
+- **Boot and CI.** Module Registry checks the declaration. Each mapped action needs a reviewed write that accepts browser, API and MCP calls. The Domain build and the walkthroughs both check the linked composition.
 - **Every live event.** The host dispatches a page or panel event under the permit its declaration gives (`bilibi_database::page_write`). `MutationBoundary::begin` then refuses a business transaction the permit does not cover: only the event's contracts (marked by `PageContracts`), or anything for an event listed as pending. An undeclared service or event may write nothing. The refusal is `Error::Internal`, logged with the service, event and action.
 - **The call.** `PageContracts` refuses a contract the page did not declare for that event.
 - A person's own view state (list columns, dashboard arrangement, theme, pins) is not business data: its owner opens `MutationBoundary::begin_view_state`, which the check leaves alone.
@@ -347,24 +347,22 @@ inventory::submit! { Contribution::new(PAGE_WRITES, SERVICE, provenance!(), &Pag
 
 ### Allowance: pages not yet migrated
 
-Each gap is a `Pending` declaration in the owning module, with its reason. A form that saves several values may list its migrated contracts and keep an explicit `Pending::Events` allowance for writes still handled by its facade. Remove the allowance once the remaining writes use contracts. `grep -rn "Pending::Every\|Pending::Events" apps` lists them.
+Run `cargo run --locked -p bilibi-web --bin bilibi-web -- page-writes` in the composition you want to inspect. The output gives one row per service, event and operation key, or the reason the event still needs an allowance. It works without a database, including for mounted Domains and Extensions. The check rejects a page-wide allowance. For an existing gap, name each affected event and the reason in the owner’s `PageWrites` contribution. Remove it when the event starts calling the shared contract. [ADR 01](../../../docs/architecture/decisions/01-agent-first-operations.md) tracks the remaining migration.
 
-| Service | Why it is pending |
+When AI switches workspace, open its browser review link in the session that enabled the connection. The review opens there and applies to the workspace where AI prepared it.
+
+The inventory covers live writes through the mutation boundary. The host also has a few browser-only forms for session and credential actions. These use the session directly, so they do not appear in the live event inventory.
+
+| Browser action | AI Connect operation or reason |
 |---|---|
-| `base/audit_views.pages` | Action-log export writes through the Audit Views facade |
-| `base/audit_views.integrity` (`verify` only) | Starting a verification and its queued job writes through the Audit facade |
-| `base/bulk_data.pages` (`receive` only) | Receiving a CSV stores it as a private artifact and opens its run; Artifacts takes bytes outside a contract, whose input is bounded at 1 MiB |
-| `base/authz.pages` | Roles, field restrictions and two-factor policy; the Users page calls `base/authz_agent` for role assignment |
-| `base/integration.pages` | Exchange actions |
-| `base/schedule.pages` | The schedule board |
-| `base/session.pages` | Ending sessions |
-| `base/settings_editor.pages` | Saving and restoring settings |
-| `base/system.pages` | Localization changes |
-| `base/workflow.pages` | The workflow reference page |
-| `core/agent.pages` | Device approval and connection revocation |
-| `core/company.pages` | Company edits, lifecycle, activities, departments, reference types; the create form records activities `core.company.create` does not take |
-| `core/geonames.pages` | Postcode corrections |
-| `core/user.pages`, `core/user.query-pages`, `core/user.administration-pages` | Accounts, passwords, 2FA, notifications, saved queries and account administration |
+| Switch workspace | `core.agent.tenant.switch` changes the calling connection’s workspace. Core User records `user.tenant.switched` for both surfaces. |
+| Switch company | `core.agent.company.switch` changes the calling connection’s company. |
+| Create role | `base.authz_agent.role.create` uses the same Authz grants and step-up checks. Moving the browser form onto `PageContracts` remains part of ADR 01. |
+| Approve OAuth access or submit an AI review | The person supplies consent through their browser or review card. |
+| Enter a sign-in or step-up code | The account holder supplies proof directly. |
+| Enter or leave impersonation | ADR 01 reserves impersonation for the browser. |
+| Sign out | The browser ends its own session. Session administration remains an ADR 01 gap. |
+| Save preferences, toggle or reorder pins | These change the signed-in person's view state. |
 
 ## Agent connection context
 

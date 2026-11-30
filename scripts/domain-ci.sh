@@ -64,6 +64,9 @@ if [[ ! -x "$app" ]]; then
   exit 1
 fi
 
+step 'Browser write contracts are available to AI Connect'
+"$app" page-writes
+
 step 'Migrate a fresh database and apply the production seeds'
 "$app" migrate
 # This disposable boot uses HTTP loopback, so install it explicitly as Dev.

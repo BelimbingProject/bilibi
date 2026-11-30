@@ -843,6 +843,9 @@ fn choice(
     .version(company.version)
     .status(status)
     .allow_empty();
+    if name == "legal_entity_type_id" {
+        field.save_event = "save_legal_entity_type".into();
+    }
     field.id_value = company.id.to_string();
     field.editable = editable;
     render(&InlineChoice {

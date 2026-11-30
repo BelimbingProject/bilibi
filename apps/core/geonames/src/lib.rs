@@ -84,5 +84,8 @@ inventory::submit! {
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/geonames.pages", bilibi_module_registry::Provenance { module: "core/geonames", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/geonames.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Postcode corrections write through the Geonames facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Events {
+        events: &["save-country-name", "save-admin1-name", "import-postcodes", "save-postcode", "save-postcode-place"],
+        reason: "ADR 01 follow-up: Geographic reference data corrections and imports.",
+    },
 }) }

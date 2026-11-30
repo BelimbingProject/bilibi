@@ -12,7 +12,8 @@
 //! not cover is refused.
 use crate::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-    Handler, Registry, Result,
+    Definitions, Handler, RegisteredDefinitions, RegisteredOperation, Registry, Result,
+    DEFINITIONS,
 };
 use bilibi_database::{
     page_write::{self, Permit},
@@ -23,7 +24,7 @@ use bilibi_module_registry::{
     Catalog, Entry, RegistryError,
 };
 use bilibi_session::Sessions;
-use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_tenancy::{Channel, ProofFuture, Scope};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -85,14 +86,129 @@ fn invalid(entry: &Entry, reason: &str) -> RegistryError {
     ))
 }
 
+fn shared_write(operation: &RegisteredOperation) -> bool {
+    let definition = operation.definition;
+    matches!(definition.handler, Handler::SafeWrite(_))
+        && [Channel::Web, Channel::Api, Channel::Mcp]
+            .into_iter()
+            .all(|channel| definition.channels.allows(channel))
+}
+
+struct Bindings {
+    extensions: BTreeMap<(&'static str, &'static str), &'static str>,
+    writes: BTreeMap<&'static str, &'static PageWrites>,
+}
+
+impl Bindings {
+    fn from_catalog(
+        catalog: &Catalog,
+        operations: &BTreeMap<&'static str, RegisteredOperation>,
+    ) -> bilibi_module_registry::Result<Self> {
+        let pages: BTreeSet<&str> = catalog
+            .entries::<Route>(ROUTES)?
+            .iter()
+            .map(|entry| entry.get::<Route>().map(|route| route.service))
+            .chain(
+                catalog
+                    .entries::<Embed>(EMBEDS)?
+                    .iter()
+                    .map(|entry| entry.get::<Embed>().map(|embed| embed.service)),
+            )
+            .collect::<bilibi_module_registry::Result<_>>()?;
+        let mut writes = BTreeMap::new();
+        for entry in catalog.entries::<PageWrites>(PAGE_WRITES)? {
+            let declared = entry.get::<PageWrites>()?;
+            if !pages.contains(declared.service) {
+                return Err(invalid(entry, "names no route or embed service"));
+            }
+            for (event, key) in declared.contracts {
+                let write = operations.get(key).is_some_and(shared_write);
+                if !write {
+                    return Err(invalid(
+                        entry,
+                        &format!("event {event} needs {key} to be a registered write open to Web, API and MCP"),
+                    ));
+                }
+            }
+            writes.insert(declared.service, declared);
+        }
+        let families = catalog.entries::<PageFamily>(PAGE_FAMILIES)?;
+        let mut extensions = BTreeMap::new();
+        for entry in catalog.entries::<PageBinding>(PAGE_BINDINGS)? {
+            let binding = entry.get::<PageBinding>()?;
+            let accepted = families.iter().any(|family| {
+                family.get::<PageFamily>().is_ok_and(|f| {
+                    f.service == binding.service && binding.event.starts_with(f.event_prefix)
+                })
+            });
+            let owned = operations.get(binding.contract).is_some_and(|op| {
+                op.provenance.module == entry.provenance.module && shared_write(op)
+            });
+            if !accepted
+                || !owned
+                || !pages.contains(binding.service)
+                || !writes.contains_key(binding.service)
+                || extensions
+                    .insert((binding.service, binding.event), binding.contract)
+                    .is_some()
+                || writes
+                    .get(binding.service)
+                    .is_some_and(|w| w.contracts.iter().any(|(event, _)| *event == binding.event))
+            {
+                return Err(invalid(
+                    entry,
+                    "has no opted-in page, duplicates an event, or names no owner write",
+                ));
+            }
+        }
+        Ok(Self { extensions, writes })
+    }
+}
+
+/// Validate and list the browser write declarations in a linked composition.
+pub fn inventory(catalog: &Catalog) -> bilibi_module_registry::Result<Vec<String>> {
+    let definitions =
+        RegisteredDefinitions::from_entries(catalog.entries::<Definitions>(DEFINITIONS)?)?;
+    let bindings = Bindings::from_catalog(catalog, &definitions.operations)?;
+    let mut rows = Vec::new();
+    for (service, writes) in bindings.writes {
+        rows.extend(
+            writes
+                .contracts
+                .iter()
+                .map(|&(event, key)| format!("{service}\t{event}\toperation\t{key}")),
+        );
+        match writes.pending {
+            Pending::None => {}
+            Pending::Every { .. } => {
+                return Err(RegistryError::Contribution(format!(
+                    "page writes {service} must name each pending event and explain why"
+                )));
+            }
+            Pending::Events { events, reason } => rows.extend(
+                events
+                    .iter()
+                    .map(|event| format!("{service}\t{event}\tpending\t{reason}")),
+            ),
+        }
+    }
+    rows.extend(
+        bindings
+            .extensions
+            .into_iter()
+            .map(|((service, event), key)| format!("{service}\t{event}\toperation\t{key}")),
+    );
+    rows.sort_unstable();
+    Ok(rows)
+}
+
 /// The page caller: one facade for every page that invokes a contract.
 pub struct PageContracts {
     db: Db,
     registry: Arc<Registry>,
     plans: Arc<Plans>,
     sessions: Arc<Sessions>,
-    extensions: BTreeMap<(&'static str, &'static str), &'static str>,
-    writes: BTreeMap<&'static str, &'static PageWrites>,
+    bindings: Bindings,
 }
 
 /// One page write: who asks (the live request's scope and session), from
@@ -114,84 +230,23 @@ impl PageContracts {
         sessions: Arc<Sessions>,
         catalog: &Catalog,
     ) -> bilibi_module_registry::Result<Self> {
-        let pages: BTreeSet<&str> = catalog
-            .entries::<Route>(ROUTES)?
-            .iter()
-            .map(|entry| entry.get::<Route>().map(|route| route.service))
-            .chain(
-                catalog
-                    .entries::<Embed>(EMBEDS)?
-                    .iter()
-                    .map(|entry| entry.get::<Embed>().map(|embed| embed.service)),
-            )
-            .collect::<bilibi_module_registry::Result<_>>()?;
-        let mut writes = BTreeMap::new();
-        for entry in catalog.entries::<PageWrites>(PAGE_WRITES)? {
-            let declared = entry.get::<PageWrites>()?;
-            if !pages.contains(declared.service) {
-                return Err(invalid(entry, "names no route or embed service"));
-            }
-            for (event, key) in declared.contracts {
-                let write = registry
-                    .operations
-                    .get(key)
-                    .is_some_and(|op| matches!(op.definition.handler, Handler::SafeWrite(_)));
-                if !write {
-                    return Err(invalid(
-                        entry,
-                        &format!("event {event} names no registered write contract {key}"),
-                    ));
-                }
-            }
-            writes.insert(declared.service, declared);
-        }
-        let families = catalog.entries::<PageFamily>(PAGE_FAMILIES)?;
-        let mut extensions = BTreeMap::new();
-        for entry in catalog.entries::<PageBinding>(PAGE_BINDINGS)? {
-            let binding = entry.get::<PageBinding>()?;
-            let accepted = families.iter().any(|family| {
-                family.get::<PageFamily>().is_ok_and(|f| {
-                    f.service == binding.service && binding.event.starts_with(f.event_prefix)
-                })
-            });
-            let owned = registry.operations.get(binding.contract).is_some_and(|op| {
-                op.provenance.module == entry.provenance.module
-                    && matches!(op.definition.handler, Handler::SafeWrite(_))
-            });
-            if !accepted
-                || !owned
-                || !pages.contains(binding.service)
-                || !writes.contains_key(binding.service)
-                || extensions
-                    .insert((binding.service, binding.event), binding.contract)
-                    .is_some()
-                || writes
-                    .get(binding.service)
-                    .is_some_and(|w| w.contracts.iter().any(|(event, _)| *event == binding.event))
-            {
-                return Err(invalid(
-                    entry,
-                    "has no opted-in page, duplicates an event, or names no owner write",
-                ));
-            }
-        }
+        let bindings = Bindings::from_catalog(catalog, &registry.operations)?;
         Ok(Self {
-            extensions,
+            bindings,
             db,
             registry,
             plans,
             sessions,
-            writes,
         })
     }
 
     /// What the host lets a page event write. An undeclared service or
     /// event may write nothing.
     pub fn permit(&self, service: &str, event: &str) -> Permit {
-        if let Some(key) = self.extensions.get(&(service, event)) {
+        if let Some(key) = self.bindings.extensions.get(&(service, event)) {
             return Permit::Contracts(vec![*key]);
         }
-        let Some(writes) = self.writes.get(service) else {
+        let Some(writes) = self.bindings.writes.get(service) else {
             return Permit::Contracts(Vec::new());
         };
         if matches!(writes.pending, Pending::Events { events, .. } if events.contains(&event)) {
@@ -290,10 +345,12 @@ impl PageContracts {
     /// The page must have declared this event as this contract.
     fn declared(&self, call: &Call<'_>, input: Value) -> Result<PlannedOperation> {
         let declared = self
+            .bindings
             .extensions
             .get(&(call.service, call.event))
             .is_some_and(|key| *key == call.contract)
             || self
+                .bindings
                 .writes
                 .get(call.service)
                 .is_some_and(|writes| writes.contracts.contains(&(call.event, call.contract)));

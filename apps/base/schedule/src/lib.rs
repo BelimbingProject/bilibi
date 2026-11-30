@@ -889,5 +889,8 @@ bilibi_menu::contribute!(
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/schedule.pages", bilibi_module_registry::Provenance { module: "base/schedule", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/schedule.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "The schedule board writes through the Schedule facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Events {
+        events: &["save_time", "run_now", "resume", "enable", "pause", "disable", "reset_time", "save_retention"],
+        reason: "ADR 01 follow-up: Schedule administration.",
+    },
 }) }

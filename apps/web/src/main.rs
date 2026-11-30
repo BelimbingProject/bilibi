@@ -15,6 +15,13 @@ async fn serve() -> Result<()> {
         print!("{}", bilibi_web::status());
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("page-writes") {
+        let catalog = bilibi_module_registry::Catalog::discover(&bilibi_web::modules()?)?;
+        for row in bilibi_base::agent_api::page::inventory(&catalog)? {
+            println!("{row}");
+        }
+        return Ok(());
+    }
     let url = std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?;
     let db = pool(&url)?;
     bilibi_web::verify_composition(&db).await?;
