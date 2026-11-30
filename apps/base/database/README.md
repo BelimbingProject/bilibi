@@ -73,9 +73,10 @@ than opening or committing an inner transaction.
 | To survive an owner's panic in a sweep over many owners | `db.isolated(async \|db\| ..)`, never a spawned task. |
 | A write that must commit even when the unit rolls back (an audited reveal, a spent code, a capture failure, an exchange) | `Independent` (service `bilibi_database::INDEPENDENT`): `independent.open("why")`, one short write, after the unit's own connection. |
 | Work nobody waits for (an alert mailed after a sign-in, a listener) | `Background` (service `bilibi_database::BACKGROUND`): `background.spawn("why", move \|db\| async move { .. })`, a fresh unit in a new task. |
+| To refresh a page when PostgreSQL reports a commit | Subscribe to a code-declared channel through `Notifications` (`bilibi_database::NOTIFICATIONS`). The host shares one listener per channel and passes subscribers a payload or a refresh hint. |
 
 - **Never** keep a `Db` in a field, clone one (it cannot be cloned), or hand one to a spawned task: the task is another unit, opened by a host.
-- `Independent` and `Background` are escape hatches: a pull request that adds one explains it under `## Exceptions` (`scripts/exceptions.py`).
+- When you add a use of `Independent`, `Background` or `Notifications`, explain why it needs separate database work under `## Exceptions` in the pull request (`scripts/exceptions.py`).
 - `bilibi_database` re-exports the connection types a module sees (`ClientWrapper`, `UnitTransaction`, `PoolError`), so no module depends on `deadpool-postgres`.
 
 ## Who opens units
