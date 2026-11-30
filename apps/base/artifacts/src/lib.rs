@@ -714,16 +714,16 @@ impl<O: Owner> Owned<'_, O> {
         db.release();
         let encrypted = protect::encrypt(&tool, &document.bytes, user, owner).await?;
         let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-        let current = self.read(client, &source.document.id).await?;
-        if current.metadata.sha256 != document.metadata.sha256
-            || current.metadata.content_type != PDF
-            || current.metadata.reference.subject != reference.subject
-            || current.metadata.reference.kind != reference.kind
-            || current.metadata.byte_size != document.metadata.byte_size
-        {
-            return Err(Error::InvalidPdf);
-        }
-        let metadata = self.put(client, reference, &encrypted, PDF).await?;
+        let metadata = self
+            .store(
+                client,
+                reference,
+                &encrypted,
+                PDF,
+                (None, None),
+                Some(&document.metadata),
+            )
+            .await?;
         let produced_at = self.clock(&*client).await?;
         Ok(source.encrypted_copy(metadata, self.scope.user(), produced_at))
     }
@@ -984,7 +984,7 @@ impl<O: Owner> Owned<'_, O> {
         bytes: &[u8],
         content_type: &str,
     ) -> Result<Metadata> {
-        self.store(client, reference, bytes, content_type, None, None)
+        self.store(client, reference, bytes, content_type, (None, None), None)
             .await
     }
     /// Like `put`, for a document wanted only briefly (a prepared report
@@ -1002,8 +1002,15 @@ impl<O: Owner> Owned<'_, O> {
         if days <= 0 {
             return Err(Error::Invalid);
         }
-        self.store(client, reference, bytes, content_type, None, Some(days))
-            .await
+        self.store(
+            client,
+            reference,
+            bytes,
+            content_type,
+            (None, Some(days)),
+            None,
+        )
+        .await
     }
     /// Like `put`, but the document is records-grade from publication: it has a
     /// retain-until (and optionally a legal hold) instead of an expiry. The
@@ -1024,7 +1031,7 @@ impl<O: Owner> Owned<'_, O> {
             reference,
             bytes,
             content_type,
-            Some(retention),
+            (Some(retention), None),
             None,
         )
         .await
@@ -1035,9 +1042,10 @@ impl<O: Owner> Owned<'_, O> {
         reference: Reference,
         bytes: &[u8],
         content_type: &str,
-        retention: Option<Retention>,
-        expiry_days: Option<i64>,
+        policy: (Option<Retention>, Option<i64>),
+        source: Option<&Metadata>,
     ) -> Result<Metadata> {
+        let (retention, expiry_days) = policy;
         if !bounded(&reference.subject, 255)
             || !bounded(&reference.kind, 100)
             || !bounded(content_type, 255)
@@ -1102,6 +1110,9 @@ impl<O: Owner> Owned<'_, O> {
         self.owner
             .lock_access(&tx, self.scope, self.company)
             .await?;
+        if let Some(source) = source {
+            self.check_copy_source(&tx, source).await?;
+        }
         let row = self.fetch(&tx, &id).await?;
         self.authorize(tx.sql(), Operation::Create, Some(&row.metadata.reference))
             .await?;
@@ -1111,6 +1122,9 @@ impl<O: Owner> Owned<'_, O> {
         // Keep this IO synchronous: cancellation must not leave an in-flight
         // writer running after the DB lock is dropped and recovery purges it.
         storage::io(|| storage::write(&row.root, &id, bytes))?;
+        if let Some(source) = source {
+            self.check_copy_source(&tx, source).await?;
+        }
         self.authorize(tx.sql(), Operation::Create, Some(&row.metadata.reference))
             .await?;
         let mut row = self.transition(&mut tx, &row, "ready").await?;
@@ -1122,6 +1136,28 @@ impl<O: Owner> Owned<'_, O> {
         self.audit(&tx, &row, "artifacts.publish").await?;
         tx.commit().await?;
         Ok(row.metadata)
+    }
+
+    async fn check_copy_source(
+        &self,
+        tx: &MutationTransaction<'_>,
+        expected: &Metadata,
+    ) -> Result<()> {
+        let row = self.fetch(tx, &expected.id).await?;
+        self.authorize(tx.sql(), Operation::Read, Some(&row.metadata.reference))
+            .await?;
+        if !row.ready || row.deleted || row.expired || row.purged {
+            return Err(Error::NotFound);
+        }
+        if row.metadata.sha256 != expected.sha256
+            || row.metadata.content_type != expected.content_type
+            || row.metadata.byte_size != expected.byte_size
+            || row.metadata.reference.subject != expected.reference.subject
+            || row.metadata.reference.kind != expected.reference.kind
+        {
+            return Err(Error::InvalidPdf);
+        }
+        Ok(())
     }
     /// Lock, reauthorize, verify byte count/digest, and commit read evidence
     /// before returning any bytes. Never cache this result for another caller.
