@@ -1597,6 +1597,7 @@ pub(super) async fn detail(
         .allow_empty()
         .status(statuses.get(name));
         field.id_value = id.to_string();
+        field.save_event = "save_structured_field".into();
         field.editable = editable;
         field.class = "font-mono text-xs".into();
         field.input_class = "font-mono text-xs".into();

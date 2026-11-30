@@ -1380,14 +1380,23 @@ impl CompanyPage {
                 };
                 self.statuses.put("time_zone", status);
             }
-            "save_legal_entity_type" if self.operation == "detail" => {
+            "save_legal_entity_type" | "save_structured_field" if self.operation == "detail" => {
                 let id = get("id").parse().map_err(|_| Error::Invalid)?;
                 if self.id != Some(id) {
                     return Err(Error::Invalid);
                 }
+                let field = if get("type") == "save_legal_entity_type" {
+                    "legal_entity_type_id"
+                } else {
+                    let field = get("field");
+                    if !["metadata", "scope_activities"].contains(&field) {
+                        return Err(Error::Invalid);
+                    }
+                    field
+                };
                 let edit = Edit {
                     id,
-                    field: "legal_entity_type_id".into(),
+                    field: field.into(),
                     value: get("value").into(),
                     version: get("version").parse().map_err(|_| Error::Invalid)?,
                 };
