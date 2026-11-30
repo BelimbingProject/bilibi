@@ -61,9 +61,9 @@ A contract declares:
 ### 2. Rules that hold for every caller
 
 - **Agents act as the human.** The person is the actor. The agent is a facet on the scope. Separation of duties still applies: an agent cannot approve what its person may not approve.
-- **An agent may perform any action its person may perform, and never more.** That includes authority administration (roles, grants, field restrictions, settings, agent connections) and platform actions, when the person holds them. The agent's reach is the person's live capabilities, read afresh on every call.
+- **An agent may perform shared actions its person may perform, and never more.** That includes authority administration and platform actions when the person holds them. The agent's reach is the person's live capabilities, read afresh on every call; the exceptions and temporary gaps are listed below.
 - **Step-up protects sensitive actions** (section 4), for agents and humans alike. A capability alone is not the guard on a sensitive action.
-- **Impersonation is the one exception to agent/person parity.** An agent does not impersonate. The agent acts as its person, and an agent switching to another identity would break that in the audit trail: the actor would no longer be the person who granted the connection. This is a named exception. Every other action follows the parity rule and is guarded by authorization and step-up, not by channel restrictions.
+- **Some actions remain human-only.** Impersonation would break the audit trail because the actor would no longer be the person who granted the connection. Consent, review decisions and certain credential actions also require the person to act directly. Other parity gaps are temporary and tracked in [issue 1011](https://github.com/BelimbingProject/bilibi/issues/1011); the [browser action inventory](../../../apps/base/agent_api/README.md#browser-action-inventory) classifies each exception.
 - **Reads and searches are first-class.** Search, describe, guide and read are contracts too. They are cheap, fresh and capability-filtered.
 - **Writes are dry run, then commit.** The client shows the owner review and waits for the person's explicit approval before submitting the unchanged operations. [Agent API owns the plan and rollback contract](../../../apps/base/agent_api/README.md#reviewed-safe-writes).
 - **Operating rule: a human is present for every agent write and approves it in the harness.** The human enforces this rule. Bilibi does not technically verify the approval: the same agent credential can preview and commit (`apps/base/agent_api/src/plans.rs`). Bilibi's enforced controls are authorization (the capability check) and the tenant's step-up policy (2FA, section 4, `apps/base/step_up/README.md`).
@@ -126,7 +126,7 @@ The registry is `base/agent_api` (`apps/base/agent_api/README.md`):
 
 **Platform slices** (the record sets the direction; what is built is in "Status of each door today"):
 
-- The registry becomes channel-agnostic. A contract may declare the channels allowed to call it for technical reasons. There is no general human-only option. Sensitive actions are expressed through authorization and step-up. Impersonation is the one named exception to agent/person parity (section 2).
+- A contract may declare the channels allowed to call it for technical reasons. Sensitive shared actions use authorization and step-up. Browser actions without a shared contract are classified as human-only or temporary in the [browser action inventory](../../../apps/base/agent_api/README.md#browser-action-inventory).
 - GUI write events invoke contracts. Pages keep rendering and live patching.
 - A platform check (boot or CI) refuses a page write event that names no registered contract. This replaces any separate parity rule.
 - Step-up declarations become a property of the contract. 2FA, the tenant policy and the window rules in section 4 are built on that. The two existing password confirmations (database tables, secret reveal) move onto the same mechanism.
