@@ -238,8 +238,8 @@ connection, ADR 37), and returns a complete HTML document. Styles, images and fo
 embedded (`data:` URLs). Never print user-supplied HTML or URLs, and never log it.
 
 ```rust,ignore
-let metadata = documents.render_inline(&mut client, reference, &json!({})).await?;
-let metadata = documents.render_view(&mut client, reference, &json!({})).await?;
+let metadata = documents.render_inline(db, reference, &json!({})).await?;
+let metadata = documents.render_view(db, reference, &json!({})).await?;
 ```
 
 For a business document from Base Templates, pass its compiled `InlineDocument` to `Owned::render_inline_document`. The owner authorizes the source snapshot before compilation. Artifacts checks `Create` before Chromium starts and rechecks authority at publication. The document carries a typed A4 or Letter choice into Chromium. The other rendering methods keep the installation's paper setting.

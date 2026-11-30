@@ -238,7 +238,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(matches!(
         store
             .for_owner(&peer, company, &owner)
-            .render_inline_document(client, reference, document, &PdfOptions::default())
+            .render_inline_document(db, reference, document, &PdfOptions::default())
             .await,
         Err(bilibi_artifacts::Error::Database(Error::Forbidden)),
     ));
@@ -268,9 +268,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .template_version("1")
             .data_version("1");
         let pdf = documents
-            .render_inline_document(client, reference, document, &options)
+            .render_inline_document(db, reference, document, &options)
             .await?;
-        let read = documents.read(client, &pdf.document.id).await?;
+        let read = documents
+            .read(db.get_mut().await?, &pdf.document.id)
+            .await?;
         assert!(read.bytes.starts_with(b"%PDF-"));
         std::fs::write(out.join(name), read.bytes)?;
     }

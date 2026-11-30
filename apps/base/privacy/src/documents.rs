@@ -510,18 +510,22 @@ pub(crate) async fn certificate(
             legal_hold: false,
             reason: Some("Data-subject erasure certificate".into()),
         });
-    let rendered = privacy
+    let owned = privacy
         .artifacts
-        .for_owner(scope, request.company, &DOCUMENTS)
-        .render_inline_with(
-            client,
-            Reference {
-                subject: format!("request:{}", request.id),
-                kind: CERTIFICATE.into(),
-            },
-            &data,
-            &options,
-        )
+        .for_owner(scope, request.company, &DOCUMENTS);
+    let reference = Reference {
+        subject: format!("request:{}", request.id),
+        kind: CERTIFICATE.into(),
+    };
+    let prepared = owned
+        .prepare_html(client, &reference, &data, &options)
+        .await
+        .map_err(render_error)?;
+    let bytes = bilibi_artifacts::Artifacts::print_prepared(prepared)
+        .await
+        .map_err(render_error)?;
+    let rendered = owned
+        .persist_pdf(client, reference, &bytes, &options)
         .await
         .map_err(render_error)?;
     Ok(rendered.document.id)

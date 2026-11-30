@@ -233,19 +233,13 @@ impl<O: QueuedPdfOwner> PdfRenderHandler<O> {
         let reference = job.reference.clone();
         let rendered = match request.mode {
             PdfMode::Inline => {
-                let Ok(client) = db.get_mut().await else {
-                    return Outcome::Retry("pdf_database_unavailable");
-                };
                 owned
-                    .render_inline_with(client, reference, &request.data, &request.options)
+                    .render_inline_with(db, reference, &request.data, &request.options)
                     .await
             }
             PdfMode::View => {
-                let Ok(client) = db.get_mut().await else {
-                    return Outcome::Retry("pdf_database_unavailable");
-                };
                 owned
-                    .render_view_with(client, reference, &request.data, &request.options)
+                    .render_view_with(db, reference, &request.data, &request.options)
                     .await
             }
             PdfMode::Document => {

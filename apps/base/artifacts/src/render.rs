@@ -12,6 +12,7 @@ use crate::{
     Reference, Result,
 };
 use base64::Engine as _;
+use bilibi_database::Db;
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use hmac::{Hmac, KeyInit, Mac};
@@ -275,12 +276,15 @@ impl Artifacts {
         })
     }
     /// Render an authorized inline document to PDF bytes without storing it.
-    pub async fn print_document(
-        &self,
-        client: &Client,
-        document: InlineDocument,
-    ) -> Result<Vec<u8>> {
-        Self::print_prepared(self.prepare_document(client, document).await?).await
+    pub async fn print_document(&self, db: &mut Db, document: InlineDocument) -> Result<Vec<u8>> {
+        let prepared = self
+            .prepare_document(
+                db.get().await.map_err(bilibi_database::Error::from)?,
+                document,
+            )
+            .await?;
+        db.release();
+        Self::print_prepared(prepared).await
     }
     pub async fn prepare_document(
         &self,
@@ -306,7 +310,8 @@ impl<O: Owner> Owned<'_, O> {
         options: &PdfOptions,
     ) -> Result<PreparedInlineDocument> {
         options.validate()?;
-        self.authorize(client, Operation::Create, Some(reference)).await?;
+        self.authorize(client, Operation::Create, Some(reference))
+            .await?;
         self.store.prepare_document(client, document).await
     }
     /// Print a complete business layout through the same offline renderer as
@@ -314,14 +319,28 @@ impl<O: Owner> Owned<'_, O> {
     /// document. Artifacts rechecks create authority before Chromium and publication.
     pub async fn render_inline_document(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         reference: Reference,
         document: InlineDocument,
         options: &PdfOptions,
     ) -> Result<PdfArtifact> {
-        let prepared = self.prepare_inline_document(client, &reference, document, options).await?;
+        let prepared = self
+            .prepare_inline_document(
+                db.get().await.map_err(bilibi_database::Error::from)?,
+                &reference,
+                document,
+                options,
+            )
+            .await?;
+        db.release();
         let bytes = Artifacts::print_prepared(prepared).await?;
-        self.persist_pdf(client, reference, &bytes, options).await
+        self.persist_pdf(
+            db.get_mut().await.map_err(bilibi_database::Error::from)?,
+            reference,
+            &bytes,
+            options,
+        )
+        .await
     }
 }
 
@@ -354,36 +373,61 @@ impl<O: HtmlOwner> Owned<'_, O> {
     /// Same call rules as `put`; publication reauthorizes.
     pub async fn render_inline(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         reference: Reference,
         data: &Value,
     ) -> Result<Metadata> {
         Ok(self
-            .render_inline_with(client, reference, data, &PdfOptions::default())
+            .render_inline_with(db, reference, data, &PdfOptions::default())
             .await?
             .document)
     }
     /// `render_inline` with provenance versions and optional AES-256 protection.
     pub async fn render_inline_with(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         reference: Reference,
         data: &Value,
         options: &PdfOptions,
     ) -> Result<PdfArtifact> {
+        let prepared = self
+            .prepare_html(
+                db.get().await.map_err(bilibi_database::Error::from)?,
+                &reference,
+                data,
+                options,
+            )
+            .await?;
+        db.release();
+        let bytes = Artifacts::print_prepared(prepared).await?;
+        self.persist_pdf(
+            db.get_mut().await.map_err(bilibi_database::Error::from)?,
+            reference,
+            &bytes,
+            options,
+        )
+        .await
+    }
+
+    pub async fn prepare_html(
+        &self,
+        client: &Client,
+        reference: &Reference,
+        data: &Value,
+        options: &PdfOptions,
+    ) -> Result<PreparedInlineDocument> {
         options.validate()?;
         if !data.is_object() {
             return Err(Error::Invalid);
         }
-        self.authorize(&*client, Operation::Create, Some(&reference))
+        self.authorize(client, Operation::Create, Some(reference))
             .await?;
-        let config = self.store.pdf_config(&*client, None).await?;
+        let config = self.store.pdf_config(client, None).await?;
         let html = self
             .owner
-            .render_html(&*client, self.scope, self.company, &reference, data)
+            .render_html(client, self.scope, self.company, reference, data)
             .await?;
-        let bytes = print_html(&config, html).await?;
-        self.persist_pdf(client, reference, &bytes, options).await
+        Ok(PreparedInlineDocument { config, html })
     }
     /// Like `render_inline`, but the browser fetches the page from this app's
     /// single-use signed `/pdf/render/{token}` URL, which needs
@@ -392,19 +436,19 @@ impl<O: HtmlOwner> Owned<'_, O> {
     /// fresh authorization of the live actor.
     pub async fn render_view(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         reference: Reference,
         data: &Value,
     ) -> Result<Metadata> {
         Ok(self
-            .render_view_with(client, reference, data, &PdfOptions::default())
+            .render_view_with(db, reference, data, &PdfOptions::default())
             .await?
             .document)
     }
     /// `render_view` with provenance versions and optional AES-256 protection.
     pub async fn render_view_with(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         reference: Reference,
         data: &Value,
         options: &PdfOptions,
@@ -413,12 +457,13 @@ impl<O: HtmlOwner> Owned<'_, O> {
         if !data.is_object() {
             return Err(Error::Invalid);
         }
-        self.authorize(&*client, Operation::Create, Some(&reference))
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.authorize(&**client, Operation::Create, Some(&reference))
             .await?;
-        let config = self.store.pdf_config(&*client, None).await?;
+        let config = self.store.pdf_config(&**client, None).await?;
         let setting = |key: &'static str| {
             let settings = &self.store.settings;
-            let client = &*client;
+            let client = &**client;
             async move { settings.get_global(client, key).await.map_err(Error::from) }
         };
         let origin = setting("pdf.render_origin").await?;
@@ -443,6 +488,7 @@ impl<O: HtmlOwner> Owned<'_, O> {
                 .issue(Duration::from_secs(ttl), config.timeout, limit as usize)?;
         let url = format!("{origin}{PREFIX}{}", issued.token);
         let max = config.max_bytes;
+        db.release();
         let mut printing = Abort(tokio::spawn(async move {
             engine::print(&config, engine::Source::Url(url)).await
         }));
@@ -453,18 +499,26 @@ impl<O: HtmlOwner> Owned<'_, O> {
                 request = &mut issued.receiver, if !served => {
                     served = true;
                     let Ok(reply) = request else { continue };
-                    let answer = match self.authorize(&*client, Operation::Create, Some(&reference)).await {
+                    let client = db.get().await.map_err(bilibi_database::Error::from)?;
+                    let answer = match self.authorize(&**client, Operation::Create, Some(&reference)).await {
                         Err(_) => Reply::Refused,
-                        Ok(()) => match self.html(&*client, &reference, data, max).await {
+                        Ok(()) => match self.html(&**client, &reference, data, max).await {
                             Ok(html) => Reply::Html(html),
                             Err(_) => Reply::Failed,
                         },
                     };
+                    db.release();
                     let _ = reply.send(answer);
                 }
             }
         };
         drop(issued);
-        self.persist_pdf(client, reference, &bytes, options).await
+        self.persist_pdf(
+            db.get_mut().await.map_err(bilibi_database::Error::from)?,
+            reference,
+            &bytes,
+            options,
+        )
+        .await
     }
 }
