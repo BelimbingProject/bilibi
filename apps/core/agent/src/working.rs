@@ -370,10 +370,12 @@ impl WriteHandler for SwitchTenant {
             })
             .await?;
             let (home_tenant, home_user) = (connection.tenant, connection.user);
-            let committing = scope
-                .agent()
-                .and_then(|agent| agent.trace().strip_prefix("review-"))
-                .map(str::to_owned);
+            let switched: std::time::SystemTime = tx
+                .sql()
+                .query_one("SELECT clock_timestamp()", &[])
+                .await
+                .map_err(Error::from)?
+                .get(0);
             let holder = connection.enabled_session.clone();
             let reviews = access.reviews.clone();
             tx.after_commit(move || {
@@ -384,7 +386,7 @@ impl WriteHandler for SwitchTenant {
                             .cancel_connection_session(
                                 id,
                                 &session,
-                                committing.as_deref(),
+                                Some(switched),
                                 "The AI connection moved to another tenant.",
                             )
                             .await;
@@ -528,14 +530,14 @@ fn tenants_output() -> Value {
     json!({"type":"array","items":{"type":"object","description":"One tenant your person belongs to: id, name, current (this connection works there now) and own (the tenant the connection was approved in)."}})
 }
 fn switch_output() -> Value {
-    json!({"type":"object","description":"Review: summary, the tenant or company, where the connection works now and what changes. Commit: the tenant or company the connection works in from the next request."})
+    json!({"type":"object","x-plan-only":true,"description":"Review: summary, the tenant or company, where the connection works now and what changes. Commit: the tenant or company the connection works in from the next request. Never opened in a review card: use plan and commit."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS,"core/agent.working",Provenance { module:"core/agent",source:file!(),line:line!() },&Definitions {
     operations:&[
         Operation { key:TENANTS,title:"List the tenants you can work in",summary:"The tenants your person belongs to, which one this AI connection works in now, and which one it was approved in.",keywords:&["tenant","switch","workspace","membership","customer","current"],capability:SIGNED_IN,input:empty_schema,output:tenants_output,handler:Handler::Read(&Tenants),channels:AGENT_ONLY,step_up:&[] },
-        Operation { key:SWITCH_TENANT,title:"Switch the tenant this AI works in",summary:"Move this AI connection into another tenant your person belongs to (core.agent.tenant.list), with the browser tenant switcher's checks. Show the review, commit after approval; step_up_required asks for your person's code as step_up_code. Later requests run there with that membership's permissions; the own tenant_id moves back. If refused for sign-in, your person signs in to that tenant in the browser. Their browser switch still controls this connection.",keywords:&["tenant","switch","workspace","membership","change","enter","move"],capability:SIGNED_IN,input:tenant_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchTenant),channels:AGENT_ONLY,step_up:&[bilibi_user::SIGN_IN] },
-        Operation { key:SWITCH_COMPANY,title:"Switch the company this AI works in",summary:"Choose the company of the current tenant this AI connection works in, as the top-bar company switcher does in the browser.",keywords:&["company","switch","desk","workplace","current","change"],capability:SIGNED_IN,input:company_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchCompany),channels:AGENT_ONLY,step_up:&[] },
+        Operation { key:SWITCH_TENANT,title:"Switch the tenant this AI works in",summary:"Move this AI connection into another tenant your person belongs to (core.agent.tenant.list), with the browser tenant switcher's checks. Plan and commit only, never a review_entries card: show the plan, commit after approval; step_up_required asks for your person's code as step_up_code. Later requests run there with that membership's permissions; the own tenant_id moves back. If refused for sign-in, your person signs in to that tenant in the browser. Their browser switch still controls this connection.",keywords:&["tenant","switch","workspace","membership","change","enter","move"],capability:SIGNED_IN,input:tenant_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchTenant),channels:AGENT_ONLY,step_up:&[bilibi_user::SIGN_IN] },
+        Operation { key:SWITCH_COMPANY,title:"Switch the company this AI works in",summary:"Choose the company of the current tenant this AI connection works in, as the top-bar company switcher does in the browser. Plan and commit only, never a review_entries card.",keywords:&["company","switch","desk","workplace","current","change"],capability:SIGNED_IN,input:company_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchCompany),channels:AGENT_ONLY,step_up:&[] },
     ],
         guides: &[],
 }) }
