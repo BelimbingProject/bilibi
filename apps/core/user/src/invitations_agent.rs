@@ -228,14 +228,11 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 36).
             let facts = match client.transaction() {
                 Some(tx) => review(self, tx, scope, input).await?,
-                None => {
-                    let pooled = users()?.db.get().await.map_err(Error::from)?;
-                    review(self, &**pooled, scope, input).await?
-                }
+                None => review(self, client.sql_client().await?, scope, input).await?,
             };
             if matches!(self, Self::Create) {
                 let email = validate_email(&bilibi_agent_api::text_field(input, "email"))
@@ -294,8 +291,8 @@ impl ReadHandler for List {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let users = users()?;
-            let client = users.db.get().await.map_err(Error::from)?;
-            let open = users.open_member_invitations(&**client, scope).await?;
+            let client = _client.sql_client().await?;
+            let open = users.open_member_invitations(client, scope).await?;
             Ok(Output::Data(Data::Json(json!({
                 "invitations": open.iter().map(|open| json!({
                     "invitation_id": open.id, "user_id": open.user, "name": open.name,

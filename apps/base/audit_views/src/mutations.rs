@@ -91,7 +91,6 @@ fn builtins() -> Vec<BuiltinColumn> {
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
@@ -269,20 +268,20 @@ impl Mutations {
 
     /// Reads the page and the reader's clock. An out-of-range page lands on
     /// the last real page instead of an empty one with no pager.
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let mut client = self.pages.db.get().await?;
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        let client = db.get_mut().await?;
         let display = self.pages.display(&**client, scope).await?;
         let (since, until, range_error) = self.period.resolve(&display);
         let mut page =
-            bilibi_audit::list_mutations(&mut client, scope, &self.query(since, until)).await?;
+            bilibi_audit::list_mutations(&mut *client, scope, &self.query(since, until)).await?;
         // A read that timed out has no total to clamp against.
         if !page.timed_out
             && self
                 .list
                 .clamp_to_last_page(page.total_entries.div_ceil(self.list.page_size), true)
         {
-            page =
-                bilibi_audit::list_mutations(&mut client, scope, &self.query(since, until)).await?;
+            page = bilibi_audit::list_mutations(&mut *client, scope, &self.query(since, until))
+                .await?;
         }
         // The rows changed: ListColumns forgets an unfinished add box, and an
         // open diff belongs to a row no longer shown.
@@ -298,14 +297,19 @@ impl Mutations {
         Ok(())
     }
 
-    pub(crate) async fn view(&mut self, scope: &Scope, requery: bool) -> Result<String> {
+    pub(crate) async fn view(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        requery: bool,
+    ) -> Result<String> {
         if requery || self.shown.is_none() {
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         }
         let shown = self.shown.as_ref().ok_or(Error::Internal)?;
         let mut entries = shown.page.entries.clone();
         {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             withhold(&**client, scope, &mut entries).await?;
         }
         let form = self.list.filters_form();
@@ -619,7 +623,7 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let html = Mutations::new(self.clone(), request.query)?
-                .view(scope, true)
+                .view(request.db, scope, true)
                 .await?;
             Ok(PageBody {
                 html,
@@ -690,7 +694,7 @@ impl LiveState<Scope, Error> for Mutations {
                         Some("browser_timezone") => self.period.browser_timezone(get("timezone")),
                         Some(kind) => {
                             let display = {
-                                let client = self.pages.db.get().await?;
+                                let client = request.db.get().await?;
                                 self.pages.display(&**client, request.scope).await?
                             };
                             match self.period.event(kind, event, &display)? {
@@ -703,7 +707,7 @@ impl LiveState<Scope, Error> for Mutations {
                     }
                 }
             }
-            let html = self.view(request.scope, requery).await?;
+            let html = self.view(request.db, request.scope, requery).await?;
             let mut query = self.list.to_params();
             query.extend(self.period.url());
             Ok(LiveBody {

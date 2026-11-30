@@ -32,6 +32,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let url = std::env::var("DATABASE_URL")?;
     let root = PathBuf::from(std::env::var("RESTORE_POLICY_ROOT")?);
     std::fs::create_dir_all(&root)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the installer walkthrough checks the database the way the installer host does: its own connection"
+    )]
     let (client, connection) = tokio_postgres::connect(&url, NoTls).await?;
     tokio::spawn(async move { connection.await.unwrap() });
     assert!(

@@ -1,5 +1,6 @@
 //! Personal reminder defaults on the Calendar tab of My settings.
 use super::{refusal, reminder_choices, render, sentences, Pages, Refusal};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -7,11 +8,11 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 
-pub(super) async fn settings(pages: &Pages, scope: &Scope) -> Result<Html> {
-    if scope.impersonator().is_some() || !pages.activities.may_create(scope).await? {
+pub(super) async fn settings(db: &Db, pages: &Pages, scope: &Scope) -> Result<Html> {
+    if scope.impersonator().is_some() || !pages.activities.may_create(db, scope).await? {
         return Ok(Html::EMPTY);
     }
-    let defaults = pages.activities.reminder_defaults(scope).await?;
+    let defaults = pages.activities.reminder_defaults(db, scope).await?;
     let minutes = defaults.minutes.as_deref();
     let required = Attrs {
         required: true,
@@ -73,6 +74,7 @@ pub(super) async fn settings(pages: &Pages, scope: &Scope) -> Result<Html> {
 }
 
 pub(super) async fn save(
+    db: &mut Db,
     pages: &Pages,
     scope: &Scope,
     credential: &str,
@@ -100,7 +102,7 @@ pub(super) async fn save(
         "save_reminder_defaults",
         "core.activity.set_reminder_defaults",
     );
-    match pages.contracts.submit(&call, input).await {
+    match pages.contracts.submit(db, &call, input).await {
         Ok(_) => Ok((StatusKind::Success, "Reminder defaults saved.".into())),
         Err(error) => {
             let message = match refusal(

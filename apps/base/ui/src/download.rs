@@ -16,6 +16,9 @@ pub struct DownloadRequest<'a, Context> {
     pub scope: &'a Context,
     pub path: &'a HashMap<String, String>,
     pub query: &'a HashMap<String, String>,
+    /// This request's unit of work (ADR 36): the one connection the owner
+    /// reads through. Never keep it past `serve`.
+    pub db: &'a mut bilibi_database::Db,
 }
 
 /// How the browser treats the file: saved under its name, or shown in the tab

@@ -4,7 +4,7 @@
 #[tokio::main]
 async fn main() -> bilibi_database::Result<()> {
     let url = std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?;
-    bilibi_walkthrough_fixture::install(&bilibi_database::pool(&url)?).await?;
+    bilibi_walkthrough_fixture::install(&mut bilibi_database_pool::pool(&url)?.open()).await?;
     println!(
         "Walkthrough fixture installed; every account's password is {}.",
         bilibi_walkthrough_fixture::PASSWORD

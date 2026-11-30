@@ -4,6 +4,7 @@
 //! shows them the same way through these, so a page never re-implements the
 //! retired mark, the held-value option or the access rule.
 use crate::definitions::{CustomFields, Definition, Kind};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_records::{Reference, Resolved};
 use bilibi_tenancy::Scope;
@@ -103,25 +104,27 @@ impl CustomFields {
     /// connections: call it from a page, never inside a write's preview.
     pub async fn references(
         &self,
+        db: &mut Db,
         scope: &Scope,
         definition: &Definition,
         ids: &[&str],
     ) -> Result<Vec<Resolved>> {
         let kind = definition.target.as_deref().ok_or(Error::Internal)?;
         let references: Vec<Reference> = ids.iter().map(|id| Reference::new(kind, *id)).collect();
-        self.records.resolve(scope, &references).await
+        self.records.resolve(db, scope, &references).await
     }
 
     /// The records of a record field's kind whose name matches `text`, as
     /// picker hits, among those the reader may select.
     pub async fn reference_hits(
         &self,
+        db: &mut Db,
         scope: &Scope,
         definition: &Definition,
         text: &str,
     ) -> Result<Vec<PickerHit>> {
         let kind = definition.target.as_deref().ok_or(Error::Internal)?;
-        let hits = self.records.search(scope, &[kind], text).await?;
+        let hits = self.records.search(db, scope, &[kind], text).await?;
         Ok(self.records.picker_hits(&hits))
     }
 }

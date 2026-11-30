@@ -45,6 +45,7 @@ bilibi-watchers.workspace = true
 jiff.workspace = true
 
 [dev-dependencies]
+bilibi-database-pool.workspace = true
 bilibi-base.workspace = true
 bilibi-core.workspace = true
 bilibi-privacy.workspace = true

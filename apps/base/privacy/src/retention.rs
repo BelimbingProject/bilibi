@@ -10,6 +10,7 @@
 use crate::{runner, Privacy, RETENTION_VIEW};
 use bilibi_audit::Minimum;
 use bilibi_authz::{SystemAuthentication, SystemScope};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Catalog, Entry, Module, RegistryError, Result as RegistryResult};
 use bilibi_party_ids::OrganisationId;
@@ -806,11 +807,16 @@ pub(crate) struct SweepJob {
     pub(crate) authentication: Arc<Authentication>,
 }
 impl Handler for SweepJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> JobFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> JobFuture<'a> {
         Box::pin(async move {
             self.schedule
-                .run(execution, args, |_| async move {
-                    match self.run().await {
+                .run(db, execution, args, async move |db, _| {
+                    match self.run(db).await {
                         Ok(()) => Outcome::Completed,
                         Err(_) => Outcome::Retry("retention_sweep_failed"),
                     }
@@ -820,14 +826,14 @@ impl Handler for SweepJob {
     }
 }
 impl SweepJob {
-    async fn run(&self) -> Result<()> {
-        let mut client = self.privacy.db.get().await?;
+    async fn run(&self, db: &mut Db) -> Result<()> {
+        let client = db.get_mut().await?;
         // One tenant's failure does not stop the others; the run retries.
         let mut failed = false;
-        for tenant in tenants(&client).await? {
+        for tenant in tenants(client).await? {
             failed |= self
                 .privacy
-                .sweep_tenant(&mut client, &self.authentication, tenant)
+                .sweep_tenant(&mut *client, &self.authentication, tenant)
                 .await
                 .is_err();
         }
@@ -846,11 +852,16 @@ pub(crate) struct ExportPurgeJob {
     pub(crate) authentication: Arc<Authentication>,
 }
 impl Handler for ExportPurgeJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> JobFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> JobFuture<'a> {
         Box::pin(async move {
             self.schedule
-                .run(execution, args, |_| async move {
-                    match self.run().await {
+                .run(db, execution, args, async move |db, _| {
+                    match self.run(db).await {
                         Ok(true) => Outcome::Completed,
                         _ => Outcome::Retry("export_purge_failed"),
                     }
@@ -860,14 +871,14 @@ impl Handler for ExportPurgeJob {
     }
 }
 impl ExportPurgeJob {
-    async fn run(&self) -> Result<bool> {
-        let mut client = self.privacy.db.get().await?;
+    async fn run(&self, db: &mut Db) -> Result<bool> {
+        let client = db.get_mut().await?;
         let mut whole = true;
-        for tenant in tenants(&client).await? {
+        for tenant in tenants(client).await? {
             let system =
                 SystemScope::rehydrate(&**client, tenant, Some(bilibi_schedule::PRINCIPAL)).await?;
             let scope = self.authentication.for_system(&**client, &system).await?;
-            whole &= crate::documents::purge_exports(&self.privacy, &mut client, &scope)
+            whole &= crate::documents::purge_exports(&self.privacy, &mut *client, &scope)
                 .await
                 .unwrap_or(false);
         }

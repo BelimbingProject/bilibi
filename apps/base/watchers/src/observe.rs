@@ -16,6 +16,7 @@
 use crate::definition::Definition;
 use crate::run::{record_revision, RUN_VERSION};
 use crate::store::Watchers;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_grid::FieldType;
 use bilibi_queue::Execution;
@@ -286,12 +287,13 @@ impl Watchers {
     /// the provider works. Returns the observation to keep.
     pub(crate) async fn ask(
         &self,
+        db: &mut Db,
         principal: &Scope,
         observe: &Observe,
         facts: &Map<String, Value>,
     ) -> Result<Value> {
         let provider = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             self.settings
                 .get(
                     &**client,
@@ -311,6 +313,7 @@ impl Watchers {
         let answer = self
             .ai
             .generate(
+                db,
                 principal,
                 bilibi_ai::Request {
                     module: "base/watchers",
@@ -404,12 +407,13 @@ pub(crate) struct Queued<'a> {
 /// nothing. A call interrupted by a crash is kept as `interrupted`, never
 /// asked twice.
 pub(crate) async fn before_conditions(
+    db: &mut Db,
     watchers: &Watchers,
     execution: &Execution,
     scope: &Scope,
     run: Queued<'_>,
-    mut client: bilibi_database::Connection,
-) -> Result<Option<bilibi_database::Connection>> {
+) -> Result<bool> {
+    let client = db.get_mut().await?;
     let tenant = scope.tenant();
     let id = run.id;
     let observing: bool = client
@@ -420,11 +424,9 @@ pub(crate) async fn before_conditions(
         .await?
         .get(0);
     if !observing {
-        return Ok(Some(client));
+        return Ok(false);
     }
-    let mut tx = execution
-        .begin(&mut client, "watchers.run.observing")
-        .await?;
+    let mut tx = execution.begin(client, "watchers.run.observing").await?;
     let Some(row) = tx
         .sql()
         .query_opt(
@@ -434,7 +436,7 @@ pub(crate) async fn before_conditions(
         .await?
     else {
         tx.rollback().await?;
-        return Ok(Some(client));
+        return Ok(false);
     };
     let definition =
         Definition::parse(&row.get::<_, Value>(3), &mut Vec::new()).ok_or(Error::Invalid)?;
@@ -445,7 +447,7 @@ pub(crate) async fn before_conditions(
         .is_some()
     {
         tx.rollback().await?;
-        return Ok(Some(client));
+        return Ok(false);
     }
     let saved: Option<Value> = row.get(8);
     if let Some(saved) = saved {
@@ -455,7 +457,7 @@ pub(crate) async fn before_conditions(
         } else {
             tx.rollback().await?;
         }
-        return Ok(Some(client));
+        return Ok(false);
     }
     let trigger = watchers.trigger(row.get(0)).ok_or(Error::Invalid)?;
     let version = trigger.definition.version;
@@ -482,14 +484,14 @@ pub(crate) async fn before_conditions(
         Err(code) => {
             keep_observation(&mut tx, id, unavailable(code), None).await?;
             tx.commit().await?;
-            return Ok(Some(client));
+            return Ok(false);
         }
     };
     let revision = record_revision(facts.get(version))?;
     if let Some(reason) = watchers.observation_available(tx.sql(), scope).await? {
         keep_observation(&mut tx, id, unavailable(reason), None).await?;
         tx.commit().await?;
-        return Ok(Some(client));
+        return Ok(false);
     }
     let spent = watchers.spend_observation(&mut tx, scope).await?;
     let kept = if spent {
@@ -506,25 +508,23 @@ pub(crate) async fn before_conditions(
     if !kept {
         // Another attempt got here first: keep its budget and its answer.
         tx.rollback().await?;
-        return Ok(Some(client));
+        return Ok(false);
     }
     tx.commit().await?;
     if !spent {
-        return Ok(Some(client));
+        return Ok(false);
     }
-    drop(client);
-    let mut observation = watchers.ask(scope, observe, &facts).await?;
+    // No connection waits on the provider.
+    db.release();
+    let mut observation = watchers.ask(db, scope, observe, &facts).await?;
     if observation["state"] == "observed" {
         observation["record_revision"] = json!(revision);
     }
-    let mut client = watchers.db.get().await?;
-    let mut tx = execution
-        .begin(&mut client, "watchers.run.observed")
-        .await?;
+    let client = db.get_mut().await?;
+    let mut tx = execution.begin(client, "watchers.run.observed").await?;
     keep_observation(&mut tx, id, observation, Some("pending")).await?;
     tx.commit().await?;
-    drop(client);
-    Ok(None)
+    Ok(true)
 }
 
 /// Keeps `observation` on a queued run whose observation is still in state

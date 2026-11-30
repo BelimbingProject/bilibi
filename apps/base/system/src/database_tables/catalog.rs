@@ -301,7 +301,7 @@ pub(super) struct Rows {
 }
 
 pub(super) async fn rows(
-    client: &mut bilibi_database::Connection,
+    client: &mut tokio_postgres::Client,
     table: &Table,
     columns: &[Projected<'_>],
     query: &RowQuery<'_>,

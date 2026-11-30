@@ -7,7 +7,8 @@
 //! job and ran about one job a second. Explicit disposable DB only. The checks
 //! fail the executable when the observed state breaks the contract.
 use bilibi_authz::{grants::Grants, SystemPrincipalDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{pool, Error, MutationBoundary, MutationTransaction, Result};
+use bilibi_database::Db;
+use bilibi_database::{Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance, Services};
 use bilibi_queue::{
     Config, Ended, Ending, EndingBinding, EndingFuture, EndingService, Execution, Executor,
@@ -54,7 +55,7 @@ inventory::submit! { Contribution::new(HANDLERS, WORKER, Provenance { module: "b
 /// Finishes at once, or fails with a retryable code.
 struct Quick;
 impl Handler for Quick {
-    fn perform<'a>(&'a self, _: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(&'a self, _db: &'a mut Db, _: &'a Execution, args: Value) -> HandlerFuture<'a> {
         Box::pin(async move {
             match args["mode"].as_str() {
                 Some("fail") => Outcome::Retry("walkthrough_failure"),
@@ -114,13 +115,23 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     db.get().await?.batch_execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,'companies.update',true) ON CONFLICT DO NOTHING").await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -141,9 +152,7 @@ async fn main() -> Result<()> {
     let queue = services.get::<Queue>("base/queue.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let actor = authentication
         .authenticate(&**client, 1, 1, String::new())
         .await?;
@@ -163,6 +172,7 @@ async fn main() -> Result<()> {
     tx.commit().await?;
     let executor = Executor::from_services(
         &services,
+        &pool,
         Config {
             concurrency: 1,
             poll_interval: Duration::from_secs(1),
@@ -273,7 +283,7 @@ async fn main() -> Result<()> {
         .await?;
     services
         .get::<Grants>("base/authz.grants")?
-        .set_system(&admin, PRINCIPAL, "companies.update", Some(true))
+        .set_system(db, &admin, PRINCIPAL, "companies.update", Some(true))
         .await?;
     // No executor runs: enqueue and cancel them through the owner command.
     let mut tx = boundary
@@ -296,6 +306,7 @@ async fn main() -> Result<()> {
     let poll = Duration::from_secs(10);
     let executor = Executor::from_services(
         &services,
+        &pool,
         Config {
             concurrency: 1,
             poll_interval: poll,

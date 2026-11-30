@@ -1,6 +1,7 @@
 //! Trusted structural reconciliation, outbox retry and delivered-event retention.
 //! This schedule is unreviewed/disabled until an operator enables it.
 use crate::{outbox, Engine};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
@@ -74,22 +75,24 @@ impl Engine {
     /// It never impersonates a history actor or changes owner business state.
     pub async fn maintain_workflows(
         &self,
+        db: &mut Db,
         scope: &Scope,
         limit: i64,
         keep_days: i64,
     ) -> Result<MaintenanceSummary> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         let scope = self.live(&tx, scope).await?;
         bilibi_authz::authorize_operator(&*tx, &scope, EXECUTE).await?;
         tx.commit().await?;
-        drop(client);
-        self.maintenance_batch(limit, limit, keep_days).await
+        db.release();
+        self.maintenance_batch(db, limit, limit, keep_days).await
     }
     /// `limit` bounds the events delivered, the rows pruned and each tenant's
     /// approval page; `runs` bounds the running process runs visited.
     pub(crate) async fn maintenance_batch(
         &self,
+        db: &mut Db,
         limit: i64,
         runs: i64,
         keep_days: i64,
@@ -102,10 +105,10 @@ impl Engine {
         }
         // Delivery and pruning come first, so neither waits for the sweeps
         // or is lost when a sweep fails or outlasts the attempt.
-        let delivery = self.deliver_due_transitions(limit).await;
-        let pruned = self.prune_delivered(limit, keep_days).await;
-        let runs = self.sweep_processes(runs).await;
-        let approvals = self.sweep_approvals(limit).await;
+        let delivery = self.deliver_due_transitions(db, limit).await;
+        let pruned = self.prune_delivered(db, limit, keep_days).await;
+        let runs = self.sweep_processes(db, runs).await;
+        let approvals = self.sweep_approvals(db, limit).await;
         let (delivery, pruned) = (delivery?, pruned?);
         let (reconciled, skipped) = runs?;
         approvals?;
@@ -116,8 +119,8 @@ impl Engine {
             pruned,
         })
     }
-    async fn prune_delivered(&self, limit: i64, keep_days: i64) -> Result<u64> {
-        let client = self.db.get().await?;
+    async fn prune_delivered(&self, db: &Db, limit: i64, keep_days: i64) -> Result<u64> {
+        let client = db.get().await?;
         // Pending/leased/failed deliveries and append-only business facts are
         // never deleted. SKIP LOCKED avoids a concurrent dispatcher.
         let pruned = client.execute("DELETE FROM base_workflow_transition_outbox WHERE id IN (SELECT id FROM base_workflow_transition_outbox WHERE delivered_at<clock_timestamp()-make_interval(days=>$1::integer) AND lease_token IS NULL ORDER BY delivered_at,id LIMIT $2 FOR UPDATE SKIP LOCKED)", &[&(keep_days as i32),&limit]).await?;
@@ -130,19 +133,24 @@ pub(crate) struct Maintenance {
     pub settings: Arc<Settings>,
 }
 impl Handler for Maintenance {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
             let result = async {
-                let client = self.engine.db.get().await?;
+                let client = db.get().await?;
                 let days = self
                     .settings
                     .get_global(&**client, RETENTION_DAYS)
                     .await?
                     .as_i64()
                     .ok_or(Error::Invalid)?;
-                drop(client);
+                db.release();
                 self.engine
-                    .maintenance_batch(100, RUNS_PER_PASS, days)
+                    .maintenance_batch(db, 100, RUNS_PER_PASS, days)
                     .await
             }
             .await;

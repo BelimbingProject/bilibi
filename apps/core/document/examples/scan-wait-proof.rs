@@ -16,7 +16,6 @@
 //!
 //! `BILIBI_DOCUMENT_SCAN_WAIT_PROOF=disposable BILIBI_DOCUMENT_SCAN_WAIT_ROOT=…
 //! DATABASE_URL=… cargo run -p bilibi-document --example scan-wait-proof --locked`
-use bilibi_database::pool;
 use bilibi_document::{Documents, Draft, ScanStatus, Source, Upload, SERVICE};
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_queue::{Config, Executor};
@@ -92,8 +91,10 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_DOCUMENT_SCAN_WAIT_PROOF").as_deref() != Ok("disposable") {
         return Err("use a disposable migrated and seeded database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     db.get().await?.batch_execute(
         "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'scan_wait_admin','Scan Wait Admin','human'
             WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id
@@ -125,41 +126,49 @@ async fn main() -> Result<()> {
             )
             .await?;
     }
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:4476")?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:4476")?;
     let media = app.services.get::<Media>("base/media.store")?;
     media.bind_scanner(Arc::new(FixtureScanner))?;
     let documents = app.services.get::<Documents>(SERVICE)?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let scope: Scope = app.security.guard(&login.token).await?;
+    let scope: Scope = app.security.guard(db, &login.token).await?;
     let tenant = scope.tenant();
     let mut proof = Proof { failures: 0 };
 
     // 1. Two uploads wait on a scan that cannot finish: no executor runs.
-    let in_use = |db: &bilibi_database::Db| {
-        let status = db.status();
+    let in_use = |_db: &bilibi_database::Db| {
+        let status = pool.status();
         status.size.saturating_sub(status.available)
     };
-    let baseline = in_use(&db);
+    let baseline = in_use(db);
     let mut uploads = Vec::new();
     for (name, bytes) in [
         ("first.txt", b"first held upload".as_slice()),
         ("second.txt", b"second held upload".as_slice()),
     ] {
         let (documents, scope) = (documents.clone(), scope.clone());
-        uploads.push(tokio::spawn(async move {
-            documents
-                .store_file(
-                    &scope,
-                    Upload {
-                        file_name: name,
-                        bytes,
-                    },
-                )
-                .await
-                .map_err(|e| format!("store {name}: {e:?}"))
+        uploads.push(tokio::spawn({
+            let mut db = pool.open();
+            async move {
+                documents
+                    .store_file(
+                        &mut db,
+                        &scope,
+                        Upload {
+                            file_name: name,
+                            bytes,
+                        },
+                    )
+                    .await
+                    .map_err(|e| format!("store {name}: {e:?}"))
+            }
         }));
     }
     // Sample while both wait: they reach the scanner wait within a second
@@ -169,7 +178,7 @@ async fn main() -> Result<()> {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(10) {
         samples += 1;
-        if in_use(&db) > baseline {
+        if in_use(db) > baseline {
             holding += 1;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -196,10 +205,10 @@ async fn main() -> Result<()> {
         .iter()
         .zip(&stored)
     {
-        let mut client = app.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(&mut client, scope.mutation_context("core.document.create"))
+            .begin(client, scope.mutation_context("core.document.create"))
             .await?;
         let document = documents
             .create(
@@ -232,8 +241,8 @@ async fn main() -> Result<()> {
         drafts.push(public_id);
     }
     proof.check(
-        draft(&db, tenant, ids[0]).await? == (true, true)
-            && draft(&db, tenant, ids[1]).await? == (true, true),
+        draft(db, tenant, ids[0]).await? == (true, true)
+            && draft(db, tenant, ids[1]).await? == (true, true),
         "attaching a held upload retains its Media draft",
     );
 
@@ -241,7 +250,7 @@ async fn main() -> Result<()> {
     // The guard refuses to rewrite a draft's creation time, so it is off for
     // this one statement.
     {
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         tx.batch_execute(
             "ALTER TABLE base_media_attachments DISABLE TRIGGER base_media_attachments_guard",
@@ -260,15 +269,15 @@ async fn main() -> Result<()> {
     }
     let swept = media
         .cleanup_drafts(
-            &mut *db.get().await?,
+            &mut **db.get_mut().await?,
             tenant,
             Duration::from_secs(24 * 3600),
         )
         .await?;
     println!("draft cleanup removed {} draft(s)", swept.removed);
     proof.check(
-        draft_by_id(&db, &drafts[0]).await?.is_some()
-            && draft_by_id(&db, &drafts[1]).await?.is_some(),
+        draft_by_id(db, &drafts[0]).await?.is_some()
+            && draft_by_id(db, &drafts[1]).await?.is_some(),
         "Media's cleanup of day-old drafts spares both waiting uploads",
     );
 
@@ -277,6 +286,7 @@ async fn main() -> Result<()> {
     let worker = tokio::spawn(
         Executor::from_services(
             &app.services,
+            &pool,
             Config {
                 concurrency: 4,
                 poll_interval: Duration::from_millis(200),
@@ -290,7 +300,8 @@ async fn main() -> Result<()> {
         tokio::time::sleep(Duration::from_secs(1)).await;
         settled = true;
         for &id in &ids {
-            settled &= documents.revisions(&scope, id).await?[0].scan_status == ScanStatus::Clean;
+            settled &=
+                documents.revisions(db, &scope, id).await?[0].scan_status == ScanStatus::Clean;
         }
         if settled {
             break;
@@ -300,23 +311,21 @@ async fn main() -> Result<()> {
     worker.await??;
     proof.check(settled, "both scans settle clean once the scanner is back");
     proof.check(
-        draft_by_id(&db, &drafts[0]).await? == Some(false)
-            && draft_by_id(&db, &drafts[1]).await? == Some(false),
+        draft_by_id(db, &drafts[0]).await? == Some(false)
+            && draft_by_id(db, &drafts[1]).await? == Some(false),
         "settling each scan releases its draft to Media's cleanup",
     );
     let swept = media
         .cleanup_drafts(
-            &mut *db
-                .get_detached("the walkthrough's own checking connection")
-                .await?,
+            &mut *bilibi_walkthrough_fixture::checking().await?,
             tenant,
             Duration::from_secs(24 * 3600),
         )
         .await?;
     proof.check(
         swept.removed >= 2
-            && draft_by_id(&db, &drafts[0]).await?.is_none()
-            && draft_by_id(&db, &drafts[1]).await?.is_none(),
+            && draft_by_id(db, &drafts[0]).await?.is_none()
+            && draft_by_id(db, &drafts[1]).await?.is_none(),
         "the next cleanup removes both released drafts",
     );
     if proof.failures > 0 {

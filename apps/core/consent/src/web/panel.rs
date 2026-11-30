@@ -5,6 +5,7 @@
 use super::{event, lift, refusal, render, when, LiftDraft, Pages, Refusal};
 use crate::{Capture, Channel, Current, Decision, NewAddress, Standing, MANAGE, RECORD};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_party_ids::PersonId;
@@ -95,14 +96,20 @@ impl Panel {
         Ok((purpose.to_owned(), channel))
     }
 
-    async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "edit_decision" => {
                 let (purpose, channel) = Self::parse_key(value)?;
                 let key = Self::key(&purpose, channel);
                 // The event checks its capability before any work; the
                 // contract checks again inside its transaction.
-                if !self.pages.consent.may(scope, RECORD).await? {
+                if !self.pages.consent.may(db, scope, RECORD).await? {
                     self.statuses.clear_saved();
                     self.statuses
                         .put(&key, CommitStatus::Error(FORBIDDEN.into()));
@@ -163,7 +170,7 @@ impl Panel {
                 let call = self
                     .pages
                     .call(scope, credential, "record", "core.consent.record");
-                let result = self.pages.contracts.submit(&call, input).await;
+                let result = self.pages.contracts.submit(db, &call, input).await;
                 self.statuses.clear_saved();
                 match result {
                     Ok(_) => {
@@ -203,7 +210,7 @@ impl Panel {
                     .as_str()
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
-                if !self.pages.consent.may(scope, MANAGE).await? {
+                if !self.pages.consent.may(db, scope, MANAGE).await? {
                     self.notice = Some((
                         NoticeKind::Error,
                         "You do not have permission to lift suppressions.".into(),
@@ -211,7 +218,11 @@ impl Panel {
                     return Ok(());
                 }
                 let company = scope.current_company().ok_or(Error::Forbidden)?.get();
-                let suppression = self.pages.consent.suppression(scope, company, id).await?;
+                let suppression = self
+                    .pages
+                    .consent
+                    .suppression(db, scope, company, id)
+                    .await?;
                 if suppression.contact.person != Some(self.person) {
                     return Err(Error::Invalid);
                 }
@@ -230,7 +241,7 @@ impl Panel {
                 let Some(reason) = draft.ready() else {
                     return Ok(());
                 };
-                let outcome = lift(&self.pages, scope, credential, draft, &reason).await?;
+                let outcome = lift(db, &self.pages, scope, credential, draft, &reason).await?;
                 self.lift = None;
                 self.notice = Some(match outcome {
                     Ok(message) => (NoticeKind::Success, message),
@@ -538,17 +549,17 @@ impl Panel {
         Ok(html)
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         let consent = &self.pages.consent;
         let company = scope.current_company().ok_or(Error::Forbidden)?.get();
-        let standing = consent.for_person(scope, company, self.person).await?;
+        let standing = consent.for_person(db, scope, company, self.person).await?;
         let versions = consent
-            .history(scope, company, self.person, None, None)
+            .history(db, scope, company, self.person, None, None)
             .await?;
-        let purposes = consent.purposes(scope).await?;
-        let editable = consent.may(scope, RECORD).await?;
-        let manage = consent.may(scope, MANAGE).await?;
-        let display = self.pages.display(scope).await?;
+        let purposes = consent.purposes(db, scope).await?;
+        let editable = consent.may(db, scope, RECORD).await?;
+        let manage = consent.may(db, scope, MANAGE).await?;
+        let display = self.pages.display(db, scope).await?;
         let labels: BTreeMap<String, String> = purposes
             .iter()
             .map(|p| (p.value.clone(), p.label.clone()))
@@ -615,11 +626,11 @@ impl LiveState<Scope, Error> for Panel {
             match request.input {
                 LiveInput::Refresh | LiveInput::Params(_) => {}
                 LiveInput::Event(value) => {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?;
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

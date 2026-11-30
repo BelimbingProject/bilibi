@@ -1,7 +1,6 @@
 //! Disposable end-to-end proof for the held-revision scan lifecycle.
 //! A fixture scanner is bound only in this executable, never in production.
 //! Run after migrate, fixture and seed-production with a dedicated database.
-use bilibi_database::pool;
 use bilibi_document::{Documents, Draft, ScanStatus, Source, Upload, WriteError, SERVICE};
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_queue::{Config, Executor};
@@ -41,14 +40,11 @@ impl Scanner for FixtureScanner {
     }
 }
 macro_rules! create {
-    ($app:expr, $docs:expr, $scope:expr, $name:expr, $token:expr) => {{
-        let mut client = $app.db.get().await?;
+    ($db:expr, $app:expr, $docs:expr, $scope:expr, $name:expr, $token:expr) => {{
+        let client = $db.get_mut().await?;
         let mut tx = $app
             .mutations
-            .begin(
-                &mut client,
-                $scope.mutation_context("core.document.scan_proof"),
-            )
+            .begin(client, $scope.mutation_context("core.document.scan_proof"))
             .await?;
         let document = $docs
             .create(
@@ -71,8 +67,10 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_DOCUMENT_SCAN_PROOF").as_deref() != Ok("disposable") {
         return Err("use a disposable migrated and seeded database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     db.get().await?.batch_execute(
         "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'scan_proof_admin','Scan Proof Admin','human'
             WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id
@@ -81,7 +79,7 @@ async fn main() -> Result<()> {
             WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
           INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING"
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:4474")?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:4474")?;
     let root = std::path::PathBuf::from(std::env::var("BILIBI_DOCUMENT_SCAN_ROOT")?);
     for (key, folder) in [
         ("artifacts.storage_root", "artifacts"),
@@ -118,6 +116,7 @@ async fn main() -> Result<()> {
     let worker = tokio::spawn(
         Executor::from_services(
             &app.services,
+            &pool,
             Config {
                 concurrency: 2,
                 poll_interval: Duration::from_millis(200),
@@ -129,12 +128,17 @@ async fn main() -> Result<()> {
     let documents = app.services.get::<Documents>(SERVICE)?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let scope: Scope = app.security.guard(&login.token).await?;
+    let scope: Scope = app.security.guard(db, &login.token).await?;
 
     let infected = documents
         .store_file(
+            db,
             &scope,
             Upload {
                 file_name: "infected.txt",
@@ -144,17 +148,18 @@ async fn main() -> Result<()> {
         .await?;
     assert_eq!(infected.scan_status, ScanStatus::Quarantined);
     let held = create!(
+        db,
         app,
         documents,
         scope,
         "Quarantined document",
         infected.artifact_id
     );
-    let revision = documents.revisions(&scope, held.id).await?.remove(0);
+    let revision = documents.revisions(db, &scope, held.id).await?.remove(0);
     assert_eq!(revision.scan_status, ScanStatus::Quarantined);
     assert!(revision.artifact_id.is_none());
     assert!(matches!(
-        documents.read_file(&scope, held.id, 1).await,
+        documents.read_file(db, &scope, held.id, 1).await,
         Err(WriteError::Quarantined)
     ));
     let no_artifact: bool = db.get().await?.query_one(
@@ -180,6 +185,7 @@ async fn main() -> Result<()> {
     let slow_bytes = b"slow clean fixture bytes";
     let slow = documents
         .store_file(
+            db,
             &scope,
             Upload {
                 file_name: "slow.txt",
@@ -189,6 +195,7 @@ async fn main() -> Result<()> {
         .await?;
     assert_eq!(slow.scan_status, ScanStatus::Pending);
     let pending = create!(
+        db,
         app,
         documents,
         scope,
@@ -196,7 +203,7 @@ async fn main() -> Result<()> {
         slow.artifact_id
     );
     assert!(matches!(
-        documents.read_file(&scope, pending.id, 1).await,
+        documents.read_file(db, &scope, pending.id, 1).await,
         Err(WriteError::Quarantined)
     ));
     let queued: bool = db
@@ -219,10 +226,10 @@ async fn main() -> Result<()> {
     let mut promoted = false;
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let revision = documents.revisions(&scope, pending.id).await?.remove(0);
+        let revision = documents.revisions(db, &scope, pending.id).await?.remove(0);
         if revision.scan_status == ScanStatus::Clean {
             assert!(revision.artifact_id.is_some());
-            let file = documents.read_file(&scope, pending.id, 1).await?;
+            let file = documents.read_file(db, &scope, pending.id, 1).await?;
             assert_eq!(file.bytes, slow_bytes);
             promoted = true;
             break;
@@ -250,13 +257,17 @@ async fn main() -> Result<()> {
     let other_login = app
         .user
         .login(
+            db,
             "manager@other.example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
-    let other_scope = app.security.guard(&other_login.token).await?;
-    assert!(documents.revisions(&other_scope, pending.id).await.is_err());
-    let protection = documents.retention_statuses(&scope, pending.id).await?;
+    let other_scope = app.security.guard(db, &other_login.token).await?;
+    assert!(documents
+        .revisions(db, &other_scope, pending.id)
+        .await
+        .is_err());
+    let protection = documents.retention_statuses(db, &scope, pending.id).await?;
     assert!(protection
         .get(&1)
         .is_some_and(|state| state.retain_until.is_some()));

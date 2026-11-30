@@ -196,6 +196,7 @@ impl Draft {
     /// Validates, or creates when the draft is clean. `Some` is the new contact.
     pub async fn submit(
         &mut self,
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -207,10 +208,10 @@ impl Draft {
             .get("code_edited")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        self.reconcile(&super::custom::active(pages, scope).await?);
+        self.reconcile(&super::custom::active(db, scope).await?);
         self.read(value)?;
         if !create && self.input.name != previous_name && !self.code_edited {
-            let client = pages.db.get().await?;
+            let client = db.get().await?;
             let suggestion = if self.input.name.trim().is_empty() {
                 String::new()
             } else {
@@ -261,7 +262,7 @@ impl Draft {
         if !custom.is_empty() {
             input["custom"] = json!(custom);
         }
-        match pages.contracts.submit(&call, input).await {
+        match pages.contracts.submit(db, &call, input).await {
             Ok(result) => Ok(result["result"]["id"]
                 .as_i64()
                 .and_then(|id| PersonId::new(id).ok())),
@@ -313,6 +314,7 @@ impl Draft {
 
     async fn search(
         &mut self,
+        db: &mut Db,
         definitions: &[bilibi_custom_fields::Definition],
         scope: &Scope,
     ) -> Result<()> {
@@ -328,7 +330,7 @@ impl Draft {
             let Some(picking) = self.picking.get_mut(&name) else {
                 continue;
             };
-            picking.hits = super::custom::hits(scope, definition, &picking.typed).await?;
+            picking.hits = super::custom::hits(db, scope, definition, &picking.typed).await?;
         }
         Ok(())
     }
@@ -337,7 +339,7 @@ impl Draft {
     /// clear, naming the field as `key`; `false` when the event is neither.
     pub async fn pick(
         &mut self,
-        pages: &Pages,
+        db: &mut Db,
         scope: &Scope,
         event: &str,
         value: &Value,
@@ -351,14 +353,14 @@ impl Draft {
         if !name.starts_with("cf_") {
             return Ok(false);
         }
-        let definitions = super::custom::active(pages, scope).await?;
+        let definitions = super::custom::active(db, scope).await?;
         let definition = definitions
             .iter()
             .find(|d| d.kind == Kind::Reference && crate::custom::name(&d.key) == name)
             .ok_or(Error::Invalid)?;
         let chosen = if picked {
             let raised = value["record"].as_str().ok_or(Error::Invalid)?;
-            Some(super::custom::chosen(scope, definition, raised).await?)
+            Some(super::custom::chosen(db, scope, definition, raised).await?)
         } else {
             None
         };
@@ -373,14 +375,14 @@ impl Draft {
         Ok(true)
     }
 
-    pub async fn form(&mut self, pages: &Pages, scope: &Scope) -> Result<Html> {
-        let definitions = super::custom::active(pages, scope).await?;
+    pub async fn form(&mut self, db: &mut Db, pages: &Pages, scope: &Scope) -> Result<Html> {
+        let definitions = super::custom::active(db, scope).await?;
         self.reconcile(&definitions);
-        self.search(&definitions, scope).await?;
-        let client = pages.db.get().await?;
+        self.search(db, &definitions, scope).await?;
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "persons").await?;
         let restricted = bilibi_authz::restrictions_for(&**client, scope, "persons").await?;
-        drop(client);
+        db.release();
         // A newly restricted field discards its server-side draft as well as
         // rendering no input; hidden personal data never returns in a patch.
         if restricted.contains("email") {
@@ -389,7 +391,7 @@ impl Draft {
         if restricted.contains("phone") {
             self.input.phone = None;
         }
-        let can_create = pages.allowed(scope, CREATE).await?;
+        let can_create = pages.allowed(db, scope, CREATE).await?;
         let mut fields = Vec::new();
         let mut masked = Vec::new();
         let input = &self.input;
@@ -474,13 +476,12 @@ impl Draft {
                 chosen: picking.and_then(|p| p.chosen.as_ref()),
             };
             fields.push(
-                super::custom::control(pages, scope, &definition, entered, errors, can_create)
-                    .await?,
+                super::custom::control(db, scope, &definition, entered, errors, can_create).await?,
             );
             self.custom_labels.insert(name.clone(), label);
             self.custom_kinds.insert(name, definition.kind);
         }
-        let duplicates = self.duplicates(pages, scope).await?;
+        let duplicates = self.duplicates(db, pages, scope).await?;
         let summary = if self.submitted && !self.errors.is_empty() {
             let mut summary = ErrorSummary::new("person-create-errors");
             for (field, message) in &self.errors {
@@ -532,10 +533,10 @@ impl Draft {
         })
     }
 
-    async fn duplicates(&self, pages: &Pages, scope: &Scope) -> Result<Vec<Person>> {
+    async fn duplicates(&self, db: &Db, pages: &Pages, scope: &Scope) -> Result<Vec<Person>> {
         if !self.validated
             || model::validate(&self.input).is_err()
-            || !pages.allowed(scope, crate::contributions::LIST).await?
+            || !pages.allowed(db, scope, crate::contributions::LIST).await?
         {
             return Ok(Vec::new());
         }
@@ -546,7 +547,7 @@ impl Draft {
             limit: 5,
             ..DuplicateQuery::default()
         };
-        pages.persons.duplicates(scope, &query).await
+        pages.persons.duplicates(db, scope, &query).await
     }
 }
 

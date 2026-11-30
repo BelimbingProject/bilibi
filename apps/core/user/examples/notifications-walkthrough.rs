@@ -8,12 +8,11 @@
 //! and leave nothing behind. Open `/notifications` as `viewer@example.test`
 //! or `staff@example.test` afterwards to see the delivered notice (a running
 //! server shows it on its next refresh; its own writes wake bells at once).
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_notifications::{Notice, NotificationBoundary};
 use bilibi_security::{guard, Sessions};
 use bilibi_user::UserService;
-use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -23,11 +22,21 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -38,12 +47,10 @@ async fn main() -> Result<()> {
     let boundary = services.get::<NotificationBoundary>("base/notifications.sink")?;
 
     let login = users
-        .login("manager@example.test", "bilibi-dev")
+        .login(db, "manager@example.test", "bilibi-dev")
         .await
         .map_err(|_| Error::Unauthorized)?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let scope = guard(&**client, &login.token, &sessions).await?;
     let ids: Vec<i64> = client
         .query(
@@ -109,6 +116,6 @@ async fn main() -> Result<()> {
             row.get::<_, i64>(1)
         );
     }
-    users.logout(&login.token, &login.csrf).await?;
+    users.logout(db, &login.token, &login.csrf).await?;
     Ok(())
 }

@@ -291,8 +291,8 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 36).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {

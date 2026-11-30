@@ -4,7 +4,6 @@
 //! Production, so step-up is enforced.
 use bilibi_audit::RequestInfo;
 use bilibi_company::{CompanyService, SERVICE as COMPANIES};
-use bilibi_database::pool;
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{Authentication, OrganisationDirectory};
 use bilibi_user::UserService;
@@ -61,12 +60,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "use BILIBI_IDENTITY_DEMO=disposable and a migrated disposable DATABASE_URL".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &std::env::var("APP_ORIGIN")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &std::env::var("APP_ORIGIN")?)?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let users = app.services.get::<UserService>("core/user.accounts")?;
     let companies = app.services.get::<CompanyService>(COMPANIES)?;
@@ -74,18 +75,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let manager_login = users
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let manager = app.security.guard(&manager_login.token).await?;
+    let manager = app.security.guard(db, &manager_login.token).await?;
     // A successful portal sign-in after a wrong password records both the
     // counter reset and admission as the customer, not as a staff user.
     {
         let boundary = app
             .services
             .get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-        let mut client = db
-            .get_detached("the walkthrough's own checking connection")
-            .await?;
+        let mut client = bilibi_walkthrough_fixture::checking().await?;
         let mut tx = boundary
             .begin(
                 &mut client,
@@ -106,12 +109,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         tx.commit().await?;
         assert!(users
-            .portal_login(1, "identity-customer@example.test", "incorrect-password")
+            .portal_login(
+                db,
+                1,
+                "identity-customer@example.test",
+                "incorrect-password"
+            )
             .await
             .is_err());
         counted(&client, 1, customer, 1, 0).await?;
         let customer_login = users
             .portal_login(
+                db,
                 1,
                 "identity-customer@example.test",
                 bilibi_walkthrough_fixture::PASSWORD,
@@ -134,11 +143,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         let other_login = users
             .login(
+                db,
                 "manager@other.example.test",
                 bilibi_walkthrough_fixture::PASSWORD,
             )
             .await?;
-        let other = app.security.guard(&other_login.token).await?;
+        let other = app.security.guard(db, &other_login.token).await?;
         for (scope, forbidden) in [(&other, false), (&customer_scope, true)] {
             let mut tx = boundary
                 .begin(
@@ -172,11 +182,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tx.commit().await?;
         assert!(app
             .security
-            .guard_portal(&customer_login.token)
+            .guard_portal(db, &customer_login.token)
             .await
             .is_err());
         assert!(users
             .portal_login(
+                db,
                 1,
                 "identity-customer@example.test",
                 bilibi_walkthrough_fixture::PASSWORD
@@ -199,11 +210,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tx.commit().await?;
         assert!(app
             .security
-            .guard_portal(&customer_login.token)
+            .guard_portal(db, &customer_login.token)
             .await
             .is_err());
         assert!(users
             .portal_login(
+                db,
                 1,
                 "identity-customer@example.test",
                 bilibi_walkthrough_fixture::PASSWORD
@@ -216,7 +228,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // viewer (the first lock is made to expire) mail one notice. The dev
         // mailbox sends only on a development instance; the step-up proofs
         // below need Production again.
-        bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+        bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
         let mailbox = bilibi_mail::Mailbox::new(
             std::env::var("BILIBI_MAIL_DIR")
                 .unwrap_or_else(|_| ".local/mailbox".into())
@@ -227,7 +239,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let before = lock_notices(&mailbox, viewer);
         for run in 1..=2 {
             for attempt in 1..=5 {
-                assert!(users.login(viewer, "incorrect-password").await.is_err());
+                assert!(users.login(db, viewer, "incorrect-password").await.is_err());
                 let (failures, locks) = if attempt == 5 {
                     (0, run)
                 } else {
@@ -262,13 +274,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &[],
             )
             .await?;
-        bilibi_walkthrough_fixture::set_instance_role(&db, "production").await?;
+        bilibi_walkthrough_fixture::set_instance_role(db, "production").await?;
 
         // Sign-in lockout is installation-owned: tenant administrators cannot
         // read or clear another person's credential lock.
         for _ in 1..=5 {
             assert!(users
-                .portal_login(1, "identity-customer@example.test", "incorrect-password")
+                .portal_login(
+                    db,
+                    1,
+                    "identity-customer@example.test",
+                    "incorrect-password"
+                )
                 .await
                 .is_err());
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -281,11 +298,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let login = users
         .login(
+            db,
             "contractor@example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
-    let contractor = app.security.guard(&login.token).await?;
+    let contractor = app.security.guard(db, &login.token).await?;
     println!(
         "Staff identity: tenant {}, person {:?}, company facet {:?}, desk {:?}",
         contractor.tenant(),
@@ -303,11 +321,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .person()
         .ok_or("fixture manager person missing")?
         .get();
-    users.set_desk(&manager, 1, person, true).await?;
-    users.set_desk(&manager, 2, manager_person, true).await?;
-    let sql = db
-        .get_detached("the walkthrough's own checking connection")
+    users.set_desk(db, &manager, 1, person, true).await?;
+    users
+        .set_desk(db, &manager, 2, manager_person, true)
         .await?;
+    let sql = bilibi_walkthrough_fixture::checking().await?;
     let chosen = authentication
         .authenticate_session(
             &**sql,
@@ -345,7 +363,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "Two desks: {:?}",
         users
-            .list_company_accounts(&manager, 1)
+            .list_company_accounts(db, &manager, 1)
             .await?
             .iter()
             .map(|a| a.id)
@@ -379,15 +397,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let barrier = Arc::new(Barrier::new(3));
     let users_a = users.clone();
     let barrier_a = barrier.clone();
-    let remove_b = tokio::spawn(async move {
-        barrier_a.wait().await;
-        users_a.set_desk(&manager_a, 2, person, false).await
+    let remove_b = tokio::spawn({
+        let mut db = pool.open();
+        async move {
+            barrier_a.wait().await;
+            users_a
+                .set_desk(&mut db, &manager_a, 2, person, false)
+                .await
+        }
     });
     let users_b = users.clone();
     let barrier_b = barrier.clone();
-    let remove_a = tokio::spawn(async move {
-        barrier_b.wait().await;
-        users_b.set_desk(&manager_b, 1, person, false).await
+    let remove_a = tokio::spawn({
+        let mut db = pool.open();
+        async move {
+            barrier_b.wait().await;
+            users_b
+                .set_desk(&mut db, &manager_b, 1, person, false)
+                .await
+        }
     });
     barrier.wait().await;
     let (remove_b, remove_a) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -398,24 +426,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     remove_b??;
     remove_a??;
     println!("Opposite-company desk writes completed without deadlock: true");
-    users.set_desk(&manager, 1, person, true).await?;
+    users.set_desk(&mut *db, &manager, 1, person, true).await?;
     users
-        .set_desk(&manager, 2, person, true)
+        .set_desk(&mut *db, &manager, 2, person, true)
         .await
         .map_err(|error| format!("Could not restore company 2 desk for archive proof: {error}"))?;
-    let mut proof_client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut proof_client = bilibi_walkthrough_fixture::checking().await?;
     let proof = proof_client.transaction().await?;
-    if !bilibi_company::reachable(&*proof, &chosen, OrganisationId::new(2)?).await? {
+    if !bilibi_company::reachable(&proof, &chosen, OrganisationId::new(2)?).await? {
         return Err("Exact desk proof was refused".into());
     }
     let remove_users = users.clone();
     let remove_manager = manager.clone();
-    let mut removal = tokio::spawn(async move {
-        remove_users
-            .set_desk(&remove_manager, 2, person, false)
-            .await
+    let mut removal = tokio::spawn({
+        let mut db = pool.open();
+        async move {
+            remove_users
+                .set_desk(&mut db, &remove_manager, 2, person, false)
+                .await
+        }
     });
     if tokio::time::timeout(Duration::from_millis(100), &mut removal)
         .await
@@ -433,14 +462,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "Desk removal ended the account's sessions: {}",
-        app.security.guard(&login.token).await.is_err()
+        app.security.guard(db, &login.token).await.is_err()
     );
     println!(
         "Cross-tenant assignment refused: {}",
-        users.set_desk(&manager, 100, person, true).await.is_err()
+        users
+            .set_desk(db, &manager, 100, person, true)
+            .await
+            .is_err()
     );
     users
-        .set_desk(&manager, 2, person, true)
+        .set_desk(&mut *db, &manager, 2, person, true)
         .await
         .map_err(|error| format!("Could not prepare company 2 desk for archive: {error}"))?;
     sql.execute(
@@ -458,6 +490,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let other_desk_login = users
         .login(
+            &mut *db,
             "contractor@example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
@@ -465,6 +498,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| format!("Could not create the retained-desk session: {error}"))?;
     let archived_desk_login = users
         .login(
+            &mut *db,
             "contractor@example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
@@ -472,18 +506,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| format!("Could not create the archived-desk session: {error}"))?;
     let independent_login = users
         .login(
+            &mut *db,
             "contractor@example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
     let request = RequestInfo::default();
+    // Two overlapping selections, each its own unit of work in its own task.
     let spawn_selection = || {
         let users = users.clone();
         let token = archived_desk_login.token.clone();
         let csrf = archived_desk_login.csrf.clone();
+        let mut db = pool.open();
         tokio::spawn(async move {
             users
-                .choose_company(&token, &csrf, Some(2), &RequestInfo::default())
+                .choose_company(&mut db, &token, &csrf, Some(2), &RequestInfo::default())
                 .await
         })
     };
@@ -491,19 +528,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if first??.company != Some(2) || repeat??.company != Some(2) {
         return Err("Overlapping desk selections did not both return desk 2".into());
     }
-    let independent = app.security.guard(&independent_login.token).await?;
+    let independent = app.security.guard(db, &independent_login.token).await?;
     if independent.current_company().map(OrganisationId::get) != Some(1) {
         return Err("Switching desks changed another session's current desk".into());
     }
     let selected = users
         .choose_company(
+            &mut *db,
             &independent_login.token,
             &independent_login.csrf,
             Some(2),
             &request,
         )
         .await?;
-    let independent = app.security.guard(&independent_login.token).await?;
+    let independent = app.security.guard(db, &independent_login.token).await?;
     if selected.company != Some(2)
         || independent.current_company().map(OrganisationId::get) != Some(2)
     {
@@ -525,6 +563,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for _ in 0..2 {
         let selected = users
             .choose_company(
+                &mut *db,
                 &archived_desk_login.token,
                 &archived_desk_login.csrf,
                 Some(2),
@@ -557,6 +596,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !matches!(
         users
             .choose_company(
+                &mut *db,
                 &archived_desk_login.token,
                 &archived_desk_login.csrf,
                 Some(100),
@@ -571,11 +611,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Reselecting the current desk twice was a no-op; an unavailable desk was refused: true"
     );
     let impersonation_login = users
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            &mut *db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await
         .map_err(|error| format!("Could not create the impersonation session: {error}"))?;
     users
         .impersonate(
+            &mut *db,
             &impersonation_login.token,
             &impersonation_login.csrf,
             contractor.user(),
@@ -597,18 +642,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let archive_companies = companies.clone();
     let archive_manager = manager.clone();
     let archive_ready = archive_barrier.clone();
-    let archive = tokio::spawn(async move {
-        archive_ready.wait().await;
-        archive_companies
-            .archive_company(&archive_manager, 2, Some("Disposable desk walkthrough"))
-            .await
+    let archive = tokio::spawn({
+        let mut db = pool.open();
+        async move {
+            archive_ready.wait().await;
+            archive_companies
+                .archive_company(
+                    &mut db,
+                    &archive_manager,
+                    2,
+                    Some("Disposable desk walkthrough"),
+                )
+                .await
+        }
     });
     let write_users = users.clone();
     let write_manager = manager.clone();
     let write_ready = archive_barrier.clone();
-    let concurrent_write = tokio::spawn(async move {
-        write_ready.wait().await;
-        write_users.set_desk(&write_manager, 2, person, true).await
+    let concurrent_write = tokio::spawn({
+        let mut db = pool.open();
+        async move {
+            write_ready.wait().await;
+            write_users
+                .set_desk(&mut db, &write_manager, 2, person, true)
+                .await
+        }
     });
     archive_barrier.wait().await;
     let (archive, concurrent_write) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -625,9 +683,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(_) | Err(bilibi_database::Error::Forbidden) | Err(bilibi_database::Error::Invalid) => {}
         Err(error) => return Err(error.into()),
     }
-    let other_desk = app.security.guard(&other_desk_login.token).await?;
-    let archived_session = app.security.guard(&archived_desk_login.token).await?;
-    let impersonated_session = app.security.guard(&impersonation_login.token).await?;
+    let other_desk = app.security.guard(db, &other_desk_login.token).await?;
+    let archived_session = app.security.guard(db, &archived_desk_login.token).await?;
+    let impersonated_session = app.security.guard(db, &impersonation_login.token).await?;
     let retained_desk: bool = sql
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3)",
@@ -680,8 +738,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     // Access to an archived company only narrows: a desk there can be
     // removed, and no new desk is given.
-    users.set_desk(&manager, 2, person, false).await?;
-    let reassigned = users.set_desk(&manager, 2, person, true).await;
+    users.set_desk(&mut *db, &manager, 2, person, false).await?;
+    let reassigned = users.set_desk(db, &manager, 2, person, true).await;
     if !matches!(reassigned, Err(bilibi_database::Error::Forbidden)) {
         return Err(
             format!("A desk in an archived company was not refused: {reassigned:?}").into(),
@@ -692,13 +750,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Archived workplace does not freeze tenant account: {}",
         users
             .login(
+                db,
                 "contractor@example.test",
                 bilibi_walkthrough_fixture::PASSWORD
             )
             .await
             .is_ok()
     );
-    users.set_desk(&manager, 1, person, false).await?;
+    users.set_desk(&mut *db, &manager, 1, person, false).await?;
     let no_desk = authentication
         .authenticate(
             &**sql,
@@ -711,7 +770,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "No desks: {:?}; tenant account remains active",
         no_desk.current_company().map(|id| id.get())
     );
-    account_bounds(&app, &db, &users).await
+    account_bounds(&app, db, &users).await
 }
 
 /// An account's current version, which an inline edit carries.
@@ -735,7 +794,7 @@ async fn version(sql: &tokio_postgres::Client, user: i64) -> Result<i64, tokio_p
 /// (id 3) is made a second User Editor for the impersonated writes.
 async fn account_bounds(
     app: &bilibi_web::App,
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     users: &UserService,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use bilibi_user::{
@@ -743,9 +802,7 @@ async fn account_bounds(
     };
     let password = bilibi_walkthrough_fixture::PASSWORD;
     let (mallory_id, admin_id, staff_id, contractor_id) = (2_i64, 4_i64, 3_i64, 7_i64);
-    let sql = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let sql = bilibi_walkthrough_fixture::checking().await?;
     let editor_role: i64 = sql
         .query_opt(
             "SELECT id FROM roles WHERE tenant_id=1 AND code='user_editor'",
@@ -774,18 +831,18 @@ async fn account_bounds(
         &[&mallory_id],
     )
     .await?;
-    let mallory_login = users.login("viewer@example.test", password).await?;
-    let mallory = app.security.guard(&mallory_login.token).await?;
+    let mallory_login = users.login(db, "viewer@example.test", password).await?;
+    let mallory = app.security.guard(db, &mallory_login.token).await?;
 
     // The User Editor cannot remove the administrator.
-    let delete_refused = users.remove_membership(&mallory, admin_id).await;
+    let delete_refused = users.remove_membership(db, &mallory, admin_id).await;
     if !matches!(delete_refused, Err(AccountError::Outranked)) {
         return Err(
             format!("A User Editor deleted a full-access account: {delete_refused:?}").into(),
         );
     }
     users
-        .login("admin@example.test", password)
+        .login(db, "admin@example.test", password)
         .await
         .map_err(|error| format!("The administrator's own password stopped working: {error}"))?;
     println!("PASS: a User Editor cannot remove a full-access membership and has no shared-credential operation");
@@ -794,6 +851,7 @@ async fn account_bounds(
     // operator lacks, and the impersonated session changes no account.
     let outranked = users
         .impersonate(
+            db,
             &mallory_login.token,
             &mallory_login.csrf,
             admin_id,
@@ -807,6 +865,7 @@ async fn account_bounds(
     }
     let csrf = users
         .impersonate(
+            db,
             &mallory_login.token,
             &mallory_login.csrf,
             staff_id,
@@ -814,12 +873,13 @@ async fn account_bounds(
         )
         .await
         .map_err(|error| format!("Impersonating a covered account was refused: {error:?}"))?;
-    let viewing = app.security.guard(&mallory_login.token).await?;
+    let viewing = app.security.guard(db, &mallory_login.token).await?;
     if viewing.user() != staff_id || viewing.impersonator().is_none() {
         return Err("The impersonation did not switch the session".into());
     }
     let renamed = users
         .update_account(
+            db,
             &viewing,
             contractor_id,
             version(&sql, contractor_id).await?,
@@ -827,9 +887,10 @@ async fn account_bounds(
             "Renamed while impersonating",
         )
         .await;
-    let deleted = users.remove_membership(&viewing, contractor_id).await;
+    let deleted = users.remove_membership(db, &viewing, contractor_id).await;
     let invited = users
         .invite_member(
+            db,
             &viewing,
             &InvitationInput {
                 name: "Invited while impersonating".into(),
@@ -853,21 +914,21 @@ async fn account_bounds(
         .into());
     }
     users
-        .login("contractor@example.test", password)
+        .login(db, "contractor@example.test", password)
         .await
         .map_err(|error| format!("The contractor's password stopped working: {error}"))?;
     users
-        .leave_impersonation(&mallory_login.token, &csrf, &RequestInfo::default())
+        .leave_impersonation(db, &mallory_login.token, &csrf, &RequestInfo::default())
         .await?;
     println!("PASS: impersonating a full-access account is refused; an impersonated session cannot edit, delete or invite an account");
 
     // Back as herself, Mallory may delete the covered account.
-    let mallory = app.security.guard(&mallory_login.token).await?;
+    let mallory = app.security.guard(db, &mallory_login.token).await?;
     if mallory.impersonator().is_some() || mallory.user() != mallory_id {
         return Err("Leaving impersonation did not restore the operator".into());
     }
     users
-        .remove_membership(&mallory, contractor_id)
+        .remove_membership(db, &mallory, contractor_id)
         .await
         .map_err(|error| format!("A User Editor could not delete a covered account: {error:?}"))?;
     println!("PASS: a User Editor deletes an account holding nothing more");

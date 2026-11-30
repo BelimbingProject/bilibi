@@ -16,7 +16,8 @@ pub struct MailBrand {
 
 pub type BrandFuture<'a> = Pin<Box<dyn Future<Output = MailBrand> + Send + 'a>>;
 pub trait BrandSource: Send + Sync {
-    fn current(&self) -> BrandFuture<'_>;
+    /// The installation's brand, read on the sender's connection.
+    fn current<'a>(&'a self, client: &'a tokio_postgres::Client) -> BrandFuture<'a>;
 }
 
 #[derive(Template)]

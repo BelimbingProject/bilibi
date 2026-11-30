@@ -4,6 +4,7 @@ use crate::{
     Events, PRINCIPAL, REPLAY, STEP_UP_REPLAY, VIEW, WORKER,
 };
 use bilibi_authz::{authorize_key, SystemScope};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -333,15 +334,16 @@ impl Events {
     /// [`STEP_UP_REPLAY`], and `domain-events` its grant in the tenant.
     pub async fn replay(
         &self,
+        db: &mut Db,
         scope: &Scope,
         subscriber: &str,
         from: ReplayFrom,
         limit: i64,
     ) -> Result<Replay> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(&mut client, scope.mutation_context("events.replay"))
+            .begin(&mut *client, scope.mutation_context("events.replay"))
             .await?;
         let replay = self
             .replay_in(&mut tx, scope, subscriber, from, limit)

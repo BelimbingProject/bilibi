@@ -1,7 +1,7 @@
 //! Signed media stream: the one unauthenticated route that serves stored bytes.
 //! The token is the only credential; Media rechecks tenant, private-binding and
 //! storage on every request and the response is never cacheable or sniffable.
-//! Both media routes send the file as it is read, after the pooled connection
+//! Both media routes send the file as it is read, after the unit's connection
 //! went back, and answer 503 while Media's stream slots are all taken.
 use crate::{token, App};
 use axum::{
@@ -25,6 +25,9 @@ pub async fn stream(
     Path(id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let Some(id) = id
         .bytes()
         .all(|b| b.is_ascii_digit())
@@ -38,7 +41,7 @@ pub async fn stream(
         // The public site streams one image: its own logo.
         if app.site == crate::Site::Public {
             let site = app.public_scope().map_err(|_| Error::NotFound)?;
-            if !app.public.logo_matches(&site, id).await? {
+            if !app.public.logo_matches(db, &site, id).await? {
                 return Err(Error::NotFound);
             }
         }
@@ -46,7 +49,7 @@ pub async fn stream(
             .services
             .get::<Media>("base/media.store")
             .map_err(|_| Error::StorageUnavailable)?;
-        let client = app.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         media
             .open_signed_asset(&**client, id, query.get("token").map_or("", String::as_str))
             .await
@@ -128,10 +131,13 @@ pub async fn attachment(
     Path(public_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let Ok(credential) = token(&headers) else {
         return crate::auth::sign_in_redirect(&app, false);
     };
-    let scope = match app.security.guard(&credential).await {
+    let scope = match app.security.guard(db, &credential).await {
         Ok(scope) => scope,
         Err(bilibi_database::Error::Unauthorized) => {
             return crate::auth::sign_in_redirect(&app, true)
@@ -143,7 +149,7 @@ pub async fn attachment(
             .services
             .get::<Media>("base/media.store")
             .map_err(|_| Error::StorageUnavailable)?;
-        let client = app.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let file = media.open_attachment(&**client, &scope, &public_id).await?;
         // A download is user activity; the guard above never renewed the session.
         let _ = app.security.sessions.activity(&**client, &credential).await;
@@ -168,10 +174,19 @@ pub async fn attachment(
 }
 
 /// The installed services for a host command that runs without the server.
-fn services(db: &bilibi_database::Db) -> bilibi_database::Result<bilibi_module_registry::Services> {
+fn services(
+    pool: &bilibi_database_pool::Pool,
+) -> bilibi_database::Result<bilibi_module_registry::Services> {
     let modules = crate::modules()?;
     let mut services = bilibi_module_registry::Services::default();
-    services.provide("bootstrap.database", std::sync::Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(crate::composition()),
@@ -184,15 +199,17 @@ fn services(db: &bilibi_database::Db) -> bilibi_database::Result<bilibi_module_r
 /// `base/media-draft-cleanup` schedule does the same hourly in every tenant
 /// that allows it, once an operator enables it.
 pub async fn cleanup(
-    db: &bilibi_database::Db,
+    pool: &bilibi_database_pool::Pool,
     tenant: i64,
     hours: u64,
 ) -> bilibi_database::Result<()> {
-    let services = services(db)?;
+    let services = services(pool)?;
+    // This command's unit of work (ADR 36).
+    let mut db = pool.open();
     let media = services.get::<Media>("base/media.store")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let report = media
-        .cleanup_drafts(&mut client, tenant, Duration::from_secs(hours * 3600))
+        .cleanup_drafts(client, tenant, Duration::from_secs(hours * 3600))
         .await
         .map_err(|error| {
             bilibi_module_registry::server_log!(Error, "Attachment cleanup failed: {error}");
@@ -207,8 +224,10 @@ pub async fn cleanup(
 
 /// `media-reconcile`: list the files on the media disks that no row needs and
 /// the stored assets whose file is gone, in every tenant. Changes nothing.
-pub async fn reconcile(db: &bilibi_database::Db) -> bilibi_database::Result<()> {
-    let media = services(db)?.get::<Media>("base/media.store")?;
+pub async fn reconcile(pool: &bilibi_database_pool::Pool) -> bilibi_database::Result<()> {
+    let media = services(pool)?.get::<Media>("base/media.store")?;
+    // This command's unit of work (ADR 36).
+    let db = pool.open();
     let client = db.get().await?;
     let found = media.reconcile(&**client).await.map_err(|error| {
         bilibi_module_registry::server_log!(Error, "Media reconciliation failed: {error}");

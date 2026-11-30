@@ -45,8 +45,6 @@ pub struct Archive {
 
 pub struct AgentPlugins {
     pub(super) registry: Arc<Registry>,
-    /// For the instance the package is named after.
-    pub(super) db: Db,
     pub(super) settings: Arc<Settings>,
     /// `APP_ORIGIN`, the canonical address; never the Host header.
     pub(super) origin: String,
@@ -66,21 +64,26 @@ impl AgentPlugins {
         harness::find(key).ok_or(PluginError::UnknownHarness)
     }
     /// Build a package that lets the harness register itself through discovery.
-    async fn package(&self) -> Result<Package, PluginError> {
+    async fn package(&self, db: &Db) -> Result<Package, PluginError> {
         let connection = Connection::new(&self.origin)?;
         let instance = {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             Instance::resolve(&self.settings, &**client).await?
         };
         Ok(Package::build(connection, &self.registry, &instance))
     }
     /// The person's download. Recheck self-service and the HTTPS origin.
-    pub async fn download(&self, scope: &Scope, harness: &str) -> Result<Archive, PluginError> {
+    pub async fn download(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        harness: &str,
+    ) -> Result<Archive, PluginError> {
         let harness = Self::harness(harness)?;
         if scope.agent().is_some() || scope.impersonator().is_some() {
             return Err(PluginError::PersonRequired);
         }
-        let package = self.package().await?;
+        let package = self.package(db).await?;
         let files = harness.files(&package);
         let bytes = archive::zip(&package.name, &files).map_err(|_| Error::Internal)?;
         Ok(Archive {
@@ -90,9 +93,14 @@ impl AgentPlugins {
     }
     /// The administrative exporter: global,
     /// non-secret configuration written into a new directory.
-    pub async fn export(&self, harness: &str, output: &Path) -> Result<&'static str, ExportError> {
+    pub async fn export(
+        &self,
+        db: &Db,
+        harness: &str,
+        output: &Path,
+    ) -> Result<&'static str, ExportError> {
         let harness = Self::harness(harness)?;
-        let package = self.package().await?;
+        let package = self.package(db).await?;
         let files = harness.files(&package);
         if output.exists() {
             return Err(ExportError::OutputExists);

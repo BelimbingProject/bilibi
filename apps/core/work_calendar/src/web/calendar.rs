@@ -134,24 +134,24 @@ impl Record {
     fn version(&self) -> Result<i64> {
         Ok(self.calendar()?.version)
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let mut calendar = self
             .pages
             .calendars
-            .calendar_page(scope, &self.code, self.page, EXCEPTIONS_PAGE)
+            .calendar_page(db, scope, &self.code, self.page, EXCEPTIONS_PAGE)
             .await?;
         if calendar.exceptions.rows.is_empty() && self.page > 1 {
             self.page = 1;
             calendar = self
                 .pages
                 .calendars
-                .calendar_page(scope, &self.code, 1, EXCEPTIONS_PAGE)
+                .calendar_page(db, scope, &self.code, 1, EXCEPTIONS_PAGE)
                 .await?;
         }
         // The record needs only `.view`; the sets' names and the include
         // choice need `.list`, so only a reader who may list sets reads them.
         // Another reader sees each included set by its code.
-        let capabilities = self.pages.capabilities(scope).await?;
+        let capabilities = self.pages.capabilities(db, scope).await?;
         self.manage = capabilities.contains(MANAGE);
         if std::mem::take(&mut self.sets_stale) {
             self.sets.clear();
@@ -159,16 +159,16 @@ impl Record {
             if capabilities.contains(LIST) {
                 let calendars = &self.pages.calendars;
                 self.sets = calendars
-                    .holiday_set_names(scope, &calendar.holiday_sets.rows)
+                    .holiday_set_names(db, scope, &calendar.holiday_sets.rows)
                     .await?;
                 let listing = Listing {
                     page_size: 1,
                     ..Listing::default()
                 };
-                self.sets_total = calendars.holiday_sets(scope, &listing).await?.total;
+                self.sets_total = calendars.holiday_sets(db, scope, &listing).await?.total;
             }
         }
-        self.today = Some(self.pages.today(scope).await?);
+        self.today = Some(self.pages.today(db, scope).await?);
         self.in_force = in_force_now(&calendar.rules.rows, jiff::Timestamp::now())
             .map(|rule| rule.effective_from);
         if self.rows_changed {
@@ -183,7 +183,13 @@ impl Record {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         self.notice.clear();
         let name = event(value)?;
         let grid = |columns: &mut ListColumns| -> Result<()> {
@@ -221,7 +227,7 @@ impl Record {
             _ => {}
         }
         // Every change asks Authz again: what the page drew is not a decision.
-        if !self.pages.allowed(scope, MANAGE).await? {
+        if !self.pages.allowed(db, scope, MANAGE).await? {
             self.dialog = Dialog::None;
             self.statuses.clear_saved();
             self.notice = DENIED.into();
@@ -245,7 +251,14 @@ impl Record {
                 input[field] = json!(submitted.trim());
                 let result = self
                     .pages
-                    .submit(scope, credential, name, "core.work_calendar.update", input)
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        name,
+                        "core.work_calendar.update",
+                        input,
+                    )
                     .await?;
                 let label = if field == "name" {
                     "name"
@@ -267,6 +280,7 @@ impl Record {
                 match self
                     .pages
                     .preview(
+                        db,
                         scope,
                         credential,
                         name,
@@ -290,6 +304,7 @@ impl Record {
                 let result = self
                     .pages
                     .commit(
+                        db,
                         scope,
                         credential,
                         name,
@@ -303,6 +318,7 @@ impl Record {
                 let result = self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         name,
@@ -341,6 +357,7 @@ impl Record {
                 let result = self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         name,
@@ -356,14 +373,14 @@ impl Record {
             }
             "new_include" => {
                 self.flash.clear();
-                self.find_sets(scope, "").await?;
+                self.find_sets(db, scope, "").await?;
                 self.dialog = Dialog::Include(Draft::default());
             }
             // The dialog's search changed: the choice follows it.
             "include_draft" => {
                 let mut posted = form(value, "include")?;
                 let search = posted.get("search").cloned().unwrap_or_default();
-                self.find_sets(scope, &search).await?;
+                self.find_sets(db, scope, &search).await?;
                 // A set chosen before that the search no longer lists is no
                 // longer chosen: Include never takes a set out of sight.
                 if posted
@@ -383,7 +400,7 @@ impl Record {
                 // Enter in the search with no set chosen searches.
                 let search = posted.get("search").cloned().unwrap_or_default();
                 if set.is_empty() && !search.trim().is_empty() {
-                    self.find_sets(scope, &search).await?;
+                    self.find_sets(db, scope, &search).await?;
                     self.dialog = Dialog::Include(Draft {
                         values: posted,
                         errors: BTreeMap::new(),
@@ -392,7 +409,7 @@ impl Record {
                 }
                 let result = self
                     .pages
-                    .submit(
+                    .submit(db,
                         scope,
                         credential,
                         name,
@@ -410,7 +427,7 @@ impl Record {
                 let set = text(value, "key").to_owned();
                 let result = self
                     .pages
-                    .submit(
+                    .submit(db,
                         scope,
                         credential,
                         name,
@@ -453,6 +470,7 @@ impl Record {
                 let result = self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         name,
@@ -481,6 +499,7 @@ impl Record {
                 match self
                     .pages
                     .preview(
+                        db,
                         scope,
                         credential,
                         name,
@@ -505,6 +524,7 @@ impl Record {
                 let result = self
                     .pages
                     .commit(
+                        db,
                         scope,
                         credential,
                         name,
@@ -569,10 +589,10 @@ impl Record {
     /// and that the calendar does not include yet; none for a reader who may
     /// not list them. The search narrows the rest, so the dialog never
     /// carries every set.
-    async fn find_sets(&mut self, scope: &Scope, search: &str) -> Result<()> {
+    async fn find_sets(&mut self, db: &Db, scope: &Scope, search: &str) -> Result<()> {
         self.found.clear();
         self.more_found = false;
-        if !self.pages.allowed(scope, LIST).await? {
+        if !self.pages.allowed(db, scope, LIST).await? {
             return Ok(());
         }
         let included = self.calendar()?.holiday_sets.rows.clone();
@@ -585,7 +605,11 @@ impl Record {
                 search: search.clone(),
                 ..Listing::default()
             };
-            let rows = self.pages.calendars.holiday_sets(scope, &listing).await?;
+            let rows = self
+                .pages
+                .calendars
+                .holiday_sets(db, scope, &listing)
+                .await?;
             let read = (page - 1) * MAX_PAGE_SIZE + rows.rows.len() as i64;
             for set in rows.rows {
                 if included.contains(&set.code) {
@@ -1148,10 +1172,9 @@ impl Record {
         }
     }
 
-    async fn view(&self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "work_calendars").await?;
-        drop(client);
 
         let calendar = self.calendar()?;
         let manage = self.manage;
@@ -1236,11 +1259,12 @@ impl LiveState<Scope, Error> for Record {
                 LiveInput::Refresh => self.sets_stale = true,
                 LiveInput::Params(values) => self.page = page(values),
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            self.load(request.scope).await?;
-            let html = self.view(request.scope).await?;
+            self.load(request.db, request.scope).await?;
+            let html = self.view(request.db, request.scope).await?;
             let mut query = HashMap::new();
             if self.page > 1 {
                 query.insert("page".into(), self.page.to_string());

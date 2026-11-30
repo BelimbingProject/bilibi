@@ -9,7 +9,8 @@ use bilibi_company::{
     create, create_matches, duplicates, CreateAnyway, CreateOutcome, DuplicateCandidate,
     DuplicateQuery, NewCompany,
 };
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_tenancy::Scope;
 use std::time::{Duration, Instant};
 
@@ -33,12 +34,12 @@ fn prove(label: &str, passed: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 
 fn named(name: &str) -> DuplicateQuery {
@@ -56,14 +57,16 @@ async fn main() -> Result<(), Failure> {
                 .into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:43231")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43231")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
-    let manager = login(&app, "manager@example.test").await?;
+    let manager = login(db, &app, "manager@example.test").await?;
     let mutations = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
@@ -73,9 +76,7 @@ async fn main() -> Result<(), Failure> {
 
     // A large tenant whose names all share the common word "trading", plus
     // the one real duplicate. Explicit ids stay clear of the fixture's.
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let started = Instant::now();
     client
         .execute(
@@ -208,7 +209,7 @@ async fn main() -> Result<(), Failure> {
 
     // Another transaction holds `companies` exclusively. A bounded match gives
     // up at its timeout; an unbounded one waits for as long as the lock lasts.
-    let mut holder = db.get().await?;
+    let holder = db.get_mut().await?;
     let lock = holder.transaction().await?;
     lock.batch_execute("LOCK TABLE companies IN ACCESS EXCLUSIVE MODE")
         .await?;
@@ -221,7 +222,7 @@ async fn main() -> Result<(), Failure> {
     .await;
     let elapsed = started.elapsed();
     lock.rollback().await?;
-    drop(holder);
+    db.release();
     drop(tx);
     match &waited {
         Ok(Err(error)) => println!("  refused after {elapsed:?}: {error}"),
@@ -238,16 +239,14 @@ async fn main() -> Result<(), Failure> {
     let companies = app
         .services
         .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
-    let mut holder = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut holder = bilibi_walkthrough_fixture::checking().await?;
     let lock = holder.transaction().await?;
     lock.batch_execute("LOCK TABLE companies IN ACCESS EXCLUSIVE MODE")
         .await?;
     let started = Instant::now();
     let waited = tokio::time::timeout(
         Duration::from_secs(5),
-        companies.duplicates(&manager, &named("Acme Trading")),
+        companies.duplicates(db, &manager, &named("Acme Trading")),
     )
     .await;
     let elapsed = started.elapsed();

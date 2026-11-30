@@ -1,7 +1,7 @@
 //! Reviewed tenant rename on a disposable database, including denied writes.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_agent_api::Error as ContractError;
-use bilibi_database::{pool, Context};
+use bilibi_database::Context;
 use bilibi_tenancy::ProofFuture;
 use serde_json::json;
 use tokio_postgres::Transaction;
@@ -36,19 +36,21 @@ async fn main() -> Result<(), Error> {
             "set BILIBI_TENANT_DEMO=disposable and DATABASE_URL to a disposable database".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35573")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35573")?;
     {
         let grants = app
             .services
             .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
             .begin(
-                &mut client,
+                client,
                 Context::system(
                     2,
                     "tenant-rename-walkthrough",
@@ -61,23 +63,23 @@ async fn main() -> Result<(), Error> {
     }
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let admin = app.user.login("admin@example.test", password).await?;
-    let admin_scope = app.security.guard(&admin.token).await?;
+    let admin = app.user.login(db, "admin@example.test", password).await?;
+    let admin_scope = app.security.guard(db, &admin.token).await?;
     let admin_browser = Browser {
         app: &app,
         token: &admin.token,
     };
     let own = app
         .user
-        .login("manager@other.example.test", password)
+        .login(db, "manager@other.example.test", password)
         .await?;
-    let own_scope = app.security.guard(&own.token).await?;
+    let own_scope = app.security.guard(db, &own.token).await?;
     let own_browser = Browser {
         app: &app,
         token: &own.token,
     };
-    let viewer = app.user.login("viewer@example.test", password).await?;
-    let viewer_scope = app.security.guard(&viewer.token).await?;
+    let viewer = app.user.login(db, "viewer@example.test", password).await?;
+    let viewer_scope = app.security.guard(db, &viewer.token).await?;
     let viewer_browser = Browser {
         app: &app,
         token: &viewer.token,
@@ -101,7 +103,7 @@ async fn main() -> Result<(), Error> {
         ),
     ] {
         let operation = rename(2, version, input);
-        let review = plans.preview(browser, &operation).await?;
+        let review = plans.preview(db, browser, &operation).await?;
         assert_eq!(review["valid"], true);
         let preview = &review["results"][0]["preview"]["result"];
         assert_eq!(
@@ -109,7 +111,7 @@ async fn main() -> Result<(), Error> {
             json!({"id":2,"name":old,"name_version":version})
         );
         assert_eq!(preview["name"], expected);
-        let commit = plans.commit(scope, browser, &operation).await?;
+        let commit = plans.commit(db, scope, browser, &operation).await?;
         assert_eq!(
             commit["results"][0]["result"]["result"],
             json!({"id":2,"name":expected,"name_version":version+1})
@@ -137,7 +139,7 @@ async fn main() -> Result<(), Error> {
         ),
     ] {
         let Err(ContractError::PlanRejected(results)) =
-            plans.commit(scope, browser, &operation).await
+            plans.commit(db, scope, browser, &operation).await
         else {
             panic!("expected rename refusal {expected}");
         };

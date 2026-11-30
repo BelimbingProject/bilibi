@@ -8,6 +8,7 @@ use super::{
 use crate::{
     Document, Filter, Marks, Reference, Sort, Source, LIST_CATEGORY, LIST_STATUS, LIST_TYPE,
 };
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_records::Resolved;
 use bilibi_tenancy::Scope;
@@ -139,15 +140,16 @@ pub(crate) struct Index {
 }
 impl Index {
     pub async fn new(
+        db: &mut Db,
         pages: Pages,
         scope: &Scope,
         query: &HashMap<String, String>,
         framed: bool,
     ) -> Result<Self> {
-        let categories = pages.choices(scope, LIST_CATEGORY, None).await?;
-        let types = pages.choices(scope, LIST_TYPE, None).await?;
-        let statuses = pages.choices(scope, LIST_STATUS, None).await?;
-        let uploads = dialog::uploads(pages.documents.upload_limit(scope).await?);
+        let categories = pages.choices(db, scope, LIST_CATEGORY, None).await?;
+        let types = pages.choices(db, scope, LIST_TYPE, None).await?;
+        let statuses = pages.choices(db, scope, LIST_STATUS, None).await?;
+        let uploads = dialog::uploads(pages.documents.upload_limit(db, scope).await?);
         let mut index = Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
@@ -171,19 +173,24 @@ impl Index {
             types,
             statuses,
         };
-        index.reopen(scope, query).await?;
+        index.reopen(db, scope, query).await?;
         Ok(index)
     }
     /// Opens the New document dialog the address names (`new=1`), so a
     /// remount after a dropped connection or a reload shows it again and a
     /// resumable upload in it carries on.
-    async fn reopen(&mut self, scope: &Scope, query: &HashMap<String, String>) -> Result<()> {
+    async fn reopen(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<()> {
         if query.get("new").map(String::as_str) == Some("1")
             && self.dialog.is_none()
-            && self.pages.documents.may_manage(scope).await?
+            && self.pages.documents.may_manage(db, scope).await?
         {
-            let fixed = self.related_record(scope).await?;
-            self.dialog = Some(NewDocument::new(&self.pages, scope, fixed).await?);
+            let fixed = self.related_record(db, scope).await?;
+            self.dialog = Some(NewDocument::new(db, &self.pages, scope, fixed).await?);
         }
         Ok(())
     }
@@ -207,12 +214,12 @@ impl Index {
     }
     /// The record the list is filtered to, as the dialogs relate new documents
     /// to it, when the reader may see it.
-    async fn related_record(&self, scope: &Scope) -> Result<Option<Resolved>> {
+    async fn related_record(&self, db: &mut Db, scope: &Scope) -> Result<Option<Resolved>> {
         match &self.related {
             Some(related) => Ok(self
                 .pages
                 .records
-                .resolve(scope, std::slice::from_ref(related))
+                .resolve(db, scope, std::slice::from_ref(related))
                 .await?
                 .into_iter()
                 .next()),
@@ -238,6 +245,7 @@ impl Index {
 
     async fn handle(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -245,7 +253,7 @@ impl Index {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
             if dialog
-                .event(&self.pages, scope, name, value, &mut self.uploads)
+                .event(db, &self.pages, scope, name, value, &mut self.uploads)
                 .await?
             {
                 return Ok(None);
@@ -287,9 +295,9 @@ impl Index {
                 }
             }
             "new" => {
-                if self.pages.documents.may_manage(scope).await? {
-                    let fixed = self.related_record(scope).await?;
-                    self.dialog = Some(NewDocument::new(&self.pages, scope, fixed).await?);
+                if self.pages.documents.may_manage(db, scope).await? {
+                    let fixed = self.related_record(db, scope).await?;
+                    self.dialog = Some(NewDocument::new(db, &self.pages, scope, fixed).await?);
                 } else {
                     self.flash = Some((
                         StatusKind::Error,
@@ -299,14 +307,14 @@ impl Index {
             }
             "close_modal" => {
                 if let Some(mut dialog) = self.dialog.take() {
-                    dialog.discard(&self.pages, scope).await;
+                    dialog.discard(db, &self.pages, scope).await;
                 }
                 self.uploads.clear(dialog::UPLOAD);
             }
             "quick" => {
-                if self.pages.documents.may_manage(scope).await? {
-                    let fixed = self.related_record(scope).await?;
-                    self.quick = Some(QuickDocument::new(&self.pages, scope, fixed).await?);
+                if self.pages.documents.may_manage(db, scope).await? {
+                    let fixed = self.related_record(db, scope).await?;
+                    self.quick = Some(QuickDocument::new(db, &self.pages, scope, fixed).await?);
                 } else {
                     self.flash = Some((
                         StatusKind::Error,
@@ -316,7 +324,7 @@ impl Index {
             }
             "close_quick" => {
                 if let Some(mut quick) = self.quick.take() {
-                    quick.discard(&self.pages, scope).await;
+                    quick.discard(db, &self.pages, scope).await;
                 }
                 self.uploads.clear(dialog::UPLOAD);
             }
@@ -326,7 +334,7 @@ impl Index {
                     return Ok(None);
                 };
                 if let Some(added) = quick
-                    .submit(&pages, scope, credential, &mut self.uploads, value)
+                    .submit(db, &pages, scope, credential, &mut self.uploads, value)
                     .await?
                 {
                     self.quick = None;
@@ -349,18 +357,18 @@ impl Index {
                 value["key"].as_str(),
                 &self.page_keys,
             ),
-            "request_delete" => self.request_delete(scope, value).await?,
+            "request_delete" => self.request_delete(db, scope, value).await?,
             "cancel_delete" => self.confirm = None,
-            "delete" => self.delete(scope, credential).await?,
+            "delete" => self.delete(db, scope, credential).await?,
             "close_result" => self.outcome = None,
-            "preview" => self.open_preview(scope, value).await?,
+            "preview" => self.open_preview(db, scope, value).await?,
             "close_preview" => self.preview = None,
             "create" => {
                 let pages = self.pages.shared();
                 let Some(dialog) = &mut self.dialog else {
                     return Ok(None);
                 };
-                if let Some(id) = dialog.submit(&pages, scope, credential, value).await? {
+                if let Some(id) = dialog.submit(db, &pages, scope, credential, value).await? {
                     self.dialog = None;
                     return Ok(Some(LiveBody {
                         redirect: Some(path(id)),
@@ -498,30 +506,32 @@ impl Index {
         Ok(row)
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.pages.db.get().await?;
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "documents").await?;
         let revision_words =
             bilibi_grid::RecordWords::load(&**client, scope, "document_revisions").await?;
-        drop(client);
 
-        let clock = self.pages.clock(scope).await?;
-        let mut page = self.pages.documents.list(scope, &self.filter()).await?;
+        let clock = self.pages.clock(db, scope).await?;
+        let mut page = self.pages.documents.list(db, scope, &self.filter()).await?;
         let total_pages = (page.total.max(0) as u64).div_ceil(self.list.page_size);
         if self.list.clamp_to_last_page(total_pages, true) {
-            page = self.pages.documents.list(scope, &self.filter()).await?;
+            page = self.pages.documents.list(db, scope, &self.filter()).await?;
         }
         let _ = self.columns.load(&page.entries, |d| d.id.to_string());
         let latest = self
             .pages
             .documents
-            .latest_revisions(scope, &page.entries)
+            .latest_revisions(db, scope, &page.entries)
             .await?;
         let ids: Vec<i64> = page.entries.iter().map(|d| d.id).collect();
-        let marks = self.pages.documents.marks(scope, &ids).await?;
-        let may_manage = self.pages.documents.may_manage(scope).await?;
+        let marks = self.pages.documents.marks(db, scope, &ids).await?;
+        let may_manage = self.pages.documents.may_manage(db, scope).await?;
         let changeable = if may_manage {
-            self.pages.documents.granted(scope, &ids, "manage").await?
+            self.pages
+                .documents
+                .granted(db, scope, &ids, "manage")
+                .await?
         } else {
             HashSet::new()
         };
@@ -530,7 +540,7 @@ impl Index {
         } else {
             self.pages
                 .documents
-                .granted(scope, &ids, "download")
+                .granted(db, scope, &ids, "download")
                 .await?
         };
         self.page_keys = ids.iter().map(i64::to_string).collect();
@@ -828,11 +838,11 @@ impl LiveState<Scope, Error> for Index {
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
                     self.related = related_of(query);
-                    self.reopen(request.scope, query).await?;
+                    self.reopen(request.db, request.scope, query).await?;
                 }
                 LiveInput::Event(value) => {
                     if let Some(body) = self
-                        .handle(request.scope, request.credential, value)
+                        .handle(request.db, request.scope, request.credential, value)
                         .await?
                     {
                         return Ok(body);
@@ -842,7 +852,7 @@ impl LiveState<Scope, Error> for Index {
             if self.fingerprint() != before {
                 self.selection.clear();
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
     fn uploads(&mut self) -> Option<&mut Uploads> {

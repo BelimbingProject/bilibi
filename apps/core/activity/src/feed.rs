@@ -12,6 +12,7 @@ use crate::{
     VIEW,
 };
 use bilibi_authz::authorize_proof;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_principal_directory::{DirectoryError, PrincipalKind, PrincipalRef, Query, MAX_CEILING};
 use bilibi_public::{Cache, Link, LinkFuture, LinkRequest, Reply};
@@ -142,10 +143,18 @@ impl Activities {
     }
 
     /// The reader's own feed key, if they have one.
-    pub async fn feed_key(&self, scope: &Scope) -> Result<Option<FeedKey>> {
-        let client = self.db.get().await?;
-        let scope = self.fresh(&**client, scope).await?;
-        authorize_proof(&**client, &scope, VIEW).await?;
+    pub async fn feed_key(&self, db: &Db, scope: &Scope) -> Result<Option<FeedKey>> {
+        let client = db.get().await?;
+        self.feed_key_on(client, scope).await
+    }
+    /// [`Self::feed_key`] on the caller's connection or transaction (ADR 36).
+    pub async fn feed_key_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+    ) -> Result<Option<FeedKey>> {
+        let scope = self.fresh(client, scope).await?;
+        authorize_proof(client, &scope, VIEW).await?;
         let row = client
             .query_opt(
                 "SELECT created_at,last_used_at FROM core_activity_feed_keys WHERE tenant_id=$1 AND user_id=$2",
@@ -169,8 +178,13 @@ impl Activities {
     /// `core.activity.feed.manage`. A search matches the holders' names (and
     /// what their provider adds, an account's email address) through
     /// `base/principal_directory`, then pages in the database.
-    pub async fn feed_keys(&self, scope: &Scope, query: &FeedKeyQuery) -> Result<FeedKeyPage> {
-        let client = self.db.get().await?;
+    pub async fn feed_keys(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        query: &FeedKeyQuery,
+    ) -> Result<FeedKeyPage> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         authorize_proof(&**client, &scope, MANAGE_FEEDS).await?;
         let search: String = query.search.trim().chars().take(200).collect();
@@ -389,11 +403,11 @@ impl Activities {
     /// exist, was revoked or replaced, or whose owner can no longer be acted
     /// as (deactivated, or without `core.activity.view`). The calendar is the
     /// owner's own `Activities::list` view: the same rule as the page.
-    pub async fn feed(&self, tenant: i64, token: &str) -> Result<Option<String>> {
+    pub async fn feed(&self, db: &Db, tenant: i64, token: &str) -> Result<Option<String>> {
         if !token_shaped(token) {
             return Ok(None);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let hash = digest(token);
         let Some(row) = client
             .query_opt(
@@ -414,7 +428,6 @@ impl Activities {
             Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        drop(client);
         let now = Timestamp::now();
         // The owner's own calendar: what they take part in, never the
         // tenant-wide oversight set, which would put every private activity
@@ -435,7 +448,7 @@ impl Activities {
         };
         let mut entries = Vec::new();
         let total = loop {
-            let page = match self.list(&scope, &filter).await {
+            let page = match self.list(db, &scope, &filter).await {
                 Ok(page) => page,
                 Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(None),
                 Err(error) => return Err(error),
@@ -452,7 +465,7 @@ impl Activities {
         entries.sort_by_key(|a| (a.when(), a.id));
         // When it was last read: a usage stamp on the key, at most once a
         // minute, not a business change.
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         client
             .execute(
                 "UPDATE core_activity_feed_keys SET last_used_at=now() WHERE key_hash=$1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')",
@@ -470,7 +483,11 @@ impl Link<Error> for FeedLink {
     fn answer<'a>(&'a self, request: LinkRequest<'a>) -> LinkFuture<'a, Error> {
         Box::pin(async move {
             // Only a key of the tenant whose public site was asked answers.
-            match self.0.feed(request.scope.tenant(), request.token()).await? {
+            match self
+                .0
+                .feed(request.db, request.scope.tenant(), request.token())
+                .await?
+            {
                 Some(body) => Ok(Reply::Bytes {
                     bytes: body.into_bytes(),
                     content_type: "text/calendar; charset=utf-8".into(),

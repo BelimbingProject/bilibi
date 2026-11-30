@@ -3,7 +3,7 @@ use crate::{
     Agg, Bounds, Catalog, Lenses, Line, PageSpec, Projection, QueryError, Summary, SummarySpec,
 };
 use bilibi_audit::{record_action, record_oversight_read, Attribution, OversightRead};
-use bilibi_database::{Connection, Db, Error};
+use bilibi_database::{Db, Error, Independent};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Settings, ValueType, DEFINITIONS};
 use bilibi_tenancy::{ChildGrant, Oversight, OversightScope, Scope};
 use serde_json::{json, Value};
@@ -13,10 +13,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    task::JoinSet,
-    time::{timeout, timeout_at, Instant},
-};
+use tokio::time::{timeout, timeout_at, Instant};
 
 pub const OVERSIGHT_QUERIES: &str = "base/grid.oversight";
 
@@ -108,39 +105,51 @@ impl OversightResult {
 /// catalog/version; no rows are persisted in the parent tenant.
 #[derive(Clone)]
 pub struct OversightQueries {
-    db: Db,
     settings: Arc<Settings>,
     tenancy: Arc<Oversight>,
+    /// A probe's audit of each child read: it must commit although the
+    /// probe's own transaction never does (ADR 36).
+    independent: Arc<Independent>,
     cache: Arc<Mutex<HashMap<String, (Instant, OversightData)>>>,
 }
 impl OversightQueries {
-    pub fn new(db: Db, settings: Arc<Settings>, tenancy: Arc<Oversight>) -> Self {
+    pub fn new(
+        settings: Arc<Settings>,
+        tenancy: Arc<Oversight>,
+        independent: Arc<Independent>,
+    ) -> Self {
         Self {
-            db,
             settings,
             tenancy,
+            independent,
             cache: Arc::default(),
         }
     }
-    pub async fn prove(&self, scope: &Scope) -> Result<OversightScope, QueryError> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn prove(&self, db: &Db, scope: &Scope) -> Result<OversightScope, QueryError> {
+        let client = db.get().await.map_err(Error::from)?;
         Ok(self.tenancy.prove(&**client, scope).await?)
     }
     /// A builder receives a per-child catalog, not a union that might offer a
     /// field another child withheld. Callers can intersect these for one query.
     pub async fn catalog(
         &self,
+        db: &Db,
         scope: &OversightScope,
         child: &ChildGrant,
         rows: bool,
     ) -> Result<Catalog, QueryError> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         Ok(Catalog::for_oversight(&**client, scope, child, rows).await?)
     }
     /// A bounded intersection for builders; no results or child identities.
-    pub async fn builder_catalog(&self, scope: &Scope, rows: bool) -> Result<Catalog, QueryError> {
+    pub async fn builder_catalog(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        rows: bool,
+    ) -> Result<Catalog, QueryError> {
         let deadline = Instant::now() + POLICY_TIMEOUT;
-        let mut client = timeout_at(deadline, self.db.get())
+        let client = timeout_at(deadline, db.get_mut())
             .await
             .map_err(|_| QueryError::TooHeavy("oversight policy lookup timed out"))?
             .map_err(Error::from)?;
@@ -156,7 +165,8 @@ impl OversightQueries {
         }
         .await;
         if result.is_err() {
-            drop(Connection::take(client));
+            // A timed-out commit may leave the transaction open on it.
+            db.discard();
         }
         result
     }
@@ -176,6 +186,7 @@ impl OversightQueries {
 
     pub async fn read(
         &self,
+        db: &mut Db,
         scope: &OversightScope,
         root: &str,
         spec: &OversightSpec,
@@ -184,10 +195,10 @@ impl OversightQueries {
         // Bound even pool admission and settings lookup; an unavailable policy
         // cannot leave an unbounded request or return unaudited data.
         timeout(Duration::from_secs(60), async {
-            let total_ms = self.setting("total_timeout_ms").await?;
+            let total_ms = self.setting(db, "total_timeout_ms").await?;
             timeout(
                 Duration::from_millis(u64::from(total_ms)),
-                self.read_inner(scope, root, spec),
+                self.read_inner(db, scope, root, spec),
             )
             .await
             .map_err(|_| QueryError::TooHeavy("oversight total time bound exceeded"))?
@@ -197,17 +208,17 @@ impl OversightQueries {
     }
     async fn read_inner(
         &self,
+        db: &mut Db,
         scope: &OversightScope,
         root: &str,
         spec: &OversightSpec,
     ) -> Result<OversightResult, QueryError> {
         // Re-prove the directory too: reusing an old proof never caches grants.
-        let scope = self.prove(scope.parent()).await?;
-        let max_children = self.setting("max_children").await? as usize;
-        let concurrency = self.setting("concurrency").await? as usize;
-        let child_ms = self.setting("child_timeout_ms").await?;
-        let total_ms = self.setting("total_timeout_ms").await?;
-        let cache_seconds = self.setting("cache_seconds").await?;
+        let scope = self.prove(db, scope.parent()).await?;
+        let max_children = self.setting(db, "max_children").await? as usize;
+        let child_ms = self.setting(db, "child_timeout_ms").await?;
+        let total_ms = self.setting(db, "total_timeout_ms").await?;
+        let cache_seconds = self.setting(db, "cache_seconds").await?;
         if scope.children().len() > max_children {
             return Err(QueryError::Limit(
                 "too many consenting children; narrow the grants",
@@ -217,51 +228,39 @@ impl OversightQueries {
         spec.bounds().check()?;
         let deadline = Instant::now() + Duration::from_millis(u64::from(total_ms));
         let mut results = BTreeMap::new();
-        let mut pending = scope.children().iter().cloned();
-        let mut tasks = JoinSet::new();
-        loop {
-            while tasks.len() < concurrency {
-                let Some(grant) = pending.next() else {
-                    break;
-                };
-                let facade = self.clone();
-                let proof = scope.clone();
-                let root = root.to_owned();
-                let query = spec.clone();
-                tasks.spawn(async move {
-                    let result = timeout(
-                        Duration::from_millis(u64::from(child_ms)),
-                        facade.child(&proof, &grant, &root, &query, cache_seconds),
-                    )
-                    .await;
-                    let (outcome, data) = match result {
-                        Ok(Ok(data)) => ("ok", Some(data)),
-                        Err(_) => ("timed_out", None),
-                        Ok(Err(error)) => (child_refusal(&error), None),
-                    };
-                    ChildResult {
-                        tenant: grant.tenant(),
-                        name: grant.name().to_owned(),
-                        grant_version: grant.version(),
-                        outcome,
-                        data,
-                    }
-                });
-            }
-            if tasks.is_empty() {
+        // One child after another on this unit's one connection (ADR 36): a
+        // read that fanned out over more pooled connections while its caller
+        // waited could lock up the pool under load.
+        for grant in scope.children() {
+            let now = Instant::now();
+            if now >= deadline {
                 break;
             }
-            match timeout_at(deadline, tasks.join_next()).await {
-                Ok(Some(Ok(child))) => {
-                    results.insert(child.tenant, child);
-                }
-                Ok(Some(Err(_))) => return Err(Error::Internal.into()),
-                Ok(None) => break,
+            let budget = Duration::from_millis(u64::from(child_ms)).min(deadline - now);
+            let result = timeout(
+                budget,
+                self.child(db, &scope, grant, root, &spec, cache_seconds),
+            )
+            .await;
+            let (outcome, data) = match result {
+                Ok(Ok(data)) => ("ok", Some(data)),
                 Err(_) => {
-                    tasks.abort_all();
-                    break;
+                    // The abandoned read may still be running on the connection.
+                    db.discard();
+                    ("timed_out", None)
                 }
-            }
+                Ok(Err(error)) => (child_refusal(&error), None),
+            };
+            results.insert(
+                grant.tenant(),
+                ChildResult {
+                    tenant: grant.tenant(),
+                    name: grant.name().to_owned(),
+                    grant_version: grant.version(),
+                    outcome,
+                    data,
+                },
+            );
         }
         for grant in scope.children() {
             results
@@ -279,9 +278,9 @@ impl OversightQueries {
             total: None,
         };
         if let OversightSpec::Summary(spec) | OversightSpec::RowsSummary(spec) = &spec {
-            result.total = Some(self.combine(&result.children, spec).await?);
+            result.total = Some(self.combine(db, &result.children, spec).await?);
         }
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let payload = query_payload(
             &scope,
             root,
@@ -301,13 +300,14 @@ impl OversightQueries {
     }
     async fn child(
         &self,
+        db: &mut Db,
         scope: &OversightScope,
         grant: &ChildGrant,
         root: &str,
         spec: &OversightSpec,
         cache_seconds: u32,
     ) -> Result<OversightData, QueryError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let catalog = Catalog::for_oversight(&**client, scope, grant, spec.rows()).await?;
         // Debug here is an internal key, never logged or exposed. It includes
         // field restrictions/masks and all resolved source/link declarations.
@@ -357,6 +357,7 @@ impl OversightQueries {
     }
     async fn combine(
         &self,
+        db: &mut Db,
         children: &[ChildResult],
         spec: &SummarySpec,
     ) -> Result<Line, QueryError> {
@@ -368,7 +369,7 @@ impl OversightQueries {
             })
             .collect();
         let mut values = Vec::new();
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let tx = client.build_transaction().read_only(true).start().await?;
         tx.batch_execute(&Bounds::default().sql()).await?;
         for (i, measure) in spec.measures.iter().enumerate() {
@@ -420,8 +421,8 @@ impl OversightQueries {
             values,
         })
     }
-    async fn setting(&self, suffix: &str) -> Result<u32, QueryError> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    async fn setting(&self, db: &Db, suffix: &str) -> Result<u32, QueryError> {
+        let client = db.get().await.map_err(Error::from)?;
         self.setting_on(&**client, suffix).await
     }
 }
@@ -436,7 +437,6 @@ macro_rules! bound {
     };
 }
 bound!("max_children", "Maximum children per read", 50, 1, 500);
-bound!("concurrency", "Concurrent child reads", 4, 1, 16);
 bound!(
     "cache_seconds",
     "Reader cache lifetime (seconds; 0 disables)",
@@ -463,9 +463,9 @@ pub(crate) fn service(
     services: &bilibi_module_registry::Services,
 ) -> bilibi_module_registry::Result<bilibi_module_registry::Value> {
     Ok(Arc::new(OversightQueries::new(
-        services.get::<Db>("base/database.pool")?.as_ref().clone(),
         services.get("base/settings.store")?,
         services.get(bilibi_tenancy::OVERSIGHT)?,
+        services.get(bilibi_database::INDEPENDENT)?,
     )))
 }
 
@@ -574,12 +574,14 @@ impl OversightQueries {
             }),
         )
         .await??;
-        let mut audit = Some(
-            timeout_at(deadline, self.db.try_get_detached("oversight audit"))
-                .await
-                .map_err(|_| QueryError::TooHeavy(TOTAL_TIMEOUT))?
-                .map_err(Error::from)?,
+        let mut audit = self.independent.open(
+            "each child read of a probe is audited, and the probe's own transaction never commits",
         );
+        let mut audit_alive = true;
+        timeout_at(deadline, audit.get())
+            .await
+            .map_err(|_| QueryError::TooHeavy(TOTAL_TIMEOUT))?
+            .map_err(Error::from)?;
         let mut spec = spec.bounded(child_ms);
         if let OversightSpec::Rows { page, pages, .. } = &mut spec {
             *pages = scope
@@ -617,18 +619,23 @@ impl OversightQueries {
             .await;
             let outcome = match result {
                 Ok(Ok(data)) => {
-                    let audited =
-                        audit_before(&mut audit, child_deadline, CHILD_TIMEOUT, async |client| {
+                    let audited = audit_before(
+                        &mut audit,
+                        &mut audit_alive,
+                        child_deadline,
+                        CHILD_TIMEOUT,
+                        async |client| {
                             record_child(client, &scope, grant, root, &spec, &data).await
-                        })
-                        .await;
+                        },
+                    )
+                    .await;
                     match audited {
                         Ok(()) => {
                             rows += data.count();
                             supported = true;
                             Ok("ok")
                         }
-                        Err(error) if audit.is_some() => Ok(child_refusal(&error)),
+                        Err(error) if audit_alive => Ok(child_refusal(&error)),
                         Err(error) => Err(error),
                     }
                 }
@@ -656,10 +663,11 @@ impl OversightQueries {
         let now = Instant::now();
         let expired = now >= deadline;
         let payload = query_payload(&scope, root, rows, children.into_iter());
-        let summary = if audit.is_some() {
+        let summary = if audit_alive {
             Some(
                 audit_before(
                     &mut audit,
+                    &mut audit_alive,
                     deadline.max(Instant::now() + child_budget),
                     SUMMARY_TIMEOUT,
                     async |client| record_query(client, &scope, payload.clone()).await,
@@ -671,18 +679,24 @@ impl OversightQueries {
         };
         let summary = match summary {
             Some(result @ Err(QueryError::AuditCommitUnknown)) => result,
-            Some(result) if audit.is_some() => result,
+            Some(result) if audit_alive => result,
             _ => {
-                let wait = self.db.timeouts().wait.unwrap_or(child_budget);
-                let replacement = timeout(wait, self.db.get_detached("oversight audit"))
+                // The audit connection was lost: the unit takes a fresh one.
+                let wait = audit.timeouts().wait.unwrap_or(child_budget);
+                let replacement = timeout(wait, audit.get())
                     .await
                     .map_err(|_| QueryError::TooHeavy("oversight summary audit checkout timed out"))
-                    .and_then(|result| result.map_err(|error| Error::from(error).into()));
+                    .and_then(|result| {
+                        result
+                            .map(|_| ())
+                            .map_err(|error| Error::from(error).into())
+                    });
                 match replacement {
-                    Ok(client) => {
-                        audit = Some(client);
+                    Ok(()) => {
+                        audit_alive = true;
                         audit_before(
                             &mut audit,
+                            &mut audit_alive,
                             deadline.max(Instant::now() + child_budget),
                             SUMMARY_TIMEOUT,
                             async |client| record_query(client, &scope, payload).await,
@@ -883,8 +897,11 @@ fn sql_cancelled(error: &QueryError) -> bool {
         .is_some_and(|error| error.code() == &tokio_postgres::error::SqlState::QUERY_CANCELED)
 }
 
+/// One audited write on the probe's independent unit. A closed or broken
+/// connection is closed for good and `alive` turns false.
 async fn audit_before(
-    audit: &mut Option<Connection>,
+    audit: &mut Db,
+    alive: &mut bool,
     deadline: Instant,
     time_error: &'static str,
     work: impl for<'a, 't> AsyncFnOnce(&'a tokio_postgres::Transaction<'t>) -> Result<(), QueryError>,
@@ -892,18 +909,20 @@ async fn audit_before(
     if Instant::now() >= deadline {
         return Err(QueryError::TooHeavy(time_error));
     }
-    let mut client = audit.take().ok_or(Error::Internal)?;
+    if !*alive {
+        return Err(Error::Internal.into());
+    }
+    let client = audit.get_mut().await.map_err(Error::from)?;
     if client.is_closed() {
-        drop(Connection::take(client));
+        audit.discard();
+        *alive = false;
         return Err(Error::refused("The oversight audit connection is closed.").into());
     }
-    match audit_transaction(&mut client, deadline, time_error, work).await {
-        Ok(result) => {
-            *audit = Some(client);
-            result
-        }
+    match audit_transaction(client, deadline, time_error, work).await {
+        Ok(result) => result,
         Err(error) => {
-            drop(Connection::take(client));
+            audit.discard();
+            *alive = false;
             Err(error)
         }
     }

@@ -1,6 +1,7 @@
 //! Graph lifecycle writes. The subject lock precedes the run and graph locks;
 //! every policy check, work fact and event shares the caller's audited commit.
 use super::*;
+use bilibi_database::Db;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,14 +112,15 @@ pub(super) fn reason_text(reason: &str) -> bool {
 impl Engine {
     pub async fn update_run(
         &self,
+        db: &mut Db,
         scope: &Scope,
         run_id: i64,
         command: RunCommand,
     ) -> Result<RunView> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(&mut client, scope.mutation_context(command.action()))
+            .begin(&mut *client, scope.mutation_context(command.action()))
             .await?;
         let result = self.update_run_in(&mut tx, scope, run_id, command).await?;
         tx.commit().await?;

@@ -3,6 +3,7 @@
 //! through `base.public.*`, both through the writes here.
 use crate::{Public, PublicScope};
 use bilibi_authz::authorize_key;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use serde_json::{json, Value};
 use tokio_postgres::{GenericClient, Row};
@@ -576,8 +577,8 @@ impl Public {
 
     /// The site a request reached, for its pages' brand and logo: public,
     /// since anyone on the site reads its title.
-    pub async fn site(&self, scope: &PublicScope) -> Result<Option<Site>> {
-        let client = self.db.get().await?;
+    pub async fn site(&self, db: &Db, scope: &PublicScope) -> Result<Option<Site>> {
+        let client = db.get().await?;
         let Some(mut site) = site_row(&**client, scope.tenant).await? else {
             return Ok(None);
         };
@@ -596,8 +597,8 @@ impl Public {
 
     /// Whether `asset` is the logo of the site a request reached: the one
     /// image the public site streams from Media.
-    pub async fn logo_matches(&self, scope: &PublicScope, asset: i64) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub async fn logo_matches(&self, db: &Db, scope: &PublicScope, asset: i64) -> Result<bool> {
+        let client = db.get().await?;
         Ok(client
             .query_opt(
                 "SELECT 1 FROM public_sites WHERE tenant_id=$1 AND logo_asset_id=$2 AND enabled",
@@ -642,12 +643,13 @@ impl Public {
     /// principal `public-site`. Staff change everything else on the page.
     pub async fn bind_hostname(
         &self,
+        db: &mut Db,
         mutations: &bilibi_database::MutationBoundary,
         tenant: i64,
         hostname: &str,
         on: bool,
     ) -> Result<Checked<Site>> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let name = match self
             .check_hostname_for_binding(&**client, tenant, hostname)
             .await?
@@ -657,7 +659,7 @@ impl Public {
         };
         let mut tx = mutations
             .begin(
-                &mut client,
+                &mut *client,
                 bilibi_database::Context::system(
                     tenant,
                     "public-site",

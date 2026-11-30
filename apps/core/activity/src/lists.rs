@@ -2,6 +2,7 @@
 //! record, and the per-day counts of a year. All three answer under the
 //! visibility rule in `store` (README, Who sees an activity).
 use crate::{store, Activities, Filter, Page, Reference, State};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
 
@@ -39,8 +40,8 @@ impl Activities {
     }
     /// A page of the activities the reader may see. With `related`, shared
     /// activities on that record count when the reader may view it.
-    pub async fn list(&self, scope: &Scope, filter: &Filter) -> Result<Page> {
-        let client = self.db.get().await?;
+    pub async fn list(&self, db: &Db, scope: &Scope, filter: &Filter) -> Result<Page> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         let (filter, readable) = self.checked(&**client, &scope, filter).await?;
         store::list(&**client, &scope, &filter, readable).await
@@ -52,12 +53,13 @@ impl Activities {
     /// a year view counts every activity, however many there are.
     pub async fn day_counts(
         &self,
+        db: &Db,
         scope: &Scope,
         filter: &Filter,
         days: &[jiff::Timestamp],
         end: jiff::Timestamp,
     ) -> Result<Vec<DayCount>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         let (filter, readable) = self.checked(&**client, &scope, filter).await?;
         store::day_counts(&**client, &scope, &filter, readable, days, end).await
@@ -67,12 +69,13 @@ impl Activities {
     /// be one the reader may view (`base/records.check`).
     pub async fn for_record(
         &self,
+        db: &Db,
         scope: &Scope,
         record: &Reference,
         state: State,
         page_size: i64,
     ) -> Result<Page> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         let record = match self
             .records

@@ -5,7 +5,6 @@
 //! matches must be the line under the page's title, less the installation's
 //! name where the line carries it. A page that shows a line search cannot match
 //! fails, unless `VARIES` names it because its line changes with the visit.
-use bilibi_database::pool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -106,20 +105,26 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_PAGE_SEARCH_DEMO").as_deref() != Ok("disposable") {
         return Err("use a disposable database and set BILIBI_PAGE_SEARCH_DEMO=disposable".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_web::modules()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?.to_string();
-    let app = bilibi_web::App::new(db, &format!("http://{address}"))?;
+    let app = bilibi_web::App::new(&pool, &format!("http://{address}"))?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let token = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?
         .token;
     tokio::spawn(async move {

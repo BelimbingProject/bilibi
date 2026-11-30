@@ -1,76 +1,199 @@
-//! Manual pool walkthrough on any reachable PostgreSQL database; no test
-//! harness. It reads and writes no table: every statement is `SELECT 1`.
-use bilibi_database::{pool, pool_with, Connection, Db, Error, PoolLimits, Result};
+//! Manual unit-of-work walkthrough (ADR 36) on any reachable PostgreSQL
+//! database; no test harness. It reads and writes no table: every statement is
+//! `SELECT 1` or `pg_backend_pid()`.
+use bilibi_database::{Db, Error, Result};
+use bilibi_database_pool::{pool, pool_with, Pool, PoolLimits};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(1);
 
-/// Why this walkthrough holds several connections in one task: it fills the
-/// pool by hand to prove the limits, which is not what a caller does.
-const BY_HAND: &str = "the pool walkthrough fills the pool by hand";
-
-/// One caller's answer from the pool, without keeping the connection.
-async fn ask(db: &Db) -> Result<()> {
-    db.get_detached(BY_HAND)
-        .await
-        .map(|_| ())
-        .map_err(Error::from)
+fn limits(size: usize, independent: usize) -> PoolLimits {
+    PoolLimits {
+        size,
+        wait: WAIT,
+        independent,
+    }
 }
 
-/// What a task that asks for a second connection gets.
-async fn second_connection(url: &str) -> Result<()> {
-    let db = pool_with(
-        url,
-        PoolLimits {
-            size: 4,
-            wait: WAIT,
-        },
-    )?;
-    let held = db.get().await?;
-    // Each second ask is refused immediately with both sites.
+/// The server process behind the unit's connection.
+async fn pid(db: &Db) -> Result<i32> {
+    Ok(db
+        .get()
+        .await?
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await?
+        .get(0))
+}
+
+/// Holds a connection of its own unit in a task of its own until told to stop.
+async fn holder(
+    pool: &Pool,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (held, holding) = tokio::sync::oneshot::channel();
+    let pool = pool.clone();
+    let task = tokio::spawn(async move {
+        let db = pool.open();
+        let taken = db.get().await.is_ok();
+        let _ = held.send(taken);
+        let _ = stopped.await;
+    });
+    assert!(
+        holding.await.unwrap_or(false),
+        "the holder took a connection"
+    );
+    (stop, task)
+}
+
+/// One unit: one connection, reused, released and discarded on purpose.
+async fn one_connection(url: &str) -> Result<()> {
+    let pool = pool_with(url, limits(4, 1))?;
+    let mut db = pool.open();
+    assert!(!db.holds(), "a new unit holds nothing");
+    let first = pid(&db).await?;
+    assert_eq!(pid(&db).await?, first);
+    let tx = db.get_mut().await?.transaction().await?;
+    let inside: i32 = tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+    tx.rollback().await?;
+    assert_eq!(inside, first);
+    // Futures sharing the unit share its one connection.
+    let (a, b) = tokio::join!(pid(&db), pid(&db));
+    assert_eq!((a?, b?), (first, first));
+    println!("PASS one unit, one connection: reads, a transaction and joined reads all ran on backend {first}");
+
+    let busy = pool.status().size - pool.status().available;
+    db.release();
+    assert!(!db.holds());
+    assert_eq!(pool.status().size - pool.status().available, busy - 1);
+    let again = pid(&db).await?;
+    println!("PASS release: the connection went back to the pool; the next use took one again (backend {again})");
+
+    db.discard();
+    let fresh = pid(&db).await?;
+    assert_ne!(
+        fresh, again,
+        "a discarded connection is closed, never reused"
+    );
+    db.mark_session_state();
+    db.release();
+    let marked = pid(&db).await?;
+    assert_ne!(
+        marked, fresh,
+        "a connection with session state is closed when released"
+    );
+    db.mark_session_state();
+    drop(db);
+    let next = pool.open();
+    assert_ne!(
+        pid(&next).await?,
+        marked,
+        "a dropped unit with session state closed its connection"
+    );
+    drop(next);
+    println!("PASS discard and session state: those connections are closed instead of returned");
+
+    let mut db = pool.open();
+    let before = pid(&db).await?;
+    let survived = db
+        .isolated(async |db: &mut Db| {
+            let _ = db.get().await;
+            panic!("an owner's panic");
+        })
+        .await;
+    assert!(survived.is_none());
+    assert_ne!(
+        pid(&db).await?,
+        before,
+        "the panicking work's connection was closed"
+    );
+    let fine = db.isolated(async |db: &mut Db| pid(db).await).await;
+    assert!(matches!(fine, Some(Ok(_))));
+    println!(
+        "PASS isolated: a panic in owner work is caught on the unit and its connection closed"
+    );
+    Ok(())
+}
+
+/// The backstop: what a task gets when it asks for a second connection.
+async fn backstop(url: &str) -> Result<()> {
+    let pool = pool_with(url, limits(4, 2))?;
+    let db = pool.open();
+    pid(&db).await?;
     for _ in 0..3 {
+        let second = pool.open();
         let started = Instant::now();
-        let error = match db.get().await {
+        let error = match second.get().await {
             Ok(_) => return Err(Error::Internal),
             Err(error) => error.to_string(),
         };
-        assert!(started.elapsed() < WAIT, "the refusal waited for the pool");
+        assert!(
+            started.elapsed() < WAIT / 2,
+            "the refusal waited for the pool"
+        );
         assert_eq!(error.matches(concat!(file!(), ":")).count(), 2, "{error}");
-        assert!(error.contains("try_get_detached"));
+        assert!(error.contains("ADR 36"), "{error}");
     }
-    // None of these is a second connection of this task.
-    let detached = db.try_get_detached(BY_HAND).await?;
-    let other_task = tokio::spawn({
-        let db = db.clone();
-        async move { db.get().await.is_ok() }
+    println!("PASS second unit: refused at once in the same task, naming both call sites");
+
+    // Another task is another unit of work.
+    let other = tokio::spawn({
+        let pool = pool.clone();
+        async move { pid(&pool.open()).await.is_ok() }
     });
-    assert!(other_task.await.map_err(|_| Error::Internal)?);
-    drop((held, detached));
-    drop(db.get().await?);
-    let closed = Connection::take(db.get().await?);
-    drop(db.get().await?);
-    drop(closed);
-    // A connection kept detached does not count against later asks.
-    let kept = db.get_detached(BY_HAND).await?;
-    drop(db.get().await?);
-    drop(kept);
+    assert!(other.await.map_err(|_| Error::Internal)?);
+    println!("PASS another task: served while this one holds its connection");
+
+    // Pool first, then the independent connection, never the other way.
+    let independent = pool.independent();
+    let evidence = independent.open("the walkthrough's audited write");
+    pid(&evidence).await?;
+    let again = independent.open("a second independent write");
+    let error = match again.get().await {
+        Ok(_) => return Err(Error::Internal),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("independent"), "{error}");
+    drop(again);
+    drop(db);
+    let late = pool.open();
+    let error = match late.get().await {
+        Ok(_) => return Err(Error::Internal),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("independent connection"), "{error}");
+    drop(late);
+    drop(evidence);
+    pid(&pool.open()).await?;
+    println!("PASS independent: one at a time, after the unit's own, never before it");
+
+    // Background work runs on a fresh unit in its own task.
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let db = pool.open();
+    pid(&db).await?;
+    pool.background()
+        .spawn("the walkthrough's background read", move |db| async move {
+            let _ = answer.send(pid(&db).await.is_ok());
+        });
+    assert!(answered.await.unwrap_or(false));
+    println!("PASS background: started from a unit holding a connection, served on its own");
     Ok(())
 }
 
 /// The limits a child process reads from its environment, as it prints them.
-fn limits_of(url: &str, size: Option<&str>, wait: Option<&str>) -> Result<Option<String>> {
+fn limits_of(url: &str, vars: &[(&str, &str)]) -> Result<Option<String>> {
     let mut child = Command::new(std::env::current_exe().map_err(|_| Error::Internal)?);
     child
         .arg("limits")
         .env("DATABASE_URL", url)
         .env_remove(PoolLimits::SIZE_ENV)
-        .env_remove(PoolLimits::WAIT_ENV);
-    if let Some(size) = size {
-        child.env(PoolLimits::SIZE_ENV, size);
-    }
-    if let Some(wait) = wait {
-        child.env(PoolLimits::WAIT_ENV, wait);
+        .env_remove(PoolLimits::WAIT_ENV)
+        .env_remove(PoolLimits::INDEPENDENT_ENV);
+    for (name, value) in vars {
+        child.env(name, value);
     }
     let output = child.output().map_err(|_| Error::Internal)?;
     Ok(output
@@ -83,51 +206,38 @@ fn limits_of(url: &str, size: Option<&str>, wait: Option<&str>) -> Result<Option
 async fn main() -> Result<()> {
     let url = std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?;
     if std::env::args().nth(1).as_deref() == Some("limits") {
-        let db = pool(&url)?;
+        let limits = PoolLimits::from_env()?;
+        let pool = pool(&url)?;
         println!(
-            "size={} wait={}",
-            db.status().max_size,
-            db.timeouts().wait.map_or(0, |wait| wait.as_secs())
+            "size={} wait={} independent={}",
+            pool.status().max_size,
+            pool.timeouts().wait.map_or(0, |wait| wait.as_secs()),
+            limits.independent
         );
         return Ok(());
     }
 
-    let db = pool_with(
-        &url,
-        PoolLimits {
-            size: 2,
-            wait: WAIT,
-        },
-    )?;
-    let first = db.get().await?;
-    let second = db.get_detached(BY_HAND).await?;
+    // An empty pool refuses the next unit after its wait.
+    let pool = pool_with(&url, limits(2, 1))?;
+    let (stop_a, held_a) = holder(&pool).await;
+    let (stop_b, held_b) = holder(&pool).await;
     let started = Instant::now();
-    let refused = ask(&db).await;
+    let refused = pid(&pool.open()).await;
     let waited = started.elapsed();
     assert!(matches!(&refused, Err(error) if error.is_pool_exhausted()));
     assert!(waited >= WAIT && waited < WAIT * 3);
-    println!("PASS empty pool: the third caller is refused after {waited:.1?}, not left waiting");
-    let started = Instant::now();
-    let refused = db.get_independent(BY_HAND).await.map_err(Error::from);
-    assert!(matches!(&refused, Err(error) if error.is_pool_exhausted()));
-    assert!(started.elapsed() < WAIT / 2);
-    println!("PASS empty pool: a caller that will not wait is refused at once");
-
-    first.query_one("SELECT 1", &[]).await?;
-    drop(second);
-    let third = db.get_detached(BY_HAND).await?;
-    third.query_one("SELECT 1", &[]).await?;
-    println!("PASS a returned connection serves the next caller");
-
+    println!("PASS empty pool: the third unit is refused after {waited:.1?}, not left waiting");
     let waiter = tokio::spawn({
-        let db = db.clone();
-        async move { db.get_independent(BY_HAND).await.map(|_| ()) }
+        let pool = pool.clone();
+        async move { pid(&pool.open()).await.is_ok() }
     });
     tokio::time::sleep(WAIT / 4).await;
-    drop(first);
-    assert!(waiter.await.map_err(|_| Error::Internal)?.is_ok());
-    println!("PASS a caller that waits less than the limit is served");
-    drop(third);
+    let _ = stop_a.send(());
+    held_a.await.map_err(|_| Error::Internal)?;
+    assert!(waiter.await.map_err(|_| Error::Internal)?);
+    println!("PASS a unit that waits less than the limit is served by a returned connection");
+    let _ = stop_b.send(());
+    held_b.await.map_err(|_| Error::Internal)?;
 
     // The shape that used to lock a process for good: more callers than
     // connections, each holding one and asking for a second.
@@ -135,22 +245,19 @@ async fn main() -> Result<()> {
     let occupied = std::sync::Arc::new(tokio::sync::Barrier::new(2));
     let mut callers = tokio::task::JoinSet::new();
     for _ in 0..6 {
-        let db = db.clone();
-        let occupied = occupied.clone();
+        let (pool, occupied) = (pool.clone(), occupied.clone());
         callers.spawn(async move {
-            let held = db.get().await?;
+            let db = pool.open();
+            pid(&db).await?;
             occupied.wait().await;
             let started = Instant::now();
-            let nested = db.get().await;
+            let nested = pool.open();
+            let asked = nested.get().await.map(|_| ());
             let elapsed = started.elapsed();
             occupied.wait().await;
-            assert!(elapsed < WAIT / 2, "the nested checkout waited");
-            let error = match nested {
-                Ok(_) => return Err(Error::Internal),
-                Err(error) => error.to_string(),
-            };
-            assert_eq!(error.matches(concat!(file!(), ":")).count(), 2, "{error}");
-            held.query_one("SELECT 1", &[]).await?;
+            assert!(elapsed < WAIT / 2, "the nested ask waited");
+            assert!(asked.is_err(), "a second unit in the task was served");
+            pid(&db).await?;
             Ok::<_, Error>(())
         });
     }
@@ -163,47 +270,49 @@ async fn main() -> Result<()> {
     .await
     .map_err(|_| Error::Internal)??;
     println!(
-        "PASS nested asks: 6 callers on 2 connections all refused a second checkout in {:.1?}",
+        "PASS nested asks: 6 callers on 2 connections all refused a second unit in {:.1?}",
         started.elapsed()
     );
-    ask(&db).await?;
+    pid(&pool.open()).await?;
     println!("PASS the pool serves again afterwards");
 
-    assert!(matches!(
-        pool_with(
-            &url,
-            PoolLimits {
-                size: 0,
-                wait: WAIT
-            }
-        ),
-        Err(Error::Invalid)
-    ));
-    assert_eq!(
-        limits_of(&url, None, None)?.as_deref(),
-        Some("size=16 wait=5")
-    );
-    assert_eq!(
-        limits_of(&url, Some("3"), Some("2"))?.as_deref(),
-        Some("size=3 wait=2")
-    );
-    assert_eq!(
-        limits_of(&url, Some(""), None)?.as_deref(),
-        Some("size=16 wait=5")
-    );
-    for (size, wait) in [
-        (Some("0"), None),
-        (Some("1001"), None),
-        (Some("many"), None),
-        (None, Some("0")),
-        (None, Some("301")),
-    ] {
-        assert_eq!(limits_of(&url, size, wait)?, None);
-    }
+    one_connection(&url).await?;
+    backstop(&url).await?;
 
-    second_connection(&url).await?;
-    println!("PASS a second checkout is refused immediately with both call sites");
-    println!("PASS served: another task, a detached connection, a connection taken out of the pool, an ask after the first was returned");
-    println!("PASS environment: defaults 16 and 5 s, DATABASE_POOL_SIZE=3 and DATABASE_POOL_WAIT_SECONDS=2 are used, values outside the range refuse the start");
+    for bad in [limits(0, 1), limits(1, 0)] {
+        assert!(matches!(pool_with(&url, bad), Err(Error::Invalid)));
+    }
+    assert_eq!(
+        limits_of(&url, &[])?.as_deref(),
+        Some("size=16 wait=5 independent=4")
+    );
+    assert_eq!(
+        limits_of(
+            &url,
+            &[
+                (PoolLimits::SIZE_ENV, "3"),
+                (PoolLimits::WAIT_ENV, "2"),
+                (PoolLimits::INDEPENDENT_ENV, "2"),
+            ]
+        )?
+        .as_deref(),
+        Some("size=3 wait=2 independent=2")
+    );
+    assert_eq!(
+        limits_of(&url, &[(PoolLimits::SIZE_ENV, "")])?.as_deref(),
+        Some("size=16 wait=5 independent=4")
+    );
+    for (name, value) in [
+        (PoolLimits::SIZE_ENV, "0"),
+        (PoolLimits::SIZE_ENV, "1001"),
+        (PoolLimits::SIZE_ENV, "many"),
+        (PoolLimits::WAIT_ENV, "0"),
+        (PoolLimits::WAIT_ENV, "301"),
+        (PoolLimits::INDEPENDENT_ENV, "0"),
+        (PoolLimits::INDEPENDENT_ENV, "101"),
+    ] {
+        assert_eq!(limits_of(&url, &[(name, value)])?, None);
+    }
+    println!("PASS environment: defaults 16, 5 s and 4; set values are used; values outside the range refuse the start");
     Ok(())
 }

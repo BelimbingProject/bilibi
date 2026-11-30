@@ -43,7 +43,6 @@ const NEW: &str = "/imports/new";
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    db: Db,
     bulk: Arc<BulkData>,
     contracts: Arc<PageContracts>,
     display: Arc<DisplayPolicy>,
@@ -53,7 +52,6 @@ pub(crate) struct Pages {
 impl Pages {
     pub(crate) fn new(services: &Services) -> bilibi_module_registry::Result<Self> {
         Ok(Self {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             bulk: services.get(crate::SERVICE)?,
             contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             display: services.get("base/datetime.display")?,
@@ -94,8 +92,8 @@ struct Confirmation<'a> {
 }
 
 /// The instance banner a confirmation opens with, on every instance.
-async fn banner(pages: &Pages, id: &str) -> Result<Html> {
-    let client = pages.db.get().await?;
+async fn banner(db: &Db, pages: &Pages, id: &str) -> Result<Html> {
+    let client = db.get().await?;
     bilibi_system::Instance::resolve(&pages.bulk.settings, &**client)
         .await?
         .banner(id, "mt-3")
@@ -205,26 +203,31 @@ impl Page<Scope, Error> for Pages {
             let (html, title) = match request.operation {
                 "index" => (
                     index::Index::new(self.clone(), request.query, request.framed)?
-                        .render(scope)
+                        .render(request.db, scope)
                         .await?,
                     None,
                 ),
-                "new" => (new::Upload::new(self.clone()).render(scope).await?, None),
+                "new" => (
+                    new::Upload::new(self.clone())
+                        .render(request.db, scope)
+                        .await?,
+                    None,
+                ),
                 "detail" => {
                     let mut detail =
                         detail::Detail::new(self.clone(), request.path, request.query)?;
-                    let html = detail.render(scope).await?;
+                    let html = detail.render(request.db, scope).await?;
                     (html, detail.title())
                 }
                 "export" => (
                     export::ExportPage::new(self.clone(), request.path)?
-                        .render(scope)
+                        .render(request.db, scope)
                         .await?,
                     None,
                 ),
                 "update" => (
                     update::UpdatePage::new(self.clone(), request.path, request.query)?
-                        .render(scope)
+                        .render(request.db, scope)
                         .await?,
                     None,
                 ),

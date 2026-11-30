@@ -2275,7 +2275,7 @@ impl Store<'_> {
                 .current_company()
                 .or(scope.actor().organisation())
                 .ok_or(Error::Internal)?;
-            match self.calendars.default_for(scope, company).await? {
+            match self.calendars.default_for_on(client, scope, company).await? {
                 Some(code) => Some(code),
                 None => {
                     return Err(invalid(FieldError::new(
@@ -2290,7 +2290,10 @@ impl Store<'_> {
         let dates = match &work_calendar {
             Some(code) => {
                 let last = repeat.working_window(first);
-                let days = self.calendars.days(scope, code, first, last).await?;
+                let days = self
+                    .calendars
+                    .days_on(client, scope, code, first, last)
+                    .await?;
                 let working: std::collections::HashMap<jiff::civil::Date, bool> = days
                     .iter()
                     .map(|day| {

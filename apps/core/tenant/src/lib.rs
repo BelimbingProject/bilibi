@@ -9,7 +9,7 @@ mod web;
 
 use bilibi_agent_api::{Error as ContractError, Result};
 use bilibi_company::CompanyService;
-use bilibi_database::{Db, Error, MutationTransaction};
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_session::Sessions;
 use bilibi_tenancy::{
     CreateOutcome, Move, MoveRefusal, NewTenant, Scope, TenantErrors, TenantStatus, Tenants,
@@ -380,7 +380,6 @@ inventory::submit! {
                 Ok(facade)
             } },
             bilibi_module_registry::Service { id:PAGES, factory:|services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope,Error>(Arc::new(web::Pages {
-                db:services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 display:services.get("base/datetime.display")?,
                 locales:services.get("base/locale.locales")?,
                 contracts:services.get(bilibi_agent_api::page::SERVICE)?,

@@ -1,5 +1,6 @@
 //! Company parent chains, with a locked cycle check.
 use crate::{organisation, policy, CompanyService, FieldError};
+use bilibi_database::Db;
 use bilibi_database::Result;
 use bilibi_tenancy::Scope;
 use serde::Serialize;
@@ -25,8 +26,8 @@ pub struct Hierarchy {
     pub truncated: bool,
 }
 impl CompanyService {
-    pub async fn hierarchy(&self, scope: &Scope, id: i64) -> Result<Hierarchy> {
-        let client = self.db.get().await?;
+    pub async fn hierarchy(&self, db: &Db, scope: &Scope, id: i64) -> Result<Hierarchy> {
+        let client = db.get().await?;
         hierarchy(&**client, scope, id).await
     }
 }

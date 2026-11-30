@@ -33,9 +33,10 @@ pub(crate) const PAGE_SIZES: [u64; 4] = crate::query::PAGE_SIZES;
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub geonames: Arc<Geonames>,
     pub importer: Arc<ReferenceImport>,
+    /// Runs an update the page started and polls (ADR 36).
+    pub background: Arc<bilibi_database::Background>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
@@ -195,8 +196,8 @@ pub(crate) struct Reader {
     pub display: DisplayContext,
     pub can_update: bool,
 }
-pub(crate) async fn reader(pages: &Pages, scope: &Scope) -> Result<Reader> {
-    let client = pages.db.get().await?;
+pub(crate) async fn reader(db: &Db, pages: &Pages, scope: &Scope) -> Result<Reader> {
+    let client = db.get().await?;
     let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
     let display = pages
         .display
@@ -271,17 +272,17 @@ impl Page<Scope, Error> for Pages {
             let html = match request.operation {
                 "countries" => {
                     countries::Countries::new(self.clone(), request.query)?
-                        .view(scope, true)
+                        .view(request.db, scope, true)
                         .await?
                 }
                 "admin1" => {
                     admin1::Admin1::new(self.clone(), request.query)?
-                        .view(scope, true)
+                        .view(request.db, scope, true)
                         .await?
                 }
                 "postcodes" => {
                     postcodes::Postcodes::new(self.clone(), request.query)?
-                        .view(scope, true)
+                        .view(request.db, scope, true)
                         .await?
                 }
                 _ => return Err(Error::NotFound),

@@ -14,7 +14,7 @@ use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
     ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_database::{Db, Error, MutationTransaction};
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
@@ -28,12 +28,11 @@ use std::{
 };
 
 struct Bound {
-    db: Db,
     currencies: Arc<Currencies>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
-pub(crate) fn bind(db: Db, currencies: Arc<Currencies>) -> bilibi_module_registry::Result<()> {
-    BOUND.set(Bound { db, currencies }).map_err(|_| {
+pub(crate) fn bind(currencies: Arc<Currencies>) -> bilibi_module_registry::Result<()> {
+    BOUND.set(Bound { currencies }).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate currency agent binding".into())
     })
 }
@@ -103,14 +102,13 @@ impl ReadHandler for Read {
     }
     fn call<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let bound = bound()?;
-            let client = bound.db.get().await.map_err(Error::from)?;
-            let client = &**client;
+            let client = client.sql_client().await?;
             let currencies = &bound.currencies;
             let value = match self {
                 Self::List => {
@@ -250,13 +248,13 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 36).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = bound()?.db.get().await.map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let pooled = client.sql_client().await?;
+                    self.preview_on(pooled, scope, input).await
                 }
             }
         })

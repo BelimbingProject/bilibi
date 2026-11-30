@@ -28,7 +28,7 @@ use bilibi_authz::{
     CapabilityDefinition, SystemPrincipalDefinition, SystemScope, VocabularyContribution,
     VOCABULARY,
 };
-use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction, Result};
+use bilibi_database::{Change, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{
     contributions::{Access, Method, Route, ROUTES},
     Catalog, Contribution, Layer, Module, Provenance, RegistryError, Result as RegistryResult,
@@ -169,7 +169,6 @@ impl Recorded {
 
 /// The mounted event types and subscribers, built once from the catalog.
 pub struct Events {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     queue: Arc<Queue>,
     step_up: Arc<bilibi_step_up::StepUp>,
@@ -314,7 +313,6 @@ fn build(services: &bilibi_module_registry::Services) -> RegistryResult<Events> 
     let catalog = Catalog::discover(&modules)?;
     let (types, subscribers) = catalog::routes(&catalog, &modules)?;
     Ok(Events {
-        db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
         boundary: services.get("base/database.mutations")?,
         queue: services.get("base/queue.store")?,
         step_up: services.get(bilibi_step_up::SERVICE)?,
@@ -380,7 +378,6 @@ inventory::submit! {
             } },
             Service { id: PAGES, factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     events: services.get(SERVICE)?,
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     display: services.get("base/datetime.display")?,

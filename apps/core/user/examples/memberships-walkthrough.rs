@@ -8,7 +8,8 @@
 //! token's issue audited (#536). It stores the development instance role
 //! first: the dev mailbox sends nowhere else.
 use bilibi_audit::RequestInfo;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::Db;
+use bilibi_database::{Error, Result};
 use bilibi_mail::Mailbox;
 use bilibi_user::{
     CredentialError, InvitationError, InvitationInput, Login, TenantEntry, TwoFactorError,
@@ -109,20 +110,27 @@ async fn newest_link(mailbox: &Mailbox, before: usize) -> Result<String> {
 /// Signs the two-tenant sign-in in and moves the new session into `tenant`,
 /// the way a person (or someone holding their password) reaches it.
 async fn session_in(
+    db: &mut Db,
     users: &UserService,
     app: &bilibi_web::App,
     password: &str,
     tenant: i64,
 ) -> Result<Login> {
     let login = users
-        .login(EMAIL, password)
+        .login(db, EMAIL, password)
         .await
         .map_err(|_| Error::Unauthorized)?;
-    if app.security.guard(&login.token).await?.tenant() == tenant {
+    if app.security.guard(db, &login.token).await?.tenant() == tenant {
         return Ok(login);
     }
     match users
-        .choose_tenant(&login.token, &login.csrf, tenant, &RequestInfo::default())
+        .choose_tenant(
+            db,
+            &login.token,
+            &login.csrf,
+            tenant,
+            &RequestInfo::default(),
+        )
         .await
     {
         Ok(TenantEntry::Entered(moved)) => Ok(moved),
@@ -157,10 +165,10 @@ async fn ended(client: &tokio_postgres::Client, id: i64) -> Result<Option<String
 }
 
 /// Whether each session still signs in.
-async fn standing(app: &bilibi_web::App, sessions: &[&Login]) -> Vec<bool> {
+async fn standing(db: &Db, app: &bilibi_web::App, sessions: &[&Login]) -> Vec<bool> {
     let mut stands = Vec::with_capacity(sessions.len());
     for login in sessions {
-        stands.push(app.security.guard(&login.token).await.is_ok());
+        stands.push(app.security.guard(db, &login.token).await.is_ok());
     }
     stands
 }
@@ -225,22 +233,23 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_MEMBERSHIPS_DEMO").as_deref() != Ok("disposable") {
         return Err(Error::Invalid);
     }
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let app = bilibi_web::App::new(
-        db.clone(),
+        &pool,
         &std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?,
     )?;
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let users = app.services.get::<UserService>("core/user.accounts")?;
     let mailbox = Mailbox::new(mailbox_dir(), 100);
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     for capability in [
         "admin.user.invite",
         "admin.user.update",
@@ -256,21 +265,27 @@ async fn main() -> Result<()> {
 
     let inviter_login = users
         .login(
+            db,
             "manager@other.example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await
         .map_err(|_| Error::Unauthorized)?;
-    let inviter = app.security.guard(&inviter_login.token).await?;
+    let inviter = app.security.guard(db, &inviter_login.token).await?;
     let existing_login = users
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await
         .map_err(|_| Error::Unauthorized)?;
-    let existing = app.security.guard(&existing_login.token).await?;
+    let existing = app.security.guard(db, &existing_login.token).await?;
 
     let before = count(&mailbox);
     let invitation = users
         .invite_member(
+            db,
             &inviter,
             &InvitationInput {
                 name: "Ada in the other workspace".into(),
@@ -296,12 +311,12 @@ async fn main() -> Result<()> {
         .await?;
     assert!(matches!(
         users
-            .accept_member_invitation(&viewing, &existing_token)
+            .accept_member_invitation(db, &viewing, &existing_token)
             .await,
         Err(InvitationError::Access(Error::Forbidden))
     ));
     let joined = users
-        .accept_member_invitation(&existing, &existing_token)
+        .accept_member_invitation(db, &existing, &existing_token)
         .await
         .map_err(|_| Error::Invalid)?;
     let identity_count: i64 = client
@@ -363,6 +378,7 @@ async fn main() -> Result<()> {
         .map_err(|_| Error::Internal)?;
     let external = users
         .begin_external_sign_in(
+            db,
             &provider_public,
             bilibi_user::IdentityPurpose::SignIn,
             None,
@@ -371,6 +387,7 @@ async fn main() -> Result<()> {
         .await?;
     let bilibi_user::IdentityOutcome::SignIn(acme_login) = users
         .finish_external_sign_in(
+            db,
             &external.url,
             &external.browser_binding,
             "acme-manager",
@@ -393,6 +410,7 @@ async fn main() -> Result<()> {
     assert!(matches!(
         users
             .choose_tenant(
+                db,
                 &acme_login.token,
                 &acme_login.csrf,
                 2,
@@ -404,6 +422,7 @@ async fn main() -> Result<()> {
     assert!(matches!(
         users
             .update_profile(
+                db,
                 &acme_login.token,
                 &acme_login.csrf,
                 &name,
@@ -415,6 +434,7 @@ async fn main() -> Result<()> {
     assert!(matches!(
         users
             .change_password(
+                db,
                 &acme_login.token,
                 &acme_login.csrf,
                 bilibi_walkthrough_fixture::PASSWORD,
@@ -424,7 +444,7 @@ async fn main() -> Result<()> {
         Err(CredentialError::Other(Error::Forbidden))
     ));
     assert!(users
-        .begin_two_factor(&acme, bilibi_walkthrough_fixture::PASSWORD)
+        .begin_two_factor(db, &acme, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .is_err());
     let after = client.query_one(
@@ -433,9 +453,9 @@ async fn main() -> Result<()> {
     ).await?;
     assert_eq!(after.get::<_, String>(0), original.get::<_, String>(1));
     assert_eq!(after.get::<_, i64>(1), original.get::<_, i64>(2));
-    assert_eq!(app.security.guard(&acme_login.token).await?.tenant(), 1);
+    assert_eq!(app.security.guard(db, &acme_login.token).await?.tenant(), 1);
     let beta_login = users
-        .login_to_tenant(2, EMAIL, bilibi_walkthrough_fixture::PASSWORD)
+        .login_to_tenant(db, 2, EMAIL, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|_| Error::Unauthorized)?;
     let (beta, authority) = session_service
@@ -443,30 +463,31 @@ async fn main() -> Result<()> {
         .await?;
     assert!(authority.is_portable() && beta.tenant() == 2 && beta.user() == joined);
     users
-        .retire_replaced_session(&acme_login.token, &beta_login.token)
+        .retire_replaced_session(db, &acme_login.token, &beta_login.token)
         .await?;
-    assert!(app.security.guard(&acme_login.token).await.is_err());
+    assert!(app.security.guard(db, &acme_login.token).await.is_err());
     println!(
         "Acme provider admission stayed tenant-bound and Beta portable admission replaced it."
     );
 
     // #534: the authenticator is set up from the first membership...
     let enrollment = users
-        .begin_two_factor(&existing, bilibi_walkthrough_fixture::PASSWORD)
+        .begin_two_factor(db, &existing, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|_| Error::Invalid)?;
     let mut used = now_step();
     users
-        .confirm_two_factor(&existing, &code(&enrollment.key, used)?)
+        .confirm_two_factor(db, &existing, &code(&enrollment.key, used)?)
         .await
         .map_err(|_| Error::Invalid)?;
     client.execute(
         "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',1,'tenant',1,$1,false)",
         &[&serde_json::json!({(bilibi_user::SIGN_IN): "on"})],
     ).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "production").await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "production").await?;
     let external = users
         .begin_external_sign_in(
+            db,
             &provider_public,
             bilibi_user::IdentityPurpose::SignIn,
             None,
@@ -475,6 +496,7 @@ async fn main() -> Result<()> {
         .await?;
     let bilibi_user::IdentityOutcome::SignIn(pending) = users
         .finish_external_sign_in(
+            db,
             &external.url,
             &external.browser_binding,
             "acme-manager-factor",
@@ -485,7 +507,7 @@ async fn main() -> Result<()> {
         return Err(Error::Internal);
     };
     assert!(pending.pending);
-    assert!(app.security.guard(&pending.token).await.is_err());
+    assert!(app.security.guard(db, &pending.token).await.is_err());
     let provenance = client.query_one(
         "SELECT authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id FROM user_sign_ins WHERE tenant_id=1 AND user_id=$1 AND state='pending'",
         &[&acme.user()],
@@ -494,14 +516,15 @@ async fn main() -> Result<()> {
     assert_eq!(provenance.get::<_, i64>(1), 1);
     assert_eq!(provenance.get::<_, i64>(2), provider);
     assert_eq!(provenance.get::<_, i64>(3), 1);
-    let challenge = users.pending_sign_in(&pending.token).await?;
+    let challenge = users.pending_sign_in(db, &pending.token).await?;
     let method = &challenge.methods.first().ok_or(Error::Internal)?.id;
     users
-        .start_sign_in_challenge(&pending.token, &pending.csrf, method)
+        .start_sign_in_challenge(db, &pending.token, &pending.csrf, method)
         .await?;
     used = next_step(used).await;
     let completed = users
         .complete_sign_in(
+            db,
             &pending.token,
             &pending.csrf,
             method,
@@ -515,11 +538,11 @@ async fn main() -> Result<()> {
     assert!(authority.admits_tenant(1) && !authority.admits_tenant(2) && !authority.is_portable());
     assert!(matches!(
         users
-            .begin_move(&acme, &code(&enrollment.key, used + 1)?)
+            .begin_move(db, &acme, &code(&enrollment.key, used + 1)?)
             .await,
         Err(TwoFactorError::Other(Error::Forbidden))
     ));
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     // ...and the person then signs in to the other tenant, used last.
     client
         .execute(
@@ -528,18 +551,22 @@ async fn main() -> Result<()> {
         )
         .await?;
     let other_login = users
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await
         .map_err(|_| Error::Unauthorized)?;
-    let in_other = app.security.guard(&other_login.token).await?;
+    let in_other = app.security.guard(db, &other_login.token).await?;
     if other_login.pending || in_other.tenant() != 2 || in_other.user() != joined {
         return Err(Error::Internal);
     }
     used = next_step(used).await;
     let right = code(&enrollment.key, used)?;
     let wrong = format!("{:06}", (right.parse::<u32>().unwrap_or(0) + 1) % 1_000_000);
-    let refused = users.step_up(&in_other, &wrong).await;
-    let accepted = users.step_up(&in_other, &right).await;
+    let refused = users.step_up(db, &in_other, &wrong).await;
+    let accepted = users.step_up(db, &in_other, &right).await;
     println!(
         "Authenticator from tenant 1 in tenant 2: wrong code {refused:?}, right code {accepted:?}"
     );
@@ -550,20 +577,20 @@ async fn main() -> Result<()> {
     // Issue 532. The sign-in now has accounts in tenants 1 and 2.
     let source_user = existing.user();
     let mut password = bilibi_walkthrough_fixture::PASSWORD.to_owned();
-    let elsewhere = session_in(&users, &app, &password, 2).await?;
-    let changing = session_in(&users, &app, &password, 1).await?;
+    let elsewhere = session_in(db, &users, &app, &password, 2).await?;
+    let changing = session_in(db, &users, &app, &password, 1).await?;
     let agent = connection(&client, 2, joined).await?;
     // A wrong current password is refused. Tenant administrators have no
     // operation that writes another person's shared password.
     if !matches!(
         users
-            .change_password(&changing.token, &changing.csrf, "not-it", "changed-532")
+            .change_password(db, &changing.token, &changing.csrf, "not-it", "changed-532")
             .await,
         Err(CredentialError::IncorrectPassword)
     ) {
         return Err(Error::Internal);
     }
-    let kept = standing(&app, &[&elsewhere, &changing]).await;
+    let kept = standing(db, &app, &[&elsewhere, &changing]).await;
     let kept_agent = ended(&client, agent).await?;
     println!(
         "Refused password changes end nothing: sessions={kept:?} connection_ended={kept_agent:?}"
@@ -574,11 +601,17 @@ async fn main() -> Result<()> {
 
     // Change in tenant 1: the changing session stays, tenant 2's ends.
     users
-        .change_password(&changing.token, &changing.csrf, &password, "changed-532")
+        .change_password(
+            db,
+            &changing.token,
+            &changing.csrf,
+            &password,
+            "changed-532",
+        )
         .await
         .map_err(|_| Error::Internal)?;
     password = "changed-532".into();
-    let after = standing(&app, &[&changing, &elsewhere]).await;
+    let after = standing(db, &app, &[&changing, &elsewhere]).await;
     let agent_end = ended(&client, agent).await?;
     let marked: i64 = client
         .query_one(
@@ -594,12 +627,12 @@ async fn main() -> Result<()> {
 
     // Reset by emailed link: it acts on the last-used tenant (2), and tenant
     // 1's session and connection end too.
-    let first = session_in(&users, &app, &password, 1).await?;
-    let second = session_in(&users, &app, &password, 2).await?;
+    let first = session_in(db, &users, &app, &password, 1).await?;
+    let second = session_in(db, &users, &app, &password, 2).await?;
     let agent = connection(&client, 1, source_user).await?;
     let before = count(&mailbox);
     users
-        .request_password_reset(EMAIL)
+        .request_password_reset(db, EMAIL)
         .await
         .map_err(|_| Error::Internal)?;
     let link = newest_link(&mailbox, before).await?;
@@ -610,17 +643,17 @@ async fn main() -> Result<()> {
         .ok_or(Error::Internal)?
         .to_owned();
     if !matches!(
-        users.reset_password(EMAIL, &token, "short").await,
+        users.reset_password(db, EMAIL, &token, "short").await,
         Err(CredentialError::Policy(_))
-    ) || standing(&app, &[&first, &second]).await != [true, true]
+    ) || standing(db, &app, &[&first, &second]).await != [true, true]
     {
         return Err(Error::Internal);
     }
     users
-        .reset_password(EMAIL, &token, "reset-532-pw")
+        .reset_password(db, EMAIL, &token, "reset-532-pw")
         .await
         .map_err(|_| Error::Internal)?;
-    let after = standing(&app, &[&first, &second]).await;
+    let after = standing(db, &app, &[&first, &second]).await;
     let agent_end = ended(&client, agent).await?;
     println!("Reset in tenant 2: [tenant 1, tenant 2] sessions={after:?} tenant 1 connection ended={agent_end:?}");
     if after != [false, false] || agent_end.as_deref() != Some("password_reset") {
@@ -629,7 +662,7 @@ async fn main() -> Result<()> {
 
     // Removing one membership never erases the portable identity.
     users
-        .remove_membership(&inviter, joined)
+        .remove_membership(db, &inviter, joined)
         .await
         .map_err(|_| Error::Invalid)?;
     let identity_survived: bool = client
@@ -648,12 +681,13 @@ async fn main() -> Result<()> {
     // portable identity and its link works once.
     let before = count(&mailbox);
     users
-        .request_password_reset("manager@example.test")
+        .request_password_reset(db, "manager@example.test")
         .await
         .map_err(|_| Error::Invalid)?;
     let token = reset_token(&mailbox, before).await?;
     let wrong_token = users
         .reset_password(
+            db,
             "manager@example.test",
             &"A".repeat(43),
             bilibi_walkthrough_fixture::PASSWORD,
@@ -661,6 +695,7 @@ async fn main() -> Result<()> {
         .await;
     users
         .reset_password(
+            db,
             "manager@example.test",
             &token,
             bilibi_walkthrough_fixture::PASSWORD,
@@ -669,6 +704,7 @@ async fn main() -> Result<()> {
         .map_err(|_| Error::Invalid)?;
     let reused = users
         .reset_password(
+            db,
             "manager@example.test",
             &token,
             bilibi_walkthrough_fixture::PASSWORD,
@@ -695,7 +731,7 @@ async fn main() -> Result<()> {
         return Err(Error::Internal);
     }
     users
-        .login(EMAIL, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, EMAIL, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|_| Error::Unauthorized)?;
     println!("Customer administrators cannot reset credentials; membership removal keeps the portable sign-in active");
@@ -703,6 +739,7 @@ async fn main() -> Result<()> {
     let before = count(&mailbox);
     let new_invitation = users
         .invite_member(
+            db,
             &inviter,
             &InvitationInput {
                 name: "New Member".into(),
@@ -714,14 +751,14 @@ async fn main() -> Result<()> {
         .map_err(|_| Error::Invalid)?;
     let new_token = invitation_token(&mailbox, before).await?;
     let new_user = users
-        .accept_new_member_invitation(&new_token, "new-member-password")
+        .accept_new_member_invitation(db, &new_token, "new-member-password")
         .await
         .map_err(|_| Error::Invalid)?;
     let login = users
-        .login("new-member@example.test", "new-member-password")
+        .login(db, "new-member@example.test", "new-member-password")
         .await
         .map_err(|_| Error::Unauthorized)?;
-    let scope = app.security.guard(&login.token).await?;
+    let scope = app.security.guard(db, &login.token).await?;
     println!(
         "New portable sign-in: tenant={} user={} invited_user={}",
         scope.tenant(),
@@ -733,7 +770,7 @@ async fn main() -> Result<()> {
     }
     if !matches!(
         users
-            .accept_new_member_invitation(&new_token, "new-member-password")
+            .accept_new_member_invitation(db, &new_token, "new-member-password")
             .await,
         Err(InvitationError::Link)
     ) {

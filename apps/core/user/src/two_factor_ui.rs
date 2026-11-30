@@ -11,6 +11,7 @@ use crate::{
     UserService,
 };
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_security::Scope;
 use bilibi_ui::{
@@ -142,11 +143,12 @@ struct TwoFactorView<'a> {
 
 impl TwoFactorPage {
     pub async fn new(
+        db: &Db,
         users: Arc<UserService>,
         scope: &Scope,
         query: &HashMap<String, String>,
     ) -> Result<Self, Error> {
-        let status = users.two_factor_status(scope).await?;
+        let status = users.two_factor_status(db, scope).await?;
         Ok(Self {
             users,
             stage: if status.enabled {
@@ -168,8 +170,8 @@ impl TwoFactorPage {
         })
     }
 
-    async fn reload(&mut self, scope: &Scope) -> Result<(), Error> {
-        self.status = self.users.two_factor_status(scope).await?;
+    async fn reload(&mut self, db: &Db, scope: &Scope) -> Result<(), Error> {
+        self.status = self.users.two_factor_status(db, scope).await?;
         self.stage = if self.status.enabled {
             Stage::On
         } else {
@@ -182,6 +184,7 @@ impl TwoFactorPage {
     /// back to where the step-up guard found it.
     async fn handle(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         event: TwoFactorEvent,
     ) -> Result<Option<String>, Error> {
@@ -193,7 +196,7 @@ impl TwoFactorPage {
                     self.errors.push(BLANK.into());
                     return Ok(None);
                 }
-                match self.users.begin_two_factor(scope, &password).await {
+                match self.users.begin_two_factor(db, scope, &password).await {
                     Ok(enrollment) => self.stage = Stage::Setup(enrollment),
                     Err(error) => self.errors.push(field_error(error)?),
                 }
@@ -206,9 +209,9 @@ impl TwoFactorPage {
                 let Stage::Move(to) = &self.stage else {
                     return Err(Error::Invalid);
                 };
-                match self.users.confirm_move(scope, to, &code).await {
+                match self.users.confirm_move(db, scope, to, &code).await {
                     Ok(()) => {
-                        self.reload(scope).await?;
+                        self.reload(db, scope).await?;
                         self.success = if self.portal {
                             "Your new phone is set up. The old phone no longer works."
                         } else {
@@ -216,7 +219,7 @@ impl TwoFactorPage {
                         };
                     }
                     Err(TwoFactorError::NotEnabled) => {
-                        self.reload(scope).await?;
+                        self.reload(db, scope).await?;
                         self.notice = TwoFactorError::NotEnabled.to_string();
                     }
                     Err(error) => self.errors.push(field_error(error)?),
@@ -230,22 +233,22 @@ impl TwoFactorPage {
                     self.errors.push(BLANK.into());
                     return Ok(None);
                 }
-                match self.users.confirm_two_factor(scope, &code).await {
+                match self.users.confirm_two_factor(db, scope, &code).await {
                     Ok(()) => {
-                        self.reload(scope).await?;
+                        self.reload(db, scope).await?;
                         self.success = "2FA is on.";
                         if self.return_to.is_some() {
                             return Ok(self.return_to.clone());
                         }
                     }
                     Err(TwoFactorError::NoPendingEnrollment) => {
-                        self.reload(scope).await?;
+                        self.reload(db, scope).await?;
                         self.notice = TwoFactorError::NoPendingEnrollment.to_string();
                     }
                     Err(error) => self.errors.push(field_error(error)?),
                 }
             }
-            TwoFactorEvent::Cancel {} => self.reload(scope).await?,
+            TwoFactorEvent::Cancel {} => self.reload(db, scope).await?,
             TwoFactorEvent::Move { code } if code.trim().is_empty() => {
                 self.errors.push(BLANK.into());
             }
@@ -253,7 +256,7 @@ impl TwoFactorPage {
                 if !matches!(self.stage, Stage::On) {
                     return Err(Error::Invalid);
                 }
-                match self.users.begin_move(scope, &code).await {
+                match self.users.begin_move(db, scope, &code).await {
                     Ok(enrollment) => self.stage = Stage::Move(enrollment),
                     Err(error) => self.errors.push(field_error(error)?),
                 }
@@ -374,7 +377,7 @@ impl LiveState<Scope, Error> for TwoFactorPage {
                 LiveInput::Event(value) => {
                     let event = serde_json::from_value::<TwoFactorEvent>(value.clone())
                         .map_err(|_| Error::Invalid)?;
-                    redirect = self.handle(request.scope, event).await?;
+                    redirect = self.handle(request.db, request.scope, event).await?;
                 }
             }
             let flash = redirect.as_ref().and_then(|_| {
@@ -437,13 +440,14 @@ struct ConfirmHeader<'a> {
 
 impl ConfirmPage {
     pub async fn new(
+        db: &Db,
         users: Arc<UserService>,
         scope: &Scope,
         query: &HashMap<String, String>,
     ) -> Result<Self, Error> {
         let portal = scope.actor().kind() == bilibi_tenancy::AccountKind::Customer;
         let return_to = return_to(query).filter(|path| !portal || portal_path(path));
-        let enabled = users.two_factor_status(scope).await?.enabled;
+        let enabled = users.two_factor_status(db, scope).await?.enabled;
         Ok(Self {
             users,
             enabled,
@@ -526,7 +530,7 @@ impl LiveState<Scope, Error> for ConfirmPage {
                             if code.trim().is_empty() {
                                 self.errors.push(BLANK.into());
                             } else {
-                                match self.users.step_up(request.scope, &code).await {
+                                match self.users.step_up(request.db, request.scope, &code).await {
                                     Ok(()) => {
                                         return Ok(LiveBody {
                                             html: self.render()?,
@@ -568,14 +572,15 @@ impl PortalTwoFactor {
     /// `query` carries the portal address a step-up sent the customer from
     /// (`return`); a finished setup goes back there.
     pub async fn new(
+        db: &Db,
         users: Arc<UserService>,
         portal: &bilibi_tenancy::PortalScope,
         query: &HashMap<String, String>,
     ) -> Result<Self, Error> {
-        let mut page = TwoFactorPage::new(users, portal.scope(), query).await?;
+        let mut page = TwoFactorPage::new(db, users, portal.scope(), query).await?;
         page.return_to = page.return_to.filter(|path| portal_path(path));
         page.portal = true;
-        let client = page.users.db.get().await?;
+        let client = db.get().await?;
         let company = client.query_opt(
             "SELECT c.name FROM tenant_primary_companies p JOIN companies c ON c.tenant_id=p.tenant_id AND c.id=p.company_id AND c.deleted_at IS NULL WHERE p.tenant_id=$1",
             &[&portal.scope().tenant()],
@@ -615,12 +620,13 @@ pub(crate) fn portal_path(path: &str) -> bool {
 pub struct PortalConfirm(Box<dyn LiveState<Scope, Error>>);
 impl PortalConfirm {
     pub async fn new(
+        db: &Db,
         users: Arc<UserService>,
         portal: &bilibi_tenancy::PortalScope,
         query: &HashMap<String, String>,
     ) -> Result<Self, Error> {
         Ok(Self(
-            crate::factor_choice::state(users, portal.scope(), query, true).await?,
+            crate::factor_choice::state(db, users, portal.scope(), query, true).await?,
         ))
     }
 }
@@ -633,8 +639,10 @@ impl LiveState<bilibi_tenancy::PortalScope, Error> for PortalConfirm {
             scope,
             credential,
             input,
+            db,
         } = request;
         self.0.update(LiveRequest {
+            db,
             scope: scope.scope(),
             credential,
             input,
@@ -650,8 +658,10 @@ impl LiveState<bilibi_tenancy::PortalScope, Error> for PortalTwoFactor {
             scope,
             credential,
             input,
+            db,
         } = request;
         self.0.update(LiveRequest {
+            db,
             scope: scope.scope(),
             credential,
             input,

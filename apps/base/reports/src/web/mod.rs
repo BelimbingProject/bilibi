@@ -39,7 +39,6 @@ pub const EXPORT_PATH: &str = "/reports/{id}/export";
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub reports: Arc<Reports>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
@@ -56,8 +55,8 @@ pub(crate) struct Can {
 }
 
 impl Pages {
-    pub async fn can(&self, scope: &Scope) -> Result<Can> {
-        let client = self.db.get().await?;
+    pub async fn can(&self, db: &Db, scope: &Scope) -> Result<Can> {
+        let client = db.get().await?;
         let held = effective_capabilities(&**client, scope).await?;
         Ok(Can {
             author: held.contains(AUTHOR),
@@ -66,14 +65,15 @@ impl Pages {
             schedule: held.contains(SCHEDULE),
         })
     }
-    pub async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.db.get().await?;
+    pub async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display.display(&**client, scope, None, locale).await
     }
     /// A declared page write, as the agent doors call it.
     pub async fn submit(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &'static str,
@@ -88,7 +88,7 @@ impl Pages {
             contract,
         };
         self.contracts
-            .submit(&call, input)
+            .submit(db, &call, input)
             .await
             .map(|result| result["result"].clone())
     }
@@ -216,20 +216,20 @@ impl Page<Scope, Error> for Pages {
             let (html, title) = match request.operation {
                 "index" => {
                     let mut index = index::Index::new(self.clone(), request.query)?;
-                    (index.render(scope).await?, None)
+                    (index.render(request.db, scope).await?, None)
                 }
                 "builtin" => {
                     let mut show =
                         show::Show::builtin(self.clone(), builtin_key(&request)?, request.query);
                     show.framed = request.framed;
-                    let html = show.render(scope).await?;
+                    let html = show.render(request.db, scope).await?;
                     (html, show.title())
                 }
                 "show" => {
                     let mut show =
                         show::Show::new(self.clone(), report_id(&request)?, request.query);
                     show.framed = request.framed;
-                    let html = show.render(scope).await?;
+                    let html = show.render(request.db, scope).await?;
                     (html, show.title())
                 }
                 _ => return Err(Error::NotFound),

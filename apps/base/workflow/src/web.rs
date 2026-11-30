@@ -51,7 +51,6 @@ const WORK_LIMIT: i64 = 50;
 #[derive(Clone)]
 pub struct Pages {
     pub engine: Arc<Engine>,
-    pub db: Db,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
@@ -195,18 +194,22 @@ impl State {
 
     /// Reads the record through the engine; every refusal becomes the page's
     /// failure copy rather than a page-clearing error.
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let Some(id) = self.id else {
             return self.empty(Failure::InvalidSubject);
         };
         let engine = &self.pages.engine;
         let loaded = async {
-            let available = engine.available_actions(scope, SUBJECT, id).await?;
+            let available = engine.available_actions(db, scope, SUBJECT, id).await?;
             let history = engine
-                .history(scope, SUBJECT, id, None, HISTORY_LIMIT)
+                .history(db, scope, SUBJECT, id, None, HISTORY_LIMIT)
                 .await?;
             let work = engine
-                .pending_work(scope, &PendingQuery::new(WORK_LIMIT).subject(SUBJECT, id))
+                .pending_work(
+                    db,
+                    scope,
+                    &PendingQuery::new(WORK_LIMIT).subject(SUBJECT, id),
+                )
                 .await?;
             Ok::<_, Error>((available, history.entries, work.entries))
         }
@@ -243,7 +246,7 @@ impl State {
 
     /// The action must still be one this rendering
     /// offered; the kernel decides everything else under the subject lock.
-    async fn execute(&mut self, scope: &Scope, event: &Value) -> Result<()> {
+    async fn execute(&mut self, db: &mut Db, scope: &Scope, event: &Value) -> Result<()> {
         let key = value(event, "action").unwrap_or_default();
         let work_item_id = value(event, "work_item_id").and_then(|id| positive(&id));
         let idempotency_key = value(event, "idempotency_key").unwrap_or_default();
@@ -274,12 +277,12 @@ impl State {
         match self
             .pages
             .engine
-            .execute_action(scope, SUBJECT, id, request)
+            .execute_action(db, scope, SUBJECT, id, request)
             .await
         {
             Ok(_) => {
                 self.flash = Some((StatusKind::Success, "Action completed.".into()));
-                self.load(scope).await
+                self.load(db, scope).await
             }
             Err(Error::Unauthorized) => Err(Error::Unauthorized),
             Err(error) => {
@@ -301,8 +304,8 @@ impl State {
         let _ = matches!(columns.handle(&params), ColumnsOutcome::Update);
     }
 
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.pages.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -315,8 +318,8 @@ impl State {
             .await
     }
 
-    async fn body(&self, scope: &Scope) -> Result<String> {
-        let display = self.display(scope).await?;
+    async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let display = self.display(db, scope).await?;
         let flash = match &self.flash {
             Some((StatusKind::Success, message)) => FlashMap {
                 success: message,
@@ -420,9 +423,9 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut state = State::new(self, request.path)?;
-            state.load(scope).await?;
+            state.load(request.db, scope).await?;
             Ok(PageBody {
-                html: state.body(scope).await?,
+                html: state.body(request.db, scope).await?,
                 live: true,
                 title: None,
             })
@@ -435,7 +438,7 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut state = State::new(self, request.path)?;
-            state.load(scope).await?;
+            state.load(request.db, scope).await?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(state);
             Ok(Some(state))
         })
@@ -447,9 +450,9 @@ impl LiveState<Scope, Error> for State {
         Box::pin(async move {
             let scope = request.scope;
             match request.input {
-                LiveInput::Refresh | LiveInput::Params(_) => self.load(scope).await?,
+                LiveInput::Refresh | LiveInput::Params(_) => self.load(request.db, scope).await?,
                 LiveInput::Event(event) => match value(event, "type").as_deref() {
-                    Some("execute") => self.execute(scope, event).await?,
+                    Some("execute") => self.execute(request.db, scope, event).await?,
                     Some("clear_failure") => self.failure = None,
                     Some("clear-flash") => {
                         if self.flash.as_ref().is_some_and(|(kind, _)| {
@@ -463,7 +466,7 @@ impl LiveState<Scope, Error> for State {
                     _ => return Err(Error::Invalid),
                 },
             }
-            let html = self.body(scope).await?;
+            let html = self.body(request.db, scope).await?;
             Ok(LiveBody {
                 html,
                 ..LiveBody::default()

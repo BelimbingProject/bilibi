@@ -6,6 +6,7 @@
 //! panels retain their explicit company, Person or tenant target. The host
 //! reauthorizes the embed's access on mount, event and refresh, and each read
 //! proves the same capability again.
+use bilibi_database::Db;
 mod company;
 mod desks;
 pub(crate) use desks::Desks;
@@ -169,8 +170,8 @@ pub(crate) struct Muted<'a> {
 
 impl Pages {
     /// The embed's capability, proven again for every read behind a panel.
-    pub(crate) async fn require(&self, scope: &Scope, key: &str) -> Result<()> {
-        let client = self.db.get().await?;
+    pub(crate) async fn require(&self, db: &Db, scope: &Scope, key: &str) -> Result<()> {
+        let client = db.get().await?;
         bilibi_authz::authorize_key(&**client, scope, key).await
     }
 }

@@ -184,9 +184,12 @@ impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         "base/reports"
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
@@ -207,7 +210,7 @@ impl ReadHandler for Read {
                         // Built-ins are few and in code: searched and paged here.
                         let wanted = search.to_lowercase();
                         let all: Vec<_> = reports
-                            .builtins(scope)
+                            .builtins(db, scope)
                             .await?
                             .into_iter()
                             .filter(|r| {
@@ -220,7 +223,9 @@ impl ReadHandler for Read {
                         let size = usize::try_from(page_size).unwrap_or(usize::MAX);
                         (all.into_iter().skip(start).take(size).collect(), total)
                     } else {
-                        reports.page(scope, search, None, offset, page_size).await?
+                        reports
+                            .page(db, scope, search, None, offset, page_size)
+                            .await?
                     };
                     return Ok(Output::Page(Page {
                         entries: Data::Array(list.iter().map(|r| listed(r).into()).collect()),
@@ -231,33 +236,41 @@ impl ReadHandler for Read {
                 }
                 Self::Get => {
                     let report = match builtin(input) {
-                        Some(key) => reports.builtin(scope, key).await?,
-                        None => reports.get(scope, id(input)?).await?,
+                        Some(key) => reports.builtin(db, scope, key).await?,
+                        None => reports.get(db, scope, id(input)?).await?,
                     };
                     serde_json::to_value(report).map_err(|_| Error::Internal)?
                 }
                 Self::Subscriptions => {
-                    json!({"subscriptions": reports.subscriptions(scope, id(input)?).await?})
+                    json!({"subscriptions": reports.subscriptions(db, scope, id(input)?).await?})
                 }
                 Self::Exports => {
                     let report = input["id"].as_i64().filter(|id| *id > 0);
-                    json!({"exports": reports.exports(scope, report).await?})
+                    json!({"exports": reports.exports(db, scope, report).await?})
                 }
                 Self::Fields => match input["record_type"].as_str().filter(|t| !t.is_empty()) {
                     None => {
                         let types = reports
-                            .record_types(scope, input["oversight"] == true)
+                            .record_types(db, scope, input["oversight"] == true)
                             .await?;
                         json!({"record_types": types.iter().map(|(id, label)| json!({"id": id, "label": label})).collect::<Vec<_>>()})
                     }
                     Some(record_type) => {
-                        json!({"record_type": record_type, "columns": reports.columns(scope, record_type,input["oversight"]==true).await?})
+                        json!({"record_type": record_type, "columns": reports.columns(db, scope, record_type,input["oversight"]==true).await?})
                     }
                 },
                 Self::Run => {
                     let run = match builtin(input) {
-                        Some(key) => reports.run_builtin(scope, key, &run_input(input)?).await?,
-                        None => reports.run(scope, id(input)?, &run_input(input)?).await?,
+                        Some(key) => {
+                            reports
+                                .run_builtin(db, scope, key, &run_input(input)?)
+                                .await?
+                        }
+                        None => {
+                            reports
+                                .run(db, scope, id(input)?, &run_input(input)?)
+                                .await?
+                        }
                     };
                     serde_json::to_value(run).map_err(|_| Error::Internal)?
                 }

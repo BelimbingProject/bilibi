@@ -31,7 +31,7 @@ use bilibi_authz::{
     SystemAuthentication, SystemPrincipalDefinition, SystemScope, VocabularyContribution,
     VOCABULARY,
 };
-use bilibi_database::{pool, Context, MutationBoundary, Principal, Result as DbResult};
+use bilibi_database::{Context, MutationBoundary, Principal, Result as DbResult};
 use bilibi_media::{
     AttachmentSubject, Media, NewAsset, Placement, QuarantineQuery, Rules, ScanFacts, ScanFuture,
     ScanState, Scanner, Subject, SubjectAction, SubjectOwner, Upload, Verdict, QUARANTINE_LIST_CAP,
@@ -259,9 +259,10 @@ async fn settled(client: &Client, id: i64, seconds: u64) -> DbResult<String> {
     }
     scan_state(client, id).await
 }
-fn executor(services: &Services) -> DbResult<Arc<Executor>> {
+fn executor(pool: &bilibi_database_pool::Pool, services: &Services) -> DbResult<Arc<Executor>> {
     Executor::from_services(
         services,
+        pool,
         Config {
             concurrency: 4,
             poll_interval: Duration::from_millis(200),
@@ -276,7 +277,11 @@ struct Setup {
 }
 /// Migrate, install the fixture, then install the services (`serve` passes
 /// the host's: they bind once per process).
-async fn setup(db: &bilibi_database::Db, host: Option<Arc<Services>>) -> DbResult<Setup> {
+async fn setup(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
+    host: Option<Arc<Services>>,
+) -> DbResult<Setup> {
     let root =
         std::env::var("BILIBI_MEDIA_DEMO_ROOT").map_err(|_| bilibi_database::Error::Invalid)?;
     let modules = bilibi_module_registry::discover()?;
@@ -286,13 +291,20 @@ async fn setup(db: &bilibi_database::Db, host: Option<Arc<Services>>) -> DbResul
         Some(services) => services,
         None => {
             let mut services = Services::default();
-            services.provide("bootstrap.database", Arc::new(db.clone()))?;
+            services.provide(
+                "bootstrap.independent",
+                std::sync::Arc::new(pool.independent()),
+            )?;
+            services.provide(
+                "bootstrap.background",
+                std::sync::Arc::new(pool.background()),
+            )?;
             services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
             services.install(&modules)?;
             Arc::new(services)
         }
     };
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     client.batch_execute("CREATE TABLE IF NOT EXISTS walkthrough_tickets(id text NOT NULL, tenant_id bigint NOT NULL, open boolean NOT NULL, denied text[] NOT NULL DEFAULT '{}', PRIMARY KEY(id, tenant_id))").await?;
     client.batch_execute("INSERT INTO walkthrough_tickets(id,tenant_id,open) VALUES('1',1,true),('9',2,true) ON CONFLICT (id,tenant_id) DO UPDATE SET open=excluded.open, denied='{}'").await?;
     // Operator setup. Production never appoints an operator implicitly.
@@ -301,10 +313,10 @@ async fn setup(db: &bilibi_database::Db, host: Option<Arc<Services>>) -> DbResul
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).map_err(internal)?;
     let setup = Setup { services, root };
     let disks = json!({"local": setup.root});
-    setting(&setup, &mut client, "media.disks", disks).await?;
-    setting(&setup, &mut client, "media.attachment_disk", json!("local")).await?;
+    setting(&setup, client, "media.disks", disks).await?;
+    setting(&setup, client, "media.attachment_disk", json!("local")).await?;
     let policy = json!("when_available");
-    setting(&setup, &mut client, "media.scan.policy", policy).await?;
+    setting(&setup, client, "media.scan.policy", policy).await?;
     Ok(setup)
 }
 async fn actor(setup: &Setup, client: &Client, tenant: i64, user: i64) -> DbResult<Scope> {
@@ -388,21 +400,25 @@ async fn main() -> DbResult<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?)?;
+    let pool = bilibi_database_pool::pool(
+        &std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?,
+    )?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     match std::env::args().nth(1).as_deref() {
-        Some("serve") => serve(db).await,
-        Some("no-scanner") => no_scanner(db).await,
-        None | Some("prepare") => prepare(db).await,
+        Some("serve") => serve(&pool, db).await,
+        Some("no-scanner") => no_scanner(&pool, db).await,
+        None | Some("prepare") => prepare(&pool, db).await,
         Some(_) => Err(bilibi_database::Error::Invalid),
     }
 }
 
-async fn serve(db: bilibi_database::Db) -> DbResult<()> {
+async fn serve(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db) -> DbResult<()> {
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
     let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
-    let setup = setup(&db, Some(app.services.clone())).await?;
-    let mut client = db.get().await?;
+    let app = bilibi_web::App::new(pool, &origin)?;
+    let setup = setup(pool, db, Some(app.services.clone())).await?;
+    let client = db.get_mut().await?;
     if std::env::var("BILIBI_SCAN_FIXTURE").as_deref() != Ok("none") {
         let scanner = FixtureScanner::new(&setup.root);
         println!(
@@ -416,7 +432,7 @@ async fn serve(db: bilibi_database::Db) -> DbResult<()> {
         println!("No scanner bound");
     }
     // Prepared files for the page: one infected draft, one clean draft.
-    let manager = actor(&setup, &client, 1, 1).await?;
+    let manager = actor(&setup, client, 1, 1).await?;
     let media = app.services.get::<Media>("base/media.store")?;
     for (name, bytes) in [
         ("served-eicar.txt", eicar()),
@@ -426,7 +442,7 @@ async fn serve(db: bilibi_database::Db) -> DbResult<()> {
             name,
             media
                 .upload_attachment(
-                    &mut client,
+                    client,
                     &manager,
                     ticket("1"),
                     upload(name, &bytes),
@@ -437,7 +453,7 @@ async fn serve(db: bilibi_database::Db) -> DbResult<()> {
         );
     }
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let running = tokio::spawn(executor(&app.services)?.run(stopped));
+    let running = tokio::spawn(executor(pool, &app.services)?.run(stopped));
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .map_err(internal)?;
@@ -448,15 +464,18 @@ async fn serve(db: bilibi_database::Db) -> DbResult<()> {
     served.map_err(internal)
 }
 
-async fn no_scanner(db: bilibi_database::Db) -> DbResult<()> {
-    let setup = setup(&db, None).await?;
-    let mut client = db.get().await?;
+async fn no_scanner(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
+) -> DbResult<()> {
+    let setup = setup(pool, db, None).await?;
+    let client = db.get_mut().await?;
     let media = setup.services.get::<Media>("base/media.store")?;
-    let manager = actor(&setup, &client, 1, 1).await?;
+    let manager = actor(&setup, client, 1, 1).await?;
     println!("== no scanner, policy when_available");
     let note = media
         .upload_attachment(
-            &mut client,
+            client,
             &manager,
             ticket("1"),
             upload("unscanned.txt", b"Stored without a scanner.\n"),
@@ -473,12 +492,12 @@ async fn no_scanner(db: bilibi_database::Db) -> DbResult<()> {
             .map(|file| file.bytes.len()),
     );
     println!("== no scanner, policy required");
-    setting(&setup, &mut client, "media.scan.policy", json!("required")).await?;
+    setting(&setup, client, "media.scan.policy", json!("required")).await?;
     show(
         "upload",
         media
             .upload_attachment(
-                &mut client,
+                client,
                 &manager,
                 ticket("1"),
                 upload("refused.txt", b"Refused without a scanner.\n"),
@@ -499,7 +518,7 @@ async fn no_scanner(db: bilibi_database::Db) -> DbResult<()> {
         .unwrap_or(0);
     println!("attachment files on disk: {files} (the refused upload wrote none)");
     let policy = json!("when_available");
-    setting(&setup, &mut client, "media.scan.policy", policy).await?;
+    setting(&setup, client, "media.scan.policy", policy).await?;
     println!("policy back to when_available");
 
     // Issue 599: with no scanner every file is unscanned, and the list must
@@ -509,7 +528,7 @@ async fn no_scanner(db: bilibi_database::Db) -> DbResult<()> {
     let bulk = i32::try_from(QUARANTINE_LIST_CAP + 50).map_err(internal)?;
     client.execute("INSERT INTO base_media_assets(tenant_id,disk,storage_key,original_filename,kind) \
                     SELECT 1,'local','walkthrough/bulk-'||n,'bulk-'||n||'.txt','original' FROM generate_series(1,$1) n", &[&bulk]).await?;
-    let admin = actor(&setup, &client, 1, 6).await?;
+    let admin = actor(&setup, client, 1, 6).await?;
     let unscanned = [ScanState::Unscanned];
     let window = |before, offset| QuarantineQuery {
         states: &unscanned,
@@ -567,9 +586,9 @@ async fn no_scanner(db: bilibi_database::Db) -> DbResult<()> {
     Ok(())
 }
 
-async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
-    let setup = setup(&db, None).await?;
-    let mut client = db.get().await?;
+async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db) -> DbResult<()> {
+    let setup = setup(pool, db, None).await?;
+    let client = db.get_mut().await?;
     let scanner = Arc::new(FixtureScanner::new(&setup.root));
     for path in [&scanner.down, &scanner.slow, &scanner.stale] {
         let _ = std::fs::remove_file(path);
@@ -582,10 +601,10 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         media.bind_scanner(Arc::new(FixtureScanner::new(&setup.root))),
     );
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let running = tokio::spawn(executor(&setup.services)?.run(stopped));
-    let manager = actor(&setup, &client, 1, 1).await?; // uploads; no quarantine capability
-    let admin = actor(&setup, &client, 1, 6).await?; // core_admin: quarantine manager
-    let other = actor(&setup, &client, 2, 5).await?;
+    let running = tokio::spawn(executor(pool, &setup.services)?.run(stopped));
+    let manager = actor(&setup, client, 1, 1).await?; // uploads; no quarantine capability
+    let admin = actor(&setup, client, 1, 6).await?; // core_admin: quarantine manager
+    let other = actor(&setup, client, 2, 5).await?;
     let boundary = setup
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
@@ -593,7 +612,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
     println!("== uploads start pending");
     let clean = media
         .upload_attachment(
-            &mut client,
+            client,
             &manager,
             ticket("1"),
             upload("receipt.txt", b"A clean receipt.\n"),
@@ -603,7 +622,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         .map_err(internal)?;
     let infected = media
         .upload_attachment(
-            &mut client,
+            client,
             &manager,
             ticket("1"),
             upload("invoice.txt", &eicar()),
@@ -613,7 +632,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         .map_err(internal)?;
     let logo = media
         .put_upload(
-            &mut client,
+            client,
             &manager,
             "local",
             "walkthrough",
@@ -654,14 +673,14 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
 
     println!("== the scanner answers");
     let (clean_id, infected_id) = (
-        asset_of(&client, &clean.public_id).await?,
-        asset_of(&client, &infected.public_id).await?,
+        asset_of(client, &clean.public_id).await?,
+        asset_of(client, &infected.public_id).await?,
     );
     println!(
         "receipt.txt {} | invoice.txt {} | logo.png {}",
-        settled(&client, clean_id, 30).await?,
-        settled(&client, infected_id, 30).await?,
-        settled(&client, logo.id, 30).await?
+        settled(client, clean_id, 30).await?,
+        settled(client, infected_id, 30).await?,
+        settled(client, logo.id, 30).await?
     );
     assert_eq!(
         media
@@ -723,7 +742,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
     ] {
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 manager.mutation_context("walkthrough.ticket.submit"),
             )
             .await?;
@@ -825,7 +844,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
     std::fs::write(&flag, b"").map_err(internal)?;
     let stalled = media
         .upload_attachment(
-            &mut client,
+            client,
             &manager,
             ticket("1"),
             upload("statement.txt", b"Uploaded while the scanner is down.\n"),
@@ -833,19 +852,19 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         )
         .await
         .map_err(internal)?;
-    let stalled_id = asset_of(&client, &stalled.public_id).await?;
+    let stalled_id = asset_of(client, &stalled.public_id).await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
     println!(
         "after the first attempts: {}",
-        scan_state(&client, stalled_id).await?
+        scan_state(client, stalled_id).await?
     );
     // Skip Queue's backoff (about eight minutes) to the last scan attempt.
-    hurry(&client, stalled_id, Some(LAST_SCAN - 1)).await?;
+    hurry(client, stalled_id, Some(LAST_SCAN - 1)).await?;
     println!(
         "after the last scan attempt: {}",
-        settled(&client, stalled_id, 15).await?
+        settled(client, stalled_id, 15).await?
     );
-    println!("reason: {:?}", reason_of(&client, stalled_id).await?);
+    println!("reason: {:?}", reason_of(client, stalled_id).await?);
     show(
         "download statement.txt",
         media
@@ -859,7 +878,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
     for (label, scope) in [("as the uploader", &manager), ("as the manager", &admin)] {
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("base.media.quarantine.rescan"),
             )
             .await?;
@@ -871,7 +890,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         }
         show(label, result.map(|facts| facts["scan_state"].clone()));
     }
-    println!("statement.txt: {}", settled(&client, stalled_id, 30).await?);
+    println!("statement.txt: {}", settled(client, stalled_id, 30).await?);
     show(
         "download statement.txt",
         media
@@ -887,7 +906,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
     std::fs::write(&scanner.stale, b"").map_err(internal)?;
     let report = media
         .upload_attachment(
-            &mut client,
+            client,
             &manager,
             ticket("1"),
             upload("report.txt", b"A clean report.\n"),
@@ -895,12 +914,12 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         )
         .await
         .map_err(internal)?;
-    let report_id = asset_of(&client, &report.public_id).await?;
+    let report_id = asset_of(client, &report.public_id).await?;
     tokio::time::sleep(Duration::from_secs(1)).await;
     std::fs::remove_file(&scanner.stale).map_err(internal)?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("base.media.quarantine.rescan"),
         )
         .await?;
@@ -910,7 +929,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         "rescan while the first scan runs",
         result.map(|facts| facts["scan_state"].clone()),
     );
-    println!("report.txt: {}", settled(&client, report_id, 30).await?);
+    println!("report.txt: {}", settled(client, report_id, 30).await?);
     std::fs::remove_file(&scanner.slow).map_err(internal)?;
     // Let the first scan's attempt end too.
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -939,10 +958,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .map_err(internal)?;
         let mut tx = boundary
-            .begin(
-                &mut client,
-                manager.mutation_context("walkthrough.register"),
-            )
+            .begin(client, manager.mutation_context("walkthrough.register"))
             .await?;
         let asset = media
             .register_original(
@@ -965,8 +981,8 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         println!(
             "{name}: {} bytes, declared {declared}: {} {:?}",
             bytes.len(),
-            settled(&client, asset.id, 30).await?,
-            reason_of(&client, asset.id).await?
+            settled(client, asset.id, 30).await?,
+            reason_of(client, asset.id).await?
         );
     }
     println!(
@@ -980,7 +996,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
     client.batch_execute("CREATE OR REPLACE FUNCTION walkthrough_refuse_verdict() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.original_filename='ledger.txt' AND NEW.scan_state='clean' THEN RAISE EXCEPTION 'walkthrough: the verdict cannot be stored'; END IF; RETURN NEW; END $$; DROP TRIGGER IF EXISTS walkthrough_refuse_verdict ON base_media_assets; CREATE TRIGGER walkthrough_refuse_verdict BEFORE UPDATE OF scan_state ON base_media_assets FOR EACH ROW EXECUTE FUNCTION walkthrough_refuse_verdict()").await?;
     let ledger = media
         .upload_attachment(
-            &mut client,
+            client,
             &manager,
             ticket("1"),
             upload("ledger.txt", b"A ledger whose verdict cannot be stored.\n"),
@@ -988,24 +1004,24 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         )
         .await
         .map_err(internal)?;
-    let ledger_id = asset_of(&client, &ledger.public_id).await?;
-    let (state, attempt, code) = attempted(&client, ledger_id, 1, 15).await?;
+    let ledger_id = asset_of(client, &ledger.public_id).await?;
+    let (state, attempt, code) = attempted(client, ledger_id, 1, 15).await?;
     println!(
         "attempt {attempt}: ledger.txt {}; job {state} {code:?}",
-        scan_state(&client, ledger_id).await?
+        scan_state(client, ledger_id).await?
     );
-    hurry(&client, ledger_id, Some(LAST_SCAN - 1)).await?;
-    let (state, attempt, code) = attempted(&client, ledger_id, LAST_SCAN, 15).await?;
+    hurry(client, ledger_id, Some(LAST_SCAN - 1)).await?;
+    let (state, attempt, code) = attempted(client, ledger_id, LAST_SCAN, 15).await?;
     println!(
         "attempt {attempt} (the last scan): ledger.txt {}; job {state} {code:?}",
-        scan_state(&client, ledger_id).await?
+        scan_state(client, ledger_id).await?
     );
-    hurry(&client, ledger_id, None).await?;
-    let settled_state = settled(&client, ledger_id, 15).await?;
-    let (state, attempt, code) = attempted(&client, ledger_id, LAST_SCAN + 1, 15).await?;
+    hurry(client, ledger_id, None).await?;
+    let settled_state = settled(client, ledger_id, 15).await?;
+    let (state, attempt, code) = attempted(client, ledger_id, LAST_SCAN + 1, 15).await?;
     println!(
         "attempt {attempt}: ledger.txt {settled_state} {:?}; job {state} {code:?}",
-        reason_of(&client, ledger_id).await?
+        reason_of(client, ledger_id).await?
     );
     client.batch_execute("DROP TRIGGER walkthrough_refuse_verdict ON base_media_assets; DROP FUNCTION walkthrough_refuse_verdict()").await?;
     show(
@@ -1022,41 +1038,41 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
     client.batch_execute("CREATE OR REPLACE FUNCTION walkthrough_refuse_purge() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.auditable_type='base/media/asset' AND NEW.new_values->>'purge_requested'='true' AND NEW.old_values->>'purge_requested'='false' THEN RAISE EXCEPTION 'walkthrough: the purge cannot be audited'; END IF; RETURN NEW; END $$; DROP TRIGGER IF EXISTS walkthrough_refuse_purge ON base_audit_mutations; CREATE TRIGGER walkthrough_refuse_purge BEFORE INSERT ON base_audit_mutations FOR EACH ROW EXECUTE FUNCTION walkthrough_refuse_purge()").await?;
     show(
         "purge invoice.txt",
-        purge(&media, &boundary, &mut client, &admin, infected_id)
+        purge(&media, &boundary, client, &admin, infected_id)
             .await
             .map(|facts| facts["purge_requested"].clone()),
     );
     client.batch_execute("DROP TRIGGER walkthrough_refuse_purge ON base_audit_mutations; DROP FUNCTION walkthrough_refuse_purge()").await?;
     println!(
         "invoice.txt bytes on disk: {}; row: {}",
-        on_disk(&client, &setup.root, infected_id).await?,
-        scan_state(&client, infected_id).await?
+        on_disk(client, &setup.root, infected_id).await?,
+        scan_state(client, infected_id).await?
     );
 
     println!("== purge the quarantined file");
     show(
         "purge",
-        purge(&media, &boundary, &mut client, &admin, infected_id)
+        purge(&media, &boundary, client, &admin, infected_id)
             .await
             .map(|facts| (facts["purge_requested"].clone(), facts["purged"].clone())),
     );
     println!(
         "invoice.txt once the purge job ran: {}; bytes on disk: {}",
-        removed(&client, infected_id, 15).await?,
-        on_disk(&client, &setup.root, infected_id).await?
+        removed(client, infected_id, 15).await?,
+        on_disk(client, &setup.root, infected_id).await?
     );
     for row in client.query("SELECT state,attempt FROM base_queue_jobs WHERE worker_id='base/media-purge' AND args->>'asset_id'=$1 ORDER BY id", &[&infected_id.to_string()]).await? {
         println!("purge job: {} after attempt {}", row.get::<_, String>(0), row.get::<_, i32>(1));
     }
     show(
         "purge again",
-        purge(&media, &boundary, &mut client, &admin, infected_id)
+        purge(&media, &boundary, client, &admin, infected_id)
             .await
             .map(|facts| facts["purged"].clone()),
     );
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("base.media.quarantine.rescan"),
         )
         .await?;
@@ -1067,7 +1083,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
     tx.rollback().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("base.media.quarantine.purge"),
         )
         .await?;
@@ -1082,7 +1098,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
     client.execute("INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES(2,'media-scanner','media.file.scan',false) ON CONFLICT (tenant_id,principal,capability) DO UPDATE SET is_allowed=false", &[]).await?;
     let denied = media
         .upload_attachment(
-            &mut client,
+            client,
             &other,
             ticket("9"),
             upload("other.txt", b"Tenant two's file.\n"),
@@ -1090,7 +1106,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         )
         .await
         .map_err(internal)?;
-    let denied_id = asset_of(&client, &denied.public_id).await?;
+    let denied_id = asset_of(client, &denied.public_id).await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
     let job: (String, Option<String>) = client
         .query_one("SELECT state,failure_code FROM base_queue_jobs WHERE worker_id='base/media-scan' AND args->>'asset_id'=$1 ORDER BY id DESC LIMIT 1", &[&denied_id.to_string()])
@@ -1098,7 +1114,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         .map(|row| (row.get(0), row.get(1)))?;
     println!(
         "tenant 2 file: {}; its job: {} {:?}",
-        scan_state(&client, denied_id).await?,
+        scan_state(client, denied_id).await?,
         job.0,
         job.1
     );
@@ -1109,7 +1125,7 @@ async fn prepare(db: bilibi_database::Db) -> DbResult<()> {
         )
         .await?;
 
-    system_principal(&setup, &media, &boundary, &mut client).await?;
+    system_principal(&setup, &media, &boundary, client).await?;
     println!("== audit evidence");
     for row in client.query("SELECT auditable_id,actor_type,coalesce(system_principal,actor_id::text),new_values->>'scan_state',coalesce(new_values->>'signature',''),coalesce(new_values->>'reason',''),CASE WHEN new_values->>'purged'='true' THEN 'bytes removed' WHEN new_values->>'purge_requested'='true' THEN 'purge requested' ELSE '' END FROM base_audit_mutations WHERE auditable_type='base/media/asset' AND new_values ? 'scanner' ORDER BY id", &[]).await? {
         println!("asset {} by {} {}: {} {} {} {}", row.get::<_, String>(0), row.get::<_, String>(1), row.get::<_, String>(2), row.get::<_, Option<String>>(3).unwrap_or_default(), row.get::<_, String>(4), row.get::<_, String>(5), row.get::<_, String>(6));

@@ -14,7 +14,7 @@
 //! what answered; a line starting `FAIL` makes the run exit non-zero.
 //!
 //! Environment: BILIBI_DISPOSABLE_THROTTLE_DEMO=yes and DATABASE_URL.
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use std::{
     collections::BTreeMap,
     sync::Arc,
@@ -36,15 +36,18 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_web::modules()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(internal)?;
     let addr = listener.local_addr().map_err(internal)?.to_string();
     let origin = format!("http://{addr}");
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,

@@ -25,6 +25,7 @@ use crate::{
     csv, files::FILES, record::Registered, refused, BulkData, WriteError, EXPORT_MAX_ROWS,
     FILE_DAYS, VIEW,
 };
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
 use bilibi_notifications::Notice;
 use bilibi_party_ids::OrganisationId;
@@ -507,10 +508,15 @@ impl BulkData {
 
     /// Ends the export as failed on its job's last attempt, so it does not
     /// stay running with its filters once Queue gives up on it.
-    pub(crate) async fn give_up_export(&self, execution: &Execution, id: i64) -> Result<()> {
+    pub(crate) async fn give_up_export(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        id: i64,
+    ) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?.clone();
-        let mut object = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut object;
+        let object = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = object;
         self.finish_export(
             execution,
             client,
@@ -541,7 +547,7 @@ impl BulkData {
         end_read(tx, run).await
     }
 
-    async fn export_in(
+    pub(crate) async fn export_in(
         &self,
         client: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
@@ -716,9 +722,14 @@ impl BulkData {
 
     /// The file of a finished export, read through Artifacts (audited), as
     /// a file name and its bytes.
-    pub async fn export_file(&self, scope: &Scope, id: i64) -> Result<(String, Vec<u8>)> {
-        let mut object = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut object;
+    pub async fn export_file(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<(String, Vec<u8>)> {
+        let object = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = object;
         let run = load(client, scope, id, false).await?;
         let artifact = run.artifact.as_deref().ok_or(Error::NotFound)?;
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
@@ -755,14 +766,18 @@ impl BulkData {
     }
 
     /// The job's work: read every page, project it, file the CSV.
-    pub(crate) async fn work_export(&self, execution: &Execution, id: i64) -> Result<()> {
+    pub(crate) async fn work_export(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        id: i64,
+    ) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?.clone();
-        // A detached connection owns the session guard and is closed on every
-        // exit, including cancellation. Do not return a session lock to the
-        // pool or consume a second pooled connection just to hold the guard:
-        // concurrent exports still need pool capacity for Grid projections.
-        let mut connection = bilibi_database::Connection::take(self.db.get().await?);
-        let client: &mut tokio_postgres::Client = &mut connection;
+        // The job's connection owns the session guard and is closed on every
+        // exit, including cancellation: a session lock never goes back to
+        // the pool.
+        db.mark_session_state();
+        let client: &mut tokio_postgres::Client = db.get_mut().await?;
         let run = load(&*client, &scope, id, false).await?;
         client
             .query_one(
@@ -1069,7 +1084,7 @@ impl BulkData {
                     }
                     self.jobs.read_in(tx, execution, list, &input).await
                 } else {
-                    self.jobs.read(client, execution, list, &input).await
+                    self.jobs.read_on(client, execution, list, &input).await
                 };
                 let listed = match listed {
                     Ok(listed) => listed,
@@ -1190,23 +1205,29 @@ impl BulkData {
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
             .start()
             .await?;
-        let runs = async {
-            bilibi_authz::authorize_key(&tx, scope, VIEW).await?;
-            let company = scope.current_company().ok_or(Error::Forbidden)?.get();
-            let mut runs = tx
-                .query(
-                    &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4"),
-                    &[&scope.tenant(), &scope.user(), &company, &limit.clamp(1, 100)],
-                )
-                .await?
-                .iter()
-                .map(ExportRun::from_row)
-                .collect::<Result<Vec<_>>>()?;
-            self.mark(&tx, scope, &mut runs).await?;
-            Ok(runs)
-        }
-        .await;
+        let runs = self.exports_in(&tx, scope, limit).await;
         end_read(tx, runs).await
+    }
+    /// [`BulkData::exports`] on the caller's `REPEATABLE READ` transaction.
+    pub(crate) async fn exports_in(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        limit: i64,
+    ) -> Result<Vec<ExportRun>> {
+        bilibi_authz::authorize_key(tx, scope, VIEW).await?;
+        let company = scope.current_company().ok_or(Error::Forbidden)?.get();
+        let mut runs = tx
+            .query(
+                &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4"),
+                &[&scope.tenant(), &scope.user(), &company, &limit.clamp(1, 100)],
+            )
+            .await?
+            .iter()
+            .map(ExportRun::from_row)
+            .collect::<Result<Vec<_>>>()?;
+        self.mark(tx, scope, &mut runs).await?;
+        Ok(runs)
     }
 }
 
@@ -1299,12 +1320,17 @@ fn text(value: Option<&Value>) -> String {
 pub(crate) struct ExportJob(pub Arc<BulkData>);
 
 impl Handler for ExportJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(id) = args["export"].as_i64() else {
                 return JobOutcome::Cancel("worker_args_refused");
             };
-            let outcome = match self.0.work_export(execution, id).await {
+            let outcome = match self.0.work_export(db, execution, id).await {
                 Ok(()) => JobOutcome::Completed,
                 Err(Error::Unauthorized | Error::Forbidden) => JobOutcome::Cancel("actor_refused"),
                 Err(Error::NotFound) => JobOutcome::Cancel("export_missing"),
@@ -1316,7 +1342,7 @@ impl Handler for ExportJob {
             if matches!(outcome, JobOutcome::Retry(_))
                 && execution.attempt >= execution.max_attempts
             {
-                let _ = self.0.give_up_export(execution, id).await;
+                let _ = self.0.give_up_export(db, execution, id).await;
             }
             outcome
         })

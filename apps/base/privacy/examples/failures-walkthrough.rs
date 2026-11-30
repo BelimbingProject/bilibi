@@ -13,7 +13,8 @@
 //! real outcomes for inspection. No assertions or test harness.
 use bilibi_authz::grants::Grants;
 use bilibi_base::workflow::{Engine, Operation, Request};
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_personal_data::Identifier;
 use bilibi_privacy::{
@@ -137,15 +138,15 @@ struct Account {
     used: i64,
 }
 impl Account {
-    async fn enroll(app: &bilibi_web::App, email: &str) -> Result<Self> {
+    async fn enroll(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Self> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        let scope = app.security.guard(&login.token).await?;
+        let scope = app.security.guard(db, &login.token).await?;
         let enrollment = app
             .user
-            .begin_two_factor(&scope, bilibi_walkthrough_fixture::PASSWORD)
+            .begin_two_factor(db, &scope, bilibi_walkthrough_fixture::PASSWORD)
             .await
             .map_err(|e| format!("begin two-factor: {e:?}"))?;
         let mut account = Self {
@@ -155,7 +156,7 @@ impl Account {
         };
         let first = account.code().await;
         app.user
-            .confirm_two_factor(&account.scope, &first)
+            .confirm_two_factor(db, &account.scope, &first)
             .await
             .map_err(|e| format!("confirm two-factor: {e:?}"))?;
         Ok(account)
@@ -385,23 +386,27 @@ async fn main() -> Result<()> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if std::env::args().nth(1).as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
     // ADR 19: the file handlers need explicit desks, not an unlinked admin.
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human') ON CONFLICT DO NOTHING; \
         UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,3,1),(1,4,2),(1,3,2) ON CONFLICT DO NOTHING; \
         SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35574")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35574")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let mut admin = Account::enroll(&app, "admin@example.test").await?;
-    let mut second = Account::enroll(&app, "ai@agent.my").await?;
+    grants.reconcile(db).await?;
+    let mut admin = Account::enroll(db, &app, "admin@example.test").await?;
+    let mut second = Account::enroll(db, &app, "ai@agent.my").await?;
     let privacy = app.services.get::<Privacy>(SERVICE)?;
     let boundary = app
         .services
@@ -411,12 +416,10 @@ async fn main() -> Result<()> {
     let search = app
         .services
         .get::<bilibi_base::search::Search>(bilibi_base::search::SERVICE)?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     println!(
         "erasure approval rules published for company 1: policy {}",
-        erasure_approval::publish_rules(&app, &mut client, &admin.scope, 1).await?
+        erasure_approval::publish_rules(db, &app, &admin.scope, 1).await?
     );
     {
         let mut tx = boundary
@@ -449,6 +452,7 @@ async fn main() -> Result<()> {
         .await?;
     grants
         .set_system(
+            db,
             &admin.scope,
             bilibi_base::schedule::PRINCIPAL,
             bilibi_base::schedule::EXECUTE,
@@ -457,6 +461,7 @@ async fn main() -> Result<()> {
         .await?;
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -522,7 +527,7 @@ async fn main() -> Result<()> {
     let walk = new_person(&client, "Chain Probe", "chain-probe@example.test").await?;
     let row = {
         let tx = client.transaction().await?;
-        let row = evidence(&*tx, walk, "0 seconds", "chain-probe@example.test").await?;
+        let row = evidence(&tx, walk, "0 seconds", "chain-probe@example.test").await?;
         let before: Option<i64> = tx
             .query_one(
                 "SELECT chain_seq FROM base_audit_mutations WHERE id=$1",
@@ -616,6 +621,7 @@ async fn main() -> Result<()> {
         "add a Workflow comment to a request",
         engine
             .record(
+                db,
                 &admin.scope,
                 "privacy.request",
                 request.id,
@@ -672,6 +678,7 @@ async fn main() -> Result<()> {
         "engine: verified → approved",
         engine
             .transition(
+                db,
                 &admin.scope,
                 "privacy.request",
                 request.id,
@@ -686,6 +693,7 @@ async fn main() -> Result<()> {
             &format!("engine: → {to}"),
             engine
                 .transition(
+                    db,
                     &admin.scope,
                     "privacy.request",
                     request.id,
@@ -741,9 +749,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second.scope,
         &admin.step_up().await,
         &erasure,
@@ -804,9 +812,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     // Hold the request's finish guard so the export is staged but not built.
-    let guard = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let guard = bilibi_walkthrough_fixture::checking().await?;
     guard
         .execute(
             "SELECT pg_advisory_lock(841331,$1::bigint::int)",
@@ -833,9 +839,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &admin.scope,
         &second.step_up().await,
         &erasure,
@@ -885,9 +891,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let again = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second.scope,
         &admin.step_up().await,
         &again,
@@ -939,9 +945,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &admin.scope,
         &second.step_up().await,
         &erasure,
@@ -1014,9 +1020,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second.scope,
         &admin.step_up().await,
         &erasure,
@@ -1096,9 +1102,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &admin.scope,
         &second.step_up().await,
         &erasure,
@@ -1199,9 +1205,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &admin.scope,
         &second.step_up().await,
         &erasure,
@@ -1259,19 +1265,25 @@ async fn main() -> Result<()> {
     };
     show(
         "by email prefix, unmasked",
-        search.suggest(&admin.scope, "probe-uni").await.map(found),
+        search
+            .suggest(db, &admin.scope, "probe-uni")
+            .await
+            .map(found),
     );
     client
         .batch_execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id,mode) VALUES(1,4,'persons','email','mask')")
         .await?;
     show(
         "by email prefix, masked",
-        search.suggest(&admin.scope, "probe-uni").await.map(found),
+        search
+            .suggest(db, &admin.scope, "probe-uni")
+            .await
+            .map(found),
     );
     show(
         "by name, masked",
         search
-            .suggest(&admin.scope, "Search Probe")
+            .suggest(db, &admin.scope, "Search Probe")
             .await
             .map(found),
     );
@@ -1321,7 +1333,7 @@ async fn main() -> Result<()> {
     for (label, spec) in cases {
         println!(
             "{label}: {}",
-            outcome(bilibi_base::grid::summarize(&db, &admin.scope, "persons", &spec).await)
+            outcome(bilibi_base::grid::summarize(db, &admin.scope, "persons", &spec).await)
         );
     }
     client
@@ -1372,9 +1384,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second.scope,
         &admin.step_up().await,
         &erasure,
@@ -1444,7 +1456,7 @@ async fn main() -> Result<()> {
     let in_savepoint = {
         let tx = client.transaction().await?;
         tx.batch_execute("SAVEPOINT store_write").await?;
-        evidence(&*tx, rita, "0 seconds", "rita-retained@example.test").await?;
+        evidence(&tx, rita, "0 seconds", "rita-retained@example.test").await?;
         tx.batch_execute("RELEASE SAVEPOINT store_write").await?;
         let outcome = tx
             .execute(&probe_sql(erasure.id, rita.get(), rita.get()), &[])
@@ -1460,7 +1472,7 @@ async fn main() -> Result<()> {
     // request's to clear (probed, then rolled back).
     let other_person = {
         let tx = client.transaction().await?;
-        evidence(&*tx, dee, "0 seconds", "dee@example.test").await?;
+        evidence(&tx, dee, "0 seconds", "dee@example.test").await?;
         let outcome = tx
             .execute(&probe_sql(erasure.id, rita.get(), dee.get()), &[])
             .await;
@@ -1537,9 +1549,9 @@ async fn main() -> Result<()> {
         )
         .await?;
         let erasure = erasure_approval::decide(
+            db,
             &app,
             &privacy,
-            &mut client,
             &second.scope,
             &admin.step_up().await,
             &erasure,
@@ -1582,9 +1594,9 @@ async fn main() -> Result<()> {
         )
         .await?;
         let again = erasure_approval::decide(
+            db,
             &app,
             &privacy,
-            &mut client,
             &second.scope,
             &admin.step_up().await,
             &again,
@@ -1614,13 +1626,14 @@ async fn main() -> Result<()> {
             "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'privacy.request.view'),(1,1,'privacy.request.approve') ON CONFLICT DO NOTHING",
         )
         .await?;
-        let mut manager = Account::enroll(&app, "manager@example.test").await?;
+        let mut manager = Account::enroll(db, &app, "manager@example.test").await?;
         let fay = new_person(&client, "Fay Elsewhere", "fay-elsewhere@example.test").await?;
         // M-12: an address whose raw input and source reference the export must
         // carry, since erasure clears them.
         app.services
             .get::<bilibi_core::address::AddressService>(bilibi_core::address::SERVICE)?
             .create_and_attach(
+                db,
                 &admin.scope,
                 bilibi_core::address::PartyId::Person(fay),
                 &bilibi_core::address::AddressInput {
@@ -1679,9 +1692,9 @@ async fn main() -> Result<()> {
         show(
             "company 1's manager approves the erasure",
             erasure_approval::decide(
+                db,
                 &app,
                 &privacy,
-                &mut client,
                 &second.scope,
                 &manager.step_up().await,
                 &erasure,
@@ -1811,9 +1824,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second.scope,
         &admin.step_up().await,
         &erasure,
@@ -1891,9 +1904,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second.scope,
         &admin.step_up().await,
         &erasure,
@@ -1945,7 +1958,7 @@ async fn main() -> Result<()> {
             },
         )
         .await?;
-    let found = privacy.locate(&second.scope, request.id).await?;
+    let found = privacy.locate(db, &second.scope, request.id).await?;
     let candidates: Vec<String> = found
         .iter()
         .flat_map(|(store, _, located)| {
@@ -1978,9 +1991,9 @@ async fn main() -> Result<()> {
         )
         .await?;
     let request = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second.scope,
         &admin.step_up().await,
         &request,
@@ -2021,7 +2034,7 @@ async fn main() -> Result<()> {
             },
         )
         .await?;
-    for (store, _, located) in privacy.locate(&second.scope, request.id).await? {
+    for (store, _, located) in privacy.locate(db, &second.scope, request.id).await? {
         if store == "core/person.people" {
             for kind in located.kinds {
                 println!(
@@ -2088,7 +2101,7 @@ async fn main() -> Result<()> {
             &[&access.id],
         )
         .await?;
-    drop(guard);
+    db.release();
     tokio::time::sleep(Duration::from_secs(20)).await;
     let view = privacy.request(&**client, &admin.scope, access.id).await?;
     println!(
@@ -2160,9 +2173,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &admin.scope,
         &second.step_up().await,
         &erasure,
@@ -2174,6 +2187,7 @@ async fn main() -> Result<()> {
     rows(&client, "while delivery is pending", "SELECT event_key||' payload='||payload::text||' erased='||(erased_at IS NOT NULL) FROM base_events WHERE event_key LIKE 'pia-note-%' ORDER BY id").await?;
     grants
         .set_system(
+            db,
             &admin.scope,
             bilibi_base::events::PRINCIPAL,
             bilibi_base::events::DELIVER,
@@ -2183,6 +2197,7 @@ async fn main() -> Result<()> {
     // Requeue note 1's waiting delivery only.
     let requeued = events
         .replay(
+            db,
             &admin.scope,
             LEDGER,
             bilibi_base::events::ReplayFrom::Event(note[0]),
@@ -2204,6 +2219,7 @@ async fn main() -> Result<()> {
     rows(&client, "after erasure", "SELECT event_key||' payload='||payload::text||' erased='||(erased_at IS NOT NULL) FROM base_events WHERE event_key LIKE 'pia-note-%' ORDER BY id").await?;
     let review = events
         .replay(
+            db,
             &admin.scope,
             LEDGER,
             bilibi_base::events::ReplayFrom::Event(note[0]),
@@ -2279,7 +2295,7 @@ async fn main() -> Result<()> {
         .await?;
     show(
         "approve with no proof at all",
-        erasure_approval::vote(&app, &admin.scope, &erasure, true).await,
+        erasure_approval::vote(db, &app, &admin.scope, &erasure, true).await,
     );
     let erasure = privacy.request(&**client, &admin.scope, erasure.id).await?;
     println!(
@@ -2296,9 +2312,11 @@ async fn main() -> Result<()> {
         "step-up refusal audit must survive the approval rollback"
     );
     let invalid_scope = admin.scope.clone().presenting_step_up("invalid");
-    assert!(erasure_approval::vote(&app, &invalid_scope, &erasure, true)
-        .await
-        .is_err());
+    assert!(
+        erasure_approval::vote(db, &app, &invalid_scope, &erasure, true)
+            .await
+            .is_err()
+    );
     let failed_audits: i64 = client.query_one(
         "SELECT count(*) FROM base_audit_actions WHERE event='step_up.failed' AND payload->>'target'=$1",
         &[&target],
@@ -2312,11 +2330,11 @@ async fn main() -> Result<()> {
     show(
         "web Step-up page accepts a fresh code on the session",
         app.user
-            .step_up(&admin.scope, &code)
+            .step_up(db, &admin.scope, &code)
             .await
             .map_err(|error| format!("{error:?}")),
     );
-    let decided = erasure_approval::vote(&app, &admin.scope, &erasure, true).await;
+    let decided = erasure_approval::vote(db, &app, &admin.scope, &erasure, true).await;
     show(
         "approve with that fresh check (no code presented)",
         match decided {

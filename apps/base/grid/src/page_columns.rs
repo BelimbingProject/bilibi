@@ -40,6 +40,7 @@
 //! built-ins. A spec the fresh catalog refuses (a field an operator restricted
 //! since, a table the account lost) is pruned from what is shown and from the
 //! address, and leaves the account's memory on the next arrangement.
+use bilibi_database::Db;
 mod views;
 use crate::page_views::PageViews;
 use crate::view::View;
@@ -286,6 +287,7 @@ impl PageColumns {
     /// arranged nothing.
     pub async fn from_params(
         &mut self,
+        db: &Db,
         scope: &Scope,
         params: &HashMap<String, String>,
     ) -> Result<()> {
@@ -295,12 +297,12 @@ impl PageColumns {
             View::from_params(params, &self.table)
         } else {
             self.views
-                .fetch(scope, &self.table)
+                .fetch(db, scope, &self.table)
                 .await?
                 .unwrap_or_else(|| View::new(&self.table))
         };
         self.clear_suggestions();
-        self.refresh_views(scope).await?;
+        self.refresh_views(db, scope).await?;
         Ok(())
     }
 
@@ -329,12 +331,13 @@ impl PageColumns {
     /// the request's display context typing dates and timestamps.
     pub async fn load(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         keys: &[Value],
         display: &DisplayContext,
     ) -> Result<()> {
         let catalog = {
-            let client = self.views.db().get().await?;
+            let client = db.get().await?;
             Catalog::for_scope(&**client, scope)
                 .await?
                 .without_custom_references()
@@ -393,15 +396,14 @@ impl PageColumns {
             };
             let specs: Vec<&str> = shown.clone();
             let projection =
-                crate::project_lenses(self.views.db(), scope, &self.table, keys, &specs, &request)
-                    .await?;
+                crate::project_lenses(db, scope, &self.table, keys, &specs, &request).await?;
             // Only a bar or a band is scaled to the column's range over the
             // whole table, so only then is that range read, and its cost with it.
             let scaled = with(&[Lens::Bar, Lens::Band]);
             let stats = if scaled.is_empty() {
                 Stats::default()
             } else {
-                crate::stats(self.views.db(), scope, &self.table, &scaled).await?
+                crate::stats(db, scope, &self.table, &scaled).await?
             };
             (Some(projection), stats)
         };
@@ -599,6 +601,7 @@ impl PageColumns {
     /// [`Outcome::Patch`] has already been remembered for the account.
     pub async fn handle(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         params: &HashMap<String, String>,
         caller: ViewCaller<'_>,
@@ -607,7 +610,7 @@ impl PageColumns {
         let spec = get("spec");
         if get("op") == "sort" {
             let catalog = {
-                let client = self.views.db().get().await?;
+                let client = db.get().await?;
                 Catalog::for_scope(&**client, scope)
                     .await?
                     .without_custom_references()
@@ -646,7 +649,7 @@ impl PageColumns {
                 .and_then(|b| b.sort.clone())
                 .map_or(Outcome::Noop, Outcome::Sort));
         }
-        if let Some(outcome) = self.handle_views(scope, params, caller).await? {
+        if let Some(outcome) = self.handle_views(db, scope, params, caller).await? {
             return Ok(outcome);
         }
         // An empty column list means the page default; an op that changes
@@ -736,7 +739,7 @@ impl PageColumns {
         self.clear_suggestions();
         // Kept or not, the page goes on to show what was arranged; a write
         // the store refused costs the memory of it, not the arrangement.
-        let _ = self.views.remember(scope, &self.view).await;
+        let _ = self.views.remember(db, scope, &self.view).await;
         Ok(Outcome::Patch)
     }
 

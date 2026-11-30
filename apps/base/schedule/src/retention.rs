@@ -41,13 +41,17 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/schedule.occurrence-re
 pub(crate) struct Retention {
     pub schedule: Arc<Schedule>,
     pub settings: Arc<Settings>,
-    pub db: Db,
 }
 impl Handler for Retention {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
             let pruned = async {
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 let days = board::keep_days(&self.settings, &**client).await?;
                 board::prune(&**client, days, Timestamp::now()).await
             }

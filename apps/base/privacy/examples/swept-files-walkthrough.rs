@@ -13,7 +13,7 @@ mod case_files;
 
 use bilibi_authz::grants::Grants;
 use bilibi_base::media::{AttachmentSubject, Media, Rules, Upload};
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_privacy::{setting_keys, HoldTarget, Privacy, SERVICE, SWEEP_SCHEDULE};
 use bilibi_settings::{Settings, Target};
@@ -152,43 +152,49 @@ async fn main() -> Result<()> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if std::env::args().nth(1).as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
     // File handlers need a real desk (ADR 19).
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human') ON CONFLICT DO NOTHING; \
         UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1) ON CONFLICT DO NOTHING; \
         SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35576")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35576")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin = app.security.guard(&login.token).await?;
+    let admin = app.security.guard(db, &login.token).await?;
     let privacy = app.services.get::<Privacy>(SERVICE)?;
     let settings = app.services.get::<Settings>("base/settings.store")?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let media = app.services.get::<Media>("base/media.store")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     // Granting the scheduler is a Step-up operation; enrolling counts as a fresh check.
     let enrollment = app
         .user
-        .begin_two_factor(&admin, bilibi_walkthrough_fixture::PASSWORD)
+        .begin_two_factor(db, &admin, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|e| format!("begin two-factor: {e:?}"))?;
     app.user
-        .confirm_two_factor(&admin, &code(&enrollment.key, -1))
+        .confirm_two_factor(db, &admin, &code(&enrollment.key, -1))
         .await
         .map_err(|e| format!("confirm two-factor: {e:?}"))?;
     {
@@ -297,6 +303,7 @@ async fn main() -> Result<()> {
     .await?;
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -309,6 +316,7 @@ async fn main() -> Result<()> {
         .await?;
     grants
         .set_system(
+            db,
             &admin,
             bilibi_base::schedule::PRINCIPAL,
             bilibi_base::schedule::EXECUTE,

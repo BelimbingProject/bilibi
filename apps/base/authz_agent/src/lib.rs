@@ -25,7 +25,7 @@ use bilibi_authz::{
     roles::{self, RoleSummary},
     Reach,
 };
-use bilibi_database::{Db, Error, MutationTransaction};
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -43,7 +43,6 @@ const STEP_UP_ROLE_CAPABILITY: &str = "base.authz.role_capability.set";
 const STEP_UP_SYSTEM: &str = "base.authz.system_principal.set";
 
 struct Bound {
-    db: Db,
     grants: Arc<Grants>,
     schedules: Vec<consent::ScheduleItem>,
     subscribers: Vec<consent::SubscriberItem>,
@@ -150,12 +149,12 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let bound = bound()?;
-            let client = bound.db.get().await.map_err(Error::from)?;
+            let client = _client.sql_client().await?;
             let value = match self {
                 Self::Roles => {
-                    let companies = bound.grants.visible_companies(&**client, scope).await?;
+                    let companies = bound.grants.visible_companies(client, scope).await?;
                     let page = roles::list(
-                        &**client,
+                        client,
                         scope,
                         &companies,
                         &roles::Query {
@@ -172,9 +171,9 @@ impl ReadHandler for Read {
                         "total": page.total_entries,
                     })
                 }
-                Self::Capabilities => grantable(bound, &**client, scope).await?,
-                Self::SystemPrincipals => principals::list(bound, &**client, scope).await?,
-                Self::AutomationConsents => consent::list(bound, &**client, scope).await?,
+                Self::Capabilities => grantable(bound, client, scope).await?,
+                Self::SystemPrincipals => principals::list(bound, client, scope).await?,
+                Self::AutomationConsents => consent::list(bound, client, scope).await?,
             };
             Ok(Output::Data(Data::Json(value)))
         })
@@ -540,8 +539,8 @@ impl WriteHandler for Write {
             let facts = if let Some(tx) = client.transaction() {
                 review(self, tx, scope, input).await?
             } else {
-                let client = bound()?.db.get().await.map_err(Error::from)?;
-                review(self, &**client, scope, input).await?
+                let client = client.sql_client().await?;
+                review(self, client, scope, input).await?
             };
             Ok(facts.into())
         })
@@ -767,7 +766,6 @@ inventory::submit! {
         migrations: &[],
         services: &[bilibi_module_registry::Service { id: "base/authz_agent.binding", factory: |services| {
             let bound = Bound {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 grants: services.get("base/authz.grants")?,
                 schedules: consent::schedules(services.get("base/schedule.store")?),
                 subscribers: consent::subscribers(&bilibi_module_registry::Catalog::discover(
@@ -779,7 +777,6 @@ inventory::submit! {
         } }, bilibi_module_registry::Service { id: web::PAGES, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 settings: services.get("base/settings.store")?,
             }))))
         } }],

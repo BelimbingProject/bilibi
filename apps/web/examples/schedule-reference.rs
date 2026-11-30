@@ -381,13 +381,11 @@ impl Schedule {
 }
 
 struct Pages {
-    db: Db,
     display: Arc<DisplayPolicy>,
     schedule: Arc<Schedule>,
 }
 
 struct CalendarPage {
-    db: Db,
     display: Arc<DisplayPolicy>,
     schedule: Arc<Schedule>,
     query: HashMap<String, String>,
@@ -405,8 +403,8 @@ fn lanes() -> Vec<CalendarLane> {
 }
 
 impl CalendarPage {
-    async fn body(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.db.get().await?;
+    async fn body(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         authorize_key(&**client, scope, VIEW).await?;
         let can_update = authorize_key(&**client, scope, UPDATE).await.is_ok();
         let display = self
@@ -493,8 +491,8 @@ impl CalendarPage {
     }
 
     /// The zone moves are read in: the one the calendar draws.
-    async fn zone(&self, scope: &Scope) -> Result<String> {
-        let client = self.db.get().await?;
+    async fn zone(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let display = self
             .display
             .display(&**client, scope, None, "en-MY")
@@ -502,7 +500,7 @@ impl CalendarPage {
         Ok(Clock::resolve(&display, self.browser_zone.as_deref(), Timestamp::now()).timezone)
     }
 
-    async fn handle(&mut self, scope: &Scope, event: &serde_json::Value) -> Result<()> {
+    async fn handle(&mut self, db: &Db, scope: &Scope, event: &serde_json::Value) -> Result<()> {
         let get = |key: &str| event.get(key).and_then(|value| value.as_str());
         match get("type") {
             Some("browser_timezone") => {
@@ -511,10 +509,9 @@ impl CalendarPage {
                     .map(str::to_owned);
             }
             Some(calendar::MOVE_OPEN) => {
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 if authorize_key(&**client, scope, UPDATE).await.is_ok() {
-                    drop(client);
-                    let zone = self.zone(scope).await?;
+                    let zone = self.zone(db, scope).await?;
                     self.moving = calendar::item_id(event).map(|id| (id.to_owned(), zone));
                     self.move_errors.clear();
                     self.notice = None;
@@ -533,7 +530,7 @@ impl CalendarPage {
                 let zone = if name == calendar::MOVE_SUBMIT {
                     self.moving.as_ref().map(|(_, zone)| zone.clone())
                 } else {
-                    let zone = self.zone(scope).await?;
+                    let zone = self.zone(db, scope).await?;
                     (get("timezone") == Some(zone.as_str())).then_some(zone)
                 };
                 let change = zone
@@ -547,7 +544,7 @@ impl CalendarPage {
                     }
                     Err(sentence) => self.notice = Some((StatusKind::Error, sentence)),
                     Ok(change) => {
-                        match self.schedule.reschedule(&self.db, scope, &change).await {
+                        match self.schedule.reschedule(db, scope, &change).await {
                             Ok(message) => self.notice = Some((StatusKind::Success, message)),
                             Err(message) => self.notice = Some((StatusKind::Error, message)),
                         }
@@ -571,9 +568,9 @@ impl LiveState<Scope, Error> for CalendarPage {
                     self.query = values.clone();
                     self.notice = None;
                 }
-                LiveInput::Event(event) => self.handle(request.scope, event).await?,
+                LiveInput::Event(event) => self.handle(request.db, request.scope, event).await?,
             }
-            self.body(request.scope).await
+            self.body(request.db, request.scope).await
         })
     }
 }
@@ -592,7 +589,6 @@ static BOARD_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 
 struct BoardPage {
-    db: Db,
     display: Arc<DisplayPolicy>,
     schedule: Arc<Schedule>,
     filters: ListState,
@@ -607,8 +603,13 @@ impl BoardPage {
         ListState::parse(query, BOARD_SPEC.clone()).map_err(|_| Error::Internal)
     }
 
-    async fn body(&mut self, scope: &Scope, query: &HashMap<String, String>) -> Result<LiveBody> {
-        let client = self.db.get().await?;
+    async fn body(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<LiveBody> {
+        let client = db.get().await?;
         authorize_key(&**client, scope, VIEW).await?;
         let can_update = authorize_key(&**client, scope, UPDATE).await.is_ok();
         let display = self
@@ -709,7 +710,7 @@ impl BoardPage {
         })
     }
 
-    async fn handle(&mut self, scope: &Scope, event: &serde_json::Value) -> Result<()> {
+    async fn handle(&mut self, db: &Db, scope: &Scope, event: &serde_json::Value) -> Result<()> {
         let get = |key: &str| event.get(key).and_then(|value| value.as_str());
         match get("type") {
             Some("filters") => self.filters.apply_filters(
@@ -727,7 +728,7 @@ impl BoardPage {
                 }
             }
             Some(board::MOVE_OPEN) => {
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 if authorize_key(&**client, scope, UPDATE).await.is_ok() {
                     self.moving = board::card_id(event).map(str::to_owned);
                     self.move_errors.clear();
@@ -747,7 +748,7 @@ impl BoardPage {
                 Err(sentence) if name == board::MOVE_SUBMIT => self.move_errors = vec![sentence],
                 Err(sentence) => self.notice = Some((StatusKind::Error, sentence)),
                 Ok(change) => {
-                    match self.schedule.set_status(&self.db, scope, &change).await {
+                    match self.schedule.set_status(db, scope, &change).await {
                         Ok(message) => self.notice = Some((StatusKind::Success, message)),
                         Err(message) => self.notice = Some((StatusKind::Error, message)),
                     }
@@ -777,10 +778,12 @@ impl LiveState<Scope, Error> for BoardLive {
                     self.page.filters = BoardPage::parse(values)?;
                     self.page.notice = None;
                 }
-                LiveInput::Event(event) => self.page.handle(request.scope, event).await?,
+                LiveInput::Event(event) => {
+                    self.page.handle(request.db, request.scope, event).await?
+                }
             }
             let query = self.query.clone();
-            self.page.body(request.scope, &query).await
+            self.page.body(request.db, request.scope, &query).await
         })
     }
 }
@@ -792,10 +795,10 @@ impl Page<Scope, Error> for Pages {
             let body = if request.operation == "board" {
                 self.board(request.query)?
                     .page
-                    .body(scope, request.query)
+                    .body(request.db, scope, request.query)
                     .await?
             } else {
-                self.page(request.query).body(scope).await?
+                self.page(request.query).body(request.db, scope).await?
             };
             Ok(PageBody {
                 html: body.html,
@@ -826,7 +829,6 @@ impl Page<Scope, Error> for Pages {
 impl Pages {
     fn page(&self, query: &HashMap<String, String>) -> CalendarPage {
         CalendarPage {
-            db: self.db.clone(),
             display: self.display.clone(),
             schedule: self.schedule.clone(),
             query: query.clone(),
@@ -840,7 +842,6 @@ impl Pages {
     fn board(&self, query: &HashMap<String, String>) -> Result<BoardLive> {
         Ok(BoardLive {
             page: BoardPage {
-                db: self.db.clone(),
                 display: self.display.clone(),
                 schedule: self.schedule.clone(),
                 filters: BoardPage::parse(query)?,
@@ -860,7 +861,6 @@ inventory::submit! {
             id: PAGES,
             factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     display: services.get("base/datetime.display")?,
                     schedule: Arc::new(Schedule::seeded()),
                 }))))
@@ -886,16 +886,19 @@ inventory::submit! {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
     let bind = std::env::var("BIND_ADDR").map_err(|_| Error::Invalid)?;
-    let app = bilibi_web::App::new(db, &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     // The fixture manager and viewer roles gain this example's capabilities
     // through their contributed extensions once the system roles are reconciled.
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await

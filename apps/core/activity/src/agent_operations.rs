@@ -560,9 +560,12 @@ impl ReadHandler for List {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
@@ -617,13 +620,13 @@ impl ReadHandler for List {
             };
             let filter = reader.done(filter)?;
             let owner = owner()?;
-            let page = owner.list(scope, &filter).await?;
+            let page = owner.list(db, scope, &filter).await?;
             let related: Vec<Reference> = page
                 .entries
                 .iter()
                 .filter_map(|a| a.related.clone())
                 .collect();
-            let named = owner.records().resolve(scope, &related).await?;
+            let named = owner.records().resolve(db, scope, &related).await?;
             let mut names = named.iter();
             let activities: Vec<Value> = page
                 .entries
@@ -640,29 +643,32 @@ impl ReadHandler for Get {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner()?;
             let id = id(input)?;
-            let activity = owner.get(scope, id).await?;
-            let guests = owner.guests(scope, id).await?;
+            let activity = owner.get(db, scope, id).await?;
+            let guests = owner.guests(db, scope, id).await?;
             let named = match &activity.related {
                 Some(related) => {
                     owner
                         .records()
-                        .resolve(scope, std::slice::from_ref(related))
+                        .resolve(db, scope, std::slice::from_ref(related))
                         .await?
                 }
                 None => Vec::new(),
             };
             let mut value = record(&activity, named.first());
             value["guests"] = json!(guests.iter().map(guest_record).collect::<Vec<_>>());
-            if let Some(series) = owner.series(scope, &activity).await? {
+            if let Some(series) = owner.series(db, scope, &activity).await? {
                 value["series"] = series_record(&series);
             }
             Ok(value.into())

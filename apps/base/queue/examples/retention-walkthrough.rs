@@ -1,7 +1,7 @@
 //! Manual retention and status walkthrough on a disposable database; no test
 //! harness. It deletes finished queue jobs, so never point it at real data.
 use bilibi_base::settings::Settings;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_queue::Queue;
 use std::sync::Arc;
@@ -45,11 +45,21 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     let queue = services.get::<Queue>("base/queue.store")?;
@@ -57,7 +67,7 @@ async fn main() -> Result<()> {
     queue.workers().get(TOLD)?;
     queue.workers().get(PLAIN)?;
     let client = db.get().await?;
-    let client: &Client = &client;
+    let client: &Client = client;
     client
         .execute("DELETE FROM base_queue_jobs WHERE trace_id=$1", &[&TRACE])
         .await?;

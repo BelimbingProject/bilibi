@@ -7,22 +7,27 @@
 //! the job retries with the queue's backoff; other subscribers carry on. Each
 //! receipt also moves the subscriber's watermark forward (`watermark`).
 use crate::{Event, Events, Subscriber};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
 use bilibi_queue::{Execution, Handler, HandlerFuture, Identity, Outcome};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio::task::JoinSet;
 
 pub(crate) struct Delivery {
     pub events: Arc<Events>,
 }
 impl Handler for Delivery {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(id) = args.get("event_id").and_then(Value::as_i64) else {
                 return Outcome::Cancel("invalid_event_reference");
             };
-            match deliver(&self.events, execution, id).await {
+            match deliver(db, &self.events, execution, id).await {
                 Ok(true) => Outcome::Completed,
                 Ok(false) => Outcome::Retry("event_delivery_pending"),
                 Err(Error::NotFound) => Outcome::Cancel("event_unavailable"),
@@ -35,8 +40,13 @@ impl Handler for Delivery {
 /// Whether every mounted subscriber now holds a receipt for event `id`.
 /// Deliveries to an unmounted subscriber stay pending, for a replay once it
 /// is mounted again; they do not hold the job.
-async fn deliver(events: &Arc<Events>, execution: &Execution, id: i64) -> Result<bool> {
-    let client = events.db.get().await?;
+async fn deliver(
+    db: &mut Db,
+    events: &Arc<Events>,
+    execution: &Execution,
+    id: i64,
+) -> Result<bool> {
+    let client = db.get().await?;
     // Tenant comes from the job's proven identity, never from the event row.
     let row = client
         .query_opt(
@@ -46,16 +56,16 @@ async fn deliver(events: &Arc<Events>, execution: &Execution, id: i64) -> Result
         .await?
         .ok_or(Error::NotFound)?;
     let (publisher, subject): (String, String) = (row.get(0), row.get(1));
-    let pending = pending(&client, id).await?;
-    drop(client);
+    let pending = pending(client, id).await?;
+    db.release();
     for subscriber in pending
         .iter()
         .filter_map(|key| events.subscribers.get_key_value(key.as_str()))
     {
-        walk(events, execution, subscriber, &publisher, &subject, id).await?;
+        walk(db, events, execution, subscriber, &publisher, &subject, id).await?;
     }
-    let client = events.db.get().await?;
-    Ok(pending_mounted(events, &client, id).await? == 0)
+    let client = db.get().await?;
+    Ok(pending_mounted(events, client, id).await? == 0)
 }
 async fn pending(client: &tokio_postgres::Client, id: i64) -> Result<Vec<String>> {
     Ok(client
@@ -88,6 +98,7 @@ enum Step {
 const PENDING: &str = "SELECT e.id,e.name,e.version,e.event_key,e.payload,e.recorded_at::text,d.attempts,e.cause FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE d.subscriber=$1 AND d.delivered_at IS NULL AND e.tenant_id=$2 AND e.publisher=$3 AND e.subject=$4 ORDER BY e.id LIMIT 1";
 
 async fn walk(
+    db: &mut Db,
     events: &Arc<Events>,
     execution: &Execution,
     (key, subscriber): (&&'static str, &&'static Subscriber),
@@ -96,28 +107,21 @@ async fn walk(
     target: i64,
 ) -> Result<()> {
     loop {
-        // A task boundary catches a panicking subscriber; dropping this future
-        // (lease timeout, shutdown) aborts the child and rolls its SQL back.
-        let mut task = JoinSet::new();
-        let (events_, execution_) = (events.clone(), execution.clone());
+        // Catches a panicking subscriber on this unit; dropping this future
+        // (lease timeout, shutdown) drops its work and rolls its SQL back.
         let (key, subscriber) = (*key, *subscriber);
-        let (publisher_, subject_) = (publisher.to_owned(), subject.to_owned());
-        task.spawn(async move {
-            next(
-                &events_,
-                &execution_,
-                key,
-                subscriber,
-                &publisher_,
-                &subject_,
-                target,
-            )
-            .await
-        });
-        let step = match task.join_next().await {
-            Some(Ok(step)) => step?,
-            _ => {
-                let client = events.db.get().await?;
+        let stepped = db
+            .isolated(async |db| {
+                next(
+                    db, events, execution, key, subscriber, publisher, subject, target,
+                )
+                .await
+            })
+            .await;
+        let step = match stepped {
+            Some(step) => step?,
+            None => {
+                let client = db.get().await?;
                 match client
                     .query_opt(PENDING, &[&key, &execution.tenant(), &publisher, &subject])
                     .await?
@@ -131,7 +135,7 @@ async fn walk(
             Step::Delivered => continue,
             Step::Done => return Ok(()),
             Step::Refused(event, code) => {
-                let client = events.db.get().await?;
+                let client = db.get().await?;
                 client.execute(
                     "UPDATE base_events_deliveries SET attempts=attempts+1,last_error=$3,failed_at=clock_timestamp() WHERE event_id=$1 AND subscriber=$2 AND delivered_at IS NULL",
                     &[&event, &key, &code],
@@ -145,6 +149,7 @@ async fn walk(
 /// Delivers the subject's lowest pending event to one subscriber, if it is
 /// not past `target`.
 async fn next(
+    db: &mut Db,
     events: &Events,
     execution: &Execution,
     key: &'static str,
@@ -157,10 +162,10 @@ async fn next(
         return Err(Error::Forbidden);
     };
     let scope = scope.clone();
-    let mut client = events.db.get().await?;
+    let client = db.get_mut().await?;
     // `begin` fences the job's lease and re-proves the principal's grant.
     let mut tx = execution
-        .begin(&mut client, "events.subscriber.delivered")
+        .begin(client, "events.subscriber.delivered")
         .await?;
     // The row lock serializes a concurrent attempt at the same delivery.
     let locked = format!("{PENDING} FOR UPDATE OF d");

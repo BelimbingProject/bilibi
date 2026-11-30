@@ -107,12 +107,14 @@ pub struct Boundary {
     handlers: HashMap<&'static str, Arc<WebhookService>>,
     window: Mutex<Option<Window>>,
     generation: AtomicU64,
-    db: Db,
     settings: Arc<Settings>,
+    /// For the window's closing flush, which runs after the request that
+    /// opened the window ended, on a unit of its own (ADR 36).
+    pool: bilibi_database_pool::Pool,
 }
 impl Boundary {
     /// Every registration must resolve to its service now, not at first delivery.
-    pub fn bind(services: &Services) -> Result<Self> {
+    pub fn bind(services: &Services, pool: &bilibi_database_pool::Pool) -> Result<Self> {
         let mut handlers = HashMap::new();
         for entry in services.catalog()?.entries::<Webhook>(WEBHOOKS)? {
             let webhook = entry.get::<Webhook>()?;
@@ -133,8 +135,8 @@ impl Boundary {
             handlers,
             window: Mutex::new(None),
             generation: AtomicU64::new(0),
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             settings: services.get("base/settings.store")?,
+            pool: pool.clone(),
         })
     }
     /// Whether `path` is a registered webhook's delivery address.
@@ -147,8 +149,8 @@ impl Boundary {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-    async fn read_limits(&self) -> Result<Limits> {
-        let client = self.db.get().await?;
+    async fn read_limits(&self, db: &Db) -> Result<Limits> {
+        let client = db.get().await?;
         let mut values = [0_u64; 5];
         let keys = WEBHOOK_SETTINGS;
         for (slot, key) in values.iter_mut().zip([
@@ -175,7 +177,7 @@ impl Boundary {
     }
     /// The open window's limits, opening one when none is open. Settings are
     /// read once per window; a closing window flushes its aggregated refusals.
-    async fn limits(self: &Arc<Self>) -> Result<Limits> {
+    async fn limits(self: &Arc<Self>, db: &Db) -> Result<Limits> {
         let expired = {
             let mut state = self.state();
             match state.as_ref() {
@@ -185,9 +187,9 @@ impl Boundary {
             }
         };
         if let Some(refused) = expired {
-            self.flush(refused).await;
+            self.flush(db, refused).await;
         }
-        let limits = self.read_limits().await?;
+        let limits = self.read_limits(db).await?;
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut state = self.state();
@@ -205,11 +207,12 @@ impl Boundary {
         let boundary = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(limits.window_ms)).await;
-            boundary.close(generation).await;
+            let db = boundary.pool.open();
+            boundary.close(&db, generation).await;
         });
         Ok(limits)
     }
-    async fn close(&self, generation: u64) {
+    async fn close(&self, db: &Db, generation: u64) {
         let refused = {
             let mut state = self.state();
             match state.as_ref() {
@@ -218,7 +221,7 @@ impl Boundary {
             }
         };
         if let Some(refused) = refused {
-            self.flush(refused).await;
+            self.flush(db, refused).await;
         }
     }
     /// Count one attempt against `key` within the open window.
@@ -241,13 +244,14 @@ impl Boundary {
     }
     async fn admit(
         self: &Arc<Self>,
+        db: &Db,
         key: String,
         limit: fn(&Limits) -> u64,
         handler: &str,
     ) -> Result<Option<Limits>> {
         // The timer may close the window between reading limits and counting.
         for _ in 0..3 {
-            let limits = self.limits().await?;
+            let limits = self.limits(db).await?;
             if let Some(admitted) = self.take(key.clone(), limit, handler) {
                 return Ok(admitted.then_some(limits));
             }
@@ -255,9 +259,9 @@ impl Boundary {
         Err(Error::Internal)
     }
     /// An absorbed refusal outside admission counting (unknown identifiers).
-    async fn refuse(self: &Arc<Self>, handler: &str, outcome: Outcome) -> Result<()> {
+    async fn refuse(self: &Arc<Self>, db: &Db, handler: &str, outcome: Outcome) -> Result<()> {
         for _ in 0..3 {
-            self.limits().await?;
+            self.limits(db).await?;
             let mut state = self.state();
             if let Some(window) = state.as_mut().filter(|window| !closed(window)) {
                 absorb(window, handler, outcome);
@@ -266,11 +270,11 @@ impl Boundary {
         }
         Err(Error::Internal)
     }
-    async fn flush(&self, refused: BTreeMap<(String, &'static str), u64>) {
+    async fn flush(&self, db: &Db, refused: BTreeMap<(String, &'static str), u64>) {
         for ((handler, reason), count) in refused {
             let payload =
                 json!({"handler": handler, "reason": reason, "result": "refused", "count": count});
-            if let Err(error) = self.record(None, payload).await {
+            if let Err(error) = self.record(db, None, payload).await {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "warning: aggregated webhook refusals for {handler} were not audited: {error}"
@@ -278,8 +282,8 @@ impl Boundary {
             }
         }
     }
-    async fn record(&self, ip: Option<IpAddr>, payload: serde_json::Value) -> Result<i64> {
-        let client = self.db.get().await?;
+    async fn record(&self, db: &Db, ip: Option<IpAddr>, payload: serde_json::Value) -> Result<i64> {
+        let client = db.get().await?;
         let request = RequestInfo {
             ip,
             ..RequestInfo::default()
@@ -341,11 +345,14 @@ async fn verify(
         .unwrap_or(Err(Refused))
 }
 async fn handle(
+    db: &mut Db,
     handler: Arc<WebhookService>,
     owned: Arc<Owned>,
     verified: Verified,
 ) -> std::result::Result<(), Refused> {
-    tokio::spawn(async move { handler.0.handle(&owned.delivery(), verified).await })
+    // On the delivery's own unit, with a handler's panic caught there: a
+    // spawned task would need a second unit while this one waits (ADR 36).
+    db.isolated(async |db| handler.0.handle(db, &owned.delivery(), verified).await)
         .await
         .unwrap_or(Err(Refused))
 }
@@ -377,17 +384,23 @@ async fn deliver(
     Path(identifier): Path<String>,
     request: Request,
 ) -> Response {
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let boundary = app.webhooks.clone();
     let sender = api::sender(&request);
     let ip = sender.parse::<IpAddr>().ok();
     let registered = boundary.handlers.get_key_value(identifier.as_str());
     let handler = registered.map_or("unknown", |(id, _)| id);
     let (outcome, record) = match registered {
-        None => match boundary.refuse("unknown", Outcome::UnknownHandler).await {
+        None => match boundary
+            .refuse(db, "unknown", Outcome::UnknownHandler)
+            .await
+        {
             Ok(()) => (Outcome::UnknownHandler, Record::Aggregated),
             Err(_) => (Outcome::HostUnavailable, Record::Audit),
         },
-        Some((id, service)) => attempt(&boundary, id, service.clone(), &sender, request).await,
+        Some((id, service)) => attempt(db, &boundary, id, service.clone(), &sender, request).await,
     };
     let outcome = if record == Record::Aggregated {
         outcome
@@ -397,7 +410,7 @@ async fn deliver(
             "reason": outcome.reason(),
             "result": if outcome == Outcome::Accepted { "succeeded" } else { "refused" },
         });
-        match boundary.record(ip, payload).await {
+        match boundary.record(db, ip, payload).await {
             Ok(_) => outcome,
             Err(_) => Outcome::AuditUnavailable,
         }
@@ -406,6 +419,7 @@ async fn deliver(
 }
 
 async fn attempt(
+    db: &mut Db,
     boundary: &Arc<Boundary>,
     id: &'static str,
     service: Arc<WebhookService>,
@@ -414,6 +428,7 @@ async fn attempt(
 ) -> (Outcome, Record) {
     let limits = match boundary
         .admit(
+            db,
             format!("sender:{id}:{sender}"),
             |limits| limits.sender_rate_limit,
             id,
@@ -430,6 +445,8 @@ async fn attempt(
         .iter()
         .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
         .collect();
+    // The body arrives at the sender's pace: no connection is held meanwhile.
+    db.release();
     let body = match read_body(request.into_body(), &limits).await {
         Ok(body) => body,
         Err(outcome) => return (outcome, Record::Audit),
@@ -444,14 +461,14 @@ async fn attempt(
         return (Outcome::VerificationRefused, Record::Audit);
     };
     match boundary
-        .admit(format!("verified:{id}"), |limits| limits.rate_limit, id)
+        .admit(db, format!("verified:{id}"), |limits| limits.rate_limit, id)
         .await
     {
         Ok(Some(_)) => {}
         Ok(None) => return (Outcome::RateLimited, Record::Aggregated),
         Err(_) => return (Outcome::HostUnavailable, Record::Audit),
     }
-    match handle(service, owned, verified).await {
+    match handle(db, service, owned, verified).await {
         Ok(()) => (Outcome::Accepted, Record::Audit),
         Err(Refused) => (Outcome::HandlerRefused, Record::Audit),
     }

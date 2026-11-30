@@ -50,7 +50,6 @@ const MAX_KINDS: usize = 16;
 const MAX_RECORDS: usize = 8192;
 
 pub(crate) struct Panels {
-    pub db: Db,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     /// Other modules' kinds that extend a record kind (`HISTORY_KINDS`).
@@ -234,7 +233,6 @@ impl Page<Scope, Error> for Panels {
             }
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(Panel {
                 pages: Panels {
-                    db: self.db.clone(),
                     display: self.display.clone(),
                     locales: self.locales.clone(),
                     extensions: self.extensions.clone(),
@@ -269,8 +267,8 @@ fn event_badge(event: &str) -> (BadgeKind, String) {
 }
 
 impl Panel {
-    async fn read(&self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    async fn read(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -367,7 +365,7 @@ impl LiveState<Scope, Error> for Panel {
                 }
                 LiveInput::Params(_) => return Err(Error::Invalid),
             }
-            let html = self.read(request.scope).await?;
+            let html = self.read(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 ..LiveBody::default()

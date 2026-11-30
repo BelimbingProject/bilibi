@@ -5,7 +5,7 @@ use crate::{
     recorder::{Recorder, Stats, SLOW_THRESHOLD_MS},
     sample::{Kind, Outcome, Process, Sample, SizeClass},
 };
-use bilibi_database::{Connection, Error, Result};
+use bilibi_database::{Db, Error, Result};
 use std::{
     future::Future,
     pin::Pin,
@@ -145,19 +145,13 @@ const FILTERED: &str = "($1::text IS NULL OR kind=$1) AND ($2::text IS NULL OR i
 impl Recorder {
     async fn bounded_read<T>(
         &self,
-        connection: &mut Option<Connection>,
+        db: &mut Db,
         query: impl for<'a> FnOnce(&'a Client) -> Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>,
     ) -> Result<T> {
         let deadline = Instant::now() + READ_TIMEOUT;
-        let client = match connection {
-            Some(client) => client,
-            None => {
-                let client = timeout_at(deadline, self.db.get())
-                    .await
-                    .map_err(|_| Error::Internal)??;
-                connection.insert(client)
-            }
-        };
+        let client = timeout_at(deadline, db.get_mut())
+            .await
+            .map_err(|_| Error::Internal)??;
         let completed = timeout_at(deadline, async {
             let tx = client.build_transaction().read_only(true).start().await?;
             let result = async {
@@ -191,22 +185,19 @@ impl Recorder {
             Err(_) => (Err(Error::Internal), false),
         };
         if !reusable {
-            drop(connection.take().map(Connection::take));
+            // A timed-out or failed read may leave the connection mid-statement.
+            db.discard();
         }
         value
     }
 
     /// One bounded page, newest first. A page size outside `PAGE_SIZES`, a page
     /// below one or a malformed identity filter is refused, not clamped.
-    pub async fn list_samples(&self, filter: &Filter) -> Result<Page> {
-        self.list_samples_on(&mut None, filter).await
+    pub async fn list_samples(&self, db: &mut Db, filter: &Filter) -> Result<Page> {
+        self.list_samples_on(db, filter).await
     }
 
-    pub(crate) async fn list_samples_on(
-        &self,
-        connection: &mut Option<Connection>,
-        filter: &Filter,
-    ) -> Result<Page> {
+    pub(crate) async fn list_samples_on(&self, db: &mut Db, filter: &Filter) -> Result<Page> {
         if filter.page < 1
             || filter.page > 1_000_000
             || !PAGE_SIZES.contains(&filter.page_size)
@@ -218,7 +209,7 @@ impl Recorder {
             return Err(Error::Invalid);
         }
         let filter = filter.clone();
-        self.bounded_read(connection, move |client| Box::pin(async move {
+        self.bounded_read(db, move |client| Box::pin(async move {
             let kind = filter.kind.map(Kind::as_str);
             let outcome = filter.outcome.map(Outcome::as_str);
             let identity = filter.identity.as_deref();
@@ -248,11 +239,11 @@ impl Recorder {
     /// Store and recorder health. Silence is not health: an empty history with
     /// a running writer reads as available with zero samples, and a missing
     /// writer or store says so.
-    pub async fn diagnostics(&self) -> Diagnostics {
-        self.diagnostics_on(&mut None).await
+    pub async fn diagnostics(&self, db: &mut Db) -> Diagnostics {
+        self.diagnostics_on(db).await
     }
 
-    pub(crate) async fn diagnostics_on(&self, connection: &mut Option<Connection>) -> Diagnostics {
+    pub(crate) async fn diagnostics_on(&self, db: &mut Db) -> Diagnostics {
         let stats = self.stats();
         let recorder = if !stats.running {
             Health::Unavailable
@@ -261,7 +252,7 @@ impl Recorder {
         } else {
             Health::Available
         };
-        let read = self.bounded_read(connection, |client| {
+        let read = self.bounded_read(db, |client| {
             Box::pin(async move {
                 let row = client
                     .query_one(
@@ -286,8 +277,8 @@ impl Recorder {
         }
     }
     /// The one-line status System info shows.
-    pub async fn health_status(&self) -> String {
-        let diagnostics = self.diagnostics().await;
+    pub async fn health_status(&self, db: &mut Db) -> String {
+        let diagnostics = self.diagnostics(db).await;
         match (diagnostics.recorder, diagnostics.store) {
             (Health::Unavailable, _) | (_, Store::Unavailable) => "Unavailable".into(),
             (recorder, Store::Available) => format!(
@@ -306,13 +297,13 @@ impl Recorder {
     /// Routes, events and jobs whose p95 in the current window is at or above
     /// `perf.slow_threshold_ms`, ranked by how much their mean grew against the
     /// baseline window. The windows must be ordered and must not overlap.
-    pub async fn regressions(&self, windows: &Windows) -> Result<Vec<Regression>> {
-        self.regressions_on(&mut None, windows).await
+    pub async fn regressions(&self, db: &mut Db, windows: &Windows) -> Result<Vec<Regression>> {
+        self.regressions_on(db, windows).await
     }
 
     pub(crate) async fn regressions_on(
         &self,
-        connection: &mut Option<Connection>,
+        db: &mut Db,
         windows: &Windows,
     ) -> Result<Vec<Regression>> {
         if windows.baseline_from >= windows.baseline_to
@@ -325,7 +316,7 @@ impl Recorder {
         }
         let windows = *windows;
         let settings = self.settings.clone();
-        self.bounded_read(connection, move |client| Box::pin(async move {
+        self.bounded_read(db, move |client| Box::pin(async move {
             let threshold = settings
                 .get_global(client, SLOW_THRESHOLD_MS)
                 .await?
@@ -372,16 +363,17 @@ impl Recorder {
     /// observed in `[from, to)`. `limit` is 1 to 100.
     pub async fn slowest(
         &self,
+        db: &mut Db,
         from: SystemTime,
         to: SystemTime,
         limit: i64,
     ) -> Result<Vec<Slowest>> {
-        self.slowest_on(&mut None, from, to, limit).await
+        self.slowest_on(db, from, to, limit).await
     }
 
     pub(crate) async fn slowest_on(
         &self,
-        connection: &mut Option<Connection>,
+        db: &mut Db,
         from: SystemTime,
         to: SystemTime,
         limit: i64,
@@ -389,7 +381,7 @@ impl Recorder {
         if from >= to || !(1..=100).contains(&limit) {
             return Err(Error::Invalid);
         }
-        self.bounded_read(connection, move |client| Box::pin(async move {
+        self.bounded_read(db, move |client| Box::pin(async move {
             let rows = client
                 .query(
                     "SELECT kind, identity, count(*)::bigint AS samples, avg(duration_ms)::float8 AS average, \

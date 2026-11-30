@@ -7,6 +7,7 @@
 //! still gets its own answer, then deleted. The connection an approval
 //! created is another row and stays.
 use crate::AgentAccess;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
@@ -56,8 +57,8 @@ impl AgentAccess {
     /// batches, and says how many went. Receipts are pre-authentication
     /// housekeeping like registrations: they name no tenant or person, so
     /// this is no business mutation and writes no audit row.
-    pub async fn prune_devices(&self) -> Result<u64> {
-        let client = self.db.get().await?;
+    pub async fn prune_devices(&self, db: &Db) -> Result<u64> {
+        let client = db.get().await?;
         let mut deleted = 0;
         for _ in 0..BATCHES {
             let batch = client
@@ -80,9 +81,14 @@ pub(crate) struct DeviceRetention {
     pub access: Arc<AgentAccess>,
 }
 impl Handler for DeviceRetention {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
-            match self.access.prune_devices().await {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
+            match self.access.prune_devices(db).await {
                 Ok(_) => Outcome::Completed,
                 Err(_) => Outcome::Retry("agent_store_unavailable"),
             }

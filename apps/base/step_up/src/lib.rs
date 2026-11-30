@@ -56,7 +56,7 @@ inventory::submit! {
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/settings", "base/audit"],
         migrations: &[("base-step-up-001-agent-windows", include_str!("../migrations/001-agent-windows.sql"))],
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| Ok(std::sync::Arc::new(StepUp::new(
-            services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
+            services.get(bilibi_database::INDEPENDENT)?,
             services.get("base/settings.store")?,
             // The linked modules' declarations; an unmounted module declares none.
             &bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?,

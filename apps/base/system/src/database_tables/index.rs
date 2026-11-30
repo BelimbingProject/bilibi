@@ -3,6 +3,7 @@
 //! through `ListState`, rows on the shared FlexTable.
 use super::{catalog, layout, table_path, text, DatabaseTables};
 use crate::render;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -80,7 +81,7 @@ impl Index {
         })
     }
 
-    pub(super) async fn body(&mut self, scope: &Scope) -> Result<Html> {
+    pub(super) async fn body(&mut self, db: &Db, scope: &Scope) -> Result<Html> {
         let header = Header {
             title: Html::text("Database Tables"),
             subtitle: super::DESCRIPTION,
@@ -94,7 +95,7 @@ impl Index {
             "sort_dir": self.list.sort_dir.map(SortDir::key),
             "searched": !self.list.search.is_empty(),
         });
-        let client = self.tables.gate.db().get().await?;
+        let client = db.get().await?;
         if self.recorded.as_ref() != Some(&view) {
             self.tables
                 .gate
@@ -237,7 +238,7 @@ impl Index {
 impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.tables.gate.owner(request.scope).await?;
+            self.tables.gate.owner(request.db, request.scope).await?;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
@@ -265,7 +266,7 @@ impl LiveState<Scope, Error> for Index {
                     _ => return Err(Error::Invalid),
                 },
             }
-            let html = self.body(request.scope).await?.to_string();
+            let html = self.body(request.db, request.scope).await?.to_string();
             Ok(LiveBody {
                 html,
                 query: self.list.to_params(),

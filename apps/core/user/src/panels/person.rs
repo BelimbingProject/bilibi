@@ -18,6 +18,7 @@ use crate::{
     LinkError,
 };
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::PersonId;
 use bilibi_security::Scope;
@@ -135,13 +136,19 @@ impl PersonAccounts {
     fn notice(&mut self, kind: NoticeKind, message: impl Into<String>) {
         self.notice = Some((kind, message.into()));
     }
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        self.pages.require(scope, VIEW).await?;
-        let person = self.pages.users.persons.read(scope, self.person).await?;
-        let can_manage = person.retired_at.is_none() && self.pages.allowed(scope, UPDATE).await?;
-        let can_view_company = self.pages.allowed(scope, bilibi_company::VIEW).await?;
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        self.pages.require(db, scope, VIEW).await?;
+        let person = self
+            .pages
+            .users
+            .persons
+            .read(db, scope, self.person)
+            .await?;
+        let can_manage =
+            person.retired_at.is_none() && self.pages.allowed(db, scope, UPDATE).await?;
+        let can_view_company = self.pages.allowed(db, scope, bilibi_company::VIEW).await?;
         let (accounts, available) = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             let accounts = person_accounts(&**client, scope, self.person.get()).await?;
             let available = if can_manage {
                 unlinked_accounts(&**client, scope).await?
@@ -329,7 +336,12 @@ impl PersonAccounts {
         }
         Ok(())
     }
-    async fn handle(&mut self, scope: &Scope, value: &serde_json::Value) -> Result<()> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        value: &serde_json::Value,
+    ) -> Result<()> {
         match event(value)? {
             "accounts_sort" => self.next_sort(
                 value
@@ -355,7 +367,12 @@ impl PersonAccounts {
                     self.notice(NoticeKind::Error, "Choose an account to link.");
                     return Ok(());
                 };
-                match self.pages.users.link_person(scope, user, self.person).await {
+                match self
+                    .pages
+                    .users
+                    .link_person(db, scope, user, self.person)
+                    .await
+                {
                     Ok(_) => self.notice(NoticeKind::Success, "User link updated."),
                     Err(error) => self.refusal(error)?,
                 }
@@ -372,7 +389,7 @@ impl PersonAccounts {
                 let Some(user) = self.pending_unlink.take() else {
                     return Ok(());
                 };
-                match self.pages.users.unlink(scope, user.id).await {
+                match self.pages.users.unlink(db, scope, user.id).await {
                     Ok(_) => self.notice(
                         NoticeKind::Success,
                         format!("{} no longer signs in as this person.", user.name),
@@ -391,9 +408,9 @@ impl LiveState<Scope, Error> for PersonAccounts {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => return Err(Error::Invalid),
-                LiveInput::Event(value) => self.handle(request.scope, value).await?,
+                LiveInput::Event(value) => self.handle(request.db, request.scope, value).await?,
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

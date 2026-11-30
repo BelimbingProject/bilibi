@@ -40,7 +40,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub settings: Arc<bilibi_settings::Settings>,
     pub contracts: Arc<PageContracts>,
     pub sections: Vec<&'static CustomisationSection>,
@@ -166,7 +165,13 @@ impl Index {
             shown: 0,
         })
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         match value["type"].as_str().unwrap_or_default() {
             "filters" => self.list.apply_filters(
                 &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
@@ -193,7 +198,7 @@ impl Index {
                         event: action.event,
                         contract: action.operation,
                     };
-                    match self.pages.contracts.preview(&call, item.row.input.clone()).await {
+                    match self.pages.contracts.preview(db, &call, item.row.input.clone()).await {
                         Ok(reply) if reply["valid"] == true && reply["results"][0]["valid"] == true => {
                             let preview = &reply["results"][0]["preview"];
                             let facts = preview.get("result").unwrap_or(preview);
@@ -225,7 +230,7 @@ impl Index {
                     event: action.event,
                     contract: action.operation,
                 };
-                let message = match self.pages.contracts.commit(&call, item.row.input).await {
+                let message = match self.pages.contracts.commit(db, &call, item.row.input).await {
                     Ok(_) => {
                         self.flash =
                             Some((StatusKind::Success, "The customisation was changed.".into()));
@@ -262,7 +267,7 @@ impl Index {
     }
     /// The rows of the page, and the
     /// sections this person may not read.
-    async fn current(&mut self, scope: &Scope) -> Result<(Html, Vec<&'static str>)> {
+    async fn current(&mut self, db: &mut Db, scope: &Scope) -> Result<(Html, Vec<&'static str>)> {
         let mut items = Vec::new();
         let mut reads = HashMap::new();
         let mut restricted = Vec::new();
@@ -278,7 +283,7 @@ impl Index {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     let (read, input) = entry.key();
-                    let value = match self.pages.contracts.read(scope, read, input).await {
+                    let value = match self.pages.contracts.read(db, scope, read, input).await {
                         Ok(value) => Some(value),
                         Err(
                             ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
@@ -307,7 +312,7 @@ impl Index {
             }));
         }
         self.items = items;
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -512,9 +517,9 @@ impl Index {
         })?);
         Ok((card, restricted))
     }
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        let (body, restricted) = self.current(scope).await?;
-        let client = self.pages.db.get().await?;
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let (body, restricted) = self.current(db, scope).await?;
+        let client = db.get().await?;
         let banner = if self.confirm.is_some() {
             bilibi_system::Instance::resolve(&self.pages.settings, &**client)
                 .await?
@@ -657,10 +662,11 @@ impl LiveState<Scope, Error> for Index {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             };
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.list.to_params(),
@@ -711,7 +717,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let mode = mode_of(request.operation).ok_or(Error::NotFound)?;
             let html = Index::new(self.clone(), mode, request.query)?
-                .render(request.scope.ok_or(Error::Unauthorized)?)
+                .render(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
                 html,

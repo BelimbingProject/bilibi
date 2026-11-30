@@ -45,13 +45,17 @@ pub(crate) struct Retention {
     pub integration: Arc<Integration>,
     pub schedule: Arc<Schedule>,
     pub settings: Arc<Settings>,
-    pub db: Db,
 }
 impl Handler for Retention {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
             let pruned = async {
-                let mut client = self.db.get().await?;
+                let client = db.get_mut().await?;
                 let mut days = [0_i64; 2];
                 for (days, key) in days
                     .iter_mut()
@@ -67,9 +71,9 @@ impl Handler for Retention {
                 }
                 let now = SystemTime::now();
                 self.integration
-                    .prune_payloads(&mut client, days[0], now)
+                    .prune_payloads(client, days[0], now)
                     .await?;
-                self.integration.prune_rows(&mut client, days[1], now).await
+                self.integration.prune_rows(client, days[1], now).await
             }
             .await;
             match pruned {

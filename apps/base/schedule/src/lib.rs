@@ -28,7 +28,7 @@ use bilibi_authz::{
     authorize_key, authorize_operator, CapabilityDefinition, RoleDefinition,
     SystemPrincipalDefinition, SystemScope, VocabularyContribution, VOCABULARY,
 };
-use bilibi_database::{Change, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Change, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Catalog, Contribution, Module, Provenance, RegistryError, Service};
 use bilibi_queue::{JobRef, Queue};
 use bilibi_tenancy::{Scope, Tenants};
@@ -180,7 +180,6 @@ pub struct Schedule {
     boundary: Arc<MutationBoundary>,
     queue: Arc<Queue>,
     tenants: Arc<Tenants>,
-    db: Db,
     heartbeat: board::Heartbeat,
 }
 impl Schedule {
@@ -192,7 +191,6 @@ impl Schedule {
         queue: Arc<Queue>,
         tenants: Arc<Tenants>,
         boundary: Arc<MutationBoundary>,
-        db: Db,
     ) -> bilibi_module_registry::Result<Self> {
         let mut definitions = BTreeMap::new();
         let principals = principals::from_catalog(catalog)?;
@@ -274,7 +272,6 @@ impl Schedule {
             boundary,
             queue,
             tenants,
-            db,
             heartbeat: board::Heartbeat::default(),
         })
     }
@@ -831,8 +828,7 @@ inventory::submit! {
             let queue = services.get::<Queue>("base/queue.store")?;
             let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
             let tenants = services.get::<Tenants>("base/tenancy.tenants")?;
-            let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
-            Ok(Arc::new(Schedule::from_catalog(&catalog, queue, tenants, boundary, db)?))
+            Ok(Arc::new(Schedule::from_catalog(&catalog, queue, tenants, boundary)?))
         } }, Service { id: "base/schedule.fan-out", factory: |services| {
             Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(fan_out::FanOut {
                 schedule: services.get("base/schedule.store")?,
@@ -841,18 +837,15 @@ inventory::submit! {
             Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(retention::Retention {
                 schedule: services.get("base/schedule.store")?,
                 settings: services.get("base/settings.store")?,
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             }))))
         } }, Service { id: "base/schedule.queue-retention", factory: |services| {
             Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(queue_retention::QueueRetention {
                 schedule: services.get("base/schedule.store")?,
                 queue: services.get("base/queue.store")?,
                 settings: services.get("base/settings.store")?,
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             }))))
         } }, Service { id: "base/schedule.pages", factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages::new(
-                services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 services.get("base/schedule.store")?,
                 services.get("base/settings.store")?,
                 services.get("base/datetime.display")?,

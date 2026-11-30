@@ -76,6 +76,7 @@ fn confirm(pending: bool, name: &str) -> Result<Html> {
     })
 }
 pub(super) async fn index(
+    db: &Db,
     pages: &Pages,
     scope: &Scope,
     list: &ListState,
@@ -86,7 +87,7 @@ pub(super) async fn index(
     success: &str,
     error: &str,
 ) -> Result<String> {
-    let client = pages.db.get().await?;
+    let client = db.get().await?;
     let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
     let display = pages
         .display

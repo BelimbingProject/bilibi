@@ -2,7 +2,7 @@
 //! No mocks or test runner. Never prints credentials or 2FA codes.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::grants::Grants;
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
@@ -50,16 +50,23 @@ async fn state(db: &bilibi_database::Db) -> Result<i64, Box<dyn std::error::Erro
     Ok(version)
 }
 async fn preview(
+    db: &mut Db,
     plans: &Plans,
     browser: &Browser<'_>,
     ops: &[PlannedOperation],
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    let review = plans.preview(browser, ops).await?;
+    let review = plans.preview(db, browser, ops).await?;
     println!("dry-run review: {review}");
     Ok(review)
 }
-async fn attempt(plans: &Plans, scope: &Scope, browser: &Browser<'_>, ops: &[PlannedOperation]) {
-    println!("write: {:?}", plans.commit(scope, browser, ops).await);
+async fn attempt(
+    db: &mut Db,
+    plans: &Plans,
+    scope: &Scope,
+    browser: &Browser<'_>,
+    ops: &[PlannedOperation],
+) {
+    println!("write: {:?}", plans.commit(db, scope, browser, ops).await);
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -69,48 +76,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35562")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35562")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin = app.security.guard(&login.token).await?;
+    let admin = app.security.guard(db, &login.token).await?;
     let browser = Browser {
         app: &app,
         token: &login.token,
     };
 
-    let version = state(&db).await?;
+    let version = state(db).await?;
     let ops = [operation(11, version)];
-    preview(&plans, &browser, &ops).await?;
-    attempt(&plans, &admin, &browser, &ops).await;
-    let version = state(&db).await?;
+    preview(db, &plans, &browser, &ops).await?;
+    attempt(db, &plans, &admin, &browser, &ops).await;
+    let version = state(db).await?;
 
     println!("two operations: second stale-version write rolls back the first and its audit:");
     let ops = [operation(22, version), operation(33, version)];
-    preview(&plans, &browser, &ops).await?;
-    attempt(&plans, &admin, &browser, &ops).await;
-    let version = state(&db).await?;
+    preview(db, &plans, &browser, &ops).await?;
+    attempt(db, &plans, &admin, &browser, &ops).await;
+    let version = state(db).await?;
 
     println!("live permission revoked after dry run:");
     let ops = [operation(44, version)];
-    preview(&plans, &browser, &ops).await?;
+    preview(db, &plans, &browser, &ops).await?;
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             "base.agent-api.reference.update",
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    attempt(&plans, &admin, &browser, &ops).await;
-    state(&db).await?;
+    attempt(db, &plans, &admin, &browser, &ops).await;
+    state(db).await?;
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             "base.agent-api.reference.update",
@@ -119,24 +134,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     println!("reference changed after dry run:");
-    preview(&plans, &browser, &ops).await?;
+    preview(db, &plans, &browser, &ops).await?;
     let fresh = [operation(55, version)];
-    attempt(&plans, &admin, &browser, &fresh).await;
-    attempt(&plans, &admin, &browser, &ops).await;
-    let version = state(&db).await?;
+    attempt(db, &plans, &admin, &browser, &fresh).await;
+    attempt(db, &plans, &admin, &browser, &ops).await;
+    let version = state(db).await?;
 
     println!("audit action failure rolls back owner write and mutation:");
     let ops = [operation(66, version)];
     db.get().await?.batch_execute("CREATE FUNCTION e2_refuse_action() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='base.agent_api.write' THEN RAISE EXCEPTION 'disposable audit failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER e2_refuse_action BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION e2_refuse_action();").await?;
-    attempt(&plans, &admin, &browser, &ops).await;
+    attempt(db, &plans, &admin, &browser, &ops).await;
     db.get().await?.batch_execute("DROP TRIGGER e2_refuse_action ON base_audit_actions; DROP FUNCTION e2_refuse_action();").await?;
-    state(&db).await?;
+    state(db).await?;
 
     println!("session revoked after dry run:");
-    preview(&plans, &browser, &ops).await?;
-    app.user.logout(&login.token, &login.csrf).await?;
-    attempt(&plans, &admin, &browser, &ops).await;
-    state(&db).await?;
+    preview(db, &plans, &browser, &ops).await?;
+    app.user.logout(db, &login.token, &login.csrf).await?;
+    attempt(db, &plans, &admin, &browser, &ops).await;
+    state(db).await?;
     println!("Walkthrough complete. Disposable reference and audit evidence retained.");
     Ok(())
 }

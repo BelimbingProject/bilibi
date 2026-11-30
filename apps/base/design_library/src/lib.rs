@@ -20,7 +20,6 @@ pub const VIEW: &str = "admin.system.design-library.view";
 const BASE: &str = "/system/design-library";
 struct Library {
     display: Arc<bilibi_datetime::DisplayPolicy>,
-    db: bilibi_database::Db,
 }
 impl Page<Scope, Error> for Library {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
@@ -28,7 +27,7 @@ impl Page<Scope, Error> for Library {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut state = state::State::new(request.operation, request.query)?;
             state.csrf = scope.csrf.clone();
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = request.db.get().await.map_err(Error::from)?;
             state.display = self
                 .display
                 .display(&**client, scope, None, "en-MY")
@@ -68,7 +67,7 @@ impl Page<Scope, Error> for Library {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut state = state::State::new(request.operation, request.query)?;
             state.csrf = scope.csrf.clone();
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = request.db.get().await.map_err(Error::from)?;
             state.display = self
                 .display
                 .display(&**client, scope, None, "en-MY")
@@ -76,7 +75,6 @@ impl Page<Scope, Error> for Library {
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(Mounted {
                 state,
                 display: self.display.clone(),
-                db: self.db.clone(),
             });
             Ok(Some(state))
         })
@@ -85,12 +83,11 @@ impl Page<Scope, Error> for Library {
 struct Mounted {
     state: state::State,
     display: Arc<bilibi_datetime::DisplayPolicy>,
-    db: bilibi_database::Db,
 }
 impl LiveState<Scope, Error> for Mounted {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = request.db.get().await.map_err(Error::from)?;
             self.state.display = self
                 .display
                 .display(&**client, request.scope, None, "en-MY")
@@ -121,8 +118,7 @@ inventory::submit! {
         migrations:&[], services:&[Service { id:"base/design_library.pages", factory:|services| {
             Ok(Arc::new(PageService::<Scope,Error>(Arc::new(Library {
                 display:services.get("base/datetime.display")?,
-                db:services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
-            }))))
+                }))))
         }}],
     }
 }

@@ -9,7 +9,8 @@ use bilibi_agent_api::{
     Registry,
 };
 use bilibi_authz::{grants::Grants, restrictions::FieldRestrictions, restrictions::Mode};
-use bilibi_database::{pool, Error};
+use bilibi_database::Db;
+use bilibi_database::Error;
 use bilibi_privacy::{Privacy, SERVICE};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{PageRequest, PageService};
@@ -74,6 +75,7 @@ impl PlanAuthority for Browser<'_> {
 }
 /// Reviews one safe write and commits it as the session's own account.
 async fn write(
+    db: &mut Db,
     app: &bilibi_web::App,
     token: &str,
     key: &str,
@@ -81,12 +83,12 @@ async fn write(
 ) -> Result<std::result::Result<Value, String>> {
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let browser = Browser { app, token };
-    let scope = app.security.guard(token).await?;
+    let scope = app.security.guard(db, token).await?;
     let ops = [PlannedOperation {
         key: key.into(),
         input,
     }];
-    let plan = match plans.preview(&browser, &ops).await {
+    let plan = match plans.preview(db, &browser, &ops).await {
         Ok(plan) => plan,
         Err(error) => return Ok(Err(error.to_string())),
     };
@@ -94,7 +96,7 @@ async fn write(
         return Ok(Err(format!("not valid: {}", plan["operations"])));
     }
     Ok(plans
-        .commit(&scope, &browser, &ops)
+        .commit(db, &scope, &browser, &ops)
         .await
         .map_err(|e| e.to_string()))
 }
@@ -129,6 +131,7 @@ fn contacts(value: &Value) -> Value {
 }
 /// Renders one page as `scope` and reports which of `needles` the HTML holds.
 async fn page(
+    db: &mut Db,
     app: &bilibi_web::App,
     service: &str,
     operation: &'static str,
@@ -141,6 +144,7 @@ async fn page(
     let body = pages
         .0
         .render(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &path,
@@ -165,11 +169,8 @@ async fn page(
 
 /// Opens the person 1 update in the audit mutations page, as a reader expands
 /// it, and reports what the diff shows.
-async fn history(app: &bilibi_web::App, scope: &Scope, token: &str) -> Result<()> {
-    let client = app
-        .db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+async fn history(db: &mut Db, app: &bilibi_web::App, scope: &Scope, token: &str) -> Result<()> {
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let id: i64 = client
         .query_one(
             "SELECT id FROM base_audit_mutations WHERE auditable_type='person' AND auditable_id='1' AND event='updated' ORDER BY id DESC LIMIT 1",
@@ -184,6 +185,7 @@ async fn history(app: &bilibi_web::App, scope: &Scope, token: &str) -> Result<()
     let Some(mut live) = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "mutations",
             scope: Some(scope),
             path: &path,
@@ -199,6 +201,7 @@ async fn history(app: &bilibi_web::App, scope: &Scope, token: &str) -> Result<()
     let event = json!({"type": "toggle_details", "id": id.to_string()});
     match live
         .update(bilibi_ui::page::LiveRequest {
+            db,
             scope,
             credential: token,
             input: bilibi_ui::page::LiveInput::Event(&event),
@@ -232,10 +235,12 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     db.get()
         .await?
         .batch_execute(
@@ -243,21 +248,19 @@ async fn main() -> Result<()> {
              INSERT INTO walkthrough_scores(tenant_id,person_id,score) VALUES(1,1,4217)",
         )
         .await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35576")?;
-    async fn login(app: &bilibi_web::App, email: &str) -> Result<(Scope, String)> {
+    let app = bilibi_web::App::new(&pool, "http://localhost:35576")?;
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<(Scope, String)> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok((app.security.guard(&login.token).await?, login.token))
+        Ok((app.security.guard(db, &login.token).await?, login.token))
     }
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     // The viewer may reveal and read history; staff may read history but not reveal.
     client
         .batch_execute(
@@ -267,9 +270,9 @@ async fn main() -> Result<()> {
              ON CONFLICT DO NOTHING",
         )
         .await?;
-    let (admin, admin_token) = login(&app, "admin@example.test").await?;
-    let (viewer, viewer_token) = login(&app, "viewer@example.test").await?;
-    let (staff, _) = login(&app, "staff@example.test").await?;
+    let (admin, admin_token) = login(db, &app, "admin@example.test").await?;
+    let (viewer, viewer_token) = login(db, &app, "viewer@example.test").await?;
+    let (staff, _) = login(db, &app, "staff@example.test").await?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let privacy = app.services.get::<Privacy>(SERVICE)?;
     let restrictions = app
@@ -278,12 +281,7 @@ async fn main() -> Result<()> {
 
     println!("== a contact with history: admin sets Ada's email and phone");
     let ada = registry
-        .call(
-            &mut **client,
-            &admin,
-            "core.person.get",
-            &json!({"person_id": 1}),
-        )
+        .read(db, &admin, "core.person.get", &json!({"person_id": 1}))
         .await?;
     let version = ada
         .pointer("/data/json/version")
@@ -292,7 +290,7 @@ async fn main() -> Result<()> {
         .unwrap_or(1);
     show(
         "update",
-        write(&app, &admin_token, "core.person.update", json!({"person_id": 1, "version": version, "identity": {"name": "Ada Manager", "kind": "human", "email": "ada.manager@corp.example", "phone": "+60 12-345 6789"}}))
+        write(db, &app, &admin_token, "core.person.update", json!({"person_id": 1, "version": version, "identity": {"name": "Ada Manager", "kind": "human", "email": "ada.manager@corp.example", "phone": "+60 12-345 6789"}}))
             .await?
             .map(|v| contacts(&v)),
     );
@@ -301,7 +299,7 @@ async fn main() -> Result<()> {
     show(
         "mask a field not marked personal (companies.email)",
         restrictions
-            .put_mode(&admin, "companies", "email", &[2, 3], Mode::Mask)
+            .put_mode(db, &admin, "companies", "email", &[2, 3], Mode::Mask)
             .await
             .map(|s| s.mode),
     );
@@ -313,7 +311,7 @@ async fn main() -> Result<()> {
         show(
             &format!("{table}.{field} {}", mode.as_str()),
             restrictions
-                .put_mode(&admin, table, field, &[2, 3], mode)
+                .put_mode(db, &admin, table, field, &[2, 3], mode)
                 .await
                 .map(|s| (s.mode, s.role_names)),
         );
@@ -324,12 +322,7 @@ async fn main() -> Result<()> {
         show(
             label,
             registry
-                .call(
-                    &mut **client,
-                    scope,
-                    "core.person.get",
-                    &json!({"person_id": 1}),
-                )
+                .read(db, scope, "core.person.get", &json!({"person_id": 1}))
                 .await
                 .map(|v| contacts(&v)),
         );
@@ -339,15 +332,15 @@ async fn main() -> Result<()> {
     show(
         "viewer lists contacts",
         registry
-            .call(&mut **client, &viewer, "core.person.list", &json!({}))
+            .read(db, &viewer, "core.person.list", &json!({}))
             .await
             .map(|v| contacts(&v)),
     );
     show(
         "viewer searches by Ada's email",
         registry
-            .call(
-                &mut **client,
+            .read(
+                db,
                 &viewer,
                 "core.person.list",
                 &json!({"search": "ada.manager@corp"}),
@@ -358,8 +351,8 @@ async fn main() -> Result<()> {
     show(
         "admin searches by Ada's email",
         registry
-            .call(
-                &mut **client,
+            .read(
+                db,
                 &admin,
                 "core.person.list",
                 &json!({"search": "ada.manager@corp"}),
@@ -371,7 +364,7 @@ async fn main() -> Result<()> {
         show(
             &format!("Grid columns for {label}"),
             bilibi_grid::query::project(
-                &db,
+                db,
                 scope,
                 "persons",
                 &[json!(1)],
@@ -386,7 +379,14 @@ async fn main() -> Result<()> {
     show(
         "mask walkthrough_scores.score for viewer and staff",
         restrictions
-            .put_mode(&admin, "walkthrough_scores", "score", &[2, 3], Mode::Mask)
+            .put_mode(
+                db,
+                &admin,
+                "walkthrough_scores",
+                "score",
+                &[2, 3],
+                Mode::Mask,
+            )
             .await
             .map(|s| s.mode),
     );
@@ -399,7 +399,7 @@ async fn main() -> Result<()> {
         ] {
             show(
                 &format!("{label} projects Ada's {spec}"),
-                bilibi_grid::query::project(&db, scope, "persons", &[json!(1)], &[spec])
+                bilibi_grid::query::project(db, scope, "persons", &[json!(1)], &[spec])
                     .await
                     .map(|p| {
                         p.rows
@@ -412,7 +412,7 @@ async fn main() -> Result<()> {
         show(
             &format!("{label} summarises the sum of scores by person"),
             bilibi_grid::summarize(
-                &db,
+                db,
                 scope,
                 "walkthrough_scores",
                 &bilibi_grid::SummarySpec {
@@ -450,6 +450,7 @@ async fn main() -> Result<()> {
     for (label, scope) in [("admin", &admin), ("viewer", &viewer)] {
         println!("{label}:");
         page(
+            db,
             &app,
             "core/person.pages",
             "detail",
@@ -464,13 +465,13 @@ async fn main() -> Result<()> {
             ],
         )
         .await?;
-        history(&app, scope, &admin_token).await?;
+        history(db, &app, scope, &admin_token).await?;
     }
 
     println!("== writes to a masked field are refused");
     show(
         "viewer updates Ada's email",
-        write(&app, &viewer_token, "core.person.update", json!({"person_id": 1, "version": version + 1, "identity": {"name": "Ada Manager", "kind": "human", "email": "x@example.test"}}))
+        write(db, &app, &viewer_token, "core.person.update", json!({"person_id": 1, "version": version + 1, "identity": {"name": "Ada Manager", "kind": "human", "email": "x@example.test"}}))
             .await?
             .map(|v| contacts(&v)),
     );
@@ -480,38 +481,38 @@ async fn main() -> Result<()> {
     show(
         "viewer, no reason",
         privacy
-            .reveal_field(&viewer, "persons", "email", &record, " ")
+            .reveal_field(db, &viewer, "persons", "email", &record, " ")
             .await,
     );
     let disclosed = privacy
-        .reveal_field(&viewer, "persons", "email", &record, "Ticket 4411")
+        .reveal_field(db, &viewer, "persons", "email", &record, "Ticket 4411")
         .await?;
     assert_eq!(disclosed.as_deref(), Some("ada.manager@corp.example"));
     show(
         "viewer, withheld phone",
         privacy
-            .reveal_field(&viewer, "persons", "phone", &record, "Ticket 4411")
+            .reveal_field(db, &viewer, "persons", "phone", &record, "Ticket 4411")
             .await,
     );
     show(
         "viewer, an unrestricted field (name)",
         privacy
-            .reveal_field(&viewer, "persons", "name", &record, "Ticket 4411")
+            .reveal_field(db, &viewer, "persons", "name", &record, "Ticket 4411")
             .await,
     );
     show(
         "staff without privacy.field.reveal",
         privacy
-            .reveal_field(&staff, "persons", "email", &record, "Ticket 4411")
+            .reveal_field(db, &staff, "persons", "email", &record, "Ticket 4411")
             .await,
     );
     show(
         "admin, who sees it in full",
         privacy
-            .reveal_field(&admin, "persons", "email", &record, "Ticket 4411")
+            .reveal_field(db, &admin, "persons", "email", &record, "Ticket 4411")
             .await,
     );
-    let agent_reveal = write(
+    let agent_reveal = write(db,
         &app,
         &viewer_token,
         "base.privacy.field.reveal",
@@ -569,10 +570,20 @@ async fn main() -> Result<()> {
         .map(|_| {
             let privacy = privacy.clone();
             let viewer = viewer.clone();
-            tokio::spawn(async move {
-                privacy
-                    .reveal_field(&viewer, "persons", "email", &json!(1), "Ticket CONC-32")
-                    .await
+            tokio::spawn({
+                let mut db = pool.open();
+                async move {
+                    privacy
+                        .reveal_field(
+                            &mut db,
+                            &viewer,
+                            "persons",
+                            "email",
+                            &json!(1),
+                            "Ticket CONC-32",
+                        )
+                        .await
+                }
             })
         })
         .collect();
@@ -686,7 +697,7 @@ async fn main() -> Result<()> {
     );
 
     println!("== restrictions page lists the modes");
-    for summary in restrictions.list(&admin).await? {
+    for summary in restrictions.list(db, &admin).await? {
         println!(
             "restriction {}.{} {} maskable={} for {:?}",
             summary.table_id,

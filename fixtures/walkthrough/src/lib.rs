@@ -47,8 +47,8 @@ const ACCOUNTS: [(i64, i64, &str, &str); 7] = [
 
 /// Installs the fixture into a migrated disposable database, or refuses one
 /// that already holds other accounts.
-pub async fn install(db: &Db) -> Result<()> {
-    let mut client = db.get().await?;
+pub async fn install(db: &mut Db) -> Result<()> {
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     // A rerun finds the fixture's first account (examples may add their own
     // accounts beside it); any other database with accounts is refused.
@@ -102,6 +102,127 @@ pub async fn set_instance_role(db: &Db, role: &str) -> Result<()> {
         )
         .await?;
     Ok(())
+}
+
+/// The walkthrough's own checking connection: a connection of its own,
+/// outside the pool, so the walkthrough can look at and arrange the database
+/// beside the unit of work it drives (ADR 36). Only a walkthrough's `main`
+/// opens one; it derefs to the `tokio_postgres::Client`.
+pub struct Checking(Checked);
+#[doc(hidden)]
+pub struct Checked(tokio_postgres::Client);
+impl std::ops::Deref for Checking {
+    type Target = Checked;
+    fn deref(&self) -> &Checked {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Checking {
+    fn deref_mut(&mut self) -> &mut Checked {
+        &mut self.0
+    }
+}
+impl std::ops::Deref for Checked {
+    type Target = tokio_postgres::Client;
+    fn deref(&self) -> &tokio_postgres::Client {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Checked {
+    fn deref_mut(&mut self) -> &mut tokio_postgres::Client {
+        &mut self.0
+    }
+}
+impl Checking {
+    /// The client's own transaction, found before any trait method of the
+    /// same name an example has in scope.
+    pub async fn transaction(
+        &mut self,
+    ) -> std::result::Result<tokio_postgres::Transaction<'_>, tokio_postgres::Error> {
+        self.0 .0.transaction().await
+    }
+}
+/// Opens the walkthrough's checking connection to `DATABASE_URL`.
+pub async fn checking() -> Result<Checking> {
+    let url = std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a walkthrough's own checking connection stays outside the pool it drives (ADR 36)"
+    )]
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await?;
+    tokio::spawn(connection);
+    Ok(Checking(Checked(client)))
+}
+
+/// Another session's open transaction, for a walkthrough that proves how
+/// the app behaves behind a lock it does not hold. It runs in a task of its
+/// own on a unit of its own (ADR 36), as another person's request would; the
+/// walkthrough's own unit never waits on it.
+pub struct Held {
+    release: tokio::sync::oneshot::Sender<()>,
+    ended: tokio::task::JoinHandle<Result<()>>,
+}
+impl Held {
+    /// Opens a transaction on a new unit, runs `sql` in it (for example a
+    /// `SELECT ... FOR UPDATE`), and keeps it open until [`Held::release`].
+    pub async fn open(pool: &bilibi_database_pool::Pool, sql: &str) -> Result<Self> {
+        let (opened, open) = tokio::sync::oneshot::channel::<Result<()>>();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (pool, sql) = (pool.clone(), sql.to_owned());
+        let ended = tokio::spawn(async move {
+            let mut unit = pool.open();
+            let begun: Result<_> = async {
+                let client = unit.get_mut().await?;
+                let tx = client.transaction().await?;
+                tx.batch_execute(&sql).await?;
+                Ok(tx)
+            }
+            .await;
+            let tx = match begun {
+                Ok(tx) => {
+                    let _ = opened.send(Ok(()));
+                    tx
+                }
+                Err(error) => {
+                    let _ = opened.send(Err(Error::Internal));
+                    return Err(error);
+                }
+            };
+            let _ = released.await;
+            tx.rollback().await?;
+            Ok(())
+        });
+        open.await.map_err(|_| Error::Internal)??;
+        Ok(Self { release, ended })
+    }
+    /// Rolls the other session's transaction back and waits for it to end.
+    pub async fn release(self) -> Result<()> {
+        let _ = self.release.send(());
+        self.ended.await.map_err(|_| Error::Internal)?
+    }
+}
+
+/// Runs two units of work at once, each on a unit of its own in a task of its
+/// own, as two people's requests race (ADR 36): neither task's unit waits on
+/// the other's, and their statements really run side by side.
+pub async fn race<FA, A, RA, FB, B, RB>(
+    pool: &bilibi_database_pool::Pool,
+    a: FA,
+    b: FB,
+) -> Result<(RA, RB)>
+where
+    FA: FnOnce(Db) -> A + Send + 'static,
+    A: std::future::Future<Output = RA> + Send + 'static,
+    RA: Send + 'static,
+    FB: FnOnce(Db) -> B + Send + 'static,
+    B: std::future::Future<Output = RB> + Send + 'static,
+    RB: Send + 'static,
+{
+    let (a, b) = tokio::join!(tokio::spawn(a(pool.open())), tokio::spawn(b(pool.open())));
+    Ok((
+        a.map_err(|_| Error::Internal)?,
+        b.map_err(|_| Error::Internal)?,
+    ))
 }
 
 /// Declares the fixture's `companies.view` and `companies.update`

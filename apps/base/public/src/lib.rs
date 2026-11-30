@@ -87,7 +87,6 @@ pub struct Declared {
 /// The facade: the listener's budget, the tenants' sites and the hostnames
 /// that name them.
 pub struct Public {
-    db: Db,
     settings: Arc<Settings>,
     media: Arc<bilibi_media::Media>,
     mutations: Arc<bilibi_database::MutationBoundary>,
@@ -112,7 +111,6 @@ pub struct Public {
 }
 impl Public {
     fn new(
-        db: Db,
         settings: Arc<Settings>,
         media: Arc<bilibi_media::Media>,
         mutations: Arc<bilibi_database::MutationBoundary>,
@@ -124,7 +122,6 @@ impl Public {
         };
         let public = origin("PUBLIC_ORIGIN");
         Self {
-            db,
             settings,
             media,
             mutations,
@@ -202,25 +199,31 @@ impl Public {
     /// Whether `sender` may make one more request of the public listener on
     /// this server, under the operator's `public.sender_per_minute` and
     /// `public.sender_per_hour` (read again within seconds of a change).
-    pub async fn admit(&self, sender: &str) -> Result<bool> {
-        let budget = self.policy().await?;
+    pub async fn admit(&self, db: &Db, sender: &str) -> Result<bool> {
+        let budget = self.policy(db).await?;
         Ok(self.listener.allow(sender, budget))
     }
 
-    async fn policy(&self) -> Result<SenderBudget> {
-        self.budget(&self.policy, SENDER_PER_MINUTE, SENDER_PER_HOUR)
+    async fn policy(&self, db: &Db) -> Result<SenderBudget> {
+        self.budget(db, &self.policy, SENDER_PER_MINUTE, SENDER_PER_HOUR)
             .await
     }
     /// The lookup budget ([`Public::resolve_from`]).
-    pub(crate) async fn lookup_policy(&self) -> Result<SenderBudget> {
-        self.budget(&self.lookup_policy, LOOKUPS_PER_MINUTE, LOOKUPS_PER_HOUR)
-            .await
+    pub(crate) async fn lookup_policy(&self, db: &Db) -> Result<SenderBudget> {
+        self.budget(
+            db,
+            &self.lookup_policy,
+            LOOKUPS_PER_MINUTE,
+            LOOKUPS_PER_HOUR,
+        )
+        .await
     }
     pub(crate) fn charge_lookup(&self, sender: &str, budget: SenderBudget) -> bool {
         self.lookups.allow(sender, budget)
     }
     async fn budget(
         &self,
+        db: &Db,
         cache: &Mutex<Option<(Instant, SenderBudget)>>,
         minute: &str,
         hour: &str,
@@ -230,7 +233,7 @@ impl Public {
                 return Ok(budget);
             }
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let limit = |value: serde_json::Value| {
             value
                 .as_u64()
@@ -257,7 +260,6 @@ inventory::submit! {
         services: &[
             Service { id: SERVICE, factory: |services| {
                 let public = Arc::new(Public::new(
-                    services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     services.get("base/settings.store")?,
                     services.get(bilibi_media::SERVICE)?,
                     services.get("base/database.mutations")?,
@@ -266,7 +268,6 @@ inventory::submit! {
                 Ok(public)
             } },
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 public: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             })))) },

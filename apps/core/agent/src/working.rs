@@ -14,6 +14,7 @@ use bilibi_agent_api::{
     OperationFuture, ReadHandler, WriteHandler, DEFINITIONS, SIGNED_IN,
 };
 use bilibi_audit::{record_action, Attribution};
+use bilibi_database::Db;
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
@@ -119,14 +120,15 @@ impl AgentAccess {
     /// own membership, audited as the agent of its own account.
     pub(crate) async fn return_home(
         &self,
+        db: &mut Db,
         claims: &AgentClaims,
     ) -> std::result::Result<(), OAuthError> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let connection = self.own_connection(&**client, claims, false).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 connection.agent_context("agent.connection.tenant_returned"),
             )
             .await?;
@@ -167,6 +169,7 @@ impl AgentAccess {
             let _ = self
                 .reviews
                 .cancel_connection_session(
+                    db,
                     id,
                     session,
                     None,
@@ -391,19 +394,24 @@ impl WriteHandler for SwitchTenant {
                 .get(0);
             let holder = connection.enabled_session.clone();
             let reviews = access.reviews.clone();
+            let background = access.background.clone();
             tx.after_commit(move || {
                 access.connections_changed_for(home_tenant, home_user);
                 if let Some(session) = holder {
-                    tokio::spawn(async move {
-                        let _ = reviews
-                            .cancel_connection_session(
-                                id,
-                                &session,
-                                Some(switched),
-                                "The AI connection moved to another tenant.",
-                            )
-                            .await;
-                    });
+                    background.spawn(
+                        "ending the moved connection's reviews",
+                        move |db| async move {
+                            let _ = reviews
+                                .cancel_connection_session(
+                                    &db,
+                                    id,
+                                    &session,
+                                    Some(switched),
+                                    "The AI connection moved to another tenant.",
+                                )
+                                .await;
+                        },
+                    );
                 }
             });
             let name = tenant_name(tx.sql(), target).await?;

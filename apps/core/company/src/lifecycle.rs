@@ -6,6 +6,7 @@
 //! KEY SHARE on their tenant foreign key; those locks must remain compatible.
 use crate::{organisation, Company, CompanyService, FieldError, WriteError, UPDATE};
 use bilibi_audit::{record_action, Attribution};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
@@ -167,16 +168,17 @@ pub async fn apply(
 impl CompanyService {
     pub async fn transition_company(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         operation: Operation,
         reason: Option<&str>,
         expected_version: Option<i64>,
     ) -> Result<Company, LifecycleError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("company.lifecycle"))
+            .begin(&mut *client, scope.mutation_context("company.lifecycle"))
             .await?;
         let updated = apply(&mut tx, scope, id, operation, reason, expected_version).await?;
         tx.commit().await?;
@@ -184,38 +186,42 @@ impl CompanyService {
     }
     pub async fn activate_company(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         reason: Option<&str>,
     ) -> Result<Company, LifecycleError> {
-        self.transition_company(scope, id, Operation::Activate, reason, None)
+        self.transition_company(db, scope, id, Operation::Activate, reason, None)
             .await
     }
     pub async fn reactivate_company(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         reason: Option<&str>,
     ) -> Result<Company, LifecycleError> {
-        self.transition_company(scope, id, Operation::Reactivate, reason, None)
+        self.transition_company(db, scope, id, Operation::Reactivate, reason, None)
             .await
     }
     pub async fn suspend_company(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         reason: Option<&str>,
     ) -> Result<Company, LifecycleError> {
-        self.transition_company(scope, id, Operation::Suspend, reason, None)
+        self.transition_company(db, scope, id, Operation::Suspend, reason, None)
             .await
     }
     pub async fn archive_company(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         reason: Option<&str>,
     ) -> Result<Company, LifecycleError> {
-        self.transition_company(scope, id, Operation::Archive, reason, None)
+        self.transition_company(db, scope, id, Operation::Archive, reason, None)
             .await
     }
 }

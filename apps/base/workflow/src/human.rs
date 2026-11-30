@@ -10,6 +10,7 @@ use crate::{
     definitions::{HumanAction, OwnedSubject},
     intent::{self, Intent},
 };
+use bilibi_database::Db;
 use coordination::{completable, finish_item, Finish};
 use std::collections::BTreeMap;
 
@@ -160,11 +161,12 @@ impl Engine {
     /// is not authorization, and execution repeats every check.
     pub async fn available_actions(
         &self,
+        db: &mut Db,
         scope: &Scope,
         kind: &str,
         id: i64,
     ) -> Result<AvailableActions> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let sql = client.transaction().await?;
         let scope = self.live(&sql, scope).await?;
         let owner = self.registry.owned_subject(kind)?;
@@ -266,16 +268,17 @@ impl Engine {
     }
     pub async fn execute_action(
         &self,
+        db: &mut Db,
         scope: &Scope,
         kind: &str,
         id: i64,
         request: ActionRequest,
     ) -> Result<ActionResult> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("workflow.human_action.executed"),
             )
             .await?;

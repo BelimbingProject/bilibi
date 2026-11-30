@@ -13,6 +13,7 @@ use crate::contributions::DELETION_SETTLE;
 use crate::store::{audit_values, from_row, Store, COLUMNS};
 use crate::{WriteError, WriteResult, RECORD};
 use bilibi_authz::SystemScope;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
@@ -102,17 +103,17 @@ impl Store<'_> {
 }
 
 pub(crate) struct DeleteJob {
-    pub db: bilibi_database::Db,
     pub documents: std::sync::Arc<crate::Documents>,
 }
 impl bilibi_queue::Handler for DeleteJob {
     fn perform<'a>(
         &'a self,
+        db: &'a mut Db,
         execution: &'a Execution,
         args: Value,
     ) -> bilibi_queue::HandlerFuture<'a> {
         Box::pin(async move {
-            match self.run(execution, &args).await {
+            match self.run(db, execution, &args).await {
                 Ok(()) => Outcome::Completed,
                 Err(error @ (Error::Forbidden | Error::Unauthorized)) => {
                     bilibi_module_registry::server_log!(
@@ -133,14 +134,14 @@ impl bilibi_queue::Handler for DeleteJob {
     }
 }
 impl DeleteJob {
-    async fn run(&self, execution: &Execution, args: &Value) -> Result<()> {
+    async fn run(&self, db: &mut Db, execution: &Execution, args: &Value) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Unauthorized)?;
         if scope.principal() != Some(PRINCIPAL) {
             return Err(Error::Forbidden);
         }
         let document = args["document"].as_i64().ok_or(Error::Invalid)?;
         let tenant = scope.tenant();
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         if client
             .query_opt(
                 "SELECT 1 FROM core_documents WHERE tenant_id=$1 AND id=$2 AND deleting_at IS NOT NULL AND erased_at IS NULL",
@@ -162,7 +163,7 @@ impl DeleteJob {
             .map(|row| row.get(0))
             .collect();
         let protected = match crate::files::discard_document(
-            &mut client,
+            &mut *client,
             scope,
             &self.documents.artifacts,
             &files,
@@ -176,7 +177,7 @@ impl DeleteJob {
             Err(error) => return Err(Error::Refused(error.to_string())),
         };
         let mut tx = execution
-            .begin(&mut client, "core.document.delete.finalize")
+            .begin(&mut *client, "core.document.delete.finalize")
             .await?;
         // Decide with `sql()` first: a write must report a change, so a
         // document finished or shown again meanwhile writes nothing.

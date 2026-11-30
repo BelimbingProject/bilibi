@@ -7,6 +7,7 @@
 //! document that keeps a file.
 use super::{render, Clock, Pages, Refusal};
 use crate::{CustomerShare, Document, Recipient, Source};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_records::Hit;
 use bilibi_tenancy::Scope;
@@ -61,6 +62,7 @@ fn sentences(refusal: Refusal) -> String {
 impl Sharing {
     pub(super) async fn handle(
         &mut self,
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -89,7 +91,7 @@ impl Sharing {
                     self.hits = if self.query.trim().is_empty() {
                         Vec::new()
                     } else {
-                        pages.records.search(scope, &KINDS, &self.query).await?
+                        pages.records.search(db, scope, &KINDS, &self.query).await?
                     };
                 }
             }
@@ -109,6 +111,7 @@ impl Sharing {
                 }
                 match pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         "customer_share",
@@ -142,6 +145,7 @@ impl Sharing {
                 };
                 let flash = match pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         "customer_unshare",
@@ -168,6 +172,7 @@ impl Sharing {
     /// it is a link.
     pub(super) async fn render(
         &self,
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         clock: &Clock,
@@ -177,11 +182,15 @@ impl Sharing {
         if document.source != Source::Internal {
             return Ok(None);
         }
-        let Ok(shares) = pages.documents.customer_shares(scope, document.id).await else {
+        let Ok(shares) = pages
+            .documents
+            .customer_shares(db, scope, document.id)
+            .await
+        else {
             return Ok(None);
         };
         let references: Vec<_> = shares.iter().map(|s| s.recipient.reference()).collect();
-        let named = pages.records.resolve(scope, &references).await?;
+        let named = pages.records.resolve(db, scope, &references).await?;
         let mut body = render(SectionHeading {
             id: "document-customer-sharing-heading",
             title: "Customer sharing",

@@ -22,7 +22,7 @@ impl Download<Scope, Error> for Pages {
             }
             match self
                 .plugins
-                .download(request.scope, request.operation)
+                .download(request.db, request.scope, request.operation)
                 .await
             {
                 Ok(archive) => Ok(FileBody::attachment(

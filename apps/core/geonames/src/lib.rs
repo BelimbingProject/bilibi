@@ -27,7 +27,7 @@ pub use reference_data::{
     DEFAULT_BASE_URL, DEFAULT_POSTCODES_URL, IMPORT_SERVICE, USAGE,
 };
 
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_integration::Integration;
 use bilibi_module_registry::{Layer, Module, Service};
 use std::sync::Arc;
@@ -56,21 +56,19 @@ inventory::submit! {
         services: &[
             Service { id: SERVICE, factory: |services| {
                 Ok(Arc::new(Geonames::new(
-                    services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     services.get::<MutationBoundary>("base/database.mutations")?,
                 )))
             } },
             Service { id: IMPORT_SERVICE, factory: |services| {
                 Ok(Arc::new(ReferenceImport::new(
-                    services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     services.get::<Integration>(bilibi_integration::SERVICE)?,
                 )))
             } },
             Service { id: PAGES_SERVICE, factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     geonames: services.get(SERVICE)?,
                     importer: services.get(IMPORT_SERVICE)?,
+                    background: services.get(bilibi_database::BACKGROUND)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                 }))))

@@ -8,6 +8,7 @@
 //! on. A value the person typed is never replaced. An empty Geonames answers
 //! nothing, so the person types every value themselves.
 use crate::model::{AddressInput, FieldError, WriteError, WriteResult};
+use bilibi_database::Db;
 use bilibi_database::Result;
 use bilibi_geonames::{country_summary, normalize_iso, Geonames};
 use bilibi_tenancy::ReadClient;
@@ -62,6 +63,7 @@ pub struct Options {
 /// The next location and which facts were suggested, from the posted values
 /// and the previous ones.
 pub async fn suggest(
+    db: &Db,
     geonames: &Geonames,
     incoming: &Location,
     previous: &Location,
@@ -83,7 +85,7 @@ pub async fn suggest(
             next.locality.clear();
         }
         let matches = geonames
-            .lookup_postcode(&next.country_iso, &next.postcode)
+            .lookup_postcode(db, &next.country_iso, &next.postcode)
             .await?;
         let mut localities: Vec<String> = Vec::new();
         for place in matches.iter().map(|m| m.place_name.trim()) {
@@ -92,7 +94,7 @@ pub async fn suggest(
             }
         }
         let admin1 = match matches.first().and_then(|m| m.admin1_code.as_deref()) {
-            Some(raw) => matching_admin1(geonames, &next.country_iso, raw).await?,
+            Some(raw) => matching_admin1(db, geonames, &next.country_iso, raw).await?,
             None => None,
         };
         let auto = Auto {
@@ -117,10 +119,15 @@ pub async fn suggest(
 
 /// GeoNames postcode rows carry the raw division code (`14`); divisions are
 /// stored by their full `CC.14` identity.
-async fn matching_admin1(geonames: &Geonames, country: &str, raw: &str) -> Result<Option<String>> {
+async fn matching_admin1(
+    db: &Db,
+    geonames: &Geonames,
+    country: &str,
+    raw: &str,
+) -> Result<Option<String>> {
     let suffix = format!(".{raw}");
     Ok(geonames
-        .list_admin1(country)
+        .list_admin1(db, country)
         .await?
         .into_iter()
         .find(|a| a.code == raw || a.code.ends_with(&suffix))

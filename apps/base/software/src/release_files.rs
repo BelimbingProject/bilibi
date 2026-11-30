@@ -4,6 +4,7 @@ use crate::{web::PAGES, MANAGE, VIEW};
 use askama::Template;
 use bilibi_agent_api::Error as AgentError;
 use bilibi_authz::authorize_operator;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_system::Instance;
 use bilibi_tenancy::Scope;
@@ -181,7 +182,7 @@ impl ReleaseFiles {
 
     async fn github_save(
         &mut self,
-        request: &LiveRequest<'_, Scope>,
+        request: &mut LiveRequest<'_, Scope>,
         event: &'static str,
         input: Value,
         scope: &Scope,
@@ -194,7 +195,12 @@ impl ReleaseFiles {
             contract: "base.software.github",
         };
         self.github_error = None;
-        match self.pages.contracts.submit(&call, input.clone()).await {
+        match self
+            .pages
+            .contracts
+            .submit(request.db, &call, input.clone())
+            .await
+        {
             Ok(_) => {
                 self.github_refresh = true;
                 let message = "GitHub settings saved.";
@@ -243,7 +249,7 @@ impl ReleaseFiles {
         }
         Ok(())
     }
-    async fn upload(&mut self, scope: &Scope) -> Result<()> {
+    async fn upload(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let files = self.uploads.consume(UPLOAD);
         let Some(file) = files.into_iter().next() else {
             self.say(StatusKind::Info, "Choose a release file first.");
@@ -258,7 +264,7 @@ impl ReleaseFiles {
         match self
             .pages
             .software
-            .take_upload(scope, &file.name, file.bytes, proof)
+            .take_upload(db, scope, &file.name, file.bytes, proof)
             .await?
         {
             Ok(upload) => {
@@ -281,8 +287,13 @@ impl ReleaseFiles {
         }
         Ok(())
     }
-    async fn discard(&mut self, scope: &Scope, bundle: &str) -> Result<()> {
-        match self.pages.software.discard_upload(scope, bundle).await? {
+    async fn discard(&mut self, db: &Db, scope: &Scope, bundle: &str) -> Result<()> {
+        match self
+            .pages
+            .software
+            .discard_upload(db, scope, bundle)
+            .await?
+        {
             Ok(()) => self.say(StatusKind::Success, format!("Removed {bundle}.")),
             Err(why) => self.say(StatusKind::Error, why),
         }
@@ -291,21 +302,21 @@ impl ReleaseFiles {
 
     pub(super) async fn body(
         &mut self,
+        db: &Db,
         scope: &Scope,
         active: bool,
         job: Html,
         extra_details: Html,
     ) -> Result<Html> {
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         authorize_operator(&**client, scope, VIEW).await?;
         let manages = authorize_operator(&**client, scope, MANAGE).await.is_ok();
         let instance = Instance::resolve(&self.pages.settings, &**client).await?;
-        drop(client);
         let refresh_github = std::mem::take(&mut self.github_refresh);
         let facts = self
             .pages
             .software
-            .releases_with(scope, refresh_github, self.github_prerelease)
+            .releases_with(db, scope, refresh_github, self.github_prerelease)
             .await?;
         let enrolled = self.pages.software.step_up.enrolled(scope).await?;
         let update = &facts["update"];
@@ -902,9 +913,9 @@ fn section(
 
 impl ReleaseFiles {
     /// Handles release controls within the one mounted Software page.
-    pub(super) async fn event(&mut self, request: &LiveRequest<'_, Scope>) -> Result<bool> {
+    pub(super) async fn event(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<bool> {
         {
-            let client = self.pages.db.get().await?;
+            let client = request.db.get().await?;
             authorize_operator(&**client, request.scope, VIEW).await?;
         }
         if let LiveInput::Event(value) = request.input {
@@ -954,10 +965,10 @@ impl ReleaseFiles {
                 }
                 "refresh_github" => self.github_refresh = true,
                 "github_prerelease" => self.github_prerelease = !self.github_prerelease,
-                "upload_release" => self.upload(request.scope).await?,
+                "upload_release" => self.upload(request.db, request.scope).await?,
                 "discard_upload" => {
                     let bundle = get("value").to_owned();
-                    self.discard(request.scope, &bundle).await?;
+                    self.discard(request.db, request.scope, &bundle).await?;
                 }
                 "grid_waiting" => {
                     if let ColumnsOutcome::Sort(_) = self.waiting.handle(&values) {

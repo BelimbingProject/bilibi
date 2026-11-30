@@ -81,7 +81,6 @@ struct Shown {
 }
 
 pub(super) struct Departments {
-    db: Db,
     company: Arc<crate::CompanyService>,
     company_id: i64,
     columns: ListColumns,
@@ -108,9 +107,8 @@ fn status_options() -> Vec<Choice> {
 }
 
 impl Departments {
-    pub fn new(db: Db, company: Arc<crate::CompanyService>, company_id: i64) -> Result<Self> {
+    pub fn new(company: Arc<crate::CompanyService>, company_id: i64) -> Result<Self> {
         Ok(Self {
-            db,
             company,
             company_id,
             columns: ListColumns::mount("company-departments", builtins())
@@ -122,8 +120,8 @@ impl Departments {
         })
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         let (company, _) = crate::detail(&**client, scope, self.company_id).await?;
         let can_target = allowed(&**client, scope, crate::TENANT_WIDE).await?
             || crate::organisation::reaches_without_tenant_wide(scope, self.company_id);
@@ -163,8 +161,8 @@ impl Departments {
 
     /// One gate ahead of every persisting event: the mount-time facts hide the controls, and the
     /// write itself asks again. Returns whether the event may proceed.
-    async fn may_write(&mut self, scope: &Scope) -> Result<bool> {
-        let client = self.db.get().await?;
+    async fn may_write(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         if !allowed(&**client, scope, crate::UPDATE).await? {
             self.flash.put(StatusKind::Error, DENIED);
             self.dialog = None;
@@ -186,8 +184,8 @@ impl Departments {
         }
     }
 
-    async fn open_new(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn open_new(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         let types = departments::available_types(&**client, scope, self.company_id).await?;
         self.flash.clear();
         self.dialog = Some(Dialog::New {
@@ -227,7 +225,12 @@ impl Departments {
         }
     }
 
-    async fn save(&mut self, scope: &Scope, posted: HashMap<String, String>) -> Result<()> {
+    async fn save(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        posted: HashMap<String, String>,
+    ) -> Result<()> {
         let Some(Dialog::New {
             values,
             errors,
@@ -247,7 +250,7 @@ impl Departments {
         let status = values.get("status").cloned().unwrap_or_default();
         match self
             .company
-            .create_department(scope, self.company_id, department_type_id, &status)
+            .create_department(db, scope, self.company_id, department_type_id, &status)
             .await
         {
             Ok(Outcome::Saved(_)) => {
@@ -273,13 +276,20 @@ impl Departments {
         Ok(())
     }
 
-    async fn update_status(&mut self, scope: &Scope, id: Option<&str>, status: &str) -> Result<()> {
+    async fn update_status(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        id: Option<&str>,
+        status: &str,
+    ) -> Result<()> {
         let Some(department) = self.department(id) else {
             return Ok(());
         };
         match self
             .company
             .update_department_status(
+                db,
                 scope,
                 self.company_id,
                 department.id,
@@ -315,13 +325,13 @@ impl Departments {
             None => self.flash.put(StatusKind::Error, NOT_FOUND),
         }
     }
-    async fn delete(&mut self, scope: &Scope) -> Result<()> {
+    async fn delete(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let Some(department) = self.pending_delete.take() else {
             return Ok(());
         };
         match self
             .company
-            .delete_department(scope, self.company_id, department.id)
+            .delete_department(db, scope, self.company_id, department.id)
             .await
         {
             Ok(()) => self.flash.put(StatusKind::Success, "Department removed."),
@@ -341,12 +351,12 @@ impl Departments {
         Ok(())
     }
 
-    async fn edit_head(&mut self, scope: &Scope, id: Option<&str>) -> Result<()> {
+    async fn edit_head(&mut self, db: &Db, scope: &Scope, id: Option<&str>) -> Result<()> {
         let Some(department) = self.department(id) else {
             self.flash.put(StatusKind::Error, NOT_FOUND);
             return Ok(());
         };
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         match departments::head_candidates(&**client, scope, self.company_id).await {
             Ok(options) => {
                 self.flash.clear();
@@ -363,7 +373,12 @@ impl Departments {
         }
         Ok(())
     }
-    async fn save_head(&mut self, scope: &Scope, posted: HashMap<String, String>) -> Result<()> {
+    async fn save_head(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        posted: HashMap<String, String>,
+    ) -> Result<()> {
         let Some(Dialog::Head { department, .. }) = &self.dialog else {
             self.flash.put(
                 StatusKind::Error,
@@ -387,6 +402,7 @@ impl Departments {
         match self
             .company
             .update_department_head(
+                db,
                 scope,
                 self.company_id,
                 department.id,
@@ -505,9 +521,9 @@ impl Departments {
         render(&HeadFormView { head })
     }
 
-    pub async fn view(&mut self, scope: &Scope, requery: bool) -> Result<String> {
+    pub async fn view(&mut self, db: &Db, scope: &Scope, requery: bool) -> Result<String> {
         if requery || self.shown.is_none() {
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         }
         let shown = self.shown.as_ref().ok_or(Error::Internal)?;
         let can_update = shown.can_update;
@@ -779,8 +795,8 @@ impl LiveState<Scope, Error> for Departments {
                             | "edit_head"
                             | "save_head"
                     );
-                    if write && !self.may_write(request.scope).await? {
-                        let html = self.view(request.scope, true).await?;
+                    if write && !self.may_write(request.db, request.scope).await? {
+                        let html = self.view(request.db, request.scope, true).await?;
                         return Ok(LiveBody {
                             html,
                             ..LiveBody::default()
@@ -795,7 +811,7 @@ impl LiveState<Scope, Error> for Departments {
                             requery = false;
                         }
                         "new" => {
-                            self.open_new(request.scope).await?;
+                            self.open_new(request.db, request.scope).await?;
                             requery = false;
                         }
                         "validate" => {
@@ -807,6 +823,7 @@ impl LiveState<Scope, Error> for Departments {
                         }
                         "save" => {
                             self.save(
+                                request.db,
                                 request.scope,
                                 params::form_values_checked(event, FORM, params::FIELD_LIMIT)
                                     .map_err(Error::refused)?,
@@ -814,15 +831,15 @@ impl LiveState<Scope, Error> for Departments {
                             .await?
                         }
                         "activate" => {
-                            self.update_status(request.scope, get("id"), "active")
+                            self.update_status(request.db, request.scope, get("id"), "active")
                                 .await?
                         }
                         "suspend" => {
-                            self.update_status(request.scope, get("id"), "suspended")
+                            self.update_status(request.db, request.scope, get("id"), "suspended")
                                 .await?
                         }
                         "deactivate" => {
-                            self.update_status(request.scope, get("id"), "inactive")
+                            self.update_status(request.db, request.scope, get("id"), "inactive")
                                 .await?
                         }
                         "request_delete" => {
@@ -833,13 +850,14 @@ impl LiveState<Scope, Error> for Departments {
                             self.pending_delete = None;
                             requery = false;
                         }
-                        "delete" => self.delete(request.scope).await?,
+                        "delete" => self.delete(request.db, request.scope).await?,
                         "edit_head" => {
-                            self.edit_head(request.scope, get("id")).await?;
+                            self.edit_head(request.db, request.scope, get("id")).await?;
                             requery = false;
                         }
                         "save_head" => {
                             self.save_head(
+                                request.db,
                                 request.scope,
                                 params::form_values_checked(event, HEAD_FORM, params::FIELD_LIMIT)
                                     .map_err(Error::refused)?,
@@ -858,7 +876,7 @@ impl LiveState<Scope, Error> for Departments {
                     }
                 }
             }
-            let html = self.view(request.scope, requery).await?;
+            let html = self.view(request.db, request.scope, requery).await?;
             Ok(LiveBody {
                 html,
                 ..LiveBody::default()

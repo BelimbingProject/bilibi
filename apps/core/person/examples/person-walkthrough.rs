@@ -4,7 +4,7 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
-use bilibi_database::{pool, Error, MutationBoundary, MutationTransaction};
+use bilibi_database::{Error, MutationBoundary, MutationTransaction};
 use bilibi_person::{
     create_person, lock_for_account_binding, update_person, DuplicateQuery, Person, PersonId,
     PersonInput, PersonKind, PersonService, Search, Update, WriteError, SERVICE,
@@ -69,12 +69,14 @@ async fn main() -> Result<(), Failure> {
             "set BILIBI_PERSON_DEMO=disposable and use a disposable migrated DATABASE_URL".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35577")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35577")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let people = app.services.get::<PersonService>(SERVICE)?;
     let boundary = app
@@ -84,20 +86,18 @@ async fn main() -> Result<(), Failure> {
     let proofs = app.services.get::<PartyProofs>("base/tenancy.parties")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let manager_login = app.user.login("manager@example.test", password).await?;
-    let viewer_login = app.user.login("viewer@example.test", password).await?;
-    let staff_login = app.user.login("staff@example.test", password).await?;
+    let manager_login = app.user.login(db, "manager@example.test", password).await?;
+    let viewer_login = app.user.login(db, "viewer@example.test", password).await?;
+    let staff_login = app.user.login(db, "staff@example.test", password).await?;
     let other_login = app
         .user
-        .login("manager@other.example.test", password)
+        .login(db, "manager@other.example.test", password)
         .await?;
-    let manager = app.security.guard(&manager_login.token).await?;
-    let viewer = app.security.guard(&viewer_login.token).await?;
-    let staff = app.security.guard(&staff_login.token).await?;
-    let other = app.security.guard(&other_login.token).await?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let manager = app.security.guard(db, &manager_login.token).await?;
+    let viewer = app.security.guard(db, &viewer_login.token).await?;
+    let staff = app.security.guard(db, &staff_login.token).await?;
+    let other = app.security.guard(db, &other_login.token).await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let client: &mut tokio_postgres::Client = &mut client;
     let before: i64 = client
         .query_one("SELECT count(*) FROM users", &[])
@@ -108,10 +108,12 @@ async fn main() -> Result<(), Failure> {
         .await?
         .get(0);
     let mut changes = people.subscribe();
-    let alice = people.create(&manager, &human("  Amina Contact  ")).await?;
+    let alice = people
+        .create(db, &manager, &human("  Amina Contact  "))
+        .await?;
     show("committed change notification", changes.try_recv());
     show("human contact; no employer or HR fields", &alice);
-    let second = people.create(&manager, &human("Amina Contact")).await?;
+    let second = people.create(db, &manager, &human("Amina Contact")).await?;
     show("same name/email allowed with distinct identity", second.id);
     show(
         "generated name code and unique duplicate code",
@@ -125,6 +127,7 @@ async fn main() -> Result<(), Failure> {
         "code search",
         people
             .search(
+                db,
                 &manager,
                 &Search {
                     search: alice.code.clone(),
@@ -136,6 +139,7 @@ async fn main() -> Result<(), Failure> {
     );
     let renamed = people
         .update(
+            db,
             &manager,
             second.id,
             &Update {
@@ -150,7 +154,7 @@ async fn main() -> Result<(), Failure> {
         (&second.code, &renamed.code),
     );
     let second = renamed;
-    let other_person = people.create(&other, &human("Amina Contact")).await?;
+    let other_person = people.create(db, &other, &human("Amina Contact")).await?;
     show(
         "code may be reused in another tenant",
         (&alice.code, &other_person.code),
@@ -158,16 +162,18 @@ async fn main() -> Result<(), Failure> {
     let concurrent = human("Concurrent Contact");
     let (left, right) = tokio::join!(
         tokio::spawn({
+            let mut db = pool.open();
             let people = people.clone();
             let manager = manager.clone();
             let concurrent = concurrent.clone();
-            async move { people.create(&manager, &concurrent).await }
+            async move { people.create(&mut db, &manager, &concurrent).await }
         }),
         tokio::spawn({
+            let mut db = pool.open();
             let people = people.clone();
             let manager = manager.clone();
             let concurrent = concurrent.clone();
-            async move { people.create(&manager, &concurrent).await }
+            async move { people.create(&mut db, &manager, &concurrent).await }
         })
     );
     let (left, right) = (left??, right??);
@@ -175,7 +181,7 @@ async fn main() -> Result<(), Failure> {
     show("concurrent same-name codes", (left.code, right.code));
     show(
         "non-Latin name gets a generated code",
-        people.create(&manager, &human("林美玲")).await?.code,
+        people.create(db, &manager, &human("林美玲")).await?.code,
     );
     show(
         "update identity rejects a code field",
@@ -184,7 +190,7 @@ async fn main() -> Result<(), Failure> {
         ),
     );
     // A raw SQL attempt proves the storage invariant as well as the API shape.
-    let mut fixed_client = db.get().await?;
+    let fixed_client = db.get_mut().await?;
     let fixed_tx = fixed_client.transaction().await?;
     show(
         "database refuses code edits",
@@ -198,10 +204,11 @@ async fn main() -> Result<(), Failure> {
             .and_then(|e| e.as_db_error().map(|e| e.code().code().to_owned())),
     );
     fixed_tx.rollback().await?;
-    drop(fixed_client);
+    db.release();
 
     let agent = people
         .create(
+            db,
             &manager,
             &PersonInput {
                 name: "External Agent".into(),
@@ -241,6 +248,7 @@ async fn main() -> Result<(), Failure> {
         "invalid contact email",
         people
             .create(
+                db,
                 &manager,
                 &PersonInput {
                     email: Some("bad@@mail".into()),
@@ -253,6 +261,7 @@ async fn main() -> Result<(), Failure> {
         "email byte limit",
         people
             .create(
+                db,
                 &manager,
                 &PersonInput {
                     email: Some(format!("{}@a.test", "é".repeat(125))),
@@ -263,13 +272,14 @@ async fn main() -> Result<(), Failure> {
     );
     show(
         "viewer create denied",
-        people.create(&viewer, &human("Denied")).await,
+        people.create(db, &viewer, &human("Denied")).await,
     );
-    show("cross-tenant read", people.read(&other, alice.id).await);
+    show("cross-tenant read", people.read(db, &other, alice.id).await);
     show(
         "cross-tenant update",
         people
             .update(
+                db,
                 &other,
                 alice.id,
                 &Update {
@@ -284,6 +294,7 @@ async fn main() -> Result<(), Failure> {
         "duplicate email candidates",
         people
             .duplicates(
+                db,
                 &manager,
                 &DuplicateQuery {
                     email: Some(" CONTACT@EXAMPLE.TEST ".into()),
@@ -296,6 +307,7 @@ async fn main() -> Result<(), Failure> {
         "duplicate name excludes current identity",
         people
             .duplicates(
+                db,
                 &manager,
                 &DuplicateQuery {
                     name: Some("AMINA CONTACT".into()),
@@ -309,13 +321,14 @@ async fn main() -> Result<(), Failure> {
     show(
         "empty duplicate query refused",
         people
-            .duplicates(&manager, &DuplicateQuery::default())
+            .duplicates(db, &manager, &DuplicateQuery::default())
             .await,
     );
     show(
         "bounded paging",
         people
             .search(
+                db,
                 &manager,
                 &Search {
                     page_size: 1,
@@ -329,6 +342,7 @@ async fn main() -> Result<(), Failure> {
         "literal percent search",
         people
             .search(
+                db,
                 &manager,
                 &Search {
                     search: "%".into(),
@@ -351,16 +365,18 @@ async fn main() -> Result<(), Failure> {
     let id = alice.id;
     let (first, second_save) = tokio::join!(
         tokio::spawn({
+            let mut db = pool.open();
             let people = people.clone();
             let manager = manager.clone();
             let first_edit = first_edit.clone();
-            async move { people.update(&manager, id, &first_edit).await }
+            async move { people.update(&mut db, &manager, id, &first_edit).await }
         }),
         tokio::spawn({
+            let mut db = pool.open();
             let people = people.clone();
             let manager = manager.clone();
             let second_edit = second_edit.clone();
-            async move { people.update(&manager, id, &second_edit).await }
+            async move { people.update(&mut db, &manager, id, &second_edit).await }
         })
     );
     let (first, second_save) = (first?, second_save?);
@@ -370,7 +386,7 @@ async fn main() -> Result<(), Failure> {
             | (Err(WriteError::Backend(Error::Conflict)), Ok(_))
     ));
     show("concurrent version writes", (&first, &second_save));
-    let current = people.read(&manager, alice.id).await?;
+    let current = people.read(db, &manager, alice.id).await?;
     show(
         "owner-issued live Person proof",
         proofs
@@ -378,9 +394,7 @@ async fn main() -> Result<(), Failure> {
             .await
             .map(|p| p.id()),
     );
-    let mut connection = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut connection = bilibi_walkthrough_fixture::checking().await?;
     let tx = boundary
         .begin(
             &mut connection,
@@ -398,12 +412,13 @@ async fn main() -> Result<(), Failure> {
     client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'persons',f FROM roles CROSS JOIN unnest(ARRAY['email','phone']) f WHERE tenant_id=1 AND code IN ('viewer','clerk') ON CONFLICT DO NOTHING", &[]).await?;
     show(
         "viewer redacted read",
-        people.read(&viewer, alice.id).await?,
+        people.read(db, &viewer, alice.id).await?,
     );
     show(
         "viewer hidden email search",
         people
             .search(
+                db,
                 &viewer,
                 &Search {
                     search: "contact@example.test".into(),
@@ -416,6 +431,7 @@ async fn main() -> Result<(), Failure> {
         "viewer hidden email duplicate probe",
         people
             .duplicates(
+                db,
                 &viewer,
                 &DuplicateQuery {
                     email: Some("contact@example.test".into()),
@@ -428,6 +444,7 @@ async fn main() -> Result<(), Failure> {
         "staff hidden contact write denied",
         people
             .update(
+                db,
                 &staff,
                 alice.id,
                 &Update {
@@ -440,6 +457,7 @@ async fn main() -> Result<(), Failure> {
     );
     let updated = people
         .update(
+            db,
             &staff,
             alice.id,
             &Update {
@@ -457,13 +475,13 @@ async fn main() -> Result<(), Failure> {
     show("staff name update with hidden contacts", &updated);
     show(
         "manager still sees preserved contacts",
-        people.read(&manager, alice.id).await?,
+        people.read(db, &manager, alice.id).await?,
     );
     show(
         "agent JSON restricted markers",
         registry
-            .call(
-                client,
+            .read(
+                db,
                 &viewer,
                 "core.person.get",
                 &json!({"person_id":alice.id}),
@@ -474,7 +492,7 @@ async fn main() -> Result<(), Failure> {
     client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,$1,'admin.person.view',false)", &[&manager.user()]).await?;
     show(
         "live capability revocation",
-        people.read(&manager, alice.id).await,
+        people.read(db, &manager, alice.id).await,
     );
     client.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=$1 AND capability='admin.person.view'", &[&manager.user()]).await?;
 
@@ -489,12 +507,12 @@ async fn main() -> Result<(), Failure> {
     tx.rollback().await?;
     show(
         "rolled-back contact absent",
-        people.read(&manager, rolled_back.id).await,
+        people.read(db, &manager, rolled_back.id).await,
     );
     show("rollback publishes no change", changes.try_recv());
 
     // A Domain operation changes a Core person on its own transaction.
-    let gated = people.create(&manager, &human("Gate Contact")).await?;
+    let gated = people.create(db, &manager, &human("Gate Contact")).await?;
     let gated_id = gated.id.get().to_string();
     let audit_rows =
         "SELECT count(*) FROM base_audit_mutations WHERE auditable_type='person' AND auditable_id=$1";
@@ -538,7 +556,7 @@ async fn main() -> Result<(), Failure> {
         .map_err(|e| e.to_string()),
     );
     tx.rollback().await?;
-    let read = people.read(&manager, gated.id).await?;
+    let read = people.read(db, &manager, gated.id).await?;
     show(
         "refused: name/version unchanged",
         (&read.name, read.version),
@@ -602,7 +620,7 @@ async fn main() -> Result<(), Failure> {
         (&inside.name, inside.version),
     );
     tx.rollback().await?;
-    let read = people.read(&manager, gated.id).await?;
+    let read = people.read(db, &manager, gated.id).await?;
     show(
         "caller rollback: name/version unchanged",
         (&read.name, read.version),
@@ -668,6 +686,7 @@ async fn main() -> Result<(), Failure> {
         "audit failure rejects person update",
         people
             .update(
+                db,
                 &manager,
                 alice.id,
                 &Update {
@@ -685,7 +704,7 @@ async fn main() -> Result<(), Failure> {
         .await?;
     show(
         "name/version after audit failure",
-        people.read(&manager, alice.id).await?,
+        people.read(db, &manager, alice.id).await?,
     );
     show("audit failure publishes no change", changes.try_recv());
 
@@ -693,7 +712,7 @@ async fn main() -> Result<(), Failure> {
     client.execute("DELETE FROM platform_operator", &[]).await?;
     show(
         "system identity requires explicit operator",
-        people.ensure_platform_orchestrator(&manager).await,
+        people.ensure_platform_orchestrator(db, &manager).await,
     );
     client
         .execute(
@@ -703,14 +722,16 @@ async fn main() -> Result<(), Failure> {
         .await?;
     let (first_provision, concurrent_provision) = tokio::join!(
         tokio::spawn({
+            let mut db = pool.open();
             let people = people.clone();
             let manager = manager.clone();
-            async move { people.ensure_platform_orchestrator(&manager).await }
+            async move { people.ensure_platform_orchestrator(&mut db, &manager).await }
         }),
         tokio::spawn({
+            let mut db = pool.open();
             let people = people.clone();
             let manager = manager.clone();
-            async move { people.ensure_platform_orchestrator(&manager).await }
+            async move { people.ensure_platform_orchestrator(&mut db, &manager).await }
         })
     );
     let (system, created) = first_provision??;
@@ -720,12 +741,13 @@ async fn main() -> Result<(), Failure> {
     show("concurrent provisioning resolves one identity", system.id);
     show(
         "repeat system provisioning preserves identity",
-        people.ensure_platform_orchestrator(&manager).await?,
+        people.ensure_platform_orchestrator(db, &manager).await?,
     );
     show(
         "system identity cannot change kind",
         people
             .update(
+                db,
                 &manager,
                 system.id,
                 &Update {
@@ -738,7 +760,7 @@ async fn main() -> Result<(), Failure> {
     );
     show(
         "system identity cannot retire",
-        people.retire(&manager, system.id, 1).await,
+        people.retire(db, &manager, system.id, 1).await,
     );
     let tx = boundary
         .begin(
@@ -759,7 +781,7 @@ async fn main() -> Result<(), Failure> {
         .await?;
     show(
         "operator transfer cannot manufacture second system identity",
-        people.ensure_platform_orchestrator(&other).await,
+        people.ensure_platform_orchestrator(db, &other).await,
     );
     client
         .execute(
@@ -770,19 +792,22 @@ async fn main() -> Result<(), Failure> {
     client
         .execute("DELETE FROM platform_operator WHERE tenant_id=1", &[])
         .await?;
-    let retired = people.retire(&manager, second.id, second.version).await?;
+    let retired = people
+        .retire(db, &manager, second.id, second.version)
+        .await?;
     show(
         "retired identity remains readable",
-        people.read(&manager, retired.id).await?,
+        people.read(db, &manager, retired.id).await?,
     );
     show(
         "retired excluded from default search",
-        people.search(&manager, &Search::default()).await?,
+        people.search(db, &manager, &Search::default()).await?,
     );
     show(
         "retired included in duplicate candidates",
         people
             .duplicates(
+                db,
                 &manager,
                 &DuplicateQuery {
                     email: Some("contact@example.test".into()),
@@ -820,7 +845,7 @@ async fn main() -> Result<(), Failure> {
         key: "core.person.create".into(),
         input: json!({"name":"Muhammad Hafiz bin Ismail","kind":"human"}),
     }];
-    let plan = plans.preview(&browser, &ops).await?;
+    let plan = plans.preview(db, &browser, &ops).await?;
     show("person safe-write preview valid", &plan["valid"]);
     show(
         "person safe-write suggested code",
@@ -828,27 +853,27 @@ async fn main() -> Result<(), Failure> {
     );
     show(
         "reviewed person commit",
-        plans.commit(&manager, &browser, &ops).await,
+        plans.commit(db, &manager, &browser, &ops).await,
     );
     let ops = [PlannedOperation {
         key: "core.person.update".into(),
         input: json!({"person_id":alice.id,"version":updated.version,"identity":{"name":"Reviewed Revision","kind":"human","email":"contact@example.test"}}),
     }];
-    let plan = plans.preview(&browser, &ops).await?;
+    let plan = plans.preview(db, &browser, &ops).await?;
     show("update safe-write preview valid", &plan["valid"]);
     show(
         "reviewed update commit",
-        plans.commit(&manager, &browser, &ops).await,
+        plans.commit(db, &manager, &browser, &ops).await,
     );
     let ops = [PlannedOperation {
         key: "core.person.retire".into(),
         input: json!({"person_id":agent.id,"version":agent.version}),
     }];
-    let plan = plans.preview(&browser, &ops).await?;
+    let plan = plans.preview(db, &browser, &ops).await?;
     show("retire safe-write preview valid", &plan["valid"]);
     show(
         "reviewed retirement commit",
-        plans.commit(&manager, &browser, &ops).await,
+        plans.commit(db, &manager, &browser, &ops).await,
     );
     let evidence = client.query_one("SELECT (SELECT count(*) FROM persons),(SELECT count(*) FROM users),(SELECT count(*) FROM base_audit_mutations WHERE auditable_type='person'),(SELECT count(*) FROM base_audit_actions WHERE event LIKE 'person.%')", &[]).await?;
     println!(
@@ -859,7 +884,7 @@ async fn main() -> Result<(), Failure> {
         evidence.get::<_, i64>(3)
     );
     for login in [&manager_login, &viewer_login, &staff_login, &other_login] {
-        app.user.logout(&login.token, &login.csrf).await?;
+        app.user.logout(db, &login.token, &login.csrf).await?;
     }
     println!("K7 has no page; K8 owns /contacts UI. Inspect /companies in the running app for existing-page smoke.");
     Ok(())

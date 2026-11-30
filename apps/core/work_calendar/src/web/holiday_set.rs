@@ -99,14 +99,14 @@ impl Record {
     fn set(&self) -> Result<&HolidaySet> {
         self.set.as_ref().ok_or(Error::Internal)
     }
-    async fn writable(&self, scope: &Scope) -> Result<bool> {
-        if !self.pages.allowed(scope, MANAGE).await? {
+    async fn writable(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        if !self.pages.allowed(db, scope, MANAGE).await? {
             return Ok(false);
         }
         if !self.set()?.installation {
             return Ok(true);
         }
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         match bilibi_tenancy::prove_operator(&**client, scope).await {
             Ok(_) => Ok(effective_capabilities(&**client, scope)
                 .await?
@@ -115,10 +115,10 @@ impl Record {
             Err(error) => Err(error),
         }
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let year = match self.year {
             Some(year) => year,
-            None => self.pages.today(scope).await?.year(),
+            None => self.pages.today(db, scope).await?.year(),
         };
         self.year = Some(year);
         let (from, to) = (
@@ -128,27 +128,33 @@ impl Record {
         let set = self
             .pages
             .calendars
-            .holiday_set(scope, &self.code, Some(from), Some(to), 1)
+            .holiday_set(db, scope, &self.code, Some(from), Some(to), 1)
             .await?;
         if self.rows_changed {
             self.columns
                 .load(&set.holidays.rows, |h| h.date.to_string());
         }
         if self.countries.is_empty() {
-            self.countries = countries(&self.pages.geonames).await?;
+            self.countries = countries(db, &self.pages.geonames).await?;
         }
         if self.divisions.0 != set.country_iso {
             let country = set.country_iso.clone().unwrap_or_default();
             self.divisions = (
                 set.country_iso.clone(),
-                divisions(&self.pages.geonames, &country).await?,
+                divisions(db, &self.pages.geonames, &country).await?,
             );
         }
         self.set = Some(set);
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         self.notice.clear();
         let name = event(value)?;
         match name {
@@ -176,7 +182,7 @@ impl Record {
             }
             _ => {}
         }
-        if !self.pages.allowed(scope, MANAGE).await? {
+        if !self.pages.allowed(db, scope, MANAGE).await? {
             self.confirm = None;
             self.statuses.clear_saved();
             self.notice = DENIED.into();
@@ -201,6 +207,7 @@ impl Record {
             match self
                 .pages
                 .submit(
+                    db,
                     scope,
                     credential,
                     name,
@@ -225,7 +232,7 @@ impl Record {
             }
             return Ok(());
         }
-        if !self.writable(scope).await? {
+        if !self.writable(db, scope).await? {
             self.confirm = None;
             self.notice = SHARED_READONLY.into();
             self.flash.put(StatusKind::Error, SHARED_READONLY);
@@ -265,6 +272,7 @@ impl Record {
                 let result = self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         name,
@@ -297,7 +305,7 @@ impl Record {
                     .filter(|year| YEARS.contains(year));
                 match self
                     .pages
-                    .submit(scope, credential, name, contract, input)
+                    .submit(db, scope, credential, name, contract, input)
                     .await?
                 {
                     Ok(_) => {
@@ -347,7 +355,7 @@ impl Record {
                 });
                 let result = self
                     .pages
-                    .submit(scope, credential, name, contract, input)
+                    .submit(db, scope, credential, name, contract, input)
                     .await?;
                 let status = commit_status(
                     result,
@@ -372,6 +380,7 @@ impl Record {
                 match self
                     .pages
                     .preview(
+                        db,
                         scope,
                         credential,
                         name,
@@ -393,7 +402,7 @@ impl Record {
                 };
                 let result = self
                     .pages
-                    .commit(
+                    .commit(db,
                         scope,
                         credential,
                         name,
@@ -674,17 +683,17 @@ impl Record {
         )
     }
 
-    async fn view(&self, scope: &Scope) -> Result<String> {
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
         let set = self.set()?;
         let year = self.year.ok_or(Error::Internal)?;
-        let manage = self.writable(scope).await?;
+        let manage = self.writable(db, scope).await?;
         let mut actions = render(BackLink {
             href: SETS_PATH,
             id: "holiday-set-back",
             title: "Back to holiday sets",
             ..BackLink::default()
         })?;
-        if self.pages.allowed(scope, MANAGE).await? {
+        if self.pages.allowed(db, scope, MANAGE).await? {
             actions.push(&render(Button {
                 id: "holiday-set-copy",
                 event: "open_copy",
@@ -781,7 +790,8 @@ impl LiveState<Scope, Error> for Record {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => self.year = year(values),
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
             if let Some(path) = self.redirect.take() {
@@ -791,8 +801,8 @@ impl LiveState<Scope, Error> for Record {
                     ..LiveBody::default()
                 });
             }
-            self.load(request.scope).await?;
-            let html = self.view(request.scope).await?;
+            self.load(request.db, request.scope).await?;
+            let html = self.view(request.db, request.scope).await?;
             let query = self
                 .year
                 .map(|year| HashMap::from([("year".to_owned(), year.to_string())]))

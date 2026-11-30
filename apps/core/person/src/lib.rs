@@ -70,7 +70,6 @@ pub(crate) fn publish(tx: &mut MutationTransaction<'_>, tenant: i64, id: PersonI
 }
 
 pub struct PersonService {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     authentication: Arc<Authentication>,
     settings: Arc<bilibi_settings::Settings>,
@@ -94,18 +93,23 @@ impl PersonService {
         // Keeps the impersonator and agent facet the edge sealed.
         self.authentication.reprove(client, scope).await
     }
-    pub async fn read(&self, scope: &Scope, id: PersonId) -> Result<Person> {
-        let client = self.db.get().await?;
+    pub async fn read(&self, db: &Db, scope: &Scope, id: PersonId) -> Result<Person> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         identity::read(&**client, &scope, id).await
     }
-    pub async fn search(&self, scope: &Scope, query: &Search) -> Result<Page> {
-        let client = self.db.get().await?;
+    pub async fn search(&self, db: &Db, scope: &Scope, query: &Search) -> Result<Page> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         identity::search(&**client, &scope, query).await
     }
-    pub async fn duplicates(&self, scope: &Scope, query: &DuplicateQuery) -> Result<Vec<Person>> {
-        let client = self.db.get().await?;
+    pub async fn duplicates(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        query: &DuplicateQuery,
+    ) -> Result<Vec<Person>> {
+        let client = db.get().await?;
         self.duplicates_on(&**client, scope, query).await
     }
     /// Find duplicate candidates on the caller's connection or transaction.
@@ -122,14 +126,15 @@ impl PersonService {
     }
     pub async fn create(
         &self,
+        db: &mut Db,
         scope: &Scope,
         input: &PersonInput,
     ) -> std::result::Result<Person, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("person.create"))
+            .begin(&mut *client, scope.mutation_context("person.create"))
             .await?;
         let person = identity::create(&mut tx, &scope, input).await?;
         tx.commit().await?;
@@ -158,15 +163,16 @@ impl PersonService {
     }
     pub async fn update(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: PersonId,
         update: &Update,
     ) -> std::result::Result<Person, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("person.update"))
+            .begin(&mut *client, scope.mutation_context("person.update"))
             .await?;
         let person = identity::update(&mut tx, &scope, id, update).await?;
         tx.commit().await?;
@@ -174,16 +180,17 @@ impl PersonService {
     }
     pub async fn retire(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: PersonId,
         version: i64,
     ) -> std::result::Result<Person, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         step_up::retire(&scope, id).await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("person.retire"))
+            .begin(&mut *client, scope.mutation_context("person.retire"))
             .await?;
         let person = identity::retire(&mut tx, &scope, id, version).await?;
         tx.commit().await?;
@@ -191,14 +198,15 @@ impl PersonService {
     }
     pub async fn ensure_platform_orchestrator(
         &self,
+        db: &mut Db,
         scope: &Scope,
     ) -> std::result::Result<(Person, bool), WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("person.system.provision"),
             )
             .await?;
@@ -237,15 +245,13 @@ inventory::submit! {
             directory.bind("core/person", Arc::new(directory::Provider(bilibi_principal_directory::PrincipalKind::Person)))?;
             directory.bind("core/person", Arc::new(directory::Provider(bilibi_principal_directory::PrincipalKind::Agent)))?;
             CHANGES.set(broadcast::channel(128).0).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate person change sender".into()))?;
-            let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
             custom::bind(services.get(bilibi_custom_fields::SERVICE)?)?;
             step_up::bind(services.get(bilibi_step_up::SERVICE)?)?;
-            let persons = Arc::new(PersonService { db, mutations: services.get("base/database.mutations")?, authentication: services.get("base/tenancy.authentication")?, settings: services.get("base/settings.store")?, picklists: services.get(bilibi_picklists::SERVICE)?, bulk: services.get(bilibi_bulk_data::SERVICE)? });
+            let persons = Arc::new(PersonService { mutations: services.get("base/database.mutations")?, authentication: services.get("base/tenancy.authentication")?, settings: services.get("base/settings.store")?, picklists: services.get(bilibi_picklists::SERVICE)?, bulk: services.get(bilibi_bulk_data::SERVICE)? });
             agent_operations::bind(persons.clone())?;
             Ok(persons)
         }}, bilibi_module_registry::Service { id: web::SERVICE, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 person_panels: web::person_panels()?,
                 persons: services.get(SERVICE)?, contracts: services.get(bilibi_agent_api::page::SERVICE)?, views: services.get(bilibi_grid::PAGE_VIEWS)?,
                 display: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?,

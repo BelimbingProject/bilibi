@@ -9,6 +9,7 @@ license.workspace = true
 askama.workspace = true
 pulldown-cmark.workspace = true
 bilibi-module-registry.workspace = true
+bilibi-database.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 

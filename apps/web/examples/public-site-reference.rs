@@ -447,7 +447,10 @@ fn second_now() -> Result<u64> {
 }
 
 async fn sender_admission() -> Result<std::process::ExitCode> {
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
     let parsed = url::Url::parse(&origin).map_err(|_| Error::Invalid)?;
     let address = format!(
@@ -457,12 +460,12 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
     );
     // Two workspaces (the walkthrough fixture's tenants 1 and 2), each with
     // a public site on its own hostname; the hostname alone names the tenant.
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let public = app.services.get::<Public>(bilibi_base::public::SERVICE)?;
     for (tenant, host) in [(1, ONE), (2, TWO)] {
         public
-            .bind_hostname(&app.mutations, tenant, host, true)
+            .bind_hostname(db, &app.mutations, tenant, host, true)
             .await?
             .map_err(|_| Error::Invalid)?;
     }
@@ -795,11 +798,14 @@ async fn main() -> Result<std::process::ExitCode> {
     if std::env::args().any(|arg| arg == "--sender-admission") {
         return sender_admission().await;
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let _db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
     let bind = std::env::var("BIND_ADDR").map_err(|_| Error::Invalid)?;
     // Bind a hostname to a tenant's site first (`bilibi-web public-hostname`).
-    let app = bilibi_web::App::new(db, &origin)?.at_public_site(&origin);
+    let app = bilibi_web::App::new(&pool, &origin)?.at_public_site(&origin);
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|_| Error::Internal)?;

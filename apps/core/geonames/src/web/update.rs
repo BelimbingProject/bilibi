@@ -141,6 +141,7 @@ impl Run {
     /// after mount (or during the run) imports nothing more.
     pub async fn start(
         &mut self,
+        db: &Db,
         pages: &Pages,
         scope: &Scope,
         targets: Vec<Target>,
@@ -148,13 +149,12 @@ impl Run {
         if self.busy {
             return Ok(Started::Busy);
         }
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         match bilibi_authz::authorize_key(&**client, scope, UPDATE).await {
             Ok(()) => {}
             Err(Error::Forbidden) => return Ok(Started::Denied),
             Err(error) => return Err(error),
         }
-        drop(client);
         self.busy = true;
         self.seen = 0;
         *self.lock() = Shared {
@@ -166,26 +166,32 @@ impl Run {
         let tenant = scope.tenant();
         let shared = self.shared.clone();
         let wake = self.wake.clone();
-        tokio::spawn(async move {
-            let options = ImportOptions::default();
-            let lock = || {
-                shared
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-            };
-            for target in targets {
-                lock().current = Some(target.clone());
-                let _ = wake.send(Change { tenant, user: None });
-                let result = importer.import_as(&scope, target.clone(), &options).await;
-                let denied = matches!(result, Err(ImportError::Access(Error::Forbidden)));
-                lock().outcomes.push(Outcome { target, result });
-                if denied {
-                    break;
+        // The page polls the run; it never waits for it.
+        pages.background.spawn(
+            "the GeoNames update a page started",
+            move |mut db| async move {
+                let options = ImportOptions::default();
+                let lock = || {
+                    shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                };
+                for target in targets {
+                    lock().current = Some(target.clone());
+                    let _ = wake.send(Change { tenant, user: None });
+                    let result = importer
+                        .import_as(&mut db, &scope, target.clone(), &options)
+                        .await;
+                    let denied = matches!(result, Err(ImportError::Access(Error::Forbidden)));
+                    lock().outcomes.push(Outcome { target, result });
+                    if denied {
+                        break;
+                    }
                 }
-            }
-            lock().finished = true;
-            let _ = wake.send(Change { tenant, user: None });
-        });
+                lock().finished = true;
+                let _ = wake.send(Change { tenant, user: None });
+            },
+        );
         Ok(Started::Ok)
     }
 
@@ -276,10 +282,16 @@ impl Update {
         }
     }
 
-    pub async fn start(&mut self, pages: &Pages, scope: &Scope, flash: &mut Flash) -> Result<()> {
+    pub async fn start(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+        flash: &mut Flash,
+    ) -> Result<()> {
         if let Started::Denied = self
             .run
-            .start(pages, scope, vec![Target::Dataset(self.spec.dataset)])
+            .start(db, pages, scope, vec![Target::Dataset(self.spec.dataset)])
             .await?
         {
             flash.put(StatusKind::Error, self.spec.denied);

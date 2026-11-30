@@ -27,7 +27,7 @@
 //! `BILIBI_DOCUMENT_LATENCY_DOCUMENTS` (50000) is the fixture size and
 //! `BILIBI_DOCUMENT_LATENCY_RUNS` (50) the timed repetitions of each case. A
 //! rerun on the same database only adds missing documents, then measures.
-use bilibi_database::{pool, Db};
+use bilibi_database::Db;
 use bilibi_document::{
     Documents, Draft, ExpiryFilter, Filter, MarkFilter, MarkPatch, Reference, ShareInput, Source,
     SERVICE,
@@ -108,11 +108,11 @@ LIMIT 100";
 
 /// The transaction every write runs in, as a page or an agent would.
 macro_rules! write {
-    ($app:expr, $scope:expr, $event:expr, |$tx:ident| $body:expr) => {{
-        let mut client = $app.db.get().await?;
+    ($db:expr, $app:expr, $scope:expr, $event:expr, |$tx:ident| $body:expr) => {{
+        let client = $db.get_mut().await?;
         let mut $tx = $app
             .mutations
-            .begin(&mut client, $scope.mutation_context($event))
+            .begin(client, $scope.mutation_context($event))
             .await?;
         let out = $body;
         $tx.commit().await?;
@@ -154,7 +154,7 @@ struct Fixture {
 
 impl Fixture {
     /// Creates document `i` with its link, expiry, grants and marks.
-    async fn seed(&self, i: usize) -> Result<()> {
+    async fn seed(&self, db: &mut Db, i: usize) -> Result<()> {
         let (app, documents, admin) = (&self.app, &self.documents, &self.admin);
         let company = (i * 7) % 62 + 1;
         let expires_on = match i % 20 {
@@ -170,7 +170,7 @@ impl Fixture {
             expires_on,
             ..Draft::default()
         };
-        let document = write!(app, admin, "core.document.create", |tx| documents
+        let document = write!(db, app, admin, "core.document.create", |tx| documents
             .create(&mut tx, admin, &draft)
             .await
             .map_err(|e| format!("create {i}: {e:?}"))?);
@@ -199,7 +199,7 @@ impl Fixture {
                 until,
                 email: false,
             };
-            write!(app, admin, "core.document.share", |tx| documents
+            write!(db, app, admin, "core.document.share", |tx| documents
                 .share(&mut tx, admin, document.id, &input)
                 .await
                 .map_err(|e| format!("share {i}: {e:?}"))?);
@@ -210,7 +210,7 @@ impl Fixture {
                 favourite: Some(true),
                 following: Some(true),
             };
-            write!(app, viewer, "core.document.mark", |tx| documents
+            write!(db, app, viewer, "core.document.mark", |tx| documents
                 .mark(&mut tx, viewer, document.id, patch)
                 .await
                 .map_err(|e| format!("mark {i}: {e:?}"))?);
@@ -219,12 +219,12 @@ impl Fixture {
     }
 }
 
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope> {
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 
 /// Times `sql` as the facade and Database Queries run a statement: unnamed,
@@ -259,8 +259,10 @@ async fn main() -> Result<()> {
     }
     let size = number("BILIBI_DOCUMENT_LATENCY_DOCUMENTS", 50_000)?;
     let runs = number("BILIBI_DOCUMENT_LATENCY_RUNS", 50)?.max(1);
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // The administrator files every document, so needs a workplace; the
     // readers hold the Documents capabilities directly.
     db.get().await?.batch_execute(
@@ -271,11 +273,11 @@ async fn main() -> Result<()> {
          SELECT 1, u, c, true FROM unnest(ARRAY[1,2,3,7]) u, unnest(ARRAY['core.document.view','core.document.download','base.search.records.list']) c
          ON CONFLICT DO NOTHING;",
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35563")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35563")?;
     let documents = app.services.get::<Documents>(SERVICE)?;
-    let admin = login(&app, "admin@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
-    let contractor = login(&app, "contractor@example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
+    let contractor = login(db, &app, "contractor@example.test").await?;
     let today = Timestamp::now().in_tz("UTC")?.date();
     let fixture = std::sync::Arc::new(Fixture {
         app,
@@ -308,20 +310,23 @@ async fn main() -> Result<()> {
         let mut writers = Vec::new();
         for _ in 0..4 {
             let (fixture, missing, next) = (fixture.clone(), missing.clone(), next.clone());
-            writers.push(tokio::spawn(async move {
-                loop {
-                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(&i) = missing.get(n) else {
-                        return Ok::<(), Box<dyn std::error::Error + Send + Sync>>(());
-                    };
-                    fixture.seed(i).await?;
-                    if n % 1000 == 999 {
-                        eprintln!(
-                            "  {} of {} in {:.0?}",
-                            n + 1,
-                            missing.len(),
-                            started.elapsed()
-                        );
+            writers.push(tokio::spawn({
+                let mut db = pool.open();
+                async move {
+                    loop {
+                        let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&i) = missing.get(n) else {
+                            return Ok::<(), Box<dyn std::error::Error + Send + Sync>>(());
+                        };
+                        fixture.seed(&mut db, i).await?;
+                        if n % 1000 == 999 {
+                            eprintln!(
+                                "  {} of {} in {:.0?}",
+                                n + 1,
+                                missing.len(),
+                                started.elapsed()
+                            );
+                        }
                     }
                 }
             }));
@@ -358,7 +363,7 @@ async fn main() -> Result<()> {
         "Fixture: {} documents, {} grants ({} ended, {} without download), {} links, {} marks; {} audit mutations, {} audit actions. {runs} timed runs per case after 3 warm-up runs.\n",
         fact(0), fact(1), fact(2), fact(3), fact(4), fact(5), fact(6), fact(7)
     );
-    drop(client);
+    db.release();
 
     println!("| Case | Reader | Rows (page / total) | Median ms | p95 ms | Max ms |");
     println!("| --- | --- | --- | --- | --- | --- |");
@@ -417,14 +422,14 @@ async fn main() -> Result<()> {
     ];
     for (case, filter) in &cases {
         for (label, scope) in readers {
-            let mut page = documents.list(scope, filter).await?;
+            let mut page = documents.list(db, scope, filter).await?;
             for _ in 0..2 {
-                page = documents.list(scope, filter).await?;
+                page = documents.list(db, scope, filter).await?;
             }
             let mut times = Vec::with_capacity(runs);
             for _ in 0..runs {
                 let start = Instant::now();
-                documents.list(scope, filter).await?;
+                documents.list(db, scope, filter).await?;
                 times.push(start.elapsed());
             }
             row(
@@ -450,9 +455,9 @@ async fn main() -> Result<()> {
                 for n in 0..runs + 3 {
                     let start = Instant::now();
                     let found = if suggest {
-                        search.suggest(scope, query).await?
+                        search.suggest(db, scope, query).await?
                     } else {
-                        search.find(scope, query, None, 1, 25).await?
+                        search.find(db, scope, query, None, 1, 25).await?
                     };
                     if found.broad {
                         return Err(format!("global search refused as too broad: {query}").into());
@@ -492,7 +497,7 @@ async fn main() -> Result<()> {
         ("Audit: one document, file reads", DOCUMENT_FILE_READS),
         ("Audit: one document, refusals", DOCUMENT_REFUSALS),
     ] {
-        let (rows, times) = time_sql(&db, runs, sql, &[&tenant, &id]).await?;
+        let (rows, times) = time_sql(db, runs, sql, &[&tenant, &id]).await?;
         row(
             case,
             &format!("document {document}"),
@@ -505,7 +510,7 @@ async fn main() -> Result<()> {
         ("Audit: one actor, newest 100 actions", ACTOR_ACTIONS),
     ] {
         for (label, scope) in [("actor: admin", &admin), ("actor: viewer", &viewer)] {
-            let (rows, times) = time_sql(&db, runs, sql, &[&tenant, &scope.user()]).await?;
+            let (rows, times) = time_sql(db, runs, sql, &[&tenant, &scope.user()]).await?;
             row(case, label, rows.to_string(), times);
         }
     }

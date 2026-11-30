@@ -25,6 +25,7 @@ use crate::field_catalog::FieldCatalog;
 use crate::restrictions::{Mode, Removed, RestrictionSummary, RoleChoice};
 use crate::web::{render, Pages, TextCell, WhenCell};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::flex_table::key_id;
@@ -137,7 +138,7 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
-    pub(crate) async fn mount(pages: &Pages, scope: &Scope) -> Result<Self> {
+    pub(crate) async fn mount(db: &Db, pages: &Pages, scope: &Scope) -> Result<Self> {
         let mut screen = Self {
             pages: pages.clone(),
             columns: ListColumns::mount("field-restrictions", builtins())
@@ -150,17 +151,17 @@ impl Screen {
             selection: Selection::default(),
             flash: None,
         };
-        screen.load(scope).await?;
+        screen.load(db, scope).await?;
         Ok(screen)
     }
 
     /// Fresh rows and roles: another administrator's change shows at the next
     /// event or refresh. The route guard has already checked the capability
     /// for this round trip, so a refusal here is a race the host resolves.
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.roles = self.pages.restrictions.roles(scope).await?;
-        self.catalog = self.pages.restrictions.catalog(scope).await?;
-        self.restrictions = self.pages.restrictions.list(scope).await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        self.roles = self.pages.restrictions.roles(db, scope).await?;
+        self.catalog = self.pages.restrictions.catalog(db, scope).await?;
+        self.restrictions = self.pages.restrictions.list(db, scope).await?;
         let rows = std::mem::take(&mut self.restrictions);
         self.columns.load(&rows, key);
         self.restrictions = rows;
@@ -343,7 +344,7 @@ impl Screen {
 
     // --- events --------------------------------------------------------------
 
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "new" => {
@@ -389,8 +390,8 @@ impl Screen {
                     self.normalize(selection);
                 }
             }
-            "restrict" => self.restrict(scope).await?,
-            "save_roles" => self.save_roles(scope).await?,
+            "restrict" => self.restrict(db, scope).await?,
+            "save_roles" => self.save_roles(db, scope).await?,
             // Asked from the list or from the edit dialog; the edit dialog
             // closes so the confirmation is the one dialog open.
             "request_remove" => {
@@ -399,7 +400,7 @@ impl Screen {
                 self.pending_removal = restriction;
             }
             "cancel_remove" => self.pending_removal = None,
-            "remove" => self.remove(scope).await?,
+            "remove" => self.remove(db, scope).await?,
             "grid" => {
                 let values: HashMap<String, String> = value
                     .as_object()
@@ -415,7 +416,7 @@ impl Screen {
         Ok(())
     }
 
-    async fn restrict(&mut self, scope: &Scope) -> Result<()> {
+    async fn restrict(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         if !matches!(self.dialog, Dialog::Add) {
             return Ok(());
         }
@@ -431,19 +432,19 @@ impl Screen {
         match self
             .pages
             .restrictions
-            .put_many_mode(scope, &fields, &roles, mode)
+            .put_many_mode(db, scope, &fields, &roles, mode)
             .await
         {
             Ok(saved) => {
                 self.flash(StatusKind::Success, saved_message(&saved));
                 self.close_dialog();
-                self.load(scope).await
+                self.load(db, scope).await
             }
             Err(error) => self.refusal(error, &roles),
         }
     }
 
-    async fn save_roles(&mut self, scope: &Scope) -> Result<()> {
+    async fn save_roles(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let Dialog::Edit(restriction) = &self.dialog else {
             return Ok(());
         };
@@ -460,13 +461,13 @@ impl Screen {
         match self
             .pages
             .restrictions
-            .put_mode(scope, &table, &field, &roles, mode)
+            .put_mode(db, scope, &table, &field, &roles, mode)
             .await
         {
             Ok(saved) => {
                 self.flash(StatusKind::Success, saved_message(&[saved]));
                 self.close_dialog();
-                self.load(scope).await
+                self.load(db, scope).await
             }
             Err(error) => self.refusal(error, &roles),
         }
@@ -494,14 +495,14 @@ impl Screen {
         Ok(())
     }
 
-    async fn remove(&mut self, scope: &Scope) -> Result<()> {
+    async fn remove(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let Some(restriction) = self.pending_removal.take() else {
             return Ok(());
         };
         match self
             .pages
             .restrictions
-            .remove(scope, &restriction.table_id, &restriction.field_id)
+            .remove(db, scope, &restriction.table_id, &restriction.field_id)
             .await
         {
             Ok(Removed::Removed) => self.flash(
@@ -515,13 +516,13 @@ impl Screen {
             Err(Error::Forbidden) => self.flash(StatusKind::Error, DENIED),
             Err(_) => self.flash(StatusKind::Error, "The restriction could not be removed."),
         }
-        self.load(scope).await
+        self.load(db, scope).await
     }
 
     // --- rendering -----------------------------------------------------------
 
-    pub(crate) async fn body(&self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    pub(crate) async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -747,13 +748,14 @@ impl Screen {
 
 impl LiveState<Scope, Error> for Screen {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             let before = self.flash.clone();
             match request.input {
-                LiveInput::Refresh | LiveInput::Params(_) => self.load(request.scope).await?,
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Refresh | LiveInput::Params(_) => self.load(db, request.scope).await?,
+                LiveInput::Event(value) => self.event(db, request.scope, value).await?,
             }
-            let html = self.body(request.scope).await?;
+            let html = self.body(db, request.scope).await?;
             let notice = match &self.flash {
                 Some((StatusKind::Success, message)) if self.flash != before => message.clone(),
                 _ => String::new(),

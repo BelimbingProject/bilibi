@@ -8,7 +8,7 @@ use bilibi_agent_api::{
     Registry,
 };
 use bilibi_bulk_data::{BulkData, ExportRun, ExportState, SERVICE};
-use bilibi_database::{pool, Db, Error};
+use bilibi_database::{Db, Error};
 use bilibi_grid::{DerivedColumn, Field, FieldType, GridContribution, Source, TableDecl};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{Config, Executor};
@@ -94,49 +94,43 @@ struct Person<'a> {
     bulk: &'a BulkData,
     browser: Browser<'a>,
     scope: Scope,
-    db: &'a Db,
 }
 impl Person<'_> {
     /// Preview, then commit, one reviewed write.
-    async fn write(&self, key: &str, input: Value) -> Result<Value, String> {
+    async fn write(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, String> {
         let ops = [PlannedOperation {
             key: key.into(),
             input,
         }];
         let plan = self
             .plans
-            .preview(&self.browser, &ops)
+            .preview(db, &self.browser, &ops)
             .await
             .map_err(|error| error.to_string())?;
         if plan["valid"] != json!(true) {
             return Err(plan["results"][0]["error"].to_string());
         }
         self.plans
-            .commit(&self.scope, &self.browser, &ops)
+            .commit(db, &self.scope, &self.browser, &ops)
             .await
             .map(|result| result["results"][0]["result"]["result"].clone())
             .map_err(|error| error.to_string())
     }
-    async fn read(&self, key: &str, input: Value) -> Result<Value, String> {
-        let mut client = self
-            .db
-            .get_detached("the walkthrough's own checking connection")
-            .await
-            .map_err(|error| error.to_string())?;
+    async fn read(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, String> {
         self.registry
-            .call(&mut **client, &self.scope, key, &input)
+            .read(db, &self.scope, key, &input)
             .await
             .map(|out| out["result"].clone())
             .map_err(|error| error.to_string())
     }
-    async fn export(&self, id: i64) -> Result<ExportRun, Error> {
-        let mut client = self.db.get().await?;
-        self.bulk.export(&mut client, &self.scope, id).await
+    async fn export(&self, db: &mut Db, id: i64) -> Result<ExportRun, Error> {
+        let client = db.get_mut().await?;
+        self.bulk.export(client, &self.scope, id).await
     }
     /// Waits until the export's job has finished it.
-    async fn settle(&self, id: i64) -> ExportRun {
+    async fn settle(&self, db: &mut Db, id: i64) -> ExportRun {
         for _ in 0..600 {
-            let run = self.export(id).await.expect("export");
+            let run = self.export(db, id).await.expect("export");
             if run.state != ExportState::Running {
                 return run;
             }
@@ -145,9 +139,15 @@ impl Person<'_> {
         panic!("export {id} did not settle");
     }
     /// Starts an export and waits for it; prints the outcome and the file.
-    async fn exports(&self, label: &str, filter: Value, columns: &[&str]) -> Option<i64> {
+    async fn exports(
+        &self,
+        db: &mut Db,
+        label: &str,
+        filter: Value,
+        columns: &[&str],
+    ) -> Option<i64> {
         let started = self
-            .write(
+            .write(db,
                 "base.bulk_data.export.start",
                 json!({"record_type": "core/person.contacts", "filter": filter.to_string(), "columns": columns}),
             )
@@ -159,7 +159,7 @@ impl Person<'_> {
                 return None;
             }
         };
-        let run = self.settle(id).await;
+        let run = self.settle(db, id).await;
         println!(
             "{label}: export {id} {} rows={:?}{}",
             run.state.as_str(),
@@ -170,7 +170,7 @@ impl Person<'_> {
                 .unwrap_or_default()
         );
         if run.state == ExportState::Completed {
-            match self.bulk.export_file(&self.scope, id).await {
+            match self.bulk.export_file(db, &self.scope, id).await {
                 Ok((name, bytes)) => {
                     println!(
                         "  file {name}: {} bytes, starts with a byte-order mark: {}",
@@ -193,9 +193,13 @@ impl Person<'_> {
     }
 }
 
-fn start(app: &bilibi_web::App) -> Result<(watch::Sender<bool>, JoinHandle<()>), Failure> {
+fn start(
+    pool: &bilibi_database_pool::Pool,
+    app: &bilibi_web::App,
+) -> Result<(watch::Sender<bool>, JoinHandle<()>), Failure> {
     let executor = Executor::from_services(
         &app.services,
+        pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -217,13 +221,15 @@ async fn main() -> Result<(), Failure> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_web::migrate(&db).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_web::migrate(db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let bulk = app.services.get::<BulkData>(SERVICE)?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
@@ -243,9 +249,12 @@ async fn main() -> Result<(), Failure> {
     ] {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        sessions.push((login.token.clone(), app.security.guard(&login.token).await?));
+        sessions.push((
+            login.token.clone(),
+            app.security.guard(db, &login.token).await?,
+        ));
     }
     let person = |index: usize| Person {
         plans: &plans,
@@ -256,12 +265,9 @@ async fn main() -> Result<(), Failure> {
             token: &sessions[index].0,
         },
         scope: sessions[index].1.clone(),
-        db: &db,
     };
     let (manager, viewer, other) = (person(0), person(1), person(2));
-    let sql = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let sql = bilibi_walkthrough_fixture::checking().await?;
     let root = std::env::current_dir()?.join("data/artifacts");
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -285,7 +291,7 @@ async fn main() -> Result<(), Failure> {
            SELECT 1,id,1,'alice@work.exp.test' FROM persons WHERE tenant_id=1 AND name='Exp Alice';",
     )
     .await?;
-    let offered = manager.read("base.bulk_data.types", json!({})).await?;
+    let offered = manager.read(db, "base.bulk_data.types", json!({})).await?;
     if offered
         .as_array()
         .ok_or("types are not an array")?
@@ -294,18 +300,19 @@ async fn main() -> Result<(), Failure> {
     {
         return Err("export-only type was offered for import".into());
     }
-    if bulk.upload(&manager.scope, JOINED_CONTACTS, "records.csv", b"name\nAlice\n").await.is_ok()
+    if bulk.upload(db, &manager.scope, JOINED_CONTACTS, "records.csv", b"name\nAlice\n").await.is_ok()
         || bulk.mappings(&**sql, &manager.scope, JOINED_CONTACTS, None).await.is_ok()
-        || manager.write("base.bulk_data.mapping.save", json!({"record_type": JOINED_CONTACTS, "name": "No import", "mapping": {"fields": []}})).await.is_ok()
+        || manager.write(db, "base.bulk_data.mapping.save", json!({"record_type": JOINED_CONTACTS, "name": "No import", "mapping": {"fields": []}})).await.is_ok()
     {
         return Err("export-only type accepted an import or mapping".into());
     }
     println!("export-only type is absent from import choices and rejects imports and mappings");
-    let (stop, worker) = start(&app)?;
+    let (stop, worker) = start(&pool, &app)?;
 
     println!("== the filtered rows and the shown columns");
     manager
         .exports(
+            db,
             "humans named Exp, by name",
             json!({"search": "Exp", "kind": "human", "sort": "name"}),
             &["name", "email", "phone"],
@@ -313,6 +320,7 @@ async fn main() -> Result<(), Failure> {
         .await;
     manager
         .exports(
+            db,
             "every kind, retired too, two columns",
             json!({"search": "Exp", "include_retired": true}),
             &["email", "name"],
@@ -320,6 +328,7 @@ async fn main() -> Result<(), Failure> {
         .await;
     manager
         .exports(
+            db,
             "a column reached through a link",
             json!({"search": "Exp Alice"}),
             &["name", "work.company.name:list"],
@@ -329,6 +338,7 @@ async fn main() -> Result<(), Failure> {
     println!("\n== a field restriction invalidates linked and declared source files");
     let linked = manager
         .exports(
+            db,
             "name and linked work email",
             json!({"search": "Exp Alice"}),
             &["name", "work.work_email:list"],
@@ -348,13 +358,13 @@ async fn main() -> Result<(), Failure> {
         "columns": ["work_email"]
     });
     let declared = manager
-        .write("base.bulk_data.export.start", declared_input.clone())
+        .write(db, "base.bulk_data.export.start", declared_input.clone())
         .await?["id"]
         .as_i64()
         .ok_or("declared source export was not started")?;
-    manager.settle(declared).await;
+    manager.settle(db, declared).await;
     for id in [linked, declared] {
-        let (_, bytes) = bulk.export_file(&manager.scope, id).await?;
+        let (_, bytes) = bulk.export_file(db, &manager.scope, id).await?;
         if !std::str::from_utf8(&bytes)?.contains("alice@work.exp.test") {
             return Err(format!("export {id} did not contain Alice's work email").into());
         }
@@ -365,8 +375,8 @@ async fn main() -> Result<(), Failure> {
     )
     .await?;
     for id in [linked, declared] {
-        let run = manager.export(id).await?;
-        let file = bulk.export_file(&manager.scope, id).await;
+        let run = manager.export(db, id).await?;
+        let file = bulk.export_file(db, &manager.scope, id).await;
         if run.downloadable || !matches!(file, Err(Error::Forbidden)) {
             return Err(
                 format!("the work email restriction did not invalidate export {id}").into(),
@@ -376,13 +386,14 @@ async fn main() -> Result<(), Failure> {
     }
     let masked = manager
         .exports(
+            db,
             "name and masked linked work email",
             json!({"search": "Exp Alice"}),
             &["name", "work.work_email:list"],
         )
         .await
         .ok_or("linked export under mask was not started")?;
-    bulk.export_file(&manager.scope, masked).await?;
+    bulk.export_file(db, &manager.scope, masked).await?;
     for mode in ["mask", "withhold"] {
         sql.execute(
             "UPDATE field_restrictions SET mode=$1 WHERE tenant_id=1 AND role_id=1 AND table_id='person_affiliations' AND field_id='work_email'",
@@ -390,7 +401,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
         let projection = bilibi_grid::project(
-            &db,
+            db,
             &manager.scope,
             JOINED_TABLE,
             &[json!(alice.clone())],
@@ -410,11 +421,11 @@ async fn main() -> Result<(), Failure> {
             .into());
         }
         let withheld = manager
-            .write("base.bulk_data.export.start", declared_input.clone())
+            .write(db, "base.bulk_data.export.start", declared_input.clone())
             .await?["id"]
             .as_i64()
             .ok_or("restricted declared source export was not started")?;
-        let run = manager.settle(withheld).await;
+        let run = manager.settle(db, withheld).await;
         if run.state != ExportState::Failed
             || run
                 .error
@@ -427,9 +438,9 @@ async fn main() -> Result<(), Failure> {
             .into());
         }
     }
-    if manager.export(masked).await?.downloadable
+    if manager.export(db, masked).await?.downloadable
         || !matches!(
-            bulk.export_file(&manager.scope, masked).await,
+            bulk.export_file(db, &manager.scope, masked).await,
             Err(Error::Forbidden)
         )
     {
@@ -439,13 +450,14 @@ async fn main() -> Result<(), Failure> {
     }
     let replacement = manager
         .exports(
+            db,
             "new export after the linked work email restriction",
             json!({"search": "Exp Alice"}),
             &["name", "work.work_email:list"],
         )
         .await
         .ok_or("replacement linked export was not started")?;
-    let (_, bytes) = bulk.export_file(&manager.scope, replacement).await?;
+    let (_, bytes) = bulk.export_file(db, &manager.scope, replacement).await?;
     let csv = std::str::from_utf8(&bytes)?;
     if !csv.lines().any(|line| line == "Exp Alice,") || csv.contains("alice@work.exp.test") {
         return Err("the replacement did not retain Alice with a blank work email".into());
@@ -455,15 +467,15 @@ async fn main() -> Result<(), Failure> {
         &[],
     )
     .await?;
-    bulk.export_file(&manager.scope, declared).await?;
+    bulk.export_file(db, &manager.scope, declared).await?;
     sql.execute(
         "INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id,mode) VALUES(1,1,'persons','work_email','withhold')",
         &[],
     )
     .await?;
-    if manager.export(declared).await?.downloadable
+    if manager.export(db, declared).await?.downloadable
         || !matches!(
-            bulk.export_file(&manager.scope, declared).await,
+            bulk.export_file(db, &manager.scope, declared).await,
             Err(Error::Forbidden)
         )
     {
@@ -480,13 +492,14 @@ async fn main() -> Result<(), Failure> {
 
     let searched = manager
         .exports(
+            db,
             "name selected by work email",
             json!({"search": "alice@work.exp.test"}),
             &["name"],
         )
         .await
         .ok_or("work email search export was not started")?;
-    let (_, bytes) = bulk.export_file(&manager.scope, searched).await?;
+    let (_, bytes) = bulk.export_file(db, &manager.scope, searched).await?;
     if !std::str::from_utf8(&bytes)?
         .lines()
         .any(|line| line == "Exp Alice")
@@ -498,9 +511,9 @@ async fn main() -> Result<(), Failure> {
         &[],
     )
     .await?;
-    if manager.export(searched).await?.downloadable
+    if manager.export(db, searched).await?.downloadable
         || !matches!(
-            bulk.export_file(&manager.scope, searched).await,
+            bulk.export_file(db, &manager.scope, searched).await,
             Err(Error::Forbidden)
         )
     {
@@ -523,7 +536,7 @@ async fn main() -> Result<(), Failure> {
         .map(|row| row.get(0))
         .collect();
     match manager
-        .write(
+        .write(db,
             "base.bulk_data.export.start",
             json!({"record_type": "core/person.contacts", "ids": ticked, "columns": ["name", "email"]}),
         )
@@ -531,14 +544,14 @@ async fn main() -> Result<(), Failure> {
     {
         Ok(value) => {
             let id = value["id"].as_i64().unwrap_or_default();
-            let run = manager.settle(id).await;
+            let run = manager.settle(db, id).await;
             println!(
                 "Alice, Bob and another tenant's contact ticked: export {id} {} rows={:?} selected={:?}",
                 run.state.as_str(),
                 run.row_count,
                 run.selected
             );
-            if let Ok((_, bytes)) = bulk.export_file(&manager.scope, id).await {
+            if let Ok((_, bytes)) = bulk.export_file(db, &manager.scope, id).await {
                 for line in String::from_utf8_lossy(&bytes).trim_start_matches('\u{FEFF}').lines() {
                     println!("  | {line}");
                 }
@@ -549,7 +562,7 @@ async fn main() -> Result<(), Failure> {
     println!(
         "ids with filters too: {:?}",
         manager
-            .write(
+            .write(db,
                 "base.bulk_data.export.start",
                 json!({"record_type": "core/person.contacts", "ids": ["1"], "filter": "{\"search\":\"x\"}", "columns": ["name"]}),
             )
@@ -565,6 +578,7 @@ async fn main() -> Result<(), Failure> {
     .await?;
     manager
         .exports(
+            db,
             "phone withheld from the manager",
             json!({"search": "Exp", "kind": "human"}),
             &["name", "phone"],
@@ -579,6 +593,7 @@ async fn main() -> Result<(), Failure> {
     println!("\n== refused before it starts");
     manager
         .exports(
+            db,
             "a column the list does not have",
             json!({}),
             &["name", "salary"],
@@ -586,16 +601,18 @@ async fn main() -> Result<(), Failure> {
         .await;
     manager
         .exports(
+            db,
             "a filter the list does not take",
             json!({"colour": "red"}),
             &["name"],
         )
         .await;
     manager
-        .exports("a page set by hand", json!({"page": 2}), &["name"])
+        .exports(db, "a page set by hand", json!({"page": 2}), &["name"])
         .await;
     viewer
         .exports(
+            db,
             "the viewer, without the export capability",
             json!({}),
             &["name"],
@@ -606,6 +623,7 @@ async fn main() -> Result<(), Failure> {
     sql.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('bulk_data.export_max_rows',0,'global',0,'2',false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value='2'", &[]).await?;
     manager
         .exports(
+            db,
             "more rows than the limit of 2",
             json!({"search": "Exp"}),
             &["name"],
@@ -621,7 +639,7 @@ async fn main() -> Result<(), Failure> {
     let _ = stop.send(true);
     let _ = worker.await;
     let revoked = manager
-        .write(
+        .write(db,
             "base.bulk_data.export.start",
             json!({"record_type": "core/person.contacts", "filter": json!({"search": "Exp"}).to_string(), "columns": ["name"]}),
         )
@@ -631,9 +649,9 @@ async fn main() -> Result<(), Failure> {
         &[],
     )
     .await?;
-    let (stop, worker) = start(&app)?;
+    let (stop, worker) = start(&pool, &app)?;
     let id = revoked["id"].as_i64().unwrap_or_default();
-    let run = manager.settle(id).await;
+    let run = manager.settle(db, id).await;
     println!(
         "export {id} after the revoke: {} — {}",
         run.state.as_str(),
@@ -647,21 +665,26 @@ async fn main() -> Result<(), Failure> {
 
     println!("\n== another tenant");
     let first = manager
-        .exports("the manager again", json!({"search": "Exp Bob"}), &["name"])
+        .exports(
+            db,
+            "the manager again",
+            json!({"search": "Exp Bob"}),
+            &["name"],
+        )
         .await
         .unwrap_or_default();
-    match other.export(first).await {
+    match other.export(db, first).await {
         Ok(run) => println!("other tenant reads export {first}: {}", run.state.as_str()),
         Err(error) => println!("other tenant reads export {first}: refused — {error}"),
     }
-    match bulk.export_file(&other.scope, first).await {
+    match bulk.export_file(db, &other.scope, first).await {
         Ok(_) => println!("other tenant downloads export {first}: ok"),
         Err(error) => println!("other tenant downloads export {first}: refused — {error}"),
     }
     println!(
         "other tenant's own export: {:?}",
         other
-            .read("base.bulk_data.export.get", json!({"export_id": first}),)
+            .read(db, "base.bulk_data.export.get", json!({"export_id": first}),)
             .await
             .err()
     );
@@ -669,17 +692,18 @@ async fn main() -> Result<(), Failure> {
     println!("\n== a file made before what the person may see changed is refused");
     let made = manager
         .exports(
+            db,
             "name and phone",
             json!({"search": "Exp Bob"}),
             &["name", "phone"],
         )
         .await
         .unwrap_or_default();
-    let check = |label: &'static str| {
+    let check = async |db: &mut Db, label: &'static str| {
         let (manager, bulk) = (&manager, &bulk);
-        async move {
-            let run = manager.export(made).await.expect("export");
-            let file = bulk.export_file(&manager.scope, made).await;
+        {
+            let run = manager.export(db, made).await.expect("export");
+            let file = bulk.export_file(db, &manager.scope, made).await;
             println!(
                 "{label}: downloadable {} — download {}",
                 run.downloadable,
@@ -687,15 +711,16 @@ async fn main() -> Result<(), Failure> {
             );
         }
     };
-    check("as made").await;
+    check(db, "as made").await;
     sql.execute(
         "INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) VALUES(1,1,'persons','phone')",
         &[],
     )
     .await?;
-    check("phone restricted since").await;
+    check(db, "phone restricted since").await;
     manager
         .exports(
+            db,
             "only the restricted phone",
             json!({"search": "Exp Bob"}),
             &["phone"],
@@ -706,19 +731,19 @@ async fn main() -> Result<(), Failure> {
         &[],
     )
     .await?;
-    check("restriction lifted").await;
+    check(db, "restriction lifted").await;
     sql.execute(
         "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability='admin.person.export'",
         &[],
     )
     .await?;
-    check("export capability revoked").await;
+    check(db, "export capability revoked").await;
     sql.execute(
         "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'admin.person.export')",
         &[],
     )
     .await?;
-    check("granted again").await;
+    check(db, "granted again").await;
 
     println!("\n== a read refused after the Imports pages closed keeps its denial");
     // The page's route check passed before the revoke; each read decides
@@ -789,7 +814,12 @@ async fn main() -> Result<(), Failure> {
     )
     .await?;
     manager
-        .exports("the next export", json!({"search": "Exp Carol"}), &["name"])
+        .exports(
+            db,
+            "the next export",
+            json!({"search": "Exp Carol"}),
+            &["name"],
+        )
         .await;
     let purged: bool = sql
         .query_one(
@@ -802,10 +832,8 @@ async fn main() -> Result<(), Failure> {
         "expired file purged: {purged}; still on disk: {}",
         path.exists()
     );
-    check("export of the expired file").await;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    check(db, "export of the expired file").await;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let listed = bulk
         .exports(&mut client, &manager.scope, 50)
         .await?
@@ -819,11 +847,21 @@ async fn main() -> Result<(), Failure> {
     // `Grants::set_system(.., Some(false))` stores), and its expired file is
     // the oldest; batches of one file.
     let theirs = other
-        .exports("tenant 2's file", json!({"search": "Exp Other"}), &["name"])
+        .exports(
+            db,
+            "tenant 2's file",
+            json!({"search": "Exp Other"}),
+            &["name"],
+        )
         .await
         .unwrap_or_default();
     let ours = manager
-        .exports("tenant 1's file", json!({"search": "Exp Bob"}), &["name"])
+        .exports(
+            db,
+            "tenant 1's file",
+            json!({"search": "Exp Bob"}),
+            &["name"],
+        )
         .await
         .unwrap_or_default();
     let file_of = |export: i64| {
@@ -855,9 +893,7 @@ async fn main() -> Result<(), Failure> {
     let artifacts = app
         .services
         .get::<bilibi_artifacts::Artifacts>("base/artifacts.store")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     for run in 1..=2 {
         let report = artifacts
             .sweep_expired(&mut client, &bilibi_bulk_data::FILES)
@@ -897,6 +933,7 @@ async fn main() -> Result<(), Failure> {
     println!("\n== the scheduled sweep purges expired files with no later export");
     let swept_export = manager
         .exports(
+            db,
             "a file to expire",
             json!({"search": "Exp Carol"}),
             &["name"],
@@ -921,9 +958,7 @@ async fn main() -> Result<(), Failure> {
     let artifacts = app
         .services
         .get::<bilibi_artifacts::Artifacts>("base/artifacts.store")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let report = artifacts
         .sweep_expired(&mut client, &bilibi_bulk_data::FILES)
         .await?;
@@ -959,7 +994,7 @@ async fn main() -> Result<(), Failure> {
     let _ = stop.send(true);
     let _ = worker.await;
     let stranded = manager
-        .write(
+        .write(db,
             "base.bulk_data.export.start",
             json!({"record_type": "core/person.contacts", "filter": json!({"search": "alice@exp.test"}).to_string(), "columns": ["name"]}),
         )
@@ -971,7 +1006,7 @@ async fn main() -> Result<(), Failure> {
         &[],
     )
     .await?;
-    let (stop, worker) = start(&app)?;
+    let (stop, worker) = start(&pool, &app)?;
     let mut job = String::new();
     for _ in 0..100 {
         let row = sql
@@ -1016,6 +1051,7 @@ async fn main() -> Result<(), Failure> {
     .await?;
     manager
         .exports(
+            db,
             "the company's next export",
             json!({"search": "Exp Bob"}),
             &["name"],
@@ -1042,6 +1078,7 @@ async fn main() -> Result<(), Failure> {
     sql.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('artifacts.max_bytes',0,'global',0,'100',false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value='100'", &[]).await?;
     manager
         .exports(
+            db,
             "every Exp contact with a 100-byte limit",
             json!({"search": "Exp", "include_retired": true}),
             &["name", "email"],
@@ -1071,6 +1108,7 @@ async fn main() -> Result<(), Failure> {
     .await?;
     let quiet = manager
         .exports(
+            db,
             "250 contacts, nothing moving",
             json!({"search": "Churn", "sort": "name"}),
             &["name"],
@@ -1079,22 +1117,25 @@ async fn main() -> Result<(), Failure> {
     let _ = quiet;
     // Renames keep moving contacts across page boundaries while it reads.
     let churn = {
-        let db = db.clone();
-        tokio::spawn(async move {
-            let sql = db.get().await.expect("client");
-            for round in 0..4000 {
-                let _ = sql
+        tokio::spawn({
+            let db = pool.open();
+            async move {
+                let sql = db.get().await.expect("client");
+                for round in 0..4000 {
+                    let _ = sql
                     .execute(
                         "UPDATE persons SET name = CASE WHEN name LIKE 'Churn 0%' THEN 'Churn 9' || substr(name, 8) ELSE 'Churn 0' || substr(name, 8) END, version=version+1 WHERE tenant_id=1 AND name LIKE 'Churn%' AND id % 7 = $1",
                         &[&(round % 7)],
                     )
                     .await;
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
             }
         })
     };
     manager
         .exports(
+            db,
             "250 contacts renamed while read",
             json!({"search": "Churn", "sort": "name"}),
             &["name"],

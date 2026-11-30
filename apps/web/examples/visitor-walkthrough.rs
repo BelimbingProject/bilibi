@@ -44,7 +44,7 @@ use bilibi_base::visitor::{
     Channel, ChannelFuture, ChannelService, Frame, Hello, Outbox, Site, Upload, VisitorChannel,
     VisitorScope, Visitors, CHANNELS,
 };
-use bilibi_database::{pool, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service, Services};
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
@@ -138,10 +138,9 @@ impl Conversations {
     /// A file the visitor sent, stored as a draft attachment of the
     /// conversation by the declared principal: Media decides its type, the
     /// scanner its verdict.
-    async fn store(&self, scope: &VisitorScope, file: Upload) -> Result<Value> {
+    async fn store(&self, db: &mut Db, scope: &VisitorScope, file: Upload) -> Result<Value> {
         let services = self.services.get().ok_or(Error::Internal)?;
-        let db: Arc<Db> = services.get("base/database.pool")?;
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let system = SystemScope::rehydrate(&**client, scope.tenant(), Some(PRINCIPAL)).await?;
         let sealed = services
             .get::<Authentication>("base/tenancy.authentication")?
@@ -150,7 +149,7 @@ impl Conversations {
         let attachment = services
             .get::<Media>("base/media.store")?
             .upload_attachment(
-                &mut client,
+                client,
                 &sealed,
                 AttachmentSubject {
                     kind: SUBJECT_KIND,
@@ -168,7 +167,7 @@ impl Conversations {
     }
 }
 impl VisitorChannel for Conversations {
-    fn site<'a>(&'a self, key: &'a str) -> ChannelFuture<'a, Option<Site>> {
+    fn site<'a>(&'a self, _db: &'a mut Db, key: &'a str) -> ChannelFuture<'a, Option<Site>> {
         Box::pin(async move {
             let sites = self.sites.lock().unwrap();
             match sites.get(key) {
@@ -179,7 +178,12 @@ impl VisitorChannel for Conversations {
             }
         })
     }
-    fn admit<'a>(&'a self, site: &'a Site, _hello: &'a Hello) -> ChannelFuture<'a, String> {
+    fn admit<'a>(
+        &'a self,
+        _db: &'a mut Db,
+        site: &'a Site,
+        _hello: &'a Hello,
+    ) -> ChannelFuture<'a, String> {
         Box::pin(async move {
             let subject = {
                 let mut next = self.next.lock().unwrap();
@@ -204,6 +208,7 @@ impl VisitorChannel for Conversations {
     }
     fn receive<'a>(
         &'a self,
+        db: &'a mut Db,
         scope: &'a VisitorScope,
         frame: Frame,
     ) -> ChannelFuture<'a, Option<Value>> {
@@ -225,7 +230,7 @@ impl VisitorChannel for Conversations {
                 }
                 Frame::Typing(_) => Ok(None),
                 Frame::Upload(file) => {
-                    let stored = self.store(scope, file).await?;
+                    let stored = self.store(db, scope, file).await?;
                     let mut item = stored.clone();
                     item["from"] = json!("visitor");
                     self.push(scope.tenant(), scope.subject(), item);
@@ -236,6 +241,7 @@ impl VisitorChannel for Conversations {
     }
     fn since<'a>(
         &'a self,
+        _db: &'a mut Db,
         scope: &'a VisitorScope,
         cursor: Option<&'a str>,
     ) -> ChannelFuture<'a, Outbox> {
@@ -370,20 +376,20 @@ async fn setting(
     Ok(())
 }
 /// Gives `tenant`'s public site `host` and turns it on.
-async fn public_site(app: &bilibi_web::App, tenant: i64, host: &str) -> Result<()> {
+async fn public_site(db: &mut Db, app: &bilibi_web::App, tenant: i64, host: &str) -> Result<()> {
     app.services
         .get::<bilibi_base::public::Public>(bilibi_base::public::SERVICE)?
-        .bind_hostname(&app.mutations, tenant, host, true)
+        .bind_hostname(db, &app.mutations, tenant, host, true)
         .await?
         .map_err(|_| Error::Invalid)?;
     Ok(())
 }
 
-async fn prepare_host(db: &Db, services: Arc<Services>) -> Result<Setup> {
+async fn prepare_host(db: &mut Db, services: Arc<Services>) -> Result<Setup> {
     let root = std::env::var("BILIBI_MEDIA_DEMO_ROOT").map_err(|_| Error::Invalid)?;
     bilibi_walkthrough_fixture::install(db).await?;
     let _ = conversations().services.set(services.clone());
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     client
         .execute(
             "INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING",
@@ -394,8 +400,8 @@ async fn prepare_host(db: &Db, services: Arc<Services>) -> Result<Setup> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).map_err(internal)?;
     let setup = Setup { services, root };
     let disks = json!({"local": setup.root});
-    setting(&setup, &mut client, "media.disks", disks).await?;
-    setting(&setup, &mut client, "media.attachment_disk", json!("local")).await?;
+    setting(&setup, client, "media.disks", disks).await?;
+    setting(&setup, client, "media.attachment_disk", json!("local")).await?;
     setup
         .services
         .get::<Media>("base/media.store")?
@@ -417,17 +423,20 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_web::modules()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     match std::env::args().nth(1).as_deref() {
-        Some("serve") => serve(db).await,
-        None | Some("prepare") => prepare(db).await,
+        Some("serve") => serve(&pool, db).await,
+        None | Some("prepare") => prepare(&pool, db).await,
         Some(_) => Err(Error::Invalid),
     }
 }
 
-async fn serve(db: Db) -> Result<()> {
+async fn serve(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
     let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let control = std::env::var("CONTROL_ADDR").unwrap_or_else(|_| "127.0.0.1:3991".into());
@@ -439,24 +448,24 @@ async fn serve(db: Db) -> Result<()> {
         .collect();
     let page = std::env::var("PAGE_ADDR").unwrap_or_else(|_| "127.0.0.1:3992".into());
     open_sites(&pages, &pages);
-    let app = bilibi_web::App::new(db.clone(), &origin)?.at_public_site(&origin);
-    let setup = prepare_host(&db, app.services.clone()).await?;
+    let app = bilibi_web::App::new(pool, &origin)?.at_public_site(&origin);
+    let setup = prepare_host(db, app.services.clone()).await?;
     // The public listener answers for tenant 1's site at the origin's name.
     if let Some(name) = url::Url::parse(&origin)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
     {
-        if let Err(error) = public_site(&app, 1, &name).await {
+        if let Err(error) = public_site(db, &app, 1, &name).await {
             eprintln!(
                 "Bind a hostname to tenant 1's public site first ({error}); {name} is not one."
             );
         }
     }
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let running = tokio::spawn(executor(&setup.services)?.run(stopped));
+    let running = tokio::spawn(executor(pool, &setup.services)?.run(stopped));
     tokio::spawn(control_server(
+        pool.clone(),
         setup.services.clone(),
-        db.clone(),
         control.clone(),
     ));
     tokio::spawn(page_server(page.clone(), origin.clone()));
@@ -474,9 +483,10 @@ async fn serve(db: Db) -> Result<()> {
     let _ = running.await;
     served.map_err(internal)
 }
-fn executor(services: &Services) -> Result<Arc<Executor>> {
+fn executor(pool: &bilibi_database_pool::Pool, services: &Services) -> Result<Arc<Executor>> {
     Executor::from_services(
         services,
+        pool,
         Config {
             concurrency: 4,
             poll_interval: Duration::from_millis(200),
@@ -513,7 +523,11 @@ async fn page_server(address: String, host: String) {
     }
 }
 /// The staff side for a browser proof, on its own local address.
-async fn control_server(services: Arc<Services>, db: Db, address: String) {
+async fn control_server(
+    pool: bilibi_database_pool::Pool,
+    services: Arc<Services>,
+    address: String,
+) {
     use axum::{extract::Query, routing::get, Router};
     let channel = conversations();
     let reply = {
@@ -533,10 +547,10 @@ async fn control_server(services: Arc<Services>, db: Db, address: String) {
     };
     let revoke = {
         let services = services.clone();
-        let db = db.clone();
         get(move |Query(q): Query<HashMap<String, String>>| {
             let services = services.clone();
-            let db = db.clone();
+            // Each staff request is a unit of work of its own (ADR 36).
+            let db = pool.open();
             async move {
                 let subject = q.get("subject").cloned().unwrap_or_default();
                 let client = db.get().await.map_err(|_| "database")?;
@@ -858,7 +872,7 @@ async fn count(client: &tokio_postgres::Client, sql: &str) -> i64 {
         .unwrap_or(-1)
 }
 
-async fn prepare(db: Db) -> Result<()> {
+async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
     const PAGE: &str = "https://shop.example.test";
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -887,14 +901,14 @@ async fn prepare(db: Db) -> Result<()> {
         .map_or("", |(_, port)| port)
         .to_owned();
     name_listener(&other_addr, &format!("two.visitor.localhost:{other_port}"));
-    let staff_app = bilibi_web::App::new(db.clone(), &staff_host)?;
+    let staff_app = bilibi_web::App::new(pool, &staff_host)?;
     let app = staff_app.clone().at_public_site(&host);
     let other_app = staff_app
         .clone()
         .at_public_site(&format!("http://two.visitor.localhost:{other_port}"));
-    let setup = prepare_host(&db, app.services.clone()).await?;
-    public_site(&app, 1, "one.visitor.localhost").await?;
-    public_site(&app, 2, "two.visitor.localhost").await?;
+    let setup = prepare_host(db, app.services.clone()).await?;
+    public_site(db, &app, 1, "one.visitor.localhost").await?;
+    public_site(db, &app, 2, "two.visitor.localhost").await?;
     tokio::spawn(async move {
         let _ = axum::serve(
             staff_listener,
@@ -913,7 +927,7 @@ async fn prepare(db: Db) -> Result<()> {
         .await;
     });
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let running = tokio::spawn(executor(&setup.services)?.run(stopped));
+    let running = tokio::spawn(executor(pool, &setup.services)?.run(stopped));
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -924,17 +938,17 @@ async fn prepare(db: Db) -> Result<()> {
         .await;
     });
     let mut run = Run { failures: 0 };
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let visitors = setup
         .services
         .get::<Visitors>(bilibi_base::visitor::SERVICE)?;
-    let staff = actor(&setup, &client, 1, 1).await?;
+    let staff = actor(&setup, client, 1, 1).await?;
 
     // The cases below open many sessions from one address; the rate-limit
     // cases tighten this again.
     setting(
         &setup,
-        &mut client,
+        client,
         "visitor.sessions_per_sender_per_minute",
         json!(10_000),
     )
@@ -961,8 +975,8 @@ async fn prepare(db: Db) -> Result<()> {
     );
     run.expect(
         "the session is stored as a digest, never the token",
-        count(&client, &format!("SELECT count(*) FROM visitor_sessions WHERE position('{token}' in encode(token_digest,'hex')) > 0 OR encode(token_digest,'hex') = '{token}'")).await == 0
-            && count(&client, "SELECT count(*) FROM visitor_sessions").await == 1,
+        count(client, &format!("SELECT count(*) FROM visitor_sessions WHERE position('{token}' in encode(token_digest,'hex')) > 0 OR encode(token_digest,'hex') = '{token}'")).await == 0
+            && count(client, "SELECT count(*) FROM visitor_sessions").await == 1,
         "one row, 32-byte digest",
     );
     let refused_origins: [(&str, Option<&str>); 7] = [
@@ -1216,13 +1230,7 @@ async fn prepare(db: Db) -> Result<()> {
     );
 
     println!("== files of several chunks, and the memory files in transit may hold");
-    setting(
-        &setup,
-        &mut client,
-        "visitor.uploads_per_minute",
-        json!(100),
-    )
-    .await?;
+    setting(&setup, client, "visitor.uploads_per_minute", json!(100)).await?;
     say(
         &mut ws,
         json!({"type": "message", "id": 4, "body": {"text": "x".repeat(40_000)}}),
@@ -1252,13 +1260,7 @@ async fn prepare(db: Db) -> Result<()> {
         several.as_ref().is_some_and(|f| f["type"] == "ack") && stored == Some(200_000),
         format!("{several:?}; Media holds {stored:?} bytes"),
     );
-    setting(
-        &setup,
-        &mut client,
-        "visitor.upload_buffer_bytes",
-        json!(2_048),
-    )
-    .await?;
+    setting(&setup, client, "visitor.upload_buffer_bytes", json!(2_048)).await?;
     say(
         &mut ws,
         json!({"type": "upload", "id": 12, "name": "held.txt", "size": 1_500}),
@@ -1305,20 +1307,14 @@ async fn prepare(db: Db) -> Result<()> {
     drop(second);
     setting(
         &setup,
-        &mut client,
+        client,
         "visitor.upload_buffer_bytes",
         json!(268_435_456u64),
     )
     .await?;
     // One sender may hold one file's size limit of the budget, whatever the
     // number of its sessions and sockets.
-    setting(
-        &setup,
-        &mut client,
-        "visitor.upload_max_bytes",
-        json!(2_048),
-    )
-    .await?;
+    setting(&setup, client, "visitor.upload_max_bytes", json!(2_048)).await?;
     let share_a = open(&addr, "front-desk", Some(PAGE)).await.json();
     let share_b = open(&addr, "front-desk", Some(PAGE)).await.json();
     let mut near = socket_from(&addr, Some(PAGE), Some("203.0.113.40"))
@@ -1374,13 +1370,7 @@ async fn prepare(db: Db) -> Result<()> {
         format!("same sender {shared:?}; another sender {apart:?}"),
     );
     drop((near, beside, far));
-    setting(
-        &setup,
-        &mut client,
-        "visitor.upload_max_bytes",
-        json!(5_242_880),
-    )
-    .await?;
+    setting(&setup, client, "visitor.upload_max_bytes", json!(5_242_880)).await?;
 
     println!("== renewal, expiry, ending");
     let renewed = post(
@@ -1581,9 +1571,9 @@ async fn prepare(db: Db) -> Result<()> {
     );
     run.expect(
         "opening, ending and revoking are audited; no token or digest is",
-        count(&client, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.opened'").await >= 4
-            && count(&client, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.revoked'").await == 1
-            && count(&client, "SELECT count(*) FROM base_audit_actions WHERE event LIKE 'visitor.%' AND payload::text LIKE '%vst_%'").await == 0,
+        count(client, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.opened'").await >= 4
+            && count(client, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.revoked'").await == 1
+            && count(client, "SELECT count(*) FROM base_audit_actions WHERE event LIKE 'visitor.%' AND payload::text LIKE '%vst_%'").await == 0,
         "guest actions for the tenant",
     );
 
@@ -1663,7 +1653,7 @@ async fn prepare(db: Db) -> Result<()> {
     );
 
     println!("== rate limits");
-    setting(&setup, &mut client, "visitor.messages_per_minute", json!(5)).await?;
+    setting(&setup, client, "visitor.messages_per_minute", json!(5)).await?;
     // Budgets are counted by the clock's minute; the cases below need twelve
     // quiet seconds inside the one they filled.
     early_in_minute(35).await;
@@ -1724,26 +1714,20 @@ async fn prepare(db: Db) -> Result<()> {
         proved.as_ref().is_some_and(|f| f["reason"] == "ended"),
         format!("{proved:?}"),
     );
+    setting(&setup, client, "visitor.messages_per_minute", json!(60)).await?;
     setting(
         &setup,
-        &mut client,
-        "visitor.messages_per_minute",
-        json!(60),
-    )
-    .await?;
-    setting(
-        &setup,
-        &mut client,
+        client,
         "visitor.sessions_per_sender_per_minute",
         json!(2),
     )
     .await?;
-    let before = count(&client, "SELECT count(*) FROM visitor_sessions").await;
+    let before = count(client, "SELECT count(*) FROM visitor_sessions").await;
     let mut statuses = Vec::new();
     for _ in 0..4 {
         statuses.push(open(&addr, "front-desk", Some(PAGE)).await.status);
     }
-    let after_count = count(&client, "SELECT count(*) FROM visitor_sessions").await;
+    let after_count = count(client, "SELECT count(*) FROM visitor_sessions").await;
     run.expect(
         "new sessions per sender are limited; the refused ones stored nothing",
         statuses.contains(&429) && after_count - before <= 2,
@@ -1751,12 +1735,12 @@ async fn prepare(db: Db) -> Result<()> {
     );
     setting(
         &setup,
-        &mut client,
+        client,
         "visitor.sessions_per_sender_per_minute",
         json!(10_000),
     )
     .await?;
-    setting(&setup, &mut client, "visitor.sockets_per_session", json!(1)).await?;
+    setting(&setup, client, "visitor.sockets_per_session", json!(1)).await?;
     let single = open(&addr, "front-desk", Some(PAGE)).await.json();
     let single_token = single["token"].as_str().unwrap_or_default().to_owned();
     let mut first = socket(&addr, Some(PAGE)).await.expect("upgrade");
@@ -1770,12 +1754,12 @@ async fn prepare(db: Db) -> Result<()> {
         over.is_some_and(|f| f["reason"] == "rate_limited"),
         "closed rate_limited",
     );
-    setting(&setup, &mut client, "visitor.sockets_per_session", json!(3)).await?;
+    setting(&setup, client, "visitor.sockets_per_session", json!(3)).await?;
 
     println!("== open sockets per sender");
     // Sockets that never say hello hold their place for the hello wait, as a
     // script holding places would.
-    setting(&setup, &mut client, "visitor.sockets_per_sender", json!(2)).await?;
+    setting(&setup, client, "visitor.sockets_per_sender", json!(2)).await?;
     let mut held = Vec::new();
     for sender in ["2001:db8:1::1", "2001:db8:1::2"] {
         held.push(socket_from(&addr, Some(PAGE), Some(sender)).await);
@@ -1814,7 +1798,7 @@ async fn prepare(db: Db) -> Result<()> {
         again.as_ref().err().map_or("opened", String::as_str),
     );
     drop((held, elsewhere, again));
-    setting(&setup, &mut client, "visitor.sockets_per_sender", json!(20)).await?;
+    setting(&setup, client, "visitor.sockets_per_sender", json!(20)).await?;
 
     println!("== open sockets per site");
     for site in ["side-desk", "back-desk"] {
@@ -1824,7 +1808,7 @@ async fn prepare(db: Db) -> Result<()> {
             .unwrap()
             .insert(site.into(), (1, vec![PAGE.into()]));
     }
-    setting(&setup, &mut client, "visitor.sockets_per_site", json!(1)).await?;
+    setting(&setup, client, "visitor.sockets_per_site", json!(1)).await?;
     let mut greeted = Vec::new();
     for site in ["side-desk", "side-desk", "back-desk"] {
         let session = open(&addr, site, Some(PAGE)).await.json();
@@ -1873,12 +1857,12 @@ async fn prepare(db: Db) -> Result<()> {
         format!("{place:?}"),
     );
     drop(greeted);
-    setting(&setup, &mut client, "visitor.sockets_per_site", json!(500)).await?;
+    setting(&setup, client, "visitor.sockets_per_site", json!(500)).await?;
 
     println!("== senders behind a proxy on another machine");
     setting(
         &setup,
-        &mut client,
+        client,
         "visitor.sessions_per_sender_per_minute",
         json!(2),
     )
@@ -1894,14 +1878,14 @@ async fn prepare(db: Db) -> Result<()> {
     );
     let everyone = setting(
         &setup,
-        &mut client,
+        client,
         "session.trusted_proxies",
         json!("0.0.0.0/0"),
     )
     .await;
     let nonsense = setting(
         &setup,
-        &mut client,
+        client,
         "session.trusted_proxies",
         json!("the load balancer"),
     )
@@ -1913,7 +1897,7 @@ async fn prepare(db: Db) -> Result<()> {
     );
     setting(
         &setup,
-        &mut client,
+        client,
         "session.trusted_proxies",
         json!("10.9.0.0/24, fd00:9::1"),
     )
@@ -1942,7 +1926,7 @@ async fn prepare(db: Db) -> Result<()> {
         appended == [200, 200, 429] && appended_again == [429, 429, 429],
         format!("{appended:?}, then with another made-up first hop {appended_again:?}"),
     );
-    setting(&setup, &mut client, "session.trusted_proxies", json!("")).await?;
+    setting(&setup, client, "session.trusted_proxies", json!("")).await?;
     let unlisted_again = open_through(&addr, "10.9.0.5", "203.0.113.41").await;
     run.expect(
         "emptying the list applies at once: the proxy is the sender again",
@@ -1951,7 +1935,7 @@ async fn prepare(db: Db) -> Result<()> {
     );
     setting(
         &setup,
-        &mut client,
+        client,
         "visitor.sessions_per_sender_per_minute",
         json!(10_000),
     )
@@ -2089,7 +2073,7 @@ async fn prepare(db: Db) -> Result<()> {
     );
     run.expect(
         "no staff session row was created or touched by any of it",
-        count(&client, "SELECT count(*) FROM sessions WHERE user_id IS NOT NULL AND last_activity > now() - interval '5 minutes'").await == 0,
+        count(client, "SELECT count(*) FROM sessions WHERE user_id IS NOT NULL AND last_activity > now() - interval '5 minutes'").await == 0,
         "sessions untouched",
     );
 

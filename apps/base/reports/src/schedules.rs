@@ -16,6 +16,7 @@ use crate::{
     exports::{self, Purpose},
     store, ReportError, Reports, EXPORT, SCHEDULE, VIEW,
 };
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_queue::{self as jobs, Execution, Handler, HandlerFuture, Outcome as JobOutcome};
 use bilibi_tenancy::Scope;
@@ -215,8 +216,13 @@ impl Reports {
     }
 
     /// The reader's own subscriptions to a report. Needs `reports.schedule`.
-    pub async fn subscriptions(&self, scope: &Scope, report: i64) -> Outcome<Vec<Subscription>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn subscriptions(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        report: i64,
+    ) -> Outcome<Vec<Subscription>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, SCHEDULE).await?;
         let Some(company) = scope.current_company() else {
             return Ok(Vec::new());
@@ -467,30 +473,30 @@ impl Reports {
     /// One sweep, as the `scheduler` principal: every tenant's due
     /// subscriptions become deliveries, and pending deliveries are queued as
     /// their recipients. Bounded per tenant; the next sweep takes the rest.
-    pub(crate) async fn sweep(&self) -> JobOutcome {
-        let Ok(client) = self.db.get().await else {
+    pub(crate) async fn sweep(&self, db: &mut Db) -> JobOutcome {
+        let Ok(client) = db.get().await else {
             return JobOutcome::Retry("database_unavailable");
         };
         let Ok(tenants) = client.query("SELECT DISTINCT tenant_id FROM base_report_subscriptions WHERE NOT paused AND next_run_at <= now()  UNION SELECT DISTINCT tenant_id FROM base_report_deliveries WHERE state IN ('pending','queued') UNION SELECT DISTINCT tenant_id FROM base_report_deliveries WHERE state IN ('sent','skipped','cancelled') AND finished_at < now() - make_interval(days => $1)", &[&KEEP_DELIVERY_DAYS]).await else {
             return JobOutcome::Retry("database_unavailable");
         };
-        drop(client);
+        db.release();
         for tenant in tenants.iter().map(|row| row.get::<_, i64>(0)) {
-            if let Err(error) = self.due(tenant).await {
+            if let Err(error) = self.due(db, tenant).await {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "reports: scheduled sweep of tenant {tenant} stopped: {error}"
                 );
                 return JobOutcome::Retry("sweep_failed");
             }
-            self.queue_pending(tenant).await;
-            if let Err(error) = self.prune(tenant).await {
+            self.queue_pending(db, tenant).await;
+            if let Err(error) = self.prune(db, tenant).await {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "reports: pruning finished deliveries of tenant {tenant} stopped: {error}"
                 );
             }
-            if let Err(error) = self.reconcile(tenant).await {
+            if let Err(error) = self.reconcile(db, tenant).await {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "reports: delivery reconciliation of tenant {tenant} stopped: {error}"
@@ -503,11 +509,14 @@ impl Reports {
     /// Deletes finished deliveries older than `KEEP_DELIVERY_DAYS`, a batch
     /// per sweep (the audit trail keeps their history), so the table does not
     /// grow with every run.
-    async fn prune(&self, tenant: i64) -> Result<(), Error> {
-        let mut client = self.db.get().await?;
+    async fn prune(&self, db: &mut Db, tenant: i64) -> Result<(), Error> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, sweep_context(tenant, "reports.delivery.prune"))
+            .begin(
+                &mut *client,
+                sweep_context(tenant, "reports.delivery.prune"),
+            )
             .await?;
         tx.mutate(move |sql| {
             Box::pin(async move {
@@ -531,8 +540,8 @@ impl Reports {
     /// Closes each queued delivery whose job Queue has ended without the
     /// delivery finishing it (the recipient was refused before it ran, or
     /// every attempt failed), so none waits for ever.
-    async fn reconcile(&self, tenant: i64) -> Result<(), Error> {
-        let mut client = self.db.get().await?;
+    async fn reconcile(&self, db: &mut Db, tenant: i64) -> Result<(), Error> {
+        let client = db.get_mut().await?;
         let queued = client
             .query(
                 "SELECT id, job_id FROM base_report_deliveries WHERE tenant_id=$1 AND state='queued' AND job_id IS NOT NULL ORDER BY id LIMIT $2",
@@ -560,7 +569,7 @@ impl Reports {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 sweep_context(tenant, "reports.delivery.reconcile"),
             )
             .await?;
@@ -586,11 +595,14 @@ impl Reports {
 
     /// Advances each due subscription to its next run and records one
     /// pending delivery per recipient, in one audited transaction.
-    async fn due(&self, tenant: i64) -> Result<(), Error> {
-        let mut client = self.db.get().await?;
+    async fn due(&self, db: &mut Db, tenant: i64) -> Result<(), Error> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, sweep_context(tenant, "reports.schedule.sweep"))
+            .begin(
+                &mut *client,
+                sweep_context(tenant, "reports.schedule.sweep"),
+            )
             .await?;
         let due = tx
             .sql()
@@ -714,8 +726,8 @@ impl Reports {
     /// Queues each pending delivery as its recipient. A recipient whose
     /// account no longer proves, or who cannot run reports, is skipped with
     /// the reason; the rest are queued in their own audited transaction.
-    async fn queue_pending(&self, tenant: i64) {
-        let Ok(client) = self.db.get().await else {
+    async fn queue_pending(&self, db: &mut Db, tenant: i64) {
+        let Ok(client) = db.get().await else {
             return;
         };
         let Ok(pending) = client
@@ -727,11 +739,14 @@ impl Reports {
         else {
             return;
         };
-        drop(client);
+        db.release();
         for row in pending {
             let (delivery, recipient, company): (i64, i64, i64) =
                 (row.get(0), row.get(1), row.get(2));
-            if let Err(error) = self.queue_one(tenant, delivery, recipient, company).await {
+            if let Err(error) = self
+                .queue_one(db, tenant, delivery, recipient, company)
+                .await
+            {
                 bilibi_module_registry::server_log!(
                     Warning,
                     "reports: delivery {delivery} not queued: {error}"
@@ -742,12 +757,13 @@ impl Reports {
 
     async fn queue_one(
         &self,
+        db: &mut Db,
         tenant: i64,
         delivery: i64,
         recipient: i64,
         company: i64,
     ) -> Result<(), Error> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let scope = match self
             .authentication
             .authenticate_job(&**client, tenant, recipient, Some(company))
@@ -755,9 +771,9 @@ impl Reports {
         {
             Ok(scope) => scope,
             Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => {
-                drop(client);
+                db.release();
                 return self
-                    .skip_unqueued(
+                    .skip_unqueued(db,
                         tenant,
                         delivery,
                         "The recipient's account is no longer active or they no longer have a desk in this workplace.",
@@ -773,8 +789,8 @@ impl Reports {
             match bilibi_authz::authorize_key(&**client, &scope, capability).await {
                 Ok(()) => {}
                 Err(Error::Forbidden) => {
-                    drop(client);
-                    return self.skip_unqueued(tenant, delivery, reason).await;
+                    db.release();
+                    return self.skip_unqueued(db, tenant, delivery, reason).await;
                 }
                 Err(error) => return Err(error),
             }
@@ -782,7 +798,7 @@ impl Reports {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("reports.delivery.queue"),
             )
             .await?;
@@ -836,11 +852,17 @@ impl Reports {
 
     /// A pending delivery that can never be queued, recorded as skipped by
     /// the platform (no recipient scope exists to attribute it to).
-    async fn skip_unqueued(&self, tenant: i64, delivery: i64, reason: &str) -> Result<(), Error> {
-        let mut client = self.db.get().await?;
+    async fn skip_unqueued(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        delivery: i64,
+        reason: &str,
+    ) -> Result<(), Error> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, sweep_context(tenant, "reports.delivery.skip"))
+            .begin(&mut *client, sweep_context(tenant, "reports.delivery.skip"))
             .await?;
         let reason = reason.to_owned();
         tx.mutate(move |sql| {
@@ -860,11 +882,16 @@ impl Reports {
     /// One delivery, as its recipient: run the report under their access,
     /// keep the file as their prepared export, ring their bell and mail the
     /// link. Lost access or an empty result (when skipped) sends nothing.
-    pub(crate) async fn deliver(&self, execution: &Execution, delivery: i64) -> JobOutcome {
+    pub(crate) async fn deliver(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        delivery: i64,
+    ) -> JobOutcome {
         let Some(scope) = execution.scope() else {
             return JobOutcome::Cancel("not_a_user_job");
         };
-        let Ok(client) = self.db.get().await else {
+        let Ok(client) = db.get().await else {
             return JobOutcome::Retry("database_unavailable");
         };
         let row = client
@@ -873,7 +900,7 @@ impl Reports {
                 &[&scope.tenant(), &delivery, &scope.user()],
             )
             .await;
-        drop(client);
+        db.release();
         let row = match row {
             Ok(Some(row)) => row,
             // Deleted with its subscription: nothing is owed.
@@ -887,11 +914,14 @@ impl Reports {
         let (export, report, format, skip_empty, paused): (Option<i64>, i64, String, bool, bool) =
             (row.get(1), row.get(2), row.get(3), row.get(4), row.get(5));
         if row.get::<_, bool>(6) {
-            return self.close(execution, scope, delivery, "sent", None).await;
+            return self
+                .close(db, execution, scope, delivery, "sent", None)
+                .await;
         }
         if paused {
             return self
                 .close(
+                    db,
                     execution,
                     scope,
                     delivery,
@@ -904,13 +934,14 @@ impl Reports {
         let export = match export {
             Some(export) => export,
             None => match self
-                .delivery_export(execution, scope, delivery, report, format)
+                .delivery_export(db, execution, scope, delivery, report, format)
                 .await
             {
                 Ok(Some(export)) => export,
                 Ok(None) => {
                     return self
                         .close(
+                            db,
                             execution,
                             scope,
                             delivery,
@@ -922,6 +953,7 @@ impl Reports {
                 Err(_) => {
                     return self
                         .retry_or_close(
+                            db,
                             execution,
                             scope,
                             delivery,
@@ -934,15 +966,16 @@ impl Reports {
             },
         };
         match self
-            .prepare(execution, export, Purpose::Delivery { skip_empty })
+            .prepare(db, execution, export, Purpose::Delivery { skip_empty })
             .await
         {
             JobOutcome::Completed => {}
             other => return other,
         }
-        let Ok(client) = self.db.get().await else {
+        let Ok(client) = db.get().await else {
             return self
                 .retry_or_close(
+                    db,
                     execution,
                     scope,
                     delivery,
@@ -958,7 +991,7 @@ impl Reports {
                 &[&scope.tenant(), &export, &scope.user()],
             )
             .await;
-        drop(client);
+        db.release();
         let (state, message, name, company): (String, Option<String>, String, i64) = match outcome {
             Ok(Some(row)) => (row.get(0), row.get(1), row.get(2), row.get(3)),
             Ok(None) => return JobOutcome::Retry("export_missing"),
@@ -970,7 +1003,7 @@ impl Reports {
             let reason =
                 message.unwrap_or_else(|| "The report could not run for the recipient.".into());
             return self
-                .close(execution, scope, delivery, "skipped", Some(&reason))
+                .close(db, execution, scope, delivery, "skipped", Some(&reason))
                 .await;
         }
         // The link needs sign-in; the mail carries no data. A refused or
@@ -980,6 +1013,7 @@ impl Reports {
             Err(_) => {
                 return self
                     .close(
+                        db,
                         execution,
                         scope,
                         delivery,
@@ -992,7 +1026,7 @@ impl Reports {
         let Ok(company) = bilibi_party_ids::OrganisationId::new(company) else {
             return JobOutcome::Retry("mail_not_written");
         };
-        let wording = match self.db.get().await {
+        let wording = match db.get().await {
             Ok(client) => {
                 let Ok(locale) = self.locales.resolve(&**client, scope, None).await else {
                     return JobOutcome::Retry("mail_not_written");
@@ -1023,19 +1057,26 @@ impl Reports {
             wording["subject"].clone(),
             format!("{}\n{link}\n", wording["intro"]),
         );
-        match self.mail_attempt(execution, scope, delivery, true).await {
+        match self
+            .mail_attempt(db, execution, scope, delivery, true)
+            .await
+        {
             Ok(true) => {}
-            Ok(false) => return self.close(execution, scope, delivery, "sent", None).await,
+            Ok(false) => {
+                return self
+                    .close(db, execution, scope, delivery, "sent", None)
+                    .await
+            }
             Err(_) => return JobOutcome::Retry("mail_not_recorded"),
         }
         if self
             .mailer
-            .deliver_linked_for(scope.tenant(), &message, Some(&link))
+            .deliver_linked_for(db, scope.tenant(), &message, Some(&link))
             .await
             .is_err()
         {
             if self
-                .mail_attempt(execution, scope, delivery, false)
+                .mail_attempt(db, execution, scope, delivery, false)
                 .await
                 .is_err()
             {
@@ -1043,6 +1084,7 @@ impl Reports {
             }
             return self
                 .retry_or_close(
+                    db,
                     execution,
                     scope,
                     delivery,
@@ -1052,19 +1094,21 @@ impl Reports {
                 )
                 .await;
         }
-        self.close(execution, scope, delivery, "sent", None).await
+        self.close(db, execution, scope, delivery, "sent", None)
+            .await
     }
 
     async fn mail_attempt(
         &self,
+        db: &mut Db,
         execution: &Execution,
         scope: &Scope,
         delivery: i64,
         sending: bool,
     ) -> Result<bool, Error> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = execution
-            .begin(&mut client, "reports.delivery.mail")
+            .begin(&mut *client, "reports.delivery.mail")
             .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let changed = tx.mutate(move |sql| {
@@ -1094,15 +1138,16 @@ impl Reports {
     /// no longer see the report.
     async fn delivery_export(
         &self,
+        db: &mut Db,
         execution: &Execution,
         scope: &Scope,
         delivery: i64,
         report: i64,
         format: Format,
     ) -> Result<Option<i64>, Error> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = execution
-            .begin(&mut client, "reports.delivery.export")
+            .begin(&mut *client, "reports.delivery.export")
             .await?;
         let company = match scope.current_company() {
             Some(company) => company,
@@ -1146,6 +1191,7 @@ impl Reports {
     /// queued for ever.
     async fn retry_or_close(
         &self,
+        db: &mut Db,
         execution: &Execution,
         scope: &Scope,
         delivery: i64,
@@ -1156,12 +1202,13 @@ impl Reports {
         if !crate::exports::last_attempt(execution) {
             return JobOutcome::Retry(code);
         }
-        self.close(execution, scope, delivery, state, Some(reason))
+        self.close(db, execution, scope, delivery, state, Some(reason))
             .await
     }
 
     async fn close(
         &self,
+        db: &mut Db,
         execution: &Execution,
         scope: &Scope,
         delivery: i64,
@@ -1169,8 +1216,8 @@ impl Reports {
         reason: Option<&str>,
     ) -> JobOutcome {
         let closed = async {
-            let mut client = self.db.get().await?;
-            let mut tx = execution.begin(&mut client, "reports.delivery.finish").await?;
+            let client = db.get_mut().await?;
+            let mut tx = execution.begin(&mut *client, "reports.delivery.finish").await?;
             let (tenant, reason) = (scope.tenant(), reason.map(|r| r.chars().take(500).collect::<String>()));
             tx.mutate(move |sql| {
                 Box::pin(async move {
@@ -1206,18 +1253,30 @@ pub(crate) struct Sweeper {
     pub schedule: Arc<bilibi_schedule::Schedule>,
 }
 impl Handler for Sweeper {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| self.reports.sweep()))
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
+            self.reports.sweep(db).await
+        }))
     }
 }
 
 /// One delivery, bound to [`DELIVER`].
 pub(crate) struct Deliverer(pub Arc<Reports>);
 impl Handler for Deliverer {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             match args["delivery"].as_i64() {
-                Some(delivery) if delivery > 0 => self.0.deliver(execution, delivery).await,
+                Some(delivery) if delivery > 0 => self.0.deliver(db, execution, delivery).await,
                 _ => JobOutcome::Cancel("invalid_arguments"),
             }
         })

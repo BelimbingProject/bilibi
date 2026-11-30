@@ -19,7 +19,7 @@
 //!
 //! Environment: BILIBI_DISPOSABLE_LIVE_UPLOAD_DEMO=yes and DATABASE_URL.
 use bilibi_base::settings::{Settings, Target};
-use bilibi_database::{pool, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{
     contributions::{Access, CompanyScope, Contribution, Method, Route, ROUTES},
     Layer, Module, Provenance, Service, Services,
@@ -256,8 +256,8 @@ async fn send_file(tab: &mut Tab, name: &str, size: usize) -> Sent {
     }
     Sent::Broken(format!("{held} of {size} bytes held and not done"))
 }
-async fn configure(db: &Db, services: &Services, key: &str, value: Value) -> Result<()> {
-    let mut client = db.get().await?;
+async fn configure(db: &mut Db, services: &Services, key: &str, value: Value) -> Result<()> {
+    let client = db.get_mut().await?;
     client
         .execute(
             "INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING",
@@ -272,7 +272,7 @@ async fn configure(db: &Db, services: &Services, key: &str, value: Value) -> Res
     let settings = services.get::<Settings>("base/settings.store")?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             operator.mutation_context("upload.walkthrough.configure"),
         )
         .await?;
@@ -293,19 +293,22 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_web::modules()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(internal)?;
     let addr = listener.local_addr().map_err(internal)?.to_string();
     let host = format!("http://{addr}");
-    let app = bilibi_web::App::new(db.clone(), &host)?;
+    let app = bilibi_web::App::new(&pool, &host)?;
     // A socket reads the limit when it opens.
     configure(
-        &db,
+        db,
         &app.services,
         "session.live.upload_buffer_bytes",
         json!(BUDGET),
@@ -320,8 +323,8 @@ async fn main() -> Result<()> {
         .await;
     });
     let mut run = Run { failures: 0 };
-    let mut ada = open(&db, &addr, &host, 1, 1).await?;
-    let mut lee = open(&db, &addr, &host, 1, 2).await?;
+    let mut ada = open(db, &addr, &host, 1, 1).await?;
+    let mut lee = open(db, &addr, &host, 1, 2).await?;
     println!("== two sign-ins have the page open; the server may hold {BUDGET} bytes of uploads");
 
     let first = send_file(&mut ada, "a.bin", 700_000).await;

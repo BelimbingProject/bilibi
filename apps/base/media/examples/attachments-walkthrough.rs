@@ -8,7 +8,7 @@
 //! same fixture owner registered, so `/media/attachments/{public_id}` can be
 //! fetched with a session cookie. Abandoned drafts are removed with the host's
 //! `bilibi-web media-cleanup` command.
-use bilibi_database::{pool, Context, MutationBoundary, Principal, Result as DbResult};
+use bilibi_database::{Context, MutationBoundary, Principal, Result as DbResult};
 use bilibi_media::{
     AttachmentSubject, Media, Rules, Subject, SubjectAction, SubjectOwner, Upload, SUBJECTS,
 };
@@ -16,7 +16,7 @@ use bilibi_module_registry::{Contribution, Provenance, Services};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 use serde_json::json;
-use std::{os::unix::fs::PermissionsExt, sync::Arc};
+use std::os::unix::fs::PermissionsExt;
 use tokio_postgres::Client;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -122,11 +122,13 @@ async fn main() -> DbResult<()> {
     bilibi_core::link();
     let root =
         std::env::var("BILIBI_MEDIA_DEMO_ROOT").map_err(|_| bilibi_database::Error::Invalid)?;
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let pool = bilibi_database_pool::pool(
+        &std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?,
+    )?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     client.batch_execute("CREATE TABLE IF NOT EXISTS walkthrough_tickets(id text NOT NULL, tenant_id bigint NOT NULL, open boolean NOT NULL, denied text[] NOT NULL DEFAULT '{}', PRIMARY KEY(id, tenant_id))").await?;
     client.batch_execute("INSERT INTO walkthrough_tickets(id,tenant_id,open) VALUES('1',1,true),('2',1,false),('3',1,true),('9',2,true) ON CONFLICT (id,tenant_id) DO UPDATE SET open=excluded.open, denied='{}'").await?;
     if std::env::args().nth(1).as_deref() == Some("serve") {
@@ -136,15 +138,22 @@ async fn main() -> DbResult<()> {
             .await
             .map_err(internal)?;
         println!("Bilibi (with the fixture ticket owner) at {origin}");
-        let app = bilibi_web::App::new(db.clone(), &origin)?;
+        let app = bilibi_web::App::new(&pool, &origin)?;
         return axum::serve(listener, bilibi_web::staff_router(app))
             .await
             .map_err(internal);
     }
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),

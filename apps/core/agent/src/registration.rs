@@ -4,6 +4,7 @@
 use crate::{
     AgentAccess, ClientRegistration, OAuthError, OAUTH_REQUESTS_PER_MINUTE, UNUSED_CLIENT_DAYS,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_integration::{Call, Origin, Outgoing};
 use serde_json::{json, Value};
@@ -13,10 +14,11 @@ impl AgentAccess {
     /// RFC 7591 public clients only. Never returns a secret or grants access.
     pub async fn register_client(
         &self,
+        db: &Db,
         registration: &ClientRegistration,
     ) -> Result<Value, OAuthError> {
         let metadata = registration.metadata()?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         // An app may still hold its client ID for a live grant or for 30 days
         // after the last one ended, so keep those. Bound each cleanup batch; no
         // historical connections or audit evidence are removed.
@@ -32,11 +34,11 @@ impl AgentAccess {
     /// The metadata of a client registered through `register_client`. Reads
     /// the registry only and never fetches a metadata document, so a caller
     /// nobody signed in cannot make the server request an address.
-    pub(crate) async fn registered_client(&self, id: &str) -> Result<Value, OAuthError> {
+    pub(crate) async fn registered_client(&self, db: &Db, id: &str) -> Result<Value, OAuthError> {
         if id.len() > 255 {
             return Err(OAuthError::InvalidClient);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         client
             .query_opt(
                 "UPDATE core_agent_oauth_clients SET last_used_at=now() WHERE client_id=$1 AND metadata_expires_at IS NULL RETURNING metadata",
@@ -47,11 +49,11 @@ impl AgentAccess {
             .ok_or(OAuthError::InvalidClient)
     }
 
-    pub(crate) async fn client_metadata(&self, id: &str) -> Result<Value, OAuthError> {
+    pub(crate) async fn client_metadata(&self, db: &mut Db, id: &str) -> Result<Value, OAuthError> {
         if id.len() > 2048 {
             return Err(OAuthError::InvalidClient);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         if let Some(row) = client.query_opt("UPDATE core_agent_oauth_clients SET last_used_at=now() WHERE client_id=$1 AND (metadata_expires_at IS NULL OR metadata_expires_at>now()) RETURNING metadata", &[&id]).await? {
             return Ok(row.get(0));
         }
@@ -92,9 +94,9 @@ impl AgentAccess {
         if !self.metadata_throttle.allow("metadata", limit) {
             return Err(OAuthError::SlowDown);
         }
-        // Do not hold a pooled database connection while Integration records
-        // an outbound exchange on another connection from the same pool.
-        drop(client);
+        // The fetch may take its whole timeout: the unit's connection goes
+        // back to the pool meanwhile (ADR 36).
+        db.release();
         let reply = self
             .integration
             .send(
@@ -183,7 +185,7 @@ impl AgentAccess {
             seconds = seconds.saturating_sub(age.max(0)).max(0);
         }
         if seconds > 0 {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             client.execute("INSERT INTO core_agent_oauth_clients(client_id,metadata,metadata_expires_at) VALUES($1,$2,now()+make_interval(secs => $3::double precision)) ON CONFLICT(client_id) DO UPDATE SET metadata=$2,last_used_at=now(),metadata_expires_at=excluded.metadata_expires_at", &[&id, &metadata, &(seconds as f64)]).await?;
         }
         Ok(metadata)

@@ -6,9 +6,9 @@ use tokio::io::AsyncReadExt;
 use tokio_postgres::GenericClient;
 
 impl BrandSource for Branding {
-    fn current(&self) -> BrandFuture<'_> {
+    fn current<'a>(&'a self, client: &'a tokio_postgres::Client) -> BrandFuture<'a> {
         Box::pin(async {
-            match self.mail_brand().await {
+            match self.mail_brand(client).await {
                 Ok(brand) => brand,
                 Err(error) => {
                     bilibi_module_registry::server_log!(
@@ -23,11 +23,12 @@ impl BrandSource for Branding {
 }
 
 impl Branding {
-    async fn mail_brand(&self) -> bilibi_database::Result<MailBrand> {
-        let client = self.db.get().await?;
-        let stored = self.stored(&**client).await?;
-        let logo = self.mail_logo(&**client, stored.logo).await?;
-        drop(client);
+    async fn mail_brand(
+        &self,
+        client: &tokio_postgres::Client,
+    ) -> bilibi_database::Result<MailBrand> {
+        let stored = self.stored(client).await?;
+        let logo = self.mail_logo(client, stored.logo).await?;
 
         let mut brand = MailBrand {
             name: stored.name,

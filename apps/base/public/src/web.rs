@@ -70,7 +70,6 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub public: Arc<Public>,
     pub contracts: Arc<PageContracts>,
 }
@@ -174,16 +173,16 @@ impl SitePage {
     fn flash(&mut self, kind: StatusKind, message: impl Into<String>) {
         self.flash = Some((kind, message.into()));
     }
-    async fn can_manage(&self, scope: &Scope) -> Result<bool> {
-        let client = self.pages.db.get().await?;
+    async fn can_manage(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         match bilibi_authz::authorize_key(&**client, scope, MANAGE).await {
             Ok(()) => Ok(true),
             Err(Error::Forbidden) => Ok(false),
             Err(error) => Err(error),
         }
     }
-    async fn site(&self, scope: &Scope) -> Result<(Option<Site>, Option<String>)> {
-        let client = self.pages.db.get().await?;
+    async fn site(&self, db: &Db, scope: &Scope) -> Result<(Option<Site>, Option<String>)> {
+        let client = db.get().await?;
         let site = self.pages.public.site_of(&**client, scope).await?;
         let origin = self.pages.public.origin(&**client, scope.tenant()).await?;
         Ok((site, origin))
@@ -424,9 +423,9 @@ impl SitePage {
         })
     }
 
-    async fn body(&mut self, scope: &Scope) -> Result<String> {
-        let can_manage = self.can_manage(scope).await?;
-        let (site, origin) = self.site(scope).await?;
+    async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        let can_manage = self.can_manage(db, scope).await?;
+        let (site, origin) = self.site(db, scope).await?;
         let hostnames = self.hostnames(site.as_ref(), can_manage)?;
         let hostname_actions = if can_manage && site.is_some() {
             render(CreateButton {
@@ -469,6 +468,7 @@ impl SitePage {
     /// refusal to show on the form; a denial becomes the page's flash.
     async fn submit(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &'static str,
@@ -482,7 +482,7 @@ impl SitePage {
             event,
             contract,
         };
-        match self.pages.contracts.submit(&call, input).await {
+        match self.pages.contracts.submit(db, &call, input).await {
             Ok(_) => Ok(Some(Ok(()))),
             Err(ContractError::InvalidInput(fields)) => Ok(Some(Err(fields))),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
@@ -493,7 +493,12 @@ impl SitePage {
         }
     }
 
-    async fn store_logo(&mut self, scope: &Scope, draft: &mut SiteDraft) -> Result<()> {
+    async fn store_logo(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        draft: &mut SiteDraft,
+    ) -> Result<()> {
         if self.uploads.in_progress("logo") {
             draft
                 .errors
@@ -508,12 +513,12 @@ impl SitePage {
         };
         let name = file.name.clone();
         let stored = {
-            let mut client = self.pages.db.get().await?;
+            let client = db.get_mut().await?;
             self.pages
                 .public
                 .media
                 .put_public_image(
-                    &mut client,
+                    client,
                     scope,
                     "public-site",
                     bilibi_media::Upload {
@@ -551,7 +556,13 @@ impl SitePage {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "clear-flash" => self.flash = None,
@@ -569,11 +580,11 @@ impl SitePage {
                 self.columns.handle(&params);
             }
             "edit_site" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
-                let (site, _) = self.site(scope).await?;
+                let (site, _) = self.site(db, scope).await?;
                 self.site = Some(SiteDraft {
                     address: site.as_ref().map(|s| s.address.clone()).unwrap_or_default(),
                     title: site.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
@@ -603,11 +614,11 @@ impl SitePage {
                 }
                 draft.errors.remove("logo");
                 if kind == "store_logo" {
-                    if !self.can_manage(scope).await? {
+                    if !self.can_manage(db, scope).await? {
                         self.flash(StatusKind::Error, DENIED);
                         return Ok(());
                     }
-                    self.store_logo(scope, &mut draft).await?;
+                    self.store_logo(db, scope, &mut draft).await?;
                 }
                 self.site = Some(draft);
             }
@@ -634,7 +645,7 @@ impl SitePage {
                     input["logo_asset_id"] = json!(asset);
                 }
                 match self
-                    .submit(scope, credential, "save_site", SITE_SET, input)
+                    .submit(db, scope, credential, "save_site", SITE_SET, input)
                     .await?
                 {
                     Some(Ok(())) => {
@@ -649,7 +660,7 @@ impl SitePage {
                 }
             }
             "show_add" => {
-                if self.can_manage(scope).await? {
+                if self.can_manage(db, scope).await? {
                     self.add = Some(HostnameDraft::default());
                 } else {
                     self.flash(StatusKind::Error, DENIED);
@@ -670,7 +681,7 @@ impl SitePage {
                 }
                 let input = json!({"hostname": draft.hostname, "primary": draft.primary});
                 match self
-                    .submit(scope, credential, "add", HOSTNAME_ADD, input)
+                    .submit(db, scope, credential, "add", HOSTNAME_ADD, input)
                     .await?
                 {
                     Some(Ok(())) => {
@@ -688,7 +699,7 @@ impl SitePage {
                 let hostname = get("hostname").ok_or(Error::Invalid)?.to_owned();
                 let input = json!({"hostname": hostname, "primary": true});
                 match self
-                    .submit(scope, credential, "make_primary", HOSTNAME_ADD, input)
+                    .submit(db, scope, credential, "make_primary", HOSTNAME_ADD, input)
                     .await?
                 {
                     Some(Ok(())) => self.flash(
@@ -703,7 +714,7 @@ impl SitePage {
                 }
             }
             "remove" => {
-                if !self.can_manage(scope).await? {
+                if !self.can_manage(db, scope).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
@@ -716,6 +727,7 @@ impl SitePage {
                 };
                 match self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "confirm_remove",
@@ -764,7 +776,7 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut page = SitePage::new(self, request.query)?;
             Ok(PageBody {
-                html: page.body(scope).await?,
+                html: page.body(request.db, scope).await?,
                 live: true,
                 title: None,
             })
@@ -796,10 +808,11 @@ impl LiveState<Scope, Error> for SitePage {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.body(request.scope).await?;
+            let html = self.body(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.list.to_params(),

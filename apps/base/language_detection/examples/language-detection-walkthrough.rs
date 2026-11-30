@@ -1,6 +1,6 @@
 //! Executable real-model walkthrough, without a test harness or assertions.
 //! Use only with the disposable walkthrough database; prints outcomes for review.
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_language_detection::{LanguageDetector, MODEL_VERSION, SERVICE};
 use bilibi_module_registry::Services;
 use bilibi_settings::{Settings, Target};
@@ -29,25 +29,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("Pass an absolute model file path (or a missing/corrupt specimen path)")?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     let settings = services.get::<Settings>("base/settings.store")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let detector = services.get::<LanguageDetector>(SERVICE)?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let scope = authentication
         .authenticate(&**client, 1, 1, "language walkthrough".into())
         .await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("language_detection.walkthrough.setup"),
         )
         .await?;
@@ -141,7 +150,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("language_detection.walkthrough.policy"),
             )
             .await?;
@@ -164,7 +173,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("language_detection.walkthrough.invalid"),
             )
             .await?;
@@ -178,7 +187,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("language_detection.walkthrough.bounds"),
         )
         .await?;

@@ -2,6 +2,7 @@
 //! signed-in account's `/settings/profile`. Each composes the
 //! shared Base UI primitives over `UserService`'s account commands; the
 //! tenant-wide `/users` index belongs to User Administration (K13).
+use bilibi_database::Db;
 mod detail;
 mod invite;
 mod ownership;
@@ -159,12 +160,16 @@ pub(crate) fn record_id(values: &HashMap<String, String>) -> Result<i64> {
 impl Pages {
     /// The live, non-system Persons the actor may list, by name; `None` when
     /// the actor may not list people at all.
-    pub(crate) async fn person_choices(&self, scope: &Scope) -> Result<Option<Vec<PersonChoice>>> {
+    pub(crate) async fn person_choices(
+        &self,
+        db: &Db,
+        scope: &Scope,
+    ) -> Result<Option<Vec<PersonChoice>>> {
         let query = bilibi_person::Search {
             page_size: 300,
             ..bilibi_person::Search::default()
         };
-        match self.users.persons.search(scope, &query).await {
+        match self.users.persons.search(db, scope, &query).await {
             Ok(page) => Ok(Some(
                 page.entries
                     .into_iter()
@@ -182,16 +187,16 @@ impl Pages {
             Err(error) => Err(error),
         }
     }
-    pub(crate) async fn allowed(&self, scope: &Scope, key: &str) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub(crate) async fn allowed(&self, db: &Db, scope: &Scope, key: &str) -> Result<bool> {
+        let client = db.get().await?;
         match bilibi_authz::authorize_key(&**client, scope, key).await {
             Ok(()) => Ok(true),
             Err(Error::Forbidden) => Ok(false),
             Err(error) => Err(error),
         }
     }
-    pub(crate) async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.db.get().await?;
+    pub(crate) async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display.display(&**client, scope, None, locale).await
     }

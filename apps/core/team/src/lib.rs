@@ -53,8 +53,8 @@ inventory::submit! {Module{
     dependencies:&["base/agent_api","base/authz","base/database","base/datetime","base/grid","base/locale","base/menu","base/module_registry","base/picklists","base/ports","base/records","base/tenancy","base/ui","core/company","core/user"],
     migrations:&[("core-team-001-teams",include_str!("../migrations/001-teams.sql"))],
     services:&[
-        Service{id:SERVICE,factory:|s|{let teams=Arc::new(Teams{picklists:s.get(bilibi_picklists::SERVICE)?,authentication:s.get("base/tenancy.authentication")?,grants:s.get("base/authz.grants")?});operations::bind(s.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),teams.clone())?;Ok(teams)}},
-        Service{id:PAGES,factory:|s|Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope,bilibi_database::Error>(Arc::new(web::Pages{db:s.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),teams:s.get(SERVICE)?,users:s.get("core/user.accounts")?,picklists:s.get(bilibi_picklists::SERVICE)?,parties:s.get("base/tenancy.parties")?,records:s.get(bilibi_records::SERVICE)?,contracts:s.get(bilibi_agent_api::page::SERVICE)?,views:s.get("base/grid.page_views")?,display:s.get("base/datetime.display")?,locales:s.get("base/locale.locales")?}))))},
+        Service{id:SERVICE,factory:|s|{let teams=Arc::new(Teams{picklists:s.get(bilibi_picklists::SERVICE)?,authentication:s.get("base/tenancy.authentication")?,grants:s.get("base/authz.grants")?});operations::bind(teams.clone())?;Ok(teams)}},
+        Service{id:PAGES,factory:|s|Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope,bilibi_database::Error>(Arc::new(web::Pages{teams:s.get(SERVICE)?,users:s.get("core/user.accounts")?,picklists:s.get(bilibi_picklists::SERVICE)?,parties:s.get("base/tenancy.parties")?,records:s.get(bilibi_records::SERVICE)?,contracts:s.get(bilibi_agent_api::page::SERVICE)?,views:s.get("base/grid.page_views")?,display:s.get("base/datetime.display")?,locales:s.get("base/locale.locales")?}))))},
     ],
 }}
 inventory::submit! {Contribution::new(VOCABULARY,"core/team",provenance!(),&VocabularyContribution{

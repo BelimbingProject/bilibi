@@ -9,7 +9,7 @@ use bilibi_authz::{
     CapabilityDefinition as C, EngagementRole, RoleDefinition, SystemPrincipalDefinition,
     VocabularyContribution, ENGAGEMENT_ROLES, VOCABULARY,
 };
-use bilibi_database::{pool, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::{Authentication, Scope};
 use std::sync::Arc;
@@ -103,7 +103,6 @@ impl bilibi_agent_api::plans::PlanAuthority for ProofIdentity {
 }
 
 struct Proof {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     grants: Arc<Grants>,
     admin: Scope,
@@ -116,10 +115,7 @@ impl Proof {
         assigned: bool,
         bounds: &Assignment,
     ) -> Result<()> {
-        let mut client = self
-            .db
-            .get_detached("the walkthrough's own checking connection")
-            .await?;
+        let mut client = bilibi_walkthrough_fixture::checking().await?;
         let mut tx = self
             .boundary
             .begin(
@@ -132,8 +128,8 @@ impl Proof {
             .await?;
         tx.commit().await
     }
-    async fn read(&self, scope: &Scope, company: i64, allowed: bool) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn read(&self, db: &Db, scope: &Scope, company: i64, allowed: bool) -> Result<()> {
+        let client = db.get().await?;
         let result = bilibi_company::authorize_work_target(&**client, scope, company, VIEW).await;
         assert_eq!(
             result.is_ok(),
@@ -168,24 +164,24 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             "Set BILIBI_ASSIGNMENT_PROOF=disposable on a fresh migrated/seeded database.".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &std::env::var("APP_ORIGIN")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &std::env::var("APP_ORIGIN")?)?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     grants
-        .reconcile()
+        .reconcile(db)
         .await
         .map_err(|e| format!("reconciliation: {e}"))?;
     let users = app
         .services
         .get::<bilibi_user::UserService>("core/user.accounts")?;
     println!("Fixture installed and role vocabulary reconciled.");
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let admin = auth.authenticate(&**client, 1, 4, String::new()).await?;
     let first = auth.authenticate(&**client, 1, 1, String::new()).await?;
     let second = auth.authenticate(&**client, 1, 7, String::new()).await?;
@@ -211,7 +207,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             };
             if !bilibi_company::reachable(&**client, worker, company.try_into()?).await? {
                 users
-                    .set_desk(&admin, company, person, true)
+                    .set_desk(db, &admin, company, person, true)
                     .await
                     .map_err(|e| format!("desk company {company}, Person {person}: {e}"))?;
             }
@@ -242,7 +238,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .get(0);
     drop(client);
     let proof = Proof {
-        db: db.clone(),
         boundary: app.services.get("base/database.mutations")?,
         grants: grants.clone(),
         admin,
@@ -286,28 +281,28 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     proof
         .assign(first.user(), reader, true, &indefinite)
         .await?;
-    proof.read(&first, 1, true).await?;
+    proof.read(db, &first, 1, true).await?;
     println!("Both dates are optional; a company engagement may start now with no end date.");
     proof.assign(first.user(), reader, true, &bounds).await?;
-    proof.read(&first, 1, true).await?;
-    proof.read(&first, 2, false).await?;
-    proof.read(&second, 1, false).await?;
+    proof.read(db, &first, 1, true).await?;
+    proof.read(db, &first, 2, false).await?;
+    proof.read(db, &second, 1, false).await?;
     other = bounds.clone();
     other.company_id = Some(2);
     proof.assign(second.user(), reader, true, &other).await?;
-    proof.read(&second, 2, true).await?;
-    proof.read(&second, 1, false).await?;
+    proof.read(db, &second, 2, true).await?;
+    proof.read(db, &second, 1, false).await?;
     let client = db.get().await?;
     let other_current = auth
         .reprove_work_company(&**client, &second, 1.try_into()?)
         .await?;
-    drop(client);
+    db.release();
     let registry = app
         .services
         .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let answer = registry
         .read(
-            &db,
+            db,
             &other_current,
             COMPANY_READ,
             &serde_json::json!({"company_id":2}),
@@ -317,7 +312,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     assert_eq!(other_current.current_company().map(|id| id.get()), Some(1));
     assert!(registry
         .read(
-            &db,
+            db,
             &second,
             COMPANY_READ,
             &serde_json::json!({"company_id":1})
@@ -331,6 +326,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     for (company, valid) in [(2, true), (1, false)] {
         let review = plans
             .preview(
+                db,
                 &ProofIdentity(other_current.clone()),
                 &[bilibi_agent_api::plans::PlannedOperation {
                     key: COMPANY_REVIEW.into(),
@@ -350,33 +346,34 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("Two people with desks in both companies retain different company grants.");
     proof.assign(first.user(), reader, true, &other).await?;
     proof.assign(first.user(), reader, false, &bounds).await?;
-    proof.read(&first, 1, false).await?;
-    proof.read(&first, 2, true).await?;
+    proof.read(db, &first, 1, false).await?;
+    proof.read(db, &first, 2, true).await?;
     proof.assign(first.user(), reader, true, &bounds).await?;
     bounds.valid_from = Some("9999-01-01".into());
     bounds.valid_until = Some("9999-12-31".into());
     proof.assign(first.user(), reader, true, &bounds).await?;
-    proof.read(&first, 1, false).await?;
+    proof.read(db, &first, 1, false).await?;
     bounds.valid_from = Some("2000-01-01".into());
     bounds.valid_until = Some("2000-01-01".into());
     proof.assign(first.user(), reader, true, &bounds).await?;
-    proof.read(&first, 1, false).await?;
+    proof.read(db, &first, 1, false).await?;
     println!(
         "Exact-company revocation, future start and inclusive end dates recheck retained scopes."
     );
     grants
         .set_direct(
+            db,
             &proof.admin,
             second.user(),
             VIEW,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    proof.read(&second, 2, false).await?;
+    proof.read(db, &second, 2, false).await?;
     grants
-        .set_direct(&proof.admin, second.user(), VIEW, None)
+        .set_direct(db, &proof.admin, second.user(), VIEW, None)
         .await?;
-    proof.read(&second, 2, true).await?;
+    proof.read(db, &second, 2, true).await?;
     proof
         .assign(first.user(), global, true, &Assignment::default())
         .await?;
@@ -420,9 +417,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .await?
         .get(0);
-    drop(client);
+    db.release();
     grants
         .set_direct(
+            db,
             &proof.admin,
             first.user(),
             "admin.authz.role.update",
@@ -433,6 +431,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     grants
         .set_direct(
+            db,
             &proof.admin,
             first.user(),
             "admin.authz.system-principal.grant",
@@ -445,10 +444,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let delegated = auth
         .reprove_work_company(&**client, &first, 2.try_into()?)
         .await?;
-    drop(client);
+    db.release();
     assert!(matches!(
         grants
             .set_direct(
+                db,
                 &delegated,
                 second.user(),
                 VIEW,
@@ -461,19 +461,23 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ));
     assert!(matches!(
         grants
-            .assign_role(&delegated, second.user(), context_role, true)
+            .assign_role(db, &delegated, second.user(), context_role, true)
             .await,
         Err(Error::Forbidden)
     ));
     assert!(matches!(
         grants
-            .set_system(&delegated, "reference-engagement-reader", VIEW, Some(true))
+            .set_system(
+                db,
+                &delegated,
+                "reference-engagement-reader",
+                VIEW,
+                Some(true)
+            )
             .await,
         Err(Error::Forbidden)
     ));
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = proof
         .boundary
         .begin(
@@ -495,7 +499,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ));
     drop(tx);
     drop(client);
-    proof.read(&second, 1, false).await?;
+    proof.read(db, &second, 1, false).await?;
     println!("Company-limited authority cannot become an unscoped role, direct grant, provider mapping or named-principal grant.");
 
     // #537: taking access away is bounded. The delegated administrator holds
@@ -508,16 +512,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .await?
         .get(0);
-    drop(client);
+    db.release();
     assert!(matches!(
         grants
-            .assign_role(&delegated, proof.admin.user(), full, false)
+            .assign_role(db, &delegated, proof.admin.user(), full, false)
             .await,
         Err(Error::Forbidden)
     ));
     assert!(matches!(
         grants
             .set_direct(
+                db,
                 &delegated,
                 proof.admin.user(),
                 "companies.view",
@@ -539,7 +544,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[&proof.admin.user()],
         )
         .await?;
-    drop(client);
+    db.release();
     let last = proof
         .assign(proof.admin.user(), full, false, &Assignment::default())
         .await;
@@ -552,7 +557,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
     }
-    drop(client);
+    db.release();
     assert!(matches!(last, Err(Error::Refused(_))), "{last:?}");
     println!("A narrower role administrator cannot remove a full-access role or deny a full-access account; the last full-access assignment stays.");
 
@@ -581,7 +586,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     drop(client);
     let sole = grants
-        .assign_role(&second, second.user(), owner_role, false)
+        .assign_role(db, &second, second.user(), owner_role, false)
         .await;
     let client = db.get().await?;
     client
@@ -592,7 +597,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     drop(client);
     let shared = grants
-        .assign_role(&second, second.user(), owner_role, false)
+        .assign_role(db, &second, second.user(), owner_role, false)
         .await;
     let client = db.get().await?;
     client
@@ -619,9 +624,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "The only Tenant Owner cannot remove their own role; with a second Tenant Owner they can."
     );
 
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = proof
         .boundary
         .begin(
@@ -693,9 +696,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "base.authz.role_capability.set",
         "base.authz.system_principal.set",
     );
-    let mut first_client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut first_client = bilibi_walkthrough_fixture::checking().await?;
     let mut first_tx = proof
         .boundary
         .begin(
@@ -712,13 +713,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let second_edit = async {
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = proof
             .boundary
-            .begin(
-                &mut client,
-                proof.admin.mutation_context("step_up.mode.save"),
-            )
+            .begin(client, proof.admin.mutation_context("step_up.mode.save"))
             .await?;
         step_up
             .set_mode(
@@ -748,13 +746,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         chosen.contains(&role_key) && chosen.contains(&principal_key),
         "{chosen:?}"
     );
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = proof
         .boundary
-        .begin(
-            &mut client,
-            proof.admin.mutation_context("step_up.mode.save"),
-        )
+        .begin(client, proof.admin.mutation_context("step_up.mode.save"))
         .await?;
     step_up
         .set_mode(&mut tx, &proof.admin, role_key, None)

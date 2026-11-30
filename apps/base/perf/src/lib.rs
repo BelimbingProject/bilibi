@@ -28,7 +28,6 @@ pub use recorder::{
 pub use sample::{valid_identity, Kind, Outcome, Process, Sample, SizeClass};
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::Db;
 use bilibi_module_registry::{Contribution, Module, Provenance, RegistryError, Service};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Settings, ValueType, DEFINITIONS};
 use serde_json::json;
@@ -134,7 +133,7 @@ inventory::submit! {
                 let modules = bilibi_module_registry::discover()?;
                 let catalog = bilibi_module_registry::Catalog::discover(&modules)?;
                 Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(diagnostics_web::Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
+
                     settings: services.get("base/settings.store")?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
@@ -143,7 +142,6 @@ inventory::submit! {
             } },
             Service { id: "base/perf.recorder", factory: |services| {
                 let recorder = Recorder::new(
-                    services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     services.get::<Settings>("base/settings.store")?,
                     Config::default(),
                 ).map_err(|error| RegistryError::Service(error.to_string()))?;
@@ -152,7 +150,7 @@ inventory::submit! {
             Service { id: "base/perf.pages", factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
                     recorder: services.get("base/perf.recorder")?,
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
+
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                 }))))
@@ -164,7 +162,6 @@ inventory::submit! {
                 Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(retention::AuthzRetention {
                     schedule: services.get("base/schedule.store")?,
                     settings: services.get::<Settings>("base/settings.store")?,
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 }))))
             } },
             Service { id: "base/perf.retention", factory: |services| {

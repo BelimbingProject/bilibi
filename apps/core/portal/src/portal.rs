@@ -16,7 +16,6 @@ use bilibi_ui::{
 use std::sync::Arc;
 
 pub struct Pages {
-    pub db: Db,
     pub access: Arc<PortalService>,
     pub users: Arc<bilibi_user::UserService>,
 }
@@ -31,41 +30,43 @@ impl Pages {
     /// take the address to return to from the query.
     async fn two_factor(
         &self,
+        db: &Db,
         request: &PageRequest<'_, PortalScope>,
         portal: &PortalScope,
     ) -> Result<Option<Box<dyn LiveState<PortalScope, Error>>>> {
         Ok(match request.operation {
             "two_factor" => Some(Box::new(
-                bilibi_user::PortalTwoFactor::new(self.users.clone(), portal, request.query)
+                bilibi_user::PortalTwoFactor::new(db, self.users.clone(), portal, request.query)
                     .await?,
             )),
             "confirm" => Some(Box::new(
-                bilibi_user::PortalConfirm::new(self.users.clone(), portal, request.query).await?,
+                bilibi_user::PortalConfirm::new(db, self.users.clone(), portal, request.query)
+                    .await?,
             )),
             _ => None,
         })
     }
-    async fn authorize(&self, portal: &PortalScope) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn authorize(&self, db: &Db, portal: &PortalScope) -> Result<()> {
+        let client = db.get().await?;
         bilibi_authz::authorize_portal(&**client, portal, PORTAL_ACCOUNT).await
     }
     /// The company the customer signs in through, by its display name.
-    async fn company(&self, portal: &PortalScope) -> Result<Option<String>> {
+    async fn company(&self, db: &Db, portal: &PortalScope) -> Result<Option<String>> {
         let Some(organisation) = portal.organisation() else {
             return Ok(None);
         };
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(
             bilibi_company::identity(&**client, portal.scope(), organisation.get())
                 .await?
                 .map(|identity| identity.display_name),
         )
     }
-    async fn home(&self, portal: &PortalScope) -> Result<Html> {
+    async fn home(&self, db: &Db, portal: &PortalScope) -> Result<Html> {
         let scope = portal.scope();
         let title = self
             .access
-            .site_of(portal)
+            .site_of(db, portal)
             .await?
             .map_or_else(|| scope.tenant_name.clone(), |site| site.title);
         let mut body = render(&Header {
@@ -73,7 +74,7 @@ impl Pages {
             subtitle: "Your customer portal",
             ..Header::default()
         })?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let notice = self
             .access
             .templates
@@ -108,10 +109,10 @@ impl Pages {
         })?);
         Ok(body)
     }
-    async fn account(&self, portal: &PortalScope) -> Result<Html> {
+    async fn account(&self, db: &Db, portal: &PortalScope) -> Result<Html> {
         let scope = portal.scope();
-        let company = self.company(portal).await?;
-        let site = self.access.site_of(portal).await?;
+        let company = self.company(db, portal).await?;
+        let site = self.access.site_of(db, portal).await?;
         let mut body = render(&Header {
             title: Html::text("My account"),
             subtitle: "The details you sign in with",
@@ -182,10 +183,11 @@ impl Page<PortalScope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, PortalScope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let portal = request.scope.ok_or(Error::Unauthorized)?;
-            self.authorize(portal).await?;
-            if let Some(mut state) = self.two_factor(&request, portal).await? {
+            self.authorize(request.db, portal).await?;
+            if let Some(mut state) = self.two_factor(request.db, &request, portal).await? {
                 let body = state
                     .update(LiveRequest {
+                        db: request.db,
                         scope: portal,
                         credential: "",
                         input: LiveInput::Refresh,
@@ -198,8 +200,11 @@ impl Page<PortalScope, Error> for Pages {
                 });
             }
             let (id, body) = match request.operation {
-                "home" => ("portal-home-page", self.home(portal).await?),
-                "account" => ("portal-account-page", self.account(portal).await?),
+                "home" => ("portal-home-page", self.home(request.db, portal).await?),
+                "account" => (
+                    "portal-account-page",
+                    self.account(request.db, portal).await?,
+                ),
                 _ => return Err(Error::NotFound),
             };
             let html = render(&bilibi_ui::Page {
@@ -224,8 +229,8 @@ impl Page<PortalScope, Error> for Pages {
                 return Ok(None);
             }
             let portal = request.scope.ok_or(Error::Unauthorized)?;
-            self.authorize(portal).await?;
-            self.two_factor(&request, portal).await
+            self.authorize(request.db, portal).await?;
+            self.two_factor(request.db, &request, portal).await
         })
     }
 }

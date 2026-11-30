@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 bilibi-database.workspace = true
+bilibi-database-pool.workspace = true
 bilibi-security.workspace = true
 bilibi-ui.workspace = true
 # The Core modules every application runs: the host declares them as a Domain

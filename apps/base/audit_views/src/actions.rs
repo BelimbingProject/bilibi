@@ -117,7 +117,6 @@ fn builtins() -> Vec<BuiltinColumn> {
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub boundary: Arc<MutationBoundary>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
@@ -192,15 +191,15 @@ impl Actions {
     /// Reads the page, the reader's clock and what the reader may manage. An
     /// out-of-range page (a stale link, a shrunk filter) lands on the last real
     /// page instead of an empty one with no pager.
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let mut client = self.pages.db.get().await?;
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        let client = db.get_mut().await?;
         let display = self.pages.display(&**client, scope).await?;
         let can_manage = effective_capabilities(&**client, scope)
             .await?
             .contains(MANAGE);
         let (since, until, range_error) = self.period.resolve(&display);
         let mut page =
-            bilibi_audit::list_actions(&mut client, scope, &self.query(since, until)).await?;
+            bilibi_audit::list_actions(&mut *client, scope, &self.query(since, until)).await?;
         // A read that timed out has no total to clamp against.
         if !page.timed_out
             && self
@@ -208,7 +207,7 @@ impl Actions {
                 .clamp_to_last_page(page.total_entries.div_ceil(self.list.page_size), true)
         {
             page =
-                bilibi_audit::list_actions(&mut client, scope, &self.query(since, until)).await?;
+                bilibi_audit::list_actions(&mut *client, scope, &self.query(since, until)).await?;
         }
         // The rows changed: ListColumns forgets an unfinished add box.
         self.columns
@@ -225,7 +224,7 @@ impl Actions {
     /// Flips one action's retention. `can_manage` only shows the control; this
     /// asks the capability again, so a grant removed after the page opened
     /// still refuses.
-    async fn toggle_retain(&mut self, scope: &Scope, id: Option<&str>) -> Result<()> {
+    async fn toggle_retain(&mut self, db: &mut Db, scope: &Scope, id: Option<&str>) -> Result<()> {
         let Some(id) = id
             .and_then(|id| id.parse::<i64>().ok())
             .filter(|id| *id > 0)
@@ -233,15 +232,12 @@ impl Actions {
             self.flash = Some(NOT_UPDATED.into());
             return Ok(());
         };
-        let mut client = self.pages.db.get().await?;
+        let client = db.get_mut().await?;
         let outcome: Result<bool> = async {
             let mut tx = self
                 .pages
                 .boundary
-                .begin(
-                    &mut client,
-                    scope.mutation_context("audit.action.retention"),
-                )
+                .begin(client, scope.mutation_context("audit.action.retention"))
                 .await?;
             // Decided inside the write's own transaction, so a grant removed
             // a moment ago cannot slip between the check and the write.
@@ -276,9 +272,9 @@ impl Actions {
         Ok(())
     }
 
-    async fn view(&mut self, scope: &Scope, requery: bool) -> Result<String> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
         if requery || self.shown.is_none() {
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         }
         let shown = self.shown.as_ref().ok_or(Error::Internal)?;
         let mut flash = bilibi_ui::NO_FLASH;
@@ -538,7 +534,7 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let html = Actions::new(self.clone(), request.query)?
-                .view(scope, true)
+                .view(request.db, scope, true)
                 .await?;
             Ok(PageBody {
                 html,
@@ -597,7 +593,8 @@ impl LiveState<Scope, Error> for Actions {
                             }
                         }
                         Some("toggle_retain") => {
-                            self.toggle_retain(request.scope, get("id")).await?
+                            self.toggle_retain(request.db, request.scope, get("id"))
+                                .await?
                         }
                         Some("clear-flash") => {
                             if get("key") == Some("error") {
@@ -608,7 +605,7 @@ impl LiveState<Scope, Error> for Actions {
                         Some("browser_timezone") => self.period.browser_timezone(get("timezone")),
                         Some(kind) => {
                             let display = {
-                                let client = self.pages.db.get().await?;
+                                let client = request.db.get().await?;
                                 self.pages.display(&**client, request.scope).await?
                             };
                             match self.period.event(kind, event, &display)? {
@@ -621,7 +618,7 @@ impl LiveState<Scope, Error> for Actions {
                     }
                 }
             }
-            let html = self.view(request.scope, requery).await?;
+            let html = self.view(request.db, request.scope, requery).await?;
             let mut query = self.list.to_params();
             query.extend(self.period.url());
             Ok(LiveBody {

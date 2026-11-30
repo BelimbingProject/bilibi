@@ -38,21 +38,21 @@ fn columns() -> Vec<BuiltinColumn> {
 }
 /// The imported countries (`"Name (ISO)"`, ISO). An empty choice is a set
 /// kept for no one place.
-pub(super) async fn countries(geonames: &Geonames) -> Result<Vec<Choice>> {
+pub(super) async fn countries(db: &Db, geonames: &Geonames) -> Result<Vec<Choice>> {
     Ok(geonames
-        .country_options()
+        .country_options(db)
         .await?
         .into_iter()
         .map(|(label, iso)| Choice::new(label, iso))
         .collect())
 }
 /// The divisions of `country`, name first and code after; none without one.
-pub(super) async fn divisions(geonames: &Geonames, country: &str) -> Result<Vec<Choice>> {
+pub(super) async fn divisions(db: &Db, geonames: &Geonames, country: &str) -> Result<Vec<Choice>> {
     if country.is_empty() {
         return Ok(Vec::new());
     }
     Ok(geonames
-        .admin1_options(country, false)
+        .admin1_options(db, country, false)
         .await?
         .into_iter()
         .map(|(name, code)| Choice::new(name, code.clone()).detail(code))
@@ -100,14 +100,14 @@ impl Sets {
             redirect: None,
         })
     }
-    async fn place_choices(&mut self, country: &str) -> Result<()> {
+    async fn place_choices(&mut self, db: &Db, country: &str) -> Result<()> {
         if self.countries.is_empty() {
-            self.countries = countries(&self.pages.geonames).await?;
+            self.countries = countries(db, &self.pages.geonames).await?;
         }
         if self.divisions.0 != country {
             self.divisions = (
                 country.to_owned(),
-                divisions(&self.pages.geonames, country).await?,
+                divisions(db, &self.pages.geonames, country).await?,
             );
         }
         Ok(())
@@ -119,11 +119,11 @@ impl Sets {
             page_size: self.list.page_size as i64,
         }
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let mut page = self
             .pages
             .calendars
-            .holiday_sets(scope, &self.listing())
+            .holiday_sets(db, scope, &self.listing())
             .await;
         if let Ok(rows) = &page {
             let last = (rows.total as u64).div_ceil(self.list.page_size);
@@ -131,7 +131,7 @@ impl Sets {
                 page = self
                     .pages
                     .calendars
-                    .holiday_sets(scope, &self.listing())
+                    .holiday_sets(db, scope, &self.listing())
                     .await;
             }
         }
@@ -144,7 +144,13 @@ impl Sets {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "filters" => self.list.apply_filters(&form(value, FILTERS_FORM)?),
             "page" => self
@@ -159,12 +165,12 @@ impl Sets {
             },
             "clear-flash" => self.flash.dismiss(text(value, "key")),
             "new" => {
-                if !self.pages.allowed(scope, MANAGE).await? {
+                if !self.pages.allowed(db, scope, MANAGE).await? {
                     self.flash.put(StatusKind::Error, DENIED);
                     return Ok(());
                 }
                 self.flash.clear();
-                self.place_choices("").await?;
+                self.place_choices(db, "").await?;
                 self.draft = Some(Draft::default());
             }
             "close_new" => self.draft = None,
@@ -179,18 +185,24 @@ impl Sets {
                     values.remove("admin1_code");
                 }
                 let country = values.get("country_iso").cloned().unwrap_or_default();
-                self.place_choices(&country).await?;
+                self.place_choices(db, &country).await?;
                 self.draft = Some(Draft {
                     values,
                     errors: BTreeMap::new(),
                 });
             }
-            "create_holiday_set" => self.create(scope, credential, value).await?,
+            "create_holiday_set" => self.create(db, scope, credential, value).await?,
             _ => return Err(Error::Invalid),
         }
         Ok(())
     }
-    async fn create(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn create(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let posted = form(value, "set")?;
         let field = |key: &str| posted.get(key).map_or("", String::as_str).trim().to_owned();
         let code = field("code");
@@ -204,6 +216,7 @@ impl Sets {
         match self
             .pages
             .submit(
+                db,
                 scope,
                 credential,
                 "create_holiday_set",
@@ -320,9 +333,9 @@ impl Sets {
         })
     }
 
-    async fn view(&self, scope: &Scope) -> Result<String> {
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
         let (can_view, can_manage) = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             let held = effective_capabilities(&**client, scope).await?;
             (held.contains(VIEW), held.contains(MANAGE))
         };
@@ -452,7 +465,8 @@ impl LiveState<Scope, Error> for Sets {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
             if let Some(path) = self.redirect.take() {
@@ -462,8 +476,8 @@ impl LiveState<Scope, Error> for Sets {
                     ..LiveBody::default()
                 });
             }
-            self.load(request.scope).await?;
-            let html = self.view(request.scope).await?;
+            self.load(request.db, request.scope).await?;
+            let html = self.view(request.db, request.scope).await?;
             Ok(body(html, self.list.to_params(), self.entries.len(), ""))
         })
     }

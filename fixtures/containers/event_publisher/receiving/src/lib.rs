@@ -39,7 +39,6 @@ inventory::submit! {
         services: &[Service { id: "event_publisher/receiving.commands", factory: |services| {
             Ok(Arc::new(HandlerService(Arc::new(Commands {
                 events: services.get(bilibi_events::SERVICE)?,
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             }))))
         } }],
     }
@@ -181,15 +180,19 @@ pub async fn return_goods(
 
 struct Commands {
     events: Arc<Events>,
-    db: Db,
 }
 impl Handler for Commands {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let result = async {
-                let mut client = self.db.get().await?;
+                let client = db.get_mut().await?;
                 let mut tx = execution
-                    .begin(&mut client, "event_publisher.receiving.command")
+                    .begin(&mut *client, "event_publisher.receiving.command")
                     .await?;
                 let field = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
                 let recorded = match field("action") {

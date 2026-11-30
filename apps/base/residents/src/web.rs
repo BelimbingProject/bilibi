@@ -67,7 +67,6 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub residents: Arc<Residents>,
     pub tenants: Arc<Tenants>,
     pub display: Arc<DisplayPolicy>,
@@ -173,7 +172,7 @@ impl Index {
         Ok(())
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
         let filter = Filter {
             search: self.state.search.clone(),
@@ -181,7 +180,7 @@ impl Index {
         };
         // The facade decides the operator and the capability on every render.
         let (display, found, proof) = {
-            let client = pages.db.get().await?;
+            let client = db.get().await?;
             let list =
                 |page: u64, size: u64| pages.residents.list(&**client, scope, &filter, page, size);
             let mut found = list(self.state.page, self.state.page_size).await?;
@@ -204,7 +203,7 @@ impl Index {
         let mut names: HashMap<i64, String> = HashMap::new();
         for status in &found.entries {
             if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(status.tenant) {
-                if let Ok(Some(tenant)) = pages.tenants.fetch(&proof, status.tenant).await {
+                if let Ok(Some(tenant)) = pages.tenants.fetch(db, &proof, status.tenant).await {
                     slot.insert(tenant.name);
                 }
             }
@@ -398,7 +397,7 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Params(values) => self.state = parse(values)?,
                 LiveInput::Event(value) => self.event(value)?,
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -426,7 +425,7 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut index = Index::new(self.clone(), request.query)?;
-            let html = index.render(scope).await?;
+            let html = index.render(request.db, scope).await?;
             Ok(PageBody {
                 html,
                 live: true,

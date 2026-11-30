@@ -15,7 +15,6 @@ use bilibi_base::{
     module_registry::{self, Consumer, Contribution, Provenance},
     tenancy::Authentication,
 };
-use bilibi_database::pool;
 use grid::{Field, FieldType as T};
 use tokio_postgres::Client;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -123,9 +122,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_GRID_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_GRID_DEMO=disposable for this fixture walkthrough".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35566")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35566")?;
     println!("== Boot validated the installed catalog (capabilities exist, links resolve)");
     let installed = grid::installed()?;
     for table in installed.tables() {
@@ -141,10 +142,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    grants.reconcile(db).await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let client: &Client = &client;
     seed(client).await?;
     let manager = auth.authenticate(client, 1, 1, String::new()).await?;
@@ -162,6 +161,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     grants
         .set_direct(
+            db,
             &admin,
             viewer.user(),
             "grid.reference.view",
@@ -173,7 +173,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         &Catalog::for_scope(client, &viewer).await?,
     );
     grants
-        .set_direct(&admin, viewer.user(), "grid.reference.view", None)
+        .set_direct(db, &admin, viewer.user(), "grid.reference.view", None)
         .await?;
 
     println!("== Column paths: fields, one-links, many-link rollups");
@@ -204,6 +204,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // grant-all administrators never see this table in the other steps.
     grants
         .set_direct(
+            db,
             &admin,
             staff.user(),
             "reference.broken.view",
@@ -231,7 +232,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     client.execute("DELETE FROM platform_operator", &[]).await?;
     grants
-        .set_direct(&admin, staff.user(), "reference.broken.view", None)
+        .set_direct(db, &admin, staff.user(), "reference.broken.view", None)
         .await?;
     println!("== Refusals are typed; a link to a table the actor cannot read is simply absent");
     for spec in [
@@ -376,13 +377,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "unit_cost",
     );
     println!("admin (grant-all) holding the viewer role is masked too:");
-    grants.assign_role(&admin, admin.user(), 2, true).await?;
+    grants
+        .assign_role(db, &admin, admin.user(), 2, true)
+        .await?;
     describe(
         &Catalog::for_scope(client, &admin).await?,
         "reference_items",
         "unit_cost",
     );
-    grants.assign_role(&admin, admin.user(), 2, false).await?;
+    grants
+        .assign_role(db, &admin, admin.user(), 2, false)
+        .await?;
     println!("admin after the role is revoked, live:");
     describe(
         &Catalog::for_scope(client, &admin).await?,

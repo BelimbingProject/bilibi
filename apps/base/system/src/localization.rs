@@ -1,5 +1,6 @@
 use super::{render, Pages, LOCALIZATION_MANAGE};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_locale::{Resolved, Source, SUPPORTED};
 use bilibi_tenancy::Scope;
@@ -20,18 +21,18 @@ impl Editor {
     pub(super) fn new(pages: Pages) -> Self {
         Self { pages, flash: None }
     }
-    async fn save(&self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn save(&self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let locale = value
             .get("localization[locale]")
             .and_then(Value::as_str)
             .filter(|locale| bilibi_locale::supports(locale))
             .ok_or(Error::Invalid)?;
-        let mut client = self.pages.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .pages
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("system.localization.save"),
             )
             .await?;
@@ -43,8 +44,8 @@ impl Editor {
             .await?;
         tx.commit().await
     }
-    pub(super) async fn body(&self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    pub(super) async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         // The installation screen must never display the actor's own override.
         let resolved = self
             .pages
@@ -116,14 +117,14 @@ impl LiveState<Scope, Error> for Editor {
             // Host route guards also run on refresh/event/params. Keep the
             // owner guard for direct page service callers and future adapters.
             self.pages
-                .authorize(request.scope, LOCALIZATION_MANAGE)
+                .authorize(request.db, request.scope, LOCALIZATION_MANAGE)
                 .await?;
             let mut notice = String::new();
             if let LiveInput::Event(value) = request.input {
                 if value.get("type").and_then(Value::as_str) != Some("save_locale") {
                     return Err(Error::Invalid);
                 }
-                let (kind, message) = match self.save(request.scope, value).await {
+                let (kind, message) = match self.save(request.db, request.scope, value).await {
                     Ok(()) => (StatusKind::Success, "Installation locale saved."),
                     Err(Error::Invalid) => (StatusKind::Error, "Choose a supported locale."),
                     Err(Error::Forbidden) => (
@@ -136,7 +137,7 @@ impl LiveState<Scope, Error> for Editor {
                 self.flash = Some((kind, message.into()));
             }
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 notice,
                 ..LiveBody::default()
             })

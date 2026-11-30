@@ -80,6 +80,7 @@ mmdb-writer = "0.1.0"
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 bilibi-web = { path = "apps/web" }
 bilibi-database = { path = "apps/base/database" }
+bilibi-database-pool = { path = "apps/base/database/pool" }
 bilibi-audit = { path = "apps/base/audit" }
 bilibi-security = { path = "apps/base/security" }
 bilibi-ui = { path = "apps/base/ui" }

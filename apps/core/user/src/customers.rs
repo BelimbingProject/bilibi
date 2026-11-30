@@ -8,6 +8,7 @@ use crate::{
     password, AccountError, CredentialError, UserService,
 };
 use bilibi_affiliation::identity::account_standing as affiliation_standing;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::{AffiliationId, PersonId};
 use bilibi_tenancy::{AccountKind, Scope};
@@ -322,6 +323,7 @@ impl UserService {
     /// reset page (`/portal/reset/{token}`) on the public site at `origin`.
     pub async fn request_portal_password_reset(
         &self,
+        db: &mut Db,
         tenant: i64,
         origin: &str,
         email: &str,
@@ -329,13 +331,14 @@ impl UserService {
         if tenant <= 0 || !crate::reset::origin_shaped(origin) {
             return Err(CredentialError::Rejected);
         }
-        self.request_reset(Audience::Customer { tenant }, Some(origin), email)
+        self.request_reset(db, Audience::Customer { tenant }, Some(origin), email)
             .await
     }
 
     /// Check the customer's reset link before showing password fields.
     pub async fn portal_reset_link_valid(
         &self,
+        db: &Db,
         tenant: i64,
         email: &str,
         token: &str,
@@ -343,7 +346,7 @@ impl UserService {
         if tenant <= 0 {
             return Ok(false);
         }
-        self.reset_link_valid_for(Audience::Customer { tenant }, email, token)
+        self.reset_link_valid_for(db, Audience::Customer { tenant }, email, token)
             .await
     }
 
@@ -351,6 +354,7 @@ impl UserService {
     /// the customers of `tenant` only.
     pub async fn portal_reset_password(
         &self,
+        db: &mut Db,
         tenant: i64,
         email: &str,
         token: &str,
@@ -359,7 +363,7 @@ impl UserService {
         if tenant <= 0 {
             return Err(CredentialError::InvalidOrExpiredToken);
         }
-        self.reset(Audience::Customer { tenant }, email, token, new)
+        self.reset(db, Audience::Customer { tenant }, email, token, new)
             .await
     }
 }

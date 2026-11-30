@@ -155,7 +155,6 @@ fn own_builtins() -> Vec<BuiltinColumn> {
 }
 
 struct Core {
-    db: Db,
     sessions: Arc<Sessions>,
     mutations: Arc<MutationBoundary>,
     directory: Arc<PrincipalDirectory>,
@@ -165,7 +164,6 @@ struct Core {
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub fn new(
-        db: Db,
         sessions: Arc<Sessions>,
         mutations: Arc<MutationBoundary>,
         directory: Arc<PrincipalDirectory>,
@@ -173,7 +171,6 @@ impl Pages {
         locales: Arc<Locales>,
     ) -> Self {
         Self(Arc::new(Core {
-            db,
             sessions,
             mutations,
             directory,
@@ -286,8 +283,8 @@ impl Index {
         self.flash = Some((kind, message.into()));
     }
     /// The logged operator decision for one command. A refusal is a flash.
-    async fn allowed(&mut self, scope: &Scope) -> Result<bool> {
-        let client = self.core.db.get().await?;
+    async fn allowed(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         match authorize_operator(&**client, scope, MANAGE).await {
             Ok(_) => Ok(true),
             Err(Error::Forbidden) => {
@@ -297,7 +294,7 @@ impl Index {
             Err(error) => Err(error),
         }
     }
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.state.apply_filters(
@@ -332,10 +329,10 @@ impl Index {
             }
             "request_terminate" => {
                 let key = get("key").unwrap_or_default().to_owned();
-                if !self.allowed(scope).await? {
+                if !self.allowed(db, scope).await? {
                     return Ok(());
                 }
-                let client = self.core.db.get().await?;
+                let client = db.get().await?;
                 let current = self.core.sessions.identify(&**client, scope).await?;
                 let session = self.rows.iter().find(|row| row.key() == key).cloned();
                 match session {
@@ -354,17 +351,17 @@ impl Index {
             "terminate" => {
                 // The refusal comes first, so a revoked operator hears it even
                 // from a forged event.
-                if !self.allowed(scope).await? {
+                if !self.allowed(db, scope).await? {
                     return Ok(());
                 }
                 let Some(session) = self.pending.take() else {
                     return Ok(());
                 };
-                let mut client = self.core.db.get().await?;
+                let client = db.get_mut().await?;
                 let mut tx = self
                     .core
                     .mutations
-                    .begin(&mut client, scope.mutation_context("session.terminate"))
+                    .begin(&mut *client, scope.mutation_context("session.terminate"))
                     .await?;
                 let current = self.core.sessions.identify(tx.sql(), scope).await?;
                 let outcome = self
@@ -394,9 +391,9 @@ impl Index {
         Ok(())
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let core = self.core.clone();
-        let client = core.db.get().await?;
+        let client = db.get().await?;
         let current = core.sessions.identify(&**client, scope).await?;
         let can_manage = effective_capabilities(&**client, scope)
             .await?
@@ -415,7 +412,7 @@ impl Index {
             page = core.sessions.list(&**client, &query).await?;
             counts = PageCounts::new(query.page, query.page_size, page.total_entries);
         }
-        let names = self.names(&client, scope, &page.entries).await?;
+        let names = self.names(client, scope, &page.entries).await?;
         self.rows = page.entries.clone();
         if self.pending.as_ref().is_some_and(|held| held.id == current) {
             self.pending = None;
@@ -582,6 +579,7 @@ impl Index {
 
 impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             // Every input reads the rows again except a column operation
             // that only changes what is on screen, which `event` says.
@@ -589,9 +587,9 @@ impl LiveState<Scope, Error> for Index {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => self.state = parse(values)?,
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Event(value) => self.event(db, request.scope, value).await?,
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -647,7 +645,7 @@ impl Own {
         self.flash = Some((kind, message.into()));
     }
 
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.state.apply_filters(
@@ -682,7 +680,7 @@ impl Own {
             }
             "request_sign_out" => {
                 let key = get("key").unwrap_or_default();
-                let client = self.core.db.get().await?;
+                let client = db.get().await?;
                 let current = self.core.sessions.identify(&**client, scope).await?;
                 self.pending = self
                     .rows
@@ -692,7 +690,7 @@ impl Own {
                     .map(OwnPending::One);
             }
             "request_sign_out_others" => {
-                let client = self.core.db.get().await?;
+                let client = db.get().await?;
                 let current = self.core.sessions.identify(&**client, scope).await?;
                 let count = self.rows.iter().filter(|row| row.id != current).count();
                 self.pending = (count > 0).then_some(OwnPending::Others(count));
@@ -702,7 +700,7 @@ impl Own {
                 let Some(pending) = self.pending.take() else {
                     return Ok(());
                 };
-                let mut client = self.core.db.get().await?;
+                let client = db.get_mut().await?;
                 let action = match pending {
                     OwnPending::One(_) => "session.sign_out",
                     OwnPending::Others(_) => "session.sign_out_others",
@@ -710,7 +708,7 @@ impl Own {
                 let mut tx = self
                     .core
                     .mutations
-                    .begin(&mut client, scope.mutation_context(action))
+                    .begin(&mut *client, scope.mutation_context(action))
                     .await?;
                 let current = self.core.sessions.identify(tx.sql(), scope).await?;
                 match pending {
@@ -794,8 +792,8 @@ impl Own {
         .then_with(|| a.id.cmp(&b.id))
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        let client = self.core.db.get().await?;
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let current = self.core.sessions.identify(&**client, scope).await?;
         let display = self.display(&**client, scope).await?;
         self.rows = self.core.sessions.own_sessions(&**client, scope).await?;
@@ -1005,6 +1003,7 @@ impl Own {
 
 impl LiveState<Scope, Error> for Own {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             self.rows_changed = true;
             match request.input {
@@ -1013,9 +1012,9 @@ impl LiveState<Scope, Error> for Own {
                     self.state =
                         ListState::parse(values, OWN_SPEC.clone()).map_err(|_| Error::Internal)?
                 }
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Event(value) => self.event(db, request.scope, value).await?,
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -1037,6 +1036,7 @@ struct Panel {
 }
 impl LiveState<Scope, Error> for Panel {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             if !matches!(request.input, LiveInput::Refresh) {
                 return Err(Error::Invalid);
@@ -1047,7 +1047,7 @@ impl LiveState<Scope, Error> for Panel {
                     ..LiveBody::default()
                 });
             }
-            let client = self.core.db.get().await?;
+            let client = db.get().await?;
             let allowed = effective_capabilities(&**client, request.scope)
                 .await?
                 .contains(LIST);
@@ -1095,17 +1095,18 @@ impl Page<Scope, Error> for Pages {
         }
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let html = match request.operation {
                 "index" => {
                     Index::new(self.0.clone(), request.query)?
-                        .render(scope)
+                        .render(db, scope)
                         .await?
                 }
                 "own" => {
                     Own::new(self.0.clone(), request.query)?
-                        .render(scope)
+                        .render(db, scope)
                         .await?
                 }
                 _ => return Err(Error::NotFound),

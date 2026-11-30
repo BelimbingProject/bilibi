@@ -28,6 +28,8 @@ pub struct LinkRequest<'a> {
     pub content_type: Option<&'a str>,
     /// The bounded request body; empty for a GET.
     pub body: &'a [u8],
+    /// This request's unit of work (ADR 36), opened by the host.
+    pub db: &'a mut bilibi_database::Db,
 }
 impl LinkRequest<'_> {
     /// The bearer token from the path. Look it up by its digest, never by

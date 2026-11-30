@@ -214,7 +214,6 @@ fn cancelled(error: &tokio_postgres::Error) -> bool {
 
 /// The facade: the installed kinds and the one search behind every caller.
 pub struct Search {
-    db: Db,
     settings: Arc<Settings>,
     boundary: Arc<MutationBoundary>,
     kinds: &'static [Kind],
@@ -232,8 +231,8 @@ impl Search {
     /// Whether this person may search records, with the query length in
     /// force; read without a decision-log row, since the search box asks on
     /// every render of the shell and the search itself decides again, logged.
-    pub async fn offered(&self, scope: &Scope) -> Result<Option<usize>> {
-        let client = self.db.get().await?;
+    pub async fn offered(&self, db: &Db, scope: &Scope) -> Result<Option<usize>> {
+        let client = db.get().await?;
         if !bilibi_authz::effective_capabilities(&**client, scope)
             .await?
             .contains(SEARCH)
@@ -245,14 +244,43 @@ impl Search {
 
     /// The search box: the best records of each kind, up to the tenant's
     /// per-kind limit, grouped by kind.
-    pub async fn suggest(&self, scope: &Scope, text: &str) -> Result<Found> {
-        self.run(scope, text, Mode::Suggest).await
+    pub async fn suggest(&self, db: &mut Db, scope: &Scope, text: &str) -> Result<Found> {
+        self.run(db, scope, text, Mode::Suggest).await
+    }
+    /// [`Self::suggest`] in the caller's `REPEATABLE READ` transaction, which
+    /// has decided [`SEARCH`] for `scope` already.
+    pub(crate) async fn suggest_on(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        text: &str,
+    ) -> Result<Found> {
+        self.run_on(tx, scope, text, Mode::Suggest).await
+    }
+    /// [`Self::find`] in the caller's `REPEATABLE READ` transaction, which has
+    /// decided [`SEARCH`] for `scope` already.
+    pub(crate) async fn find_on(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        text: &str,
+        kind: Option<&str>,
+        page: u64,
+        page_size: u64,
+    ) -> Result<Found> {
+        let mode = Mode::Page {
+            kind,
+            page: page.max(1),
+            page_size: page_size.clamp(1, 100),
+        };
+        self.run_on(tx, scope, text, mode).await
     }
 
     /// A results page: `page_size` hits from `page` of the grouped ranking,
     /// of `kind` or of every kind, and how many records each kind matched.
     pub async fn find(
         &self,
+        db: &mut Db,
         scope: &Scope,
         text: &str,
         kind: Option<&str>,
@@ -260,6 +288,7 @@ impl Search {
         page_size: u64,
     ) -> Result<Found> {
         self.run(
+            db,
             scope,
             text,
             Mode::Page {
@@ -273,8 +302,8 @@ impl Search {
 
     /// The kinds this person may search, and whether they keep each in their
     /// results, for their own settings page.
-    pub async fn preferences(&self, scope: &Scope) -> Result<Vec<Preference>> {
-        let mut client = self.db.get().await?;
+    pub async fn preferences(&self, db: &mut Db, scope: &Scope) -> Result<Vec<Preference>> {
+        let client = db.get_mut().await?;
         authorize_key(&**client, scope, SEARCH).await?;
         let tx = client
             .build_transaction()
@@ -300,14 +329,14 @@ impl Search {
     /// search now, those to keep in their results; a kind they cannot see
     /// keeps what they chose before. Their own view state, like a list's
     /// columns, so it is not an administration write.
-    pub async fn keep(&self, scope: &Scope, shown: &BTreeSet<String>) -> Result<()> {
+    pub async fn keep(&self, db: &mut Db, scope: &Scope, shown: &BTreeSet<String>) -> Result<()> {
         let offered: Vec<&str> = self
-            .preferences(scope)
+            .preferences(db, scope)
             .await?
             .into_iter()
             .map(|preference| preference.kind.id)
             .collect();
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let stored = self.tuning(&**client, scope).await?.hidden;
         let mut hidden: BTreeSet<&str> = stored
             .iter()
@@ -317,7 +346,7 @@ impl Search {
         hidden.extend(offered.iter().filter(|id| !shown.contains(**id)));
         let mut tx = self
             .boundary
-            .begin_view_state(&mut client, scope.mutation_context("search.preferences"))
+            .begin_view_state(&mut *client, scope.mutation_context("search.preferences"))
             .await?;
         self.settings
             .put(
@@ -404,8 +433,8 @@ impl Search {
         })
     }
 
-    async fn run(&self, scope: &Scope, text: &str, mode: Mode<'_>) -> Result<Found> {
-        let mut client = self.db.get().await?;
+    async fn run(&self, db: &mut Db, scope: &Scope, text: &str, mode: Mode<'_>) -> Result<Found> {
+        let client = db.get_mut().await?;
         // The owner decides again, logged, after the contract's own decision.
         authorize_key(&**client, scope, SEARCH).await?;
         let tx = client
@@ -414,8 +443,22 @@ impl Search {
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
             .start()
             .await?;
+        let found = self.run_on(&tx, scope, text, mode).await?;
+        tx.commit().await?;
+        Ok(found)
+    }
+    /// [`Self::run`] in the caller's `REPEATABLE READ` transaction, after
+    /// the caller's own logged decision of [`SEARCH`]. The read's bounds last
+    /// until that transaction ends.
+    async fn run_on(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        text: &str,
+        mode: Mode<'_>,
+    ) -> Result<Found> {
         tx.batch_execute(bilibi_grid::BOUNDS).await?;
-        let tuning = self.tuning(&*tx, scope).await?;
+        let tuning = self.tuning(tx, scope).await?;
         let terms = query::terms(text);
         let mut found = Found {
             text: terms.text.clone(),
@@ -429,8 +472,8 @@ impl Search {
         let Some(words) = terms.query.as_deref() else {
             return Ok(found);
         };
-        let catalog = bilibi_grid::Catalog::for_scope(&*tx, scope).await?;
-        let standing = self.standing(&*tx, scope).await?;
+        let catalog = bilibi_grid::Catalog::for_scope(tx, scope).await?;
+        let standing = self.standing(tx, scope).await?;
         let planned: Vec<Planned<'_>> = self
             .reach(&catalog, &standing, |kind| tuning.searched(kind))
             .filter_map(|kind| {
@@ -569,7 +612,6 @@ impl Search {
                 updated: row.try_get(8)?,
             });
         }
-        tx.commit().await?;
         Ok(found)
     }
 }
@@ -590,7 +632,6 @@ inventory::submit! {
             bilibi_module_registry::Service { id: SERVICE, factory: |services| {
                 let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
                 let search = Arc::new(Search {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     settings: services.get("base/settings.store")?,
                     boundary: services.get("base/database.mutations")?,
                     kinds: model::installed(&catalog)?,
@@ -600,7 +641,6 @@ inventory::submit! {
             }},
             bilibi_module_registry::Service { id: contributions::PAGES, factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages::new(
-                    services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     services.get(SERVICE)?,
                     services.get(bilibi_agent_api::page::SERVICE)?,
                     services.get("base/datetime.display")?,

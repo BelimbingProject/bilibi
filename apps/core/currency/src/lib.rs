@@ -85,11 +85,10 @@ inventory::submit! {
                 let currencies = Arc::new(Currencies {
                     settings: services.get::<Settings>("base/settings.store")?,
                 });
-                operations::bind(services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(), currencies.clone())?;
+                operations::bind( currencies.clone())?;
                 Ok(currencies)
             } },
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
-                db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                 currencies: services.get(SERVICE)?,
                 settings: services.get("base/settings.store")?,
                 addresses: services.get("core/address.addresses")?,

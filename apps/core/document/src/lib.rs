@@ -450,7 +450,6 @@ impl WriteError {
 /// The `core/document` facade. Every call refreshes the scope and checks its
 /// capability; no call takes a tenant, company or actor from input.
 pub struct Documents {
-    db: Db,
     authentication: Arc<Authentication>,
     boundary: Arc<MutationBoundary>,
     artifacts: Arc<Artifacts>,
@@ -498,13 +497,18 @@ impl Documents {
     /// operator's `artifacts.max_bytes`. Attach the result with `attach`,
     /// `create` or `add_revision`; a file still not attached a day later is
     /// removed by its discard job (`discard.rs`).
-    pub async fn store_file(&self, scope: &Scope, upload: Upload<'_>) -> WriteResult<StoredFile> {
+    pub async fn store_file(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        upload: Upload<'_>,
+    ) -> WriteResult<StoredFile> {
         let scope = {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             self.fresh(&**client, scope).await?
         };
         files::store(
-            &self.db,
+            db,
             &scope,
             &self.boundary,
             &self.artifacts,
@@ -648,13 +652,14 @@ impl Documents {
     /// protected batch.
     pub async fn discard_files(
         &self,
+        db: &mut Db,
         scope: &Scope,
         artifact_ids: &[String],
     ) -> Result<Vec<(String, WriteError)>> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let scope = self.fresh(&**client, scope).await?;
         Ok(files::discard(
-            &mut client,
+            client,
             &scope,
             &self.boundary,
             &self.artifacts,
@@ -665,14 +670,14 @@ impl Documents {
 
     /// One document the reader may see through an explicit user
     /// grant. Links never grant access.
-    pub async fn get(&self, scope: &Scope, id: i64) -> Result<Document> {
-        let client = self.db.get().await?;
+    pub async fn get(&self, db: &Db, scope: &Scope, id: i64) -> Result<Document> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         self.store().get(&**client, &scope, id).await
     }
     /// The document's revisions, newest number first.
-    pub async fn revisions(&self, scope: &Scope, id: i64) -> Result<Vec<Revision>> {
-        let client = self.db.get().await?;
+    pub async fn revisions(&self, db: &Db, scope: &Scope, id: i64) -> Result<Vec<Revision>> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         self.store().get(&**client, &scope, id).await?;
         store::revisions(&**client, &scope, id).await
@@ -681,10 +686,11 @@ impl Documents {
     /// may change. A viewer without the document's manage grant learns none.
     pub async fn retention_statuses(
         &self,
+        db: &Db,
         scope: &Scope,
         id: i64,
     ) -> Result<HashMap<i32, bilibi_artifacts::RetentionStatus>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         let document = self.store().get(&**client, &scope, id).await?;
         bilibi_authz::authorize_proof(&**client, &scope, MANAGE).await?;
@@ -707,7 +713,7 @@ impl Documents {
         for chunk in ids.chunks(1000) {
             let states =
                 owned
-                    .retention_statuses(&client, chunk)
+                    .retention_statuses(client, chunk)
                     .await
                     .map_err(|error| match error {
                         bilibi_artifacts::Error::Database(Error::Forbidden) => Error::Forbidden,
@@ -734,10 +740,11 @@ impl Documents {
     /// to this reader.
     pub(crate) async fn latest_revisions(
         &self,
+        db: &Db,
         scope: &Scope,
         documents: &[Document],
     ) -> Result<std::collections::HashMap<i64, Revision>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         let ids: Vec<i64> = documents.iter().map(|d| d.id).collect();
         store::latest_revisions(&**client, &scope, &ids).await
@@ -746,32 +753,34 @@ impl Documents {
     /// `"download"`) on, in one read, for the pages that draw a control per row.
     pub(crate) async fn granted(
         &self,
+        db: &Db,
         scope: &Scope,
         ids: &[i64],
         permission: &str,
     ) -> Result<std::collections::HashSet<i64>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         library::granted(&**client, &scope, ids, permission).await
     }
     /// The largest file `store_file` accepts in this tenant now, so a page
     /// declares its file input with it and refuses a larger file before any
     /// byte arrives; `store_file` still checks it.
-    pub(crate) async fn upload_limit(&self, scope: &Scope) -> Result<u64> {
-        let client = self.db.get().await?;
+    pub(crate) async fn upload_limit(&self, db: &Db, scope: &Scope) -> Result<u64> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
-        files::upload_limit(&client, &scope, &self.settings).await
+        files::upload_limit(client, &scope, &self.settings).await
     }
     /// Records a `core.document.exported` action for a metadata export:
     /// the filter it used and how many of how many matches it wrote.
     pub(crate) async fn exported(
         &self,
+        db: &Db,
         scope: &Scope,
         filter: &Filter,
         rows: usize,
         total: usize,
     ) -> Result<()> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         bilibi_audit::record_action(
             &**client,
@@ -799,8 +808,8 @@ impl Documents {
         Ok(())
     }
     /// The records the document relates to, oldest link first.
-    pub async fn links(&self, scope: &Scope, id: i64) -> Result<Vec<Link>> {
-        let client = self.db.get().await?;
+    pub async fn links(&self, db: &Db, scope: &Scope, id: i64) -> Result<Vec<Link>> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         self.store().get(&**client, &scope, id).await?;
         store::links(&**client, &scope, id).await
@@ -808,8 +817,8 @@ impl Documents {
     /// A page of the library restricted to explicit user
     /// grants. `related` filters that already-authorized set; it grants no
     /// additional access.
-    pub async fn list(&self, scope: &Scope, filter: &Filter) -> Result<Page> {
-        let client = self.db.get().await?;
+    pub async fn list(&self, db: &Db, scope: &Scope, filter: &Filter) -> Result<Page> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         let zone = self
             .display
@@ -820,12 +829,13 @@ impl Documents {
             .in_tz(&zone)
             .map_err(|_| Error::Internal)?
             .date();
-        self.store().list(&client, &scope, filter, today).await
+        self.store().list(client, &scope, filter, today).await
     }
     /// The documents linked to `record`, newest revision first; the record
     /// must be one the reader may view.
     pub async fn for_record(
         &self,
+        db: &Db,
         scope: &Scope,
         record: &Reference,
         page_size: i64,
@@ -835,26 +845,30 @@ impl Documents {
             page_size,
             ..Filter::default()
         };
-        self.list(scope, &filter).await
+        self.list(db, scope, &filter).await
     }
     /// One revision's file, read through `base/artifacts` (which rechecks
     /// access and audits the read) every time. Needs
     /// `core.document.download` and the document's live download grant.
     /// Filing-company desks grant no document access (ADR 23).
-    pub async fn read_file(&self, scope: &Scope, id: i64, revision: i32) -> WriteResult<File> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn read_file(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        revision: i32,
+    ) -> WriteResult<File> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         let read = match self.store().get(&**client, &scope, id).await {
-            Ok(document) => {
-                files::read(&mut client, &scope, &self.artifacts, &document, revision).await
-            }
+            Ok(document) => files::read(client, &scope, &self.artifacts, &document, revision).await,
             Err(error) => Err(error.into()),
         };
         if matches!(
             read,
             Err(WriteError::Forbidden | WriteError::Access(Error::Forbidden))
         ) {
-            files::record_refused(&client, &scope, id, revision).await?;
+            files::record_refused(client, &scope, id, revision).await?;
         }
         read
     }
@@ -955,10 +969,11 @@ impl Documents {
     /// marks is `Marks::default()`.
     pub async fn marks(
         &self,
+        db: &Db,
         scope: &Scope,
         ids: &[i64],
     ) -> Result<std::collections::HashMap<i64, Marks>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         library::marks(&**client, &scope, ids).await
     }
@@ -991,16 +1006,21 @@ impl Documents {
     /// The other documents the reader may see that look like `id`: the same
     /// file in any revision, the same latest link or the same name. A document
     /// the reader has no grant on is never named and never counted.
-    pub async fn duplicates(&self, scope: &Scope, id: i64) -> Result<Vec<Duplicate>> {
-        let client = self.db.get().await?;
+    pub async fn duplicates(&self, db: &Db, scope: &Scope, id: i64) -> Result<Vec<Duplicate>> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         self.store().duplicates(&**client, &scope, id).await
     }
 
     /// The documents the reader may see that already hold a file with this
     /// SHA-256, for the warning after an upload.
-    pub async fn duplicates_of_file(&self, scope: &Scope, sha256: &str) -> Result<Vec<Document>> {
-        let client = self.db.get().await?;
+    pub async fn duplicates_of_file(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        sha256: &str,
+    ) -> Result<Vec<Document>> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         library::duplicates_of_file(&**client, &scope, sha256).await
     }
@@ -1010,21 +1030,21 @@ impl Documents {
     /// transaction (the page-write exception for bytes) and its discard job
     /// removes the file if it is not attached within a day. Needs `core.document.manage`
     /// and the download grant on the source. A link has no file to copy.
-    pub async fn copy_file(&self, scope: &Scope, id: i64) -> WriteResult<StoredFile> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn copy_file(&self, db: &mut Db, scope: &Scope, id: i64) -> WriteResult<StoredFile> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         let document = self.store().copyable(&**client, &scope, id).await?;
         let file = files::read(
-            &mut client,
+            &mut *client,
             &scope,
             &self.artifacts,
             &document,
             document.revision,
         )
         .await?;
-        drop(client);
+        db.release();
         files::store(
-            &self.db,
+            db,
             &scope,
             &self.boundary,
             &self.artifacts,
@@ -1105,8 +1125,8 @@ impl Documents {
 
     /// Whether the reader may merge: the capability, plus manage and share
     /// grants on `document`.
-    pub async fn may_merge(&self, scope: &Scope, document: &Document) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub async fn may_merge(&self, db: &Db, scope: &Scope, document: &Document) -> Result<bool> {
+        let client = db.get().await?;
         if !bilibi_authz::holds_proof(&**client, scope, MERGE).await?
             || !bilibi_authz::holds_proof(&**client, scope, MANAGE).await?
         {
@@ -1123,14 +1143,14 @@ impl Documents {
         &self.records
     }
     /// Whether the reader may create and change documents.
-    pub async fn may_manage(&self, scope: &Scope) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub async fn may_manage(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         bilibi_authz::holds_proof(&**client, scope, MANAGE).await
     }
     /// Whether the reader holds the module capability and an explicit manage
     /// grant on `document`.
-    pub async fn may_change(&self, scope: &Scope, document: &Document) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub async fn may_change(&self, db: &Db, scope: &Scope, document: &Document) -> Result<bool> {
+        let client = db.get().await?;
         if !bilibi_authz::holds_proof(&**client, scope, MANAGE).await? {
             return Ok(false);
         }
@@ -1139,9 +1159,10 @@ impl Documents {
     /// The tenant's active custom fields for documents, in the order defined.
     pub async fn custom_fields(
         &self,
+        db: &Db,
         scope: &Scope,
     ) -> Result<Vec<bilibi_custom_fields::Definition>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         bilibi_authz::authorize_proof(&**client, &scope, VIEW).await?;
         self.custom
@@ -1154,14 +1175,14 @@ impl Documents {
         &self.custom
     }
     /// Whether the reader may download files.
-    pub async fn may_download(&self, scope: &Scope) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub async fn may_download(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         bilibi_authz::holds_proof(&**client, scope, DOWNLOAD).await
     }
 
     /// The explicit grants, visible only to someone allowed to share this document.
-    pub async fn access(&self, scope: &Scope, id: i64) -> WriteResult<Vec<AccessGrant>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn access(&self, db: &Db, scope: &Scope, id: i64) -> WriteResult<Vec<AccessGrant>> {
+        let client = db.get().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         self.store().access(&**client, &scope, id).await
     }
@@ -1229,8 +1250,13 @@ impl Documents {
 
     /// Every share of the document with a portal customer, ended ones too.
     /// Visible only to someone allowed to share the document.
-    pub async fn customer_shares(&self, scope: &Scope, id: i64) -> WriteResult<Vec<CustomerShare>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn customer_shares(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        id: i64,
+    ) -> WriteResult<Vec<CustomerShare>> {
+        let client = db.get().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         self.store().customer_shares(&**client, &scope, id).await
     }
@@ -1295,11 +1321,12 @@ impl Documents {
     /// "Shared with portal customers".
     pub async fn shared_with_me(
         &self,
+        db: &mut Db,
         portal: &PortalScope,
         filter: &PortalFilter,
     ) -> Result<SharedPage> {
         let rules = self.records.unverified_portal_rules(portal).await?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         bilibi_authz::authorize_portal(&**client, portal, PORTAL_VIEW).await?;
         let tx = client
             .build_transaction()
@@ -1316,14 +1343,19 @@ impl Documents {
     /// customer, read through `base/artifacts` every time and audited as the
     /// customer. Download restrictions and audited refusals: `README.md`,
     /// "Shared with portal customers".
-    pub async fn read_shared_file(&self, portal: &PortalScope, id: i64) -> WriteResult<File> {
+    pub async fn read_shared_file(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+        id: i64,
+    ) -> WriteResult<File> {
         let rules = self
             .records
             .unverified_portal_rules(portal)
             .await
             .map_err(WriteError::from)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
-        customer::read(&mut client, &self.artifacts, portal, id, &rules).await
+        let client = db.get_mut().await.map_err(Error::from)?;
+        customer::read(client, &self.artifacts, portal, id, &rules).await
     }
 }
 
@@ -1356,7 +1388,6 @@ inventory::submit! { Module {
             s.get("base/database.mutations")?,
         )?;
         let documents = Arc::new(Documents {
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             authentication: s.get("base/tenancy.authentication")?,
             boundary: s.get("base/database.mutations")?,
             artifacts: s.get("base/artifacts.store")?,
@@ -1375,7 +1406,6 @@ inventory::submit! { Module {
         Ok(documents)
     }}, Service { id: email::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(email::EmailJob {
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             mailer: s.get("base/mail.mailer")?,
             templates: s.get(bilibi_templates::SERVICE)?,
             locales: s.get("base/locale.locales")?,
@@ -1386,7 +1416,6 @@ inventory::submit! { Module {
         Ok(Arc::new(bilibi_queue::EndingService(Arc::new(email::EmailEnded))))
     }}, Service { id: scan::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(scan::ScanJob {
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             documents: s.get(SERVICE)?,
         }))))
     }}, Service { id: scan::ENDED, factory: |s| {
@@ -1395,12 +1424,10 @@ inventory::submit! { Module {
         }))))
     }}, Service { id: discard::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(discard::DiscardJob {
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             artifacts: s.get("base/artifacts.store")?,
         }))))
     }}, Service { id: deletion::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(deletion::DeleteJob {
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             documents: s.get(SERVICE)?,
         }))))
     }}, Service { id: deletion::ENDED, factory: |s| {

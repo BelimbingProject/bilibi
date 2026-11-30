@@ -85,8 +85,8 @@ impl Month {
             name: None,
         })
     }
-    async fn view(&mut self, scope: &Scope) -> Result<String> {
-        let today = self.pages.today(scope).await?;
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        let today = self.pages.today(db, scope).await?;
         let first = match self.month {
             Some(month) => month,
             None => today.first_of_month(),
@@ -97,7 +97,7 @@ impl Month {
         let calendar = self
             .pages
             .calendars
-            .calendar_page(scope, &self.code, 1, 1)
+            .calendar_page(db, scope, &self.code, 1, 1)
             .await?;
         self.name = Some(calendar.name.clone());
         // Whole weeks, Monday to Sunday, as the grid lays them: the
@@ -112,7 +112,7 @@ impl Month {
         let days = self
             .pages
             .calendars
-            .days(scope, &self.code, start, end)
+            .days(db, scope, &self.code, start, end)
             .await?;
         let zone = days
             .iter()
@@ -213,7 +213,7 @@ impl LiveState<Scope, Error> for Month {
                 LiveInput::Event(value) if event(value)? == "clear-flash" => {}
                 LiveInput::Event(_) => return Err(Error::Invalid),
             }
-            let html = self.view(request.scope).await?;
+            let html = self.view(request.db, request.scope).await?;
             let query = self
                 .month
                 .map(|month| HashMap::from([("month".to_owned(), address(month))]))

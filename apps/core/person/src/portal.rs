@@ -5,6 +5,7 @@
 //! and the staff capabilities (`admin.person.*`) play no part: the customer
 //! needs the portal capability `PORTAL`, which only the portal role holds.
 use crate::{identity, model::*, PersonService, WriteError};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{
@@ -410,8 +411,8 @@ impl PersonService {
     /// fields the tenant shows customers, for a Domain's portal page. Re-proves the customer, asks for
     /// `core.person.portal.manage` and applies the field restrictions of the
     /// customer's role. The Person is the proof's.
-    pub async fn portal_read(&self, portal: &PortalScope) -> Result<PortalPerson> {
-        let client = self.db.get().await?;
+    pub async fn portal_read(&self, db: &Db, portal: &PortalScope) -> Result<PortalPerson> {
+        let client = db.get().await?;
         let portal = live(self, &**client, portal).await?;
         let scope = portal.scope();
         let row = client

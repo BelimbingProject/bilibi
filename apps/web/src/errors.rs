@@ -311,7 +311,11 @@ pub async fn pages(
         // A customer never sees the staff application's way back (ADR 16).
         bilibi_ui::portal_error_document(status.as_u16())
     } else {
-        bilibi_ui::error_document(status.as_u16(), &app.branding.current().await)
+        // The handler's unit has ended: the branding read is a unit of its own.
+        bilibi_ui::error_document(
+            status.as_u16(),
+            &app.branding.current(&app.pool.open()).await,
+        )
     };
     let Ok(document) = document else {
         return response;

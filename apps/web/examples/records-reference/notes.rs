@@ -117,8 +117,8 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
 
 // ---- Agent operations -------------------------------------------------------
 
-static BOUND: OnceLock<(Db, Arc<Records>)> = OnceLock::new();
-fn bound() -> bilibi_agent_api::Result<&'static (Db, Arc<Records>)> {
+static BOUND: OnceLock<Arc<Records>> = OnceLock::new();
+fn bound() -> bilibi_agent_api::Result<&'static Arc<Records>> {
     BOUND.get().ok_or(Error::Internal.into())
 }
 fn reference(input: &Value) -> Reference {
@@ -168,7 +168,7 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (_, records) = bound()?;
+            let records = bound()?;
             // The plan holds one pooled transaction while it previews: check
             // on the client it hands us and take no other connection, so
             // concurrent plans cannot exhaust the pool. Naming goes through
@@ -188,7 +188,7 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (_, records) = bound()?;
+            let records = bound()?;
             // In the holder's own transaction: only a record the actor may
             // view is stored, and a merged one as its survivor.
             let (body, checked) = checked(records, tx.sql(), scope, input).await?;
@@ -216,17 +216,21 @@ impl ReadHandler for List {
     fn owner(&self) -> &'static str {
         MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        db: &'a mut Db,
         scope: &'a Scope,
         _input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (db, records) = bound()?;
+            let records = bound()?;
             let notes = notes(db, scope).await?;
             let named = records
                 .resolve(
+                    db,
                     scope,
                     &notes.iter().map(|(_, _, r)| r.clone()).collect::<Vec<_>>(),
                 )
@@ -279,17 +283,14 @@ async fn notes(db: &Db, scope: &Scope) -> Result<Vec<(i64, String, Reference)>> 
 
 #[derive(Clone)]
 struct Pages {
-    db: Db,
     records: Arc<Records>,
     contracts: Arc<PageContracts>,
 }
 fn pages(services: &Services) -> bilibi_module_registry::Result<bilibi_module_registry::Value> {
-    let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
     let records = services.get::<Records>(SERVICE)?;
-    let _ = BOUND.set((db.clone(), records.clone()));
+    let _ = BOUND.set(records.clone());
     Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(
         Arc::new(Pages {
-            db,
             records,
             contracts: services.get(bilibi_agent_api::page::SERVICE)?,
         }),
@@ -331,7 +332,13 @@ impl Notes {
             flash: None,
         })
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "grid" => {
@@ -359,7 +366,7 @@ impl Notes {
                     self.hits = self
                         .pages
                         .records
-                        .search(scope, &KINDS, &self.query)
+                        .search(db, scope, &KINDS, &self.query)
                         .await?;
                 }
             }
@@ -370,7 +377,7 @@ impl Notes {
                 let named = self
                     .pages
                     .records
-                    .resolve(scope, &[Reference::new(kind, id)])
+                    .resolve(db, scope, &[Reference::new(kind, id)])
                     .await?;
                 self.selected = named.into_iter().next();
                 self.errors.remove("record");
@@ -396,7 +403,7 @@ impl Notes {
                 match self
                     .pages
                     .contracts
-                    .submit(&call, json!({"body": self.body, "record": record}))
+                    .submit(db, &call, json!({"body": self.body, "record": record}))
                     .await
                 {
                     Ok(_) => {
@@ -425,12 +432,13 @@ impl Notes {
         }
         Ok(())
     }
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        let notes = notes(&self.pages.db, scope).await?;
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let notes = notes(db, scope).await?;
         let named = self
             .pages
             .records
             .resolve(
+                db,
                 scope,
                 &notes.iter().map(|(_, _, r)| r.clone()).collect::<Vec<_>>(),
             )
@@ -539,10 +547,11 @@ impl LiveState<Scope, Error> for Notes {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
-                self.event(request.scope, request.credential, value).await?;
+                self.event(request.db, request.scope, request.credential, value)
+                    .await?;
             }
             Ok(LiveBody {
-                html: self.render(request.scope).await?,
+                html: self.render(request.db, request.scope).await?,
                 ..LiveBody::default()
             })
         })
@@ -557,7 +566,7 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             Ok(PageBody {
                 html: Notes::new(self.clone(), request.framed)?
-                    .render(scope)
+                    .render(request.db, scope)
                     .await?,
                 live: true,
                 title: None,

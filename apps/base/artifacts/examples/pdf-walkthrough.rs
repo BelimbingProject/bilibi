@@ -9,7 +9,7 @@ use bilibi_artifacts::{
     pdf::{self, Block, Document, Metadata},
     Artifacts, Operation, Owner, PdfOwner, Reference, RenderFuture,
 };
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_module_registry::Services;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
@@ -17,10 +17,7 @@ use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 use serde_json::{json, Value};
 use std::{
     os::unix::fs::PermissionsExt,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 use tokio_postgres::Client;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -162,6 +159,7 @@ impl Owner for Items {
 impl PdfOwner for Items {
     fn render_pdf<'a>(
         &'a self,
+        _: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Scope,
         _: OrganisationId,
         reference: &'a Reference,
@@ -281,12 +279,21 @@ async fn main() -> Result<()> {
     let root = std::env::var("BILIBI_ARTIFACTS_DEMO_ROOT")?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -294,7 +301,7 @@ async fn main() -> Result<()> {
     services.install(&modules)?;
     let store = services.get::<Artifacts>("base/artifacts.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let actor = authentication
         .authenticate(&**client, 1, 1, "walkthrough".into())
         .await?;
@@ -319,7 +326,7 @@ async fn main() -> Result<()> {
     ] {
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 actor.mutation_context("artifacts.walkthrough.configure"),
             )
             .await?;
@@ -336,7 +343,7 @@ async fn main() -> Result<()> {
     println!("== owner-selected content stored as application/pdf");
     let stored = documents
         .generate_pdf(
-            &mut client,
+            client,
             reference(),
             &json!({"title":"Order 1 (confirmed)","include_note":true,"extra":"Caf\u{e9} \u{a9} 2026"}),
         )
@@ -348,7 +355,7 @@ async fn main() -> Result<()> {
             .map(|m| (&m.id, &m.content_type, m.byte_size)),
     );
     let metadata = stored?;
-    let read = documents.read(&mut client, &metadata.id).await?;
+    let read = documents.read(client, &metadata.id).await?;
     std::fs::write(out.join("generated.pdf"), &read.bytes)?;
     println!(
         "read back {} bytes, validate={:?}, sha256 {}",
@@ -362,7 +369,7 @@ async fn main() -> Result<()> {
         "unauthorized same-tenant actor (render not called)",
         store
             .for_owner(&peer, company, &owner)
-            .generate_pdf(&mut client, reference(), &json!({}))
+            .generate_pdf(client, reference(), &json!({}))
             .await
             .map(|m| m.id),
     );
@@ -370,7 +377,7 @@ async fn main() -> Result<()> {
         "cross-tenant actor",
         store
             .for_owner(&other, company, &owner)
-            .generate_pdf(&mut client, reference(), &json!({}))
+            .generate_pdf(client, reference(), &json!({}))
             .await
             .map(|m| m.id),
     );
@@ -381,39 +388,35 @@ async fn main() -> Result<()> {
     show(
         "non-object data",
         documents
-            .generate_pdf(&mut client, reference(), &json!("text"))
+            .generate_pdf(client, reference(), &json!("text"))
             .await
             .map(|m| m.id),
     );
     show(
         "renderer returns HTML",
         documents
-            .generate_pdf(&mut client, reference(), &json!({"mode":"garbage"}))
+            .generate_pdf(client, reference(), &json!({"mode":"garbage"}))
             .await
             .map(|m| m.id),
     );
     show(
         "renderer returns truncated PDF",
         documents
-            .generate_pdf(&mut client, reference(), &json!({"mode":"truncated"}))
+            .generate_pdf(client, reference(), &json!({"mode":"truncated"}))
             .await
             .map(|m| m.id),
     );
     show(
         "unsupported text in owner data",
         documents
-            .generate_pdf(
-                &mut client,
-                reference(),
-                &json!({"extra":"\u{65e5}\u{672c}"}),
-            )
+            .generate_pdf(client, reference(), &json!({"extra":"\u{65e5}\u{672c}"}))
             .await
             .map(|m| m.id),
     );
     show(
         "store_pdf rejects non-PDF bytes",
         documents
-            .store_pdf(&mut client, reference(), b"%PDF-1.4 not really")
+            .store_pdf(client, reference(), b"%PDF-1.4 not really")
             .await
             .map(|m| m.id),
     );
@@ -422,10 +425,10 @@ async fn main() -> Result<()> {
     show(
         "store_pdf accepts a valid multi-page PDF",
         documents
-            .store_pdf(&mut client, reference(), &multi)
+            .store_pdf(client, reference(), &multi)
             .await
             .map(|m| (m.byte_size, m.content_type)),
     );
-    ledger(&client).await?;
+    ledger(client).await?;
     Ok(())
 }

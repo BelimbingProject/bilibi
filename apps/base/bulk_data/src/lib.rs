@@ -230,7 +230,6 @@ impl Action {
 }
 
 pub struct BulkData {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     custom_fields: Arc<bilibi_custom_fields::CustomFields>,
@@ -383,14 +382,15 @@ impl BulkData {
     /// input is bounded at 1 MiB.
     pub async fn upload(
         &self,
+        db: &mut Db,
         scope: &Scope,
         record_type: &str,
         file_name: &str,
         bytes: &[u8],
     ) -> Result<std::result::Result<i64, String>> {
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
-        let mut object = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut object;
+        let object = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = object;
         bilibi_authz::authorize_key(&*client, scope, CREATE).await?;
         bilibi_authz::authorize_key(&*client, scope, registered.import()?.capability).await?;
         let company = match work_company(scope, "import") {
@@ -635,12 +635,13 @@ impl BulkData {
     /// The file of a pass's failed rows: the file's own columns, then why.
     pub async fn failed_rows(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         pass: Pass,
     ) -> Result<(String, Vec<u8>)> {
-        let mut object = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut object;
+        let object = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = object;
         let run = self.run(&*client, scope, id).await?;
         let source = run.source.clone().ok_or(Error::NotFound)?;
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
@@ -1224,7 +1225,6 @@ inventory::submit! { bilibi_module_registry::Module {
             custom::register(&catalog, &jobs, &mut types)?;
             files::bind(services.get::<PartyProofs>("base/tenancy.parties")?)?;
             let bulk = Arc::new(BulkData {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 boundary: services.get("base/database.mutations")?,
                 settings: services.get("base/settings.store")?,
                 custom_fields: services.get(bilibi_custom_fields::SERVICE)?,
@@ -1251,8 +1251,7 @@ inventory::submit! { bilibi_module_registry::Module {
             Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(files::Sweep {
                 schedule: services.get("base/schedule.store")?,
                 artifacts: services.get("base/artifacts.store")?,
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
-            }))))
+                }))))
         }},
         bilibi_module_registry::Service { id: update::SERVICE, factory: |services| {
             Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(update::UpdateJob(services.get(SERVICE)?)))))

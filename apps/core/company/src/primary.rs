@@ -229,11 +229,11 @@ async fn record(
 /// ids. A deployment write: it records one retained
 /// `company.tenant.provisioned` action as the `provision` system principal.
 pub async fn provision_tenant(
-    db: &Db,
+    db: &mut Db,
     tenant_name: &str,
     company: &NewCompany,
 ) -> Result<ProvisionOutcome> {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     let outcome = provision_tenant_in(&tx, tenant_name, company).await?;
     match outcome {
@@ -281,11 +281,11 @@ pub async fn provision_tenant_in(
 /// Re-running resolves the existing relationship and creates neither a
 /// second operator nor a second company.
 pub async fn provision_platform_operator(
-    db: &Db,
+    db: &mut Db,
     tenant_name: &str,
     company: &NewCompany,
 ) -> Result<ProvisionOutcome> {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     let outcome = provision_platform_operator_in(&tx, tenant_name, company).await?;
     match outcome {
@@ -387,14 +387,15 @@ impl crate::CompanyService {
     /// company (`assign_primary_company/2`); never a transfer.
     pub async fn designate_operator_company(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
     ) -> std::result::Result<AssignmentStatus, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.platform_operator.designate"),
             )
             .await?;
@@ -409,14 +410,15 @@ impl crate::CompanyService {
     /// together, or neither does.
     pub async fn create_operator_company(
         &self,
+        db: &mut Db,
         scope: &Scope,
         new: &NewCompany,
     ) -> std::result::Result<crate::CreateOutcome, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.platform_operator.create"),
             )
             .await?;

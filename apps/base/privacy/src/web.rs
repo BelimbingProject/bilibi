@@ -86,7 +86,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub privacy: Arc<Privacy>,
     pub contracts: Arc<PageContracts>,
     pub parties: Arc<PartyProofs>,
@@ -284,7 +283,13 @@ impl Requests {
             redirect: None,
         })
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         match value
             .get("type")
             .and_then(Value::as_str)
@@ -367,6 +372,7 @@ impl Requests {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(scope, credential, "create", "base.privacy.request.receive"),
                         input,
                     )
@@ -394,10 +400,10 @@ impl Requests {
         }
         Ok(())
     }
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
-        let display = display(&pages, &client, scope).await?;
+        let client = db.get().await?;
+        let display = display(&pages, client, scope).await?;
         let can_receive = effective_capabilities(&**client, scope)
             .await?
             .contains(REQUEST_RECEIVE);
@@ -828,7 +834,13 @@ impl RequestPage {
     fn version(&self) -> i64 {
         self.request.as_ref().map_or(0, |r| r.version)
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let id = self.id;
         match value
             .get("type")
@@ -846,7 +858,7 @@ impl RequestPage {
             "locate_again" => self.located = None,
             "open_verify" => {
                 if self.located.is_none() {
-                    self.located = Some(self.pages.privacy.locate(scope, id).await?);
+                    self.located = Some(self.pages.privacy.locate(db, scope, id).await?);
                 }
                 let mut candidates = Vec::new();
                 for (store, label, found) in self.located.iter().flatten() {
@@ -934,7 +946,7 @@ impl RequestPage {
                 match self
                     .pages
                     .contracts
-                    .submit(&call(scope, credential, event, contract), input)
+                    .submit(db, &call(scope, credential, event, contract), input)
                     .await
                 {
                     Ok(_) => {
@@ -985,6 +997,7 @@ impl RequestPage {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(scope, credential, "approve", "base.privacy.request.approve"),
                         input,
                     )
@@ -1015,6 +1028,7 @@ impl RequestPage {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(
                             scope,
                             credential,
@@ -1043,7 +1057,7 @@ impl RequestPage {
             }
             "submit" => {
                 let input = json!({"id": id, "version": self.version()});
-                match self.pages.contracts.submit(&call(scope, credential, "submit", "base.privacy.erasure.submit"), input).await {
+                match self.pages.contracts.submit(db, &call(scope, credential, "submit", "base.privacy.erasure.submit"), input).await {
                     Ok(_) => {
                         self.located = None;
                         self.flash = Some((StatusKind::Success, "Sent for approval. Someone independent of this request decides on Waiting for my approval.".into()));
@@ -1061,10 +1075,10 @@ impl RequestPage {
         }
         Ok(())
     }
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
-        let display = display(&pages, &client, scope).await?;
+        let client = db.get().await?;
+        let display = display(&pages, client, scope).await?;
         let capabilities = effective_capabilities(&**client, scope).await?;
         let (can_receive, can_approve) = (
             capabilities.contains(REQUEST_RECEIVE),
@@ -1080,7 +1094,7 @@ impl RequestPage {
         // all when withheld), never in full past a mask.
         let contact_masks = bilibi_authz::fields::masks_for(&**client, scope, "persons").await?;
         let contact_restricted = restrictions.get("persons").cloned().unwrap_or_default();
-        drop(client);
+        db.release();
         let shown = |field: &str, value: &str| match contact_masks.get(field) {
             Some(kind) => bilibi_authz::fields::partial(kind, value),
             None if contact_restricted.contains(field) => "restricted".to_owned(),
@@ -1104,7 +1118,7 @@ impl RequestPage {
             && !request.approval_awaiting;
         let erasure = request.kind == RequestKind::Erasure;
         if open && self.located.is_none() {
-            self.located = Some(match pages.privacy.locate(scope, self.id).await {
+            self.located = Some(match pages.privacy.locate(db, scope, self.id).await {
                 Ok(found) => found,
                 Err(_) => {
                     self.flash = Some((
@@ -1696,7 +1710,13 @@ impl Holds {
             flash: None,
         })
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         match value
             .get("type")
             .and_then(Value::as_str)
@@ -1764,6 +1784,7 @@ impl Holds {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(scope, credential, "place", "base.privacy.hold.place"),
                         input,
                     )
@@ -1800,6 +1821,7 @@ impl Holds {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call(scope, credential, "release", "base.privacy.hold.release"),
                         input,
                     )
@@ -1831,10 +1853,10 @@ impl Holds {
         }
         Ok(())
     }
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
-        let display = display(&pages, &client, scope).await?;
+        let client = db.get().await?;
+        let display = display(&pages, client, scope).await?;
         let can_manage = effective_capabilities(&**client, scope)
             .await?
             .contains(HOLD_MANAGE);
@@ -2151,18 +2173,15 @@ impl Retention {
         }
         Ok(())
     }
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
-        let display = display(&pages, &client, scope).await?;
+        let client = db.get().await?;
+        let display = display(&pages, client, scope).await?;
         let can_manage = effective_capabilities(&**client, scope)
             .await?
             .contains(RETENTION_MANAGE);
-        let (company, mut all) = pages
-            .privacy
-            .retention_classes(&client, scope, None)
-            .await?;
-        let evidence = pages.privacy.last_evidence_sweep(&client, scope).await?;
+        let (company, mut all) = pages.privacy.retention_classes(client, scope, None).await?;
+        let evidence = pages.privacy.last_evidence_sweep(client, scope).await?;
         let search = self.state.search.trim().to_lowercase();
         if !search.is_empty() {
             all.retain(|c| {
@@ -2356,12 +2375,12 @@ impl State {
             _ => return Err(Error::NotFound),
         })
     }
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         match self {
-            Self::Requests(page) => page.render(scope).await,
-            Self::Request(page) => page.render(scope).await,
-            Self::Holds(page) => page.render(scope).await,
-            Self::Retention(page) => page.render(scope).await,
+            Self::Requests(page) => page.render(db, scope).await,
+            Self::Request(page) => page.render(db, scope).await,
+            Self::Holds(page) => page.render(db, scope).await,
+            Self::Retention(page) => page.render(db, scope).await,
         }
     }
 }
@@ -2384,13 +2403,16 @@ impl LiveState<Scope, Error> for State {
                 },
                 LiveInput::Event(value) => match self {
                     Self::Requests(page) => {
-                        page.event(request.scope, request.credential, value).await?
+                        page.event(request.db, request.scope, request.credential, value)
+                            .await?
                     }
                     Self::Request(page) => {
-                        page.event(request.scope, request.credential, value).await?
+                        page.event(request.db, request.scope, request.credential, value)
+                            .await?
                     }
                     Self::Holds(page) => {
-                        page.event(request.scope, request.credential, value).await?
+                        page.event(request.db, request.scope, request.credential, value)
+                            .await?
                     }
                     Self::Retention(page) => page.event(value).await?,
                 },
@@ -2404,7 +2426,7 @@ impl LiveState<Scope, Error> for State {
                     });
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             let (query, rows) = match self {
                 Self::Requests(page) => (page.state.to_params(), page.rows.len()),
                 Self::Holds(page) => (page.state.to_params(), page.rows.len()),
@@ -2447,7 +2469,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut state = State::build(self, request.operation, request.path, request.query)?;
-            let html = state.render(scope).await?;
+            let html = state.render(request.db, scope).await?;
             Ok(PageBody {
                 html,
                 live: true,
@@ -2471,7 +2493,6 @@ impl Page<Scope, Error> for Pages {
 /// `/privacy/requests/{id}/document`: the export bundle or the certificate,
 /// read through Artifacts so the download is audited.
 pub(crate) struct Documents {
-    pub db: Db,
     pub privacy: Arc<Privacy>,
 }
 impl Download<Scope, Error> for Documents {
@@ -2483,11 +2504,11 @@ impl Download<Scope, Error> for Documents {
                 .and_then(|id| id.parse::<i64>().ok())
                 .filter(|id| *id > 0)
                 .ok_or(Error::NotFound)?;
-            let mut client = self.db.get().await?;
+            let client = request.db.get_mut().await?;
             let reason = request.query.get("reason").map(String::as_str);
             let (content_type, bytes, name) = self
                 .privacy
-                .request_document(&mut client, request.scope, id, reason)
+                .request_document(&mut *client, request.scope, id, reason)
                 .await?;
             Ok(FileBody::attachment(bytes, &content_type, &name))
         })

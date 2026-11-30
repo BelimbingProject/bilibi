@@ -30,6 +30,7 @@ tokio-postgres.workspace = true
 jiff.workspace = true
 
 [dev-dependencies]
+bilibi-database-pool.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-web = { path = "../../web" }
 tokio.workspace = true

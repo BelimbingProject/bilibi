@@ -14,7 +14,6 @@
 //!
 //! `BILIBI_DOCUMENT_KEEP_PROOF=disposable BILIBI_DOCUMENT_KEEP_ROOT=/an/empty/folder
 //! DATABASE_URL=… cargo run -p bilibi-document --example keep-file-proof --locked`
-use bilibi_database::pool;
 use bilibi_document::{Documents, Draft, Upload, SERVICE};
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_queue::{Config, Executor};
@@ -44,6 +43,7 @@ impl Scanner for Clean {
 
 /// Queue's executor in process, as a deployed host runs it.
 fn executor(
+    pool: &bilibi_database_pool::Pool,
     app: &bilibi_web::App,
 ) -> (
     tokio::sync::watch::Sender<bool>,
@@ -52,6 +52,7 @@ fn executor(
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let executor = Executor::from_services(
         &app.services,
+        pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(200),
@@ -81,9 +82,11 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_DOCUMENT_KEEP_PROOF").as_deref() != Ok("disposable") {
         return Err("set BILIBI_DOCUMENT_KEEP_PROOF=disposable and DATABASE_URL to a disposable migrated database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let root = std::path::PathBuf::from(std::env::var("BILIBI_DOCUMENT_KEEP_ROOT")?);
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     // A workplace for the administrator: files can only be kept by someone
     // signed in to a company.
     db.get().await?.batch_execute(
@@ -91,7 +94,7 @@ async fn main() -> Result<()> {
               u AS (UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING",
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35566")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35566")?;
     // The installation's Artifact expiry at its minimum: one day, as an
     // operator might set it for exports.
     db.get().await?.execute(
@@ -121,17 +124,22 @@ async fn main() -> Result<()> {
     let documents = app.services.get::<Documents>(SERVICE)?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let scope: Scope = app.security.guard(&login.token).await?;
+    let scope: Scope = app.security.guard(db, &login.token).await?;
     let tenant = scope.tenant();
 
-    let (stop, worker) = executor(&app);
+    let (stop, worker) = executor(&pool, &app);
     let mut stored = Vec::new();
     for name in ["keep-attached.txt", "keep-unattached.txt"] {
         stored.push(
             documents
                 .store_file(
+                    db,
                     &scope,
                     Upload {
                         bytes: b"Keep proof\n",
@@ -142,9 +150,7 @@ async fn main() -> Result<()> {
         );
     }
     let (attached, unattached) = (stored[0].artifact_id.clone(), stored[1].artifact_id.clone());
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = app
         .mutations
         .begin(&mut client, scope.mutation_context("core.document.create"))
@@ -185,7 +191,7 @@ async fn main() -> Result<()> {
         "UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE expires_at IS NOT NULL AND owner_id='core.document' AND tenant_id=$1",
         &[&tenant],
     ).await?;
-    let file = documents.read_file(&scope, document.id, 1).await;
+    let file = documents.read_file(db, &scope, document.id, 1).await;
     check(
         file.as_ref().is_ok_and(|f| f.bytes == b"Keep proof\n"),
         "after the installation expiry the attached file still downloads",
@@ -199,7 +205,7 @@ async fn main() -> Result<()> {
         .get(0);
     check(expired, "the unattached file has expired")?;
 
-    let document = documents.get(&scope, document.id).await?;
+    let document = documents.get(db, &scope, document.id).await?;
     let mut tx = app
         .mutations
         .begin(&mut client, scope.mutation_context("core.document.delete"))

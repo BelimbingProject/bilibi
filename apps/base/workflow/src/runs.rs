@@ -8,6 +8,7 @@ use crate::{
     process::{ProcessDefinition, RunFacts, StepDefinition},
     Engine, Load, Operation, Subject,
 };
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
@@ -294,17 +295,18 @@ fn outcome_set(outcomes: &[String]) -> Vec<String> {
 impl Engine {
     pub async fn start_run(
         &self,
+        db: &mut Db,
         scope: &Scope,
         definition_key: &str,
         kind: &str,
         id: i64,
         options: StartOptions,
     ) -> Result<Run> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("workflow.process.started"),
             )
             .await?;
@@ -367,8 +369,8 @@ impl Engine {
     /// `Conflict` when the installed definition no longer matches the saved
     /// version or run fingerprint, and `Invalid` for a missing definition or
     /// a saved graph that disagrees with it.
-    pub async fn get_run(&self, scope: &Scope, run_id: i64) -> Result<RunView> {
-        let mut client = self.db.get().await?;
+    pub async fn get_run(&self, db: &mut Db, scope: &Scope, run_id: i64) -> Result<RunView> {
+        let client = db.get_mut().await?;
         let sql = client.transaction().await?;
         let (run, _, _, items) = self.proven_run(&sql, scope, run_id).await?;
         sql.commit().await?;
@@ -380,6 +382,7 @@ impl Engine {
     /// Bounded event page in saved sequence order; `limit` is 1..=500.
     pub async fn run_events(
         &self,
+        db: &mut Db,
         scope: &Scope,
         run_id: i64,
         after: Option<i64>,
@@ -388,7 +391,7 @@ impl Engine {
         if !(1..=500).contains(&limit) || after.is_some_and(|v| v < 0) {
             return Err(Error::Invalid);
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let sql = client.transaction().await?;
         let (run, _, _, _) = self.proven_run(&sql, scope, run_id).await?;
         let rows=sql.query(&format!("SELECT {EVENT_COLUMNS} FROM base_workflow_process_events WHERE run_id=$1 AND tenant_id=$2 AND sequence>$3 ORDER BY sequence LIMIT $4"),&[&run.id,&run.tenant,&after.unwrap_or(0),&(limit+1)]).await?;

@@ -16,7 +16,6 @@ use bilibi_company::{
     CreateOutcome, DepartmentOutcome, DepartmentSort, NewCompany, NewType, SearchQuery,
     SortDirection, TypeOutcome, TypeSort, TypeUpdate, SERVICE,
 };
-use bilibi_database::pool;
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{PartyProofs, ProofFuture};
 use serde_json::json;
@@ -51,26 +50,26 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_COMPANY_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_COMPANY_DEMO=disposable for this walkthrough".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35572")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35572")?;
     let companies = app.services.get::<CompanyService>(SERVICE)?;
     let parties = app.services.get::<PartyProofs>("base/tenancy.parties")?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let manager_login = app.user.login("manager@example.test", password).await?;
-    let viewer_login = app.user.login("viewer@example.test", password).await?;
+    let manager_login = app.user.login(db, "manager@example.test", password).await?;
+    let viewer_login = app.user.login(db, "viewer@example.test", password).await?;
     let other_login = app
         .user
-        .login("manager@other.example.test", password)
+        .login(db, "manager@other.example.test", password)
         .await?;
-    let manager = app.security.guard(&manager_login.token).await?;
-    let viewer = app.security.guard(&viewer_login.token).await?;
-    let other = app.security.guard(&other_login.token).await?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let manager = app.security.guard(db, &manager_login.token).await?;
+    let viewer = app.security.guard(db, &viewer_login.token).await?;
+    let other = app.security.guard(db, &other_login.token).await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let client: &mut tokio_postgres::Client = &mut client;
     let sdn_bhd_id: i64 = client
         .query_one(
@@ -125,6 +124,7 @@ async fn main() -> Result<(), Error> {
         "blank name",
         companies
             .create_company(
+                db,
                 &manager,
                 &NewCompany {
                     name: "  ".into(),
@@ -138,6 +138,7 @@ async fn main() -> Result<(), Error> {
         "taken code",
         companies
             .create_company(
+                db,
                 &manager,
                 &NewCompany {
                     name: "Another".into(),
@@ -152,6 +153,7 @@ async fn main() -> Result<(), Error> {
         "unknown jurisdiction (Geonames decides)",
         companies
             .create_company(
+                db,
                 &manager,
                 &NewCompany {
                     name: "Walkthrough Trading".into(),
@@ -164,6 +166,7 @@ async fn main() -> Result<(), Error> {
     );
     let created = companies
         .create_company(
+            db,
             &manager,
             &NewCompany {
                 name: "Walkthrough Trading Sdn. Bhd.".into(),
@@ -188,6 +191,7 @@ async fn main() -> Result<(), Error> {
         "create with accents and punctuation (generated code)",
         companies
             .create_company(
+                db,
                 &manager,
                 &NewCompany {
                     name: "Café & Co @ Home".into(),
@@ -201,6 +205,7 @@ async fn main() -> Result<(), Error> {
         "viewer may not create",
         companies
             .create_company(
+                db,
                 &viewer,
                 &NewCompany {
                     name: "Viewer company".into(),
@@ -242,6 +247,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     let llp = companies
         .create_legal_entity_type(
+            db,
             &manager,
             &NewType {
                 code: "WT_LLP".into(),
@@ -260,6 +266,7 @@ async fn main() -> Result<(), Error> {
         "create WT_LLP again",
         companies
             .create_legal_entity_type(
+                db,
                 &manager,
                 &NewType {
                     code: "WT_LLP".into(),
@@ -273,6 +280,7 @@ async fn main() -> Result<(), Error> {
         "update name with the loaded version",
         companies
             .update_legal_entity_type(
+                db,
                 &manager,
                 llp.id,
                 &TypeUpdate {
@@ -288,6 +296,7 @@ async fn main() -> Result<(), Error> {
         "update with a stale version",
         companies
             .update_legal_entity_type(
+                db,
                 &manager,
                 llp.id,
                 &TypeUpdate {
@@ -302,7 +311,7 @@ async fn main() -> Result<(), Error> {
     show(
         "toggle active",
         companies
-            .toggle_legal_entity_type(&manager, llp.id)
+            .toggle_legal_entity_type(db, &manager, llp.id)
             .await
             .map(|t| t.is_active)
             .map_err(|e| e.to_string()),
@@ -310,21 +319,21 @@ async fn main() -> Result<(), Error> {
     show(
         "delete the Sdn. Bhd. type (in use by company 1)",
         companies
-            .delete_legal_entity_type(&manager, sdn_bhd_id)
+            .delete_legal_entity_type(db, &manager, sdn_bhd_id)
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "viewer deletes",
         companies
-            .delete_legal_entity_type(&viewer, llp.id)
+            .delete_legal_entity_type(db, &viewer, llp.id)
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "delete WT_LLP",
         companies
-            .delete_legal_entity_type(&manager, llp.id)
+            .delete_legal_entity_type(db, &manager, llp.id)
             .await
             .map_err(|e| e.to_string()),
     );
@@ -340,6 +349,7 @@ async fn main() -> Result<(), Error> {
     println!("== department types and departments of company 1");
     let rnd = companies
         .create_department_type(
+            db,
             &manager,
             &NewType {
                 code: "WT_RND".into(),
@@ -358,6 +368,7 @@ async fn main() -> Result<(), Error> {
         "create with a bad category",
         companies
             .create_department_type(
+                db,
                 &manager,
                 &NewType {
                     code: "WT_BAD".into(),
@@ -378,7 +389,7 @@ async fn main() -> Result<(), Error> {
             .collect::<Vec<_>>(),
     );
     let department = companies
-        .create_department(&manager, 1, rnd.id, "active")
+        .create_department(db, &manager, 1, rnd.id, "active")
         .await
         .map_err(|e| e.to_string());
     show("create Research department", &department);
@@ -388,35 +399,42 @@ async fn main() -> Result<(), Error> {
     show(
         "create the same type again",
         companies
-            .create_department(&manager, 1, rnd.id, "active")
+            .create_department(db, &manager, 1, rnd.id, "active")
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "viewer creates",
         companies
-            .create_department(&viewer, 1, 3, "active")
+            .create_department(db, &viewer, 1, 3, "active")
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "other tenant targets company 1",
         companies
-            .create_department(&other, 1, 3, "active")
+            .create_department(db, &other, 1, 3, "active")
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "status → inactive",
         companies
-            .update_department_status(&manager, 1, department.id, "inactive", department.version)
+            .update_department_status(
+                db,
+                &manager,
+                1,
+                department.id,
+                "inactive",
+                department.version,
+            )
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "status with the stale version",
         companies
-            .update_department_status(&manager, 1, department.id, "active", department.version)
+            .update_department_status(db, &manager, 1, department.id, "active", department.version)
             .await
             .map_err(|e| e.to_string()),
     );
@@ -437,14 +455,14 @@ async fn main() -> Result<(), Error> {
     show(
         "delete WT_RND while a department uses it",
         companies
-            .delete_department_type(&manager, rnd.id)
+            .delete_department_type(db, &manager, rnd.id)
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "delete the department",
         companies
-            .delete_department(&manager, 1, department.id)
+            .delete_department(db, &manager, 1, department.id)
             .await
             .map_err(|e| e.to_string()),
     );
@@ -457,7 +475,7 @@ async fn main() -> Result<(), Error> {
     show(
         "archived company 2: create department",
         companies
-            .create_department(&manager, 2, rnd.id, "active")
+            .create_department(db, &manager, 2, rnd.id, "active")
             .await
             .map_err(|e| e.to_string()),
     );
@@ -471,7 +489,7 @@ async fn main() -> Result<(), Error> {
     show(
         "archived company 2: as primary",
         companies
-            .assign_primary_company(&manager, 2, true)
+            .assign_primary_company(db, &manager, 2, true)
             .await
             .map_err(|e| e.to_string()),
     );
@@ -486,14 +504,14 @@ async fn main() -> Result<(), Error> {
     show(
         "assign company 2 while 1 is primary",
         companies
-            .assign_primary_company(&manager, 2, false)
+            .assign_primary_company(db, &manager, 2, false)
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "transfer to company 2",
         companies
-            .assign_primary_company(&manager, 2, true)
+            .assign_primary_company(db, &manager, 2, true)
             .await
             .map_err(|e| e.to_string()),
     );
@@ -504,14 +522,14 @@ async fn main() -> Result<(), Error> {
     show(
         "transfer back to company 1",
         companies
-            .assign_primary_company(&manager, 1, true)
+            .assign_primary_company(db, &manager, 1, true)
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "transfer to 1 again",
         companies
-            .assign_primary_company(&manager, 1, true)
+            .assign_primary_company(db, &manager, 1, true)
             .await
             .map_err(|e| e.to_string()),
     );
@@ -534,8 +552,8 @@ async fn main() -> Result<(), Error> {
     show(
         "manager list",
         registry
-            .call(
-                client,
+            .read(
+                db,
                 &manager,
                 "core.company.list",
                 &json!({"search":"walkthrough","page_size":5}),
@@ -546,27 +564,22 @@ async fn main() -> Result<(), Error> {
     show(
         "viewer get company 1 (restricted fields)",
         registry
-            .call(
-                client,
-                &viewer,
-                "core.company.get",
-                &json!({"company_id":1}),
-            )
+            .read(db, &viewer, "core.company.get", &json!({"company_id":1}))
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "tenant 2 get company 1",
         registry
-            .call(client, &other, "core.company.get", &json!({"company_id":1}))
+            .read(db, &other, "core.company.get", &json!({"company_id":1}))
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "direct create call is refused",
         registry
-            .call(
-                client,
+            .read(
+                db,
                 &manager,
                 "core.company.create",
                 &json!({"name":"Direct"}),
@@ -582,13 +595,13 @@ async fn main() -> Result<(), Error> {
         key: "core.company.create".into(),
         input: json!({"name":"Walkthrough Agent Co","email":"agent@walkthrough.example.test","status":"pending"}),
     }];
-    let plan = plans.preview(&browser, &ops).await?;
+    let plan = plans.preview(db, &browser, &ops).await?;
     println!("dry-run review: {plan}");
     if plan["valid"] == true {
         show(
             "reviewed commit",
             plans
-                .commit(&manager, &browser, &ops)
+                .commit(db, &manager, &browser, &ops)
                 .await
                 .map_err(|e| e.to_string()),
         );
@@ -597,14 +610,14 @@ async fn main() -> Result<(), Error> {
         key: "core.company.create".into(),
         input: json!({"name":"Walkthrough Agent Co"}),
     }];
-    let plan = plans.preview(&browser, &taken).await?;
+    let plan = plans.preview(db, &browser, &taken).await?;
     println!("dry-run review of a taken code: {plan}");
 
     println!("== provisioning (deployment commands)");
     show(
         "tenant-provision",
         primary::provision_tenant(
-            &db,
+            db,
             "Walkthrough tenant",
             &NewCompany {
                 name: "Walkthrough Holdings".into(),
@@ -618,7 +631,7 @@ async fn main() -> Result<(), Error> {
     show(
         "tenant-provision with a blank company name",
         primary::provision_tenant(
-            &db,
+            db,
             "Walkthrough tenant",
             &NewCompany {
                 name: String::new(),
@@ -632,7 +645,7 @@ async fn main() -> Result<(), Error> {
         show(
             &format!("platform-provision (run {round})"),
             primary::provision_platform_operator(
-                &db,
+                db,
                 "",
                 &NewCompany {
                     name: "Walkthrough Operations".into(),
@@ -652,13 +665,13 @@ async fn main() -> Result<(), Error> {
     );
     let _ = created_id;
     app.user
-        .logout(&manager_login.token, &manager_login.csrf)
+        .logout(db, &manager_login.token, &manager_login.csrf)
         .await?;
     app.user
-        .logout(&viewer_login.token, &viewer_login.csrf)
+        .logout(db, &viewer_login.token, &viewer_login.csrf)
         .await?;
     app.user
-        .logout(&other_login.token, &other_login.csrf)
+        .logout(db, &other_login.token, &other_login.csrf)
         .await?;
     println!("Walkthrough complete; fixture sessions removed.");
     Ok(())

@@ -1,7 +1,7 @@
 //! Observable proof of staff portal setup and the staff/public socket boundary.
 //! On the public socket, the hostname names the tenant's site.
 use bilibi_base::session::session_id;
-use bilibi_database::{pool, Db, Error, Result};
+use bilibi_database::{Db, Error, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{future::IntoFuture, time::Duration};
@@ -46,9 +46,9 @@ async fn status(
         .ok_or(Error::Internal)
 }
 
-async fn sessions(db: &Db) -> Result<(String, String)> {
+async fn sessions(db: &mut Db) -> Result<(String, String)> {
     bilibi_walkthrough_fixture::install(db).await?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     let customer: i64 = tx
         .query_one(
@@ -156,9 +156,12 @@ async fn check_staff_form(
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_web::migrate(&db).await?;
-    let (staff_token, customer_token) = sessions(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_web::migrate(db).await?;
+    let (staff_token, customer_token) = sessions(db).await?;
     let staff_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|_| Error::Internal)?;
@@ -177,13 +180,13 @@ async fn main() -> Result<()> {
     let public_host = format!("shop.staff.localhost:{public_port}");
     // Tenant 2's site is on its own hostname at the same public listener.
     let other_host = format!("other.staff.localhost:{public_port}");
-    let app = bilibi_web::App::new(db, &format!("http://{staff_host}"))?;
+    let app = bilibi_web::App::new(&pool, &format!("http://{staff_host}"))?;
     let sites = app
         .services
         .get::<bilibi_base::public::Public>(bilibi_base::public::SERVICE)?;
     for (tenant, host) in [(1, "shop.staff.localhost"), (2, "other.staff.localhost")] {
         sites
-            .bind_hostname(&app.mutations, tenant, host, true)
+            .bind_hostname(db, &app.mutations, tenant, host, true)
             .await?
             .map_err(|_| Error::Invalid)?;
     }

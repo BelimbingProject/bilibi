@@ -7,6 +7,7 @@ use super::Index;
 use crate::web::{refusal, render, sentences, urgency, Clock, Refusal};
 use crate::{Activity, Filter, Kind, Sort, State, Status};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -134,6 +135,7 @@ impl Index {
     /// the account, as for any assignee the reader picks.
     pub(super) async fn slot_assignee(
         &self,
+        db: &Db,
         scope: &Scope,
         slot: &CalendarSlot,
     ) -> Result<Option<(i64, String)>> {
@@ -145,7 +147,7 @@ impl Index {
         else {
             return Ok(None);
         };
-        let name = self.pages.names(scope, &[user]).await?.remove(&user);
+        let name = self.pages.names(db, scope, &[user]).await?.remove(&user);
         Ok(name.map(|name| (user, name)))
     }
 
@@ -154,6 +156,7 @@ impl Index {
     /// drawn with. `Err` is the sentence the page shows.
     pub(super) async fn set_status(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -164,7 +167,7 @@ impl Index {
         else {
             return missing();
         };
-        let activity = match self.pages.activities.get(scope, id).await {
+        let activity = match self.pages.activities.get(db, scope, id).await {
             Ok(activity) => activity,
             Err(Error::NotFound | Error::Forbidden) => return missing(),
             Err(error) => return Err(error),
@@ -188,6 +191,7 @@ impl Index {
             .pages
             .contracts
             .submit(
+                db,
                 &call,
                 serde_json::json!({"id": id, "version": version, "patch": {"status": to.code()}}),
             )
@@ -212,6 +216,7 @@ impl Index {
     /// drew.
     pub(super) async fn board_view(
         &self,
+        db: &Db,
         scope: &Scope,
         clock: &Clock,
     ) -> Result<(Html, HashMap<String, String>, usize)> {
@@ -231,8 +236,8 @@ impl Index {
             page_size: BOARD_CLOSED,
             ..filter
         };
-        let open = self.pages.activities.list(scope, &open).await?;
-        let closed = self.pages.activities.list(scope, &closed).await?;
+        let open = self.pages.activities.list(db, scope, &open).await?;
+        let closed = self.pages.activities.list(db, scope, &closed).await?;
         let total = open.total + closed.total;
         let mut entries = open.entries;
         entries.extend(closed.entries);
@@ -241,16 +246,16 @@ impl Index {
         state.read_column(&self.calendar_query, &columns);
         let me = scope.user();
         let people: Vec<i64> = entries.iter().map(|a| a.assignee_user_id).collect();
-        let names = self.pages.names(scope, &people).await?;
-        let may_create = self.pages.activities.may_create(scope).await?;
-        let edit_all = may_create && self.pages.activities.may_edit_all(scope).await?;
+        let names = self.pages.names(db, scope, &people).await?;
+        let may_create = self.pages.activities.may_create(db, scope).await?;
+        let edit_all = may_create && self.pages.activities.may_edit_all(db, scope).await?;
         let targets: Vec<&str> = Kind::Task
             .statuses()
             .iter()
             .map(|status| status.code())
             .collect();
         let now = jiff::Timestamp::now();
-        let soon = self.pages.activities.imminent_window(scope).await?;
+        let soon = self.pages.activities.imminent_window(db, scope).await?;
         let mut drawn = Board::new("activities-board", "/activities", state.clone(), columns);
         drawn.query = self.address();
         drawn.query.insert("display".into(), "board".into());

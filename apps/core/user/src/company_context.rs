@@ -9,6 +9,7 @@
 //! contract. The reach check itself writes no authorization decision.
 use crate::UserService;
 use bilibi_audit::{record_action, Attribution, RequestInfo};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error};
 use bilibi_party_ids::OrganisationId;
 use serde_json::json;
@@ -37,12 +38,13 @@ impl UserService {
     /// the one the credential names and the CSRF proof the form carried.
     pub async fn choose_company(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         company: Option<i64>,
         request: &RequestInfo,
     ) -> std::result::Result<Switched, ChoiceRefusal> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         if scope.csrf != csrf {
             return Err(Error::Forbidden.into());
@@ -77,7 +79,7 @@ impl UserService {
         }
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("user.company.switch"))
+            .begin(&mut *client, scope.mutation_context("user.company.switch"))
             .await?;
         if let Some(id) = company {
             // An archived desk may be chosen: its records stay readable and

@@ -9,7 +9,7 @@ use crate::{
 };
 use bilibi_agent_api::job::JobContracts;
 use bilibi_authz::{SystemAuthentication, SystemScope};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_grid::Catalog;
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, Scope};
@@ -20,7 +20,6 @@ use tokio_postgres::GenericClient;
 
 /// The watcher service (`base/watchers.watchers`).
 pub struct Watchers {
-    pub(crate) db: Db,
     pub(crate) jobs: Arc<JobContracts>,
     pub(crate) registry: Arc<bilibi_agent_api::Registry>,
     pub(crate) mutations: Arc<bilibi_database::MutationBoundary>,

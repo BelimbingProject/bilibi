@@ -543,7 +543,7 @@ pub(crate) async fn upload_limit(
 /// through `base/artifacts` and marks the row stored. It takes the pool, not
 /// a connection: while the scanner works it holds none between its looks.
 pub(crate) async fn store(
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     scope: &Scope,
     boundary: &MutationBoundary,
     artifacts: &Artifacts,
@@ -552,8 +552,8 @@ pub(crate) async fn store(
     queue: &bilibi_queue::Queue,
     upload: Upload<'_>,
 ) -> WriteResult<StoredFile> {
-    let mut pooled = db.get().await.map_err(Error::from)?;
-    let client: &mut Client = &mut pooled;
+    let pooled = db.get_mut().await.map_err(Error::from)?;
+    let client: &mut Client = pooled;
     authorize_proof(&*client, scope, MANAGE).await?;
     let company = scope.current_company().ok_or(WriteError::field(
         "file",
@@ -648,8 +648,8 @@ pub(crate) async fn store(
     // produce a document: the later Queue settlement promotes only clean bytes.
     // The wait holds no pooled connection, only one for each look.
     if verdict == MediaScanState::Pending {
-        drop(pooled);
         for _ in 0..120 {
+            db.release();
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             let look = db.get().await.map_err(Error::from)?;
             verdict = media
@@ -661,9 +661,8 @@ pub(crate) async fn store(
                 break;
             }
         }
-        pooled = db.get().await.map_err(Error::from)?;
     }
-    let client: &mut Client = &mut pooled;
+    let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
     let metadata = if verdict == MediaScanState::Clean {
         let clean = media
             .download_attachment(client, scope, &staged.public_id)

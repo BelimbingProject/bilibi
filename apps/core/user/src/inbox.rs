@@ -10,6 +10,7 @@ use crate::{
     UserService,
 };
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
 use bilibi_security::Scope;
@@ -70,9 +71,14 @@ struct BellView {
     tabs: Tabs<'static>,
 }
 
-async fn bell_html(users: &UserService, scope: &Scope, todo_tab: bool) -> Result<String> {
+async fn bell_html(
+    db: &mut Db,
+    users: &UserService,
+    scope: &Scope,
+    todo_tab: bool,
+) -> Result<String> {
     let (unread, items) = {
-        let client = users.db.get().await?;
+        let client = db.get().await?;
         (
             notifications::unread(&**client, scope).await?,
             notifications::list(&**client, scope, Status::All, RECENT, 0).await?,
@@ -80,7 +86,7 @@ async fn bell_html(users: &UserService, scope: &Scope, todo_tab: bool) -> Result
     };
     // Owner adapters acquire their own connections. Never hold one of ours
     // while invoking them: concurrent bells could otherwise exhaust the pool.
-    let todos = users.notification_boundary.todos(scope).await?;
+    let todos = users.notification_boundary.todos(db, scope).await?;
     let todo_count: usize = todos.iter().map(|list| list.count).sum();
     let todo_more = todos.iter().any(|list| list.more);
     let todo_badge = if todo_count > 99 {
@@ -136,9 +142,9 @@ async fn bell_html(users: &UserService, scope: &Scope, todo_tab: bool) -> Result
     .map_err(|_| Error::Internal)
 }
 
-pub(crate) async fn render_bell(pages: &Pages, scope: &Scope) -> Result<PageBody> {
+pub(crate) async fn render_bell(db: &mut Db, pages: &Pages, scope: &Scope) -> Result<PageBody> {
     Ok(PageBody {
-        html: bell_html(&pages.users, scope, true).await?,
+        html: bell_html(db, &pages.users, scope, true).await?,
         live: true,
         title: None,
     })
@@ -179,12 +185,14 @@ impl LiveState<Scope, Error> for Bell {
                         BellEvent::TodoTab => self.todo_tab = true,
                         BellEvent::NotificationsTab => self.todo_tab = false,
                         BellEvent::MarkAllRead => {
-                            self.users.mark_all_read(request.credential).await?;
+                            self.users
+                                .mark_all_read(request.db, request.credential)
+                                .await?;
                         }
                         BellEvent::Visit { id } => {
                             let item = self
                                 .users
-                                .mark_read(request.credential, notification_id(&id)?)
+                                .mark_read(request.db, request.credential, notification_id(&id)?)
                                 .await?;
                             redirect = item.url;
                         }
@@ -192,7 +200,7 @@ impl LiveState<Scope, Error> for Bell {
                 }
             }
             Ok(LiveBody {
-                html: bell_html(&self.users, request.scope, self.todo_tab).await?,
+                html: bell_html(request.db, &self.users, request.scope, self.todo_tab).await?,
                 redirect,
                 ..LiveBody::default()
             })
@@ -240,13 +248,14 @@ struct InboxView<'a> {
 }
 
 async fn render_inbox(
+    db: &Db,
     pages: &Pages,
     scope: &Scope,
     list: &mut ListState,
     columns: &ListColumns,
     flash: FlashMap<'_>,
 ) -> Result<String> {
-    let client = pages.users.db.get().await?;
+    let client = db.get().await?;
     let client = &**client;
     let status = Status::parse(list.filters.get("filter").map_or("all", String::as_str));
     let total = u64::try_from(notifications::count(client, scope, status).await?)
@@ -403,6 +412,7 @@ fn parse(query: &HashMap<String, String>) -> Result<ListState> {
 }
 
 pub(crate) async fn render_page(
+    db: &Db,
     pages: &Pages,
     scope: &Scope,
     query: &HashMap<String, String>,
@@ -410,6 +420,7 @@ pub(crate) async fn render_page(
     let mut list = parse(query)?;
     Ok(PageBody {
         html: render_inbox(
+            db,
             pages,
             scope,
             &mut list,
@@ -447,19 +458,24 @@ struct Inbox {
 impl Inbox {
     /// The pagination posts `filters` (its rows-per-page
     /// form) and `page`.
-    async fn event(&mut self, credential: &str, value: &Value) -> Result<Option<String>> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        credential: &str,
+        value: &Value,
+    ) -> Result<Option<String>> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "mark_read" => {
                 let id = notification_id(get("id").ok_or(Error::Invalid)?)?;
-                self.users.mark_read(credential, id).await?;
+                self.users.mark_read(db, credential, id).await?;
             }
             "visit" => {
                 let id = notification_id(get("id").ok_or(Error::Invalid)?)?;
-                return Ok(self.users.mark_read(credential, id).await?.url);
+                return Ok(self.users.mark_read(db, credential, id).await?.url);
             }
             "mark_all_read" => {
-                self.users.mark_all_read(credential).await?;
+                self.users.mark_all_read(db, credential).await?;
                 self.all_read = true;
             }
             "filters" => self.list.apply_filters(
@@ -488,13 +504,16 @@ impl LiveState<Scope, Error> for Inbox {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => self.list = parse(values)?,
-                LiveInput::Event(value) => redirect = self.event(request.credential, value).await?,
+                LiveInput::Event(value) => {
+                    redirect = self.event(request.db, request.credential, value).await?
+                }
             }
             let flash = FlashMap {
                 success: if self.all_read { ALL_READ } else { "" },
                 ..FlashMap::default()
             };
             let html = render_inbox(
+                request.db,
                 &self.pages,
                 request.scope,
                 &mut self.list,

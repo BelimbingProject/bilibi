@@ -172,7 +172,7 @@ pub struct Stats {
 /// All statements have a local timeout, and the projection's estimated total
 /// cost is checked before execution. No setting leaks back into the pool.
 pub async fn project<S: AsRef<str>>(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     root: &str,
     ids: &[Value],
@@ -185,14 +185,14 @@ pub async fn project<S: AsRef<str>>(
 /// aggregate before the date, from the same statement under the same bounds.
 /// Months and dates are UTC calendar days (`TimeZone` is UTC for the read).
 pub async fn project_lenses<S: AsRef<str>>(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     root: &str,
     ids: &[Value],
     specs: &[S],
     lenses: &Lenses,
 ) -> Result<Projection, QueryError> {
-    let mut client = db.get().await.map_err(Error::from)?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .read_only(true)
@@ -212,14 +212,14 @@ pub async fn project_lenses<S: AsRef<str>>(
 /// opens it: `base/privacy` issues one after the reader's capability, reason
 /// and Step-up, and records the reveal.
 pub async fn reveal(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     grant: &bilibi_personal_data::Reveal,
     table: &str,
     field: &str,
     key: &Value,
 ) -> Result<Option<Value>, QueryError> {
-    let mut client = db.get().await.map_err(Error::from)?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .read_only(true)
@@ -465,7 +465,7 @@ pub(crate) async fn project_catalog<S: AsRef<str>>(
 /// the page to show; above [`MAX_ESTIMATED_COST`] it is not run (`skipped`).
 /// Same catalog, transaction, timeouts and owner sources as [`project`].
 pub async fn stats<S: AsRef<str>>(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     root: &str,
     specs: &[S],
@@ -473,7 +473,7 @@ pub async fn stats<S: AsRef<str>>(
     if specs.len() > MAX_COLUMNS {
         return Err(QueryError::Limit("more than 32 column specs"));
     }
-    let mut client = db.get().await.map_err(Error::from)?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .read_only(true)

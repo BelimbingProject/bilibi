@@ -8,7 +8,7 @@ use bilibi_agent_api::{
     Registry,
 };
 use bilibi_bulk_data::{BulkData, Pass, Run, SERVICE};
-use bilibi_database::{pool, Db};
+use bilibi_database::Db;
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
@@ -41,59 +41,59 @@ struct Person<'a> {
     bulk: &'a BulkData,
     browser: Browser<'a>,
     scope: Scope,
-    db: &'a Db,
 }
 impl Person<'_> {
     /// Preview, then commit, one reviewed write.
-    async fn write(&self, key: &str, input: Value) -> Result<Value, String> {
+    async fn write(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, String> {
         let ops = [PlannedOperation {
             key: key.into(),
             input,
         }];
         let plan = self
             .plans
-            .preview(&self.browser, &ops)
+            .preview(db, &self.browser, &ops)
             .await
             .map_err(|error| error.to_string())?;
         if plan["valid"] != json!(true) {
             return Err(plan["results"][0]["error"].to_string());
         }
         self.plans
-            .commit(&self.scope, &self.browser, &ops)
+            .commit(db, &self.scope, &self.browser, &ops)
             .await
             .map(|result| result["results"][0]["result"]["result"].clone())
             .map_err(|error| error.to_string())
     }
-    async fn read(&self, key: &str, input: Value) -> Result<Value, String> {
-        let mut client = self
-            .db
-            .get_detached("the walkthrough's own checking connection")
-            .await
-            .map_err(|error| error.to_string())?;
+    async fn read(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, String> {
         self.registry
-            .call(&mut **client, &self.scope, key, &input)
+            .read(db, &self.scope, key, &input)
             .await
             .map(|out| out["result"].clone())
             .map_err(|error| error.to_string())
     }
-    async fn upload(&self, kind: &str, name: &str, bytes: &[u8]) -> Result<i64, String> {
-        match self.bulk.upload(&self.scope, kind, name, bytes).await {
+    async fn upload(
+        &self,
+        db: &mut Db,
+        kind: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<i64, String> {
+        match self.bulk.upload(db, &self.scope, kind, name, bytes).await {
             Ok(Ok(id)) => Ok(id),
             Ok(Err(why)) => Err(why),
             Err(error) => Err(error.to_string()),
         }
     }
-    async fn run(&self, id: i64) -> Run {
-        let client = self.db.get().await.expect("database");
+    async fn run(&self, db: &Db, id: i64) -> Run {
+        let client = db.get().await.expect("database");
         self.bulk
             .run(&**client, &self.scope, id)
             .await
             .expect("run")
     }
     /// Waits until no job works on the run.
-    async fn settle(&self, id: i64) -> Run {
+    async fn settle(&self, db: &Db, id: i64) -> Run {
         for _ in 0..1200 {
-            let run = self.run(id).await;
+            let run = self.run(db, id).await;
             if !run.state.working() || run.stopped {
                 return run;
             }
@@ -101,18 +101,20 @@ impl Person<'_> {
         }
         panic!("run {id} did not settle");
     }
-    async fn pass(&self, key: &str, id: i64, mapping: &Value) -> Result<Run, String> {
-        let version = self.run(id).await.version;
+    async fn pass(&self, db: &mut Db, key: &str, id: i64, mapping: &Value) -> Result<Run, String> {
+        let version = self.run(db, id).await.version;
         self.write(
+            db,
             key,
             json!({"run_id": id, "version": version, "mapping": mapping}),
         )
         .await?;
-        Ok(self.settle(id).await)
+        Ok(self.settle(db, id).await)
     }
-    async fn errors(&self, id: i64, pass: &str, limit: usize) {
+    async fn errors(&self, db: &mut Db, id: i64, pass: &str, limit: usize) {
         let rows = self
             .read(
+                db,
                 "base.bulk_data.import.rows",
                 json!({"run_id": id, "pass": pass, "outcome": "error", "page_size": 100}),
             )
@@ -159,11 +161,13 @@ fn csv(header: &str, rows: impl IntoIterator<Item = String>) -> Vec<u8> {
 }
 
 fn start(
+    pool: &bilibi_database_pool::Pool,
     app: &bilibi_web::App,
     lease: i32,
 ) -> Result<(watch::Sender<bool>, JoinHandle<()>), Failure> {
     let executor = Executor::from_services(
         &app.services,
+        pool,
         Config {
             concurrency: 4,
             poll_interval: Duration::from_millis(100),
@@ -185,13 +189,15 @@ async fn main() -> Result<(), Failure> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_web::migrate(&db).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_web::migrate(db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let bulk = app.services.get::<BulkData>(SERVICE)?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
@@ -204,9 +210,12 @@ async fn main() -> Result<(), Failure> {
     ] {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        sessions.push((login.token.clone(), app.security.guard(&login.token).await?));
+        sessions.push((
+            login.token.clone(),
+            app.security.guard(db, &login.token).await?,
+        ));
     }
     let person = |index: usize| Person {
         plans: &plans,
@@ -217,7 +226,6 @@ async fn main() -> Result<(), Failure> {
             token: &sessions[index].0,
         },
         scope: sessions[index].1.clone(),
-        db: &db,
     };
     let (admin, viewer, other) = (person(0), person(1), person(2));
     let company = admin
@@ -226,10 +234,8 @@ async fn main() -> Result<(), Failure> {
         .ok_or("the manager has no current workplace")?
         .get();
     println!("the manager files under workplace {company}");
-    let (mut stop, mut worker) = start(&app, 3)?;
-    let sql = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let (mut stop, mut worker) = start(&pool, &app, 3)?;
+    let sql = bilibi_walkthrough_fixture::checking().await?;
     // An unseeded database names no private document folder: keep the
     // uploads under this directory, as a local checkout's seed would.
     let root = std::env::current_dir()?.join("data/artifacts");
@@ -240,7 +246,7 @@ async fn main() -> Result<(), Failure> {
     sql.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('artifacts.storage_root',0,'global',0,$1,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO NOTHING", &[&json!(root)]).await?;
 
     println!("\n== record types the manager may import");
-    let types = admin.read("base.bulk_data.types", json!({})).await?;
+    let types = admin.read(db, "base.bulk_data.types", json!({})).await?;
     for kind in types.as_array().into_iter().flatten() {
         let fields: Vec<String> = kind["fields"]
             .as_array()
@@ -269,7 +275,7 @@ async fn main() -> Result<(), Failure> {
     println!(
         "viewer: {:?}",
         viewer
-            .read("base.bulk_data.types", json!({}))
+            .read(db, "base.bulk_data.types", json!({}))
             .await
             .map(|types| types.as_array().map_or(0, Vec::len))
     );
@@ -288,7 +294,7 @@ async fn main() -> Result<(), Failure> {
         println!(
             "  {label}: {:?}",
             admin
-                .upload("core/person.contacts", "bad.csv", &bytes)
+                .upload(db, "core/person.contacts", "bad.csv", &bytes)
                 .await
         );
     }
@@ -297,6 +303,7 @@ async fn main() -> Result<(), Failure> {
         "  60 rows over a 50-row limit: {:?}",
         admin
             .upload(
+                db,
                 "core/person.contacts",
                 "long.csv",
                 &csv("Name", (0..60).map(|n| format!("n{n}")))
@@ -307,6 +314,7 @@ async fn main() -> Result<(), Failure> {
         "  3 KB over a 2 KB limit: {:?}",
         admin
             .upload(
+                db,
                 "core/person.contacts",
                 "big.csv",
                 &csv("Name", (0..30).map(|n| format!("name number {n:0>80}")))
@@ -318,6 +326,7 @@ async fn main() -> Result<(), Failure> {
         "  viewer, without the capability: {:?}",
         viewer
             .upload(
+                db,
                 "core/person.contacts",
                 "x.csv",
                 &csv(header, ["1,A,human,,".into()])
@@ -326,7 +335,7 @@ async fn main() -> Result<(), Failure> {
     );
 
     println!("\n== 1,000 contacts: a byte-order mark, a few bad rows, one existing contact");
-    show("an existing contact", admin.write("core.person.create", json!({"name": "Existing Contact", "kind": "human", "email": "existing@import.test"})).await);
+    show("an existing contact", admin.write(db, "core.person.create", json!({"name": "Existing Contact", "kind": "human", "email": "existing@import.test"})).await);
     let rows = (1..=1000).map(|n| match n {
         17 => format!("C{n},Bad Email {n},human,not-an-email,"),
         42 => format!("C{n},,human,missing.name.{n}@import.test,"),
@@ -341,9 +350,9 @@ async fn main() -> Result<(), Failure> {
     let mut bytes = b"\xEF\xBB\xBF".to_vec();
     bytes.extend(csv(header, rows));
     let first = admin
-        .upload("core/person.contacts", "contacts.csv", &bytes)
+        .upload(db, "core/person.contacts", "contacts.csv", &bytes)
         .await?;
-    let run = admin.run(first).await;
+    let run = admin.run(db, first).await;
     println!(
         "uploaded run {first}: {} rows, columns {:?}, state {}",
         run.row_count,
@@ -354,9 +363,9 @@ async fn main() -> Result<(), Failure> {
         {"field": "name", "column": "Full name"}, {"field": "kind", "column": "Kind"},
         {"field": "email", "column": "E-mail"}, {"field": "phone", "column": "Phone"}
     ], "source_key": "Ref", "duplicates": "skip"});
-    show("a mapping naming a missing column", admin.write("base.bulk_data.import.preview", json!({"run_id": first, "version": run.version, "mapping": {"fields": [{"field": "name", "column": "Nope"}, {"field": "kind", "value": "human"}]}})).await);
-    show("a mapping leaving the required kind out", admin.write("base.bulk_data.import.preview", json!({"run_id": first, "version": run.version, "mapping": {"fields": [{"field": "name", "column": "Full name"}]}})).await);
-    show("save the mapping as \"CRM contacts\"", admin.write("base.bulk_data.mapping.save", json!({"record_type": "core/person.contacts", "name": "CRM contacts", "mapping": mapping})).await);
+    show("a mapping naming a missing column", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": first, "version": run.version, "mapping": {"fields": [{"field": "name", "column": "Nope"}, {"field": "kind", "value": "human"}]}})).await);
+    show("a mapping leaving the required kind out", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": first, "version": run.version, "mapping": {"fields": [{"field": "name", "column": "Full name"}]}})).await);
+    show("save the mapping as \"CRM contacts\"", admin.write(db, "base.bulk_data.mapping.save", json!({"record_type": "core/person.contacts", "name": "CRM contacts", "mapping": mapping})).await);
 
     println!("\n-- the dry run");
     let before: i64 = sql
@@ -367,10 +376,10 @@ async fn main() -> Result<(), Failure> {
         .await?
         .get(0);
     let checked = admin
-        .pass("base.bulk_data.import.preview", first, &mapping)
+        .pass(db, "base.bulk_data.import.preview", first, &mapping)
         .await?;
     counts("checked", &checked);
-    admin.errors(first, "preview", 10).await;
+    admin.errors(db, first, "preview", 10).await;
     let after: i64 = sql
         .query_one(
             "SELECT count(*) FROM persons WHERE tenant_id=1 AND email LIKE '%@import.test'",
@@ -382,10 +391,10 @@ async fn main() -> Result<(), Failure> {
 
     println!("\n-- the real run");
     let imported = admin
-        .pass("base.bulk_data.import.start", first, &mapping)
+        .pass(db, "base.bulk_data.import.start", first, &mapping)
         .await?;
     counts("imported", &imported);
-    admin.errors(first, "run", 10).await;
+    admin.errors(db, first, "run", 10).await;
     let created: i64 = sql
         .query_one(
             "SELECT count(*) FROM persons WHERE tenant_id=1 AND email LIKE 'import.%@import.test'",
@@ -411,7 +420,7 @@ async fn main() -> Result<(), Failure> {
             notice.get::<_, Option<String>>(2).unwrap_or_default()
         );
     }
-    let (name, file) = bulk.failed_rows(&admin.scope, first, Pass::Run).await?;
+    let (name, file) = bulk.failed_rows(db, &admin.scope, first, Pass::Run).await?;
     let text = String::from_utf8(file)?;
     println!(
         "{name}: {} lines, byte-order mark {}",
@@ -432,6 +441,7 @@ async fn main() -> Result<(), Failure> {
     println!("\n== the saved mapping is offered for a second file with the same header");
     let second = admin
         .upload(
+            db,
             "core/person.contacts",
             "contacts-2.csv",
             &csv(
@@ -445,11 +455,12 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     let offered = admin
-        .read("base.bulk_data.import.get", json!({"run_id": second}))
+        .read(db, "base.bulk_data.import.get", json!({"run_id": second}))
         .await?;
     println!("offered: {}", offered["saved_mappings"]);
     let saved = admin
         .read(
+            db,
             "base.bulk_data.mapping.list",
             json!({"record_type": "core/person.contacts"}),
         )
@@ -459,11 +470,12 @@ async fn main() -> Result<(), Failure> {
         let mut mapping = reused.clone();
         mapping["duplicates"] = json!(policy);
         admin
-            .pass("base.bulk_data.import.preview", second, &mapping)
+            .pass(db, "base.bulk_data.import.preview", second, &mapping)
             .await?;
         println!("duplicates = {policy}:");
         let rows = admin
             .read(
+                db,
                 "base.bulk_data.import.rows",
                 json!({"run_id": second, "pass": "preview"}),
             )
@@ -482,7 +494,7 @@ async fn main() -> Result<(), Failure> {
     counts(
         "imported with update",
         &admin
-            .pass("base.bulk_data.import.start", second, &update)
+            .pass(db, "base.bulk_data.import.start", second, &update)
             .await?,
     );
     println!("existing contact now: {:?}", sql.query_one("SELECT name, version FROM persons WHERE tenant_id=1 AND email='existing@import.test' ORDER BY id LIMIT 1", &[]).await.map(|row| (row.get::<_, String>(0), row.get::<_, i64>(1)))?);
@@ -492,6 +504,7 @@ async fn main() -> Result<(), Failure> {
     );
     let children = admin
         .upload(
+            db,
             "core/affiliation.affiliations",
             "affiliations.csv",
             &csv(
@@ -511,15 +524,19 @@ async fn main() -> Result<(), Failure> {
         {"field": "organisation_id", "value": company.to_string()},
         {"field": "title", "column": "Role"}
     ]});
-    show("a parent that is not one of the person's completed contacts imports", admin.write("base.bulk_data.import.preview", json!({"run_id": children, "version": admin.run(children).await.version, "mapping": {"fields": [{"field": "person_id", "column": "Person ref", "parent_run": children}, {"field": "organisation_id", "value": company.to_string()}]}})).await);
+    show("a parent that is not one of the person's completed contacts imports", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": children, "version": admin.run(db, children).await.version, "mapping": {"fields": [{"field": "person_id", "column": "Person ref", "parent_run": children}, {"field": "organisation_id", "value": company.to_string()}]}})).await);
     counts(
         "affiliations",
         &admin
-            .pass("base.bulk_data.import.start", children, &child)
+            .pass(db, "base.bulk_data.import.start", children, &child)
             .await?,
     );
     for row in admin
-        .read("base.bulk_data.import.rows", json!({"run_id": children}))
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id": children}),
+        )
         .await?
         .as_array()
         .into_iter()
@@ -535,6 +552,7 @@ async fn main() -> Result<(), Failure> {
     }
     let by_email = admin
         .upload(
+            db,
             "core/affiliation.affiliations",
             "by-email.csv",
             &csv(
@@ -546,12 +564,13 @@ async fn main() -> Result<(), Failure> {
             ),
         )
         .await?;
-    counts("affiliations by email", &admin.pass("base.bulk_data.import.start", by_email, &json!({"fields": [{"field": "person_id", "column": "Email"}, {"field": "organisation_id", "value": company.to_string()}, {"field": "title", "column": "Role"}]})).await?);
-    admin.errors(by_email, "run", 5).await;
+    counts("affiliations by email", &admin.pass(db, "base.bulk_data.import.start", by_email, &json!({"fields": [{"field": "person_id", "column": "Email"}, {"field": "organisation_id", "value": company.to_string()}, {"field": "title", "column": "Role"}]})).await?);
+    admin.errors(db, by_email, "run", 5).await;
 
     println!("\n== a grant revoked mid-run refuses the remaining rows");
     let revoked = admin
         .upload(
+            db,
             "core/person.contacts",
             "revoked.csv",
             &csv(
@@ -561,25 +580,27 @@ async fn main() -> Result<(), Failure> {
             ),
         )
         .await?;
-    let version = admin.run(revoked).await.version;
+    let version = admin.run(db, revoked).await.version;
     admin
         .write(
+            db,
             "base.bulk_data.import.start",
             json!({"run_id": revoked, "version": version, "mapping": mapping}),
         )
         .await?;
-    while admin.run(revoked).await.progress() < 60 {
+    while admin.run(db, revoked).await.progress() < 60 {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     sql.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,$1,'admin.person.import',false)", &[&admin.scope.user()]).await?;
-    let run = admin.settle(revoked).await;
+    let run = admin.settle(db, revoked).await;
     counts("revoked mid-run", &run);
-    admin.errors(revoked, "run", 2).await;
+    admin.errors(db, revoked, "run", 2).await;
     sql.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=$1 AND capability='admin.person.import'", &[&admin.scope.user()]).await?;
 
     println!("\n== losing the import capability itself stops the job");
     let stopped = admin
         .upload(
+            db,
             "core/person.contacts",
             "stopped.csv",
             &csv(
@@ -589,18 +610,19 @@ async fn main() -> Result<(), Failure> {
             ),
         )
         .await?;
-    let version = admin.run(stopped).await.version;
+    let version = admin.run(db, stopped).await.version;
     admin
         .write(
+            db,
             "base.bulk_data.import.start",
             json!({"run_id": stopped, "version": version, "mapping": mapping}),
         )
         .await?;
-    while admin.run(stopped).await.progress() < 60 {
+    while admin.run(db, stopped).await.progress() < 60 {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     sql.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,$1,'admin.import.create',false)", &[&admin.scope.user()]).await?;
-    let run = admin.settle(stopped).await;
+    let run = admin.settle(db, stopped).await;
     counts("after admin.import.create was denied", &run);
     println!(
         "    rows written before it stopped: {} of {}",
@@ -612,6 +634,7 @@ async fn main() -> Result<(), Failure> {
         "cancel the stopped run",
         admin
             .write(
+                db,
                 "base.bulk_data.import.cancel",
                 json!({"run_id": stopped, "version": run.version}),
             )
@@ -621,6 +644,7 @@ async fn main() -> Result<(), Failure> {
     println!("\n== a worker stopped mid-run: the next one finishes without writing a row twice");
     let restarted = admin
         .upload(
+            db,
             "core/person.contacts",
             "restart.csv",
             &csv(
@@ -630,23 +654,24 @@ async fn main() -> Result<(), Failure> {
             ),
         )
         .await?;
-    let version = admin.run(restarted).await.version;
+    let version = admin.run(db, restarted).await.version;
     admin
         .write(
+            db,
             "base.bulk_data.import.start",
             json!({"run_id": restarted, "version": version, "mapping": mapping}),
         )
         .await?;
-    while admin.run(restarted).await.progress() < 150 {
+    while admin.run(db, restarted).await.progress() < 150 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let _ = stop.send(true);
     worker.await?;
-    let at = admin.run(restarted).await.progress();
+    let at = admin.run(db, restarted).await.progress();
     println!("worker stopped after {at} rows; starting another after the lease expires");
     tokio::time::sleep(Duration::from_secs(4)).await;
-    (stop, worker) = start(&app, 3)?;
-    let run = admin.settle(restarted).await;
+    (stop, worker) = start(&pool, &app, 3)?;
+    let run = admin.settle(db, restarted).await;
     counts("restarted", &run);
     let twice: i64 = sql.query_one("SELECT count(*) FROM (SELECT email FROM persons WHERE tenant_id=1 AND email LIKE 'restart.%' GROUP BY email HAVING count(*)>1) twice", &[]).await?.get(0);
     let written: i64 = sql
@@ -662,7 +687,7 @@ async fn main() -> Result<(), Failure> {
     println!(
         "another tenant reads run {first}: {:?}",
         other
-            .read("base.bulk_data.import.get", json!({"run_id": first}))
+            .read(db, "base.bulk_data.import.get", json!({"run_id": first}))
             .await
             .map(|_| "visible")
     );
@@ -670,6 +695,7 @@ async fn main() -> Result<(), Failure> {
         "another tenant checks run {first}: {:?}",
         other
             .write(
+                db,
                 "base.bulk_data.import.preview",
                 json!({"run_id": first, "version": 1, "mapping": mapping})
             )
@@ -679,20 +705,21 @@ async fn main() -> Result<(), Failure> {
     println!(
         "the viewer lists imports: {:?}",
         viewer
-            .read("base.bulk_data.import.list", json!({}))
+            .read(db, "base.bulk_data.import.list", json!({}))
             .await
             .map(|runs| runs.as_array().map_or(0, Vec::len))
     );
-    show("another tenant's contact", other.write("core.person.create", json!({"name": "Other Tenant Contact", "kind": "human", "email": "shared@import.test"})).await);
+    show("another tenant's contact", other.write(db, "core.person.create", json!({"name": "Other Tenant Contact", "kind": "human", "email": "shared@import.test"})).await);
     let shared = admin
         .upload(
+            db,
             "core/person.contacts",
             "shared.csv",
             &csv(header, ["X1,Shared Email,human,shared@import.test,".into()]),
         )
         .await?;
     let run = admin
-        .pass("base.bulk_data.import.preview", shared, &mapping)
+        .pass(db, "base.bulk_data.import.preview", shared, &mapping)
         .await?;
     counts("a row whose email only another tenant has", &run);
 
@@ -701,6 +728,7 @@ async fn main() -> Result<(), Failure> {
     // drops that apostrophe again (an apostrophe before other text stays).
     let round = admin
         .upload(
+            db,
             "core/person.contacts",
             "round-trip.csv",
             &csv(
@@ -713,7 +741,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     let run = admin
-        .pass("base.bulk_data.import.start", round, &mapping)
+        .pass(db, "base.bulk_data.import.start", round, &mapping)
         .await?;
     counts("the round-trip file", &run);
     for row in sql
@@ -733,6 +761,7 @@ async fn main() -> Result<(), Failure> {
     println!("\n== undo removes only untouched records the import created");
     let undo_run = admin
         .upload(
+            db,
             "core/person.contacts",
             "undo.csv",
             &csv(
@@ -747,7 +776,7 @@ async fn main() -> Result<(), Failure> {
         .await
         .map_err(|error| format!("undo scenario upload: {error}"))?;
     let imported = admin
-        .pass("base.bulk_data.import.start", undo_run, &mapping)
+        .pass(db, "base.bulk_data.import.start", undo_run, &mapping)
         .await
         .map_err(|error| format!("undo scenario import: {error}"))?;
     let changed = sql
@@ -758,7 +787,7 @@ async fn main() -> Result<(), Failure> {
         .await
         .map_err(|error| format!("undo scenario edit: {error}"))?;
     admin
-        .write(
+        .write(db,
             "core.person.update",
             json!({
                 "person_id": changed.get::<_, i64>(0),
@@ -770,12 +799,13 @@ async fn main() -> Result<(), Failure> {
         .map_err(|error| format!("undo scenario edit: {error}"))?;
     admin
         .write(
+            db,
             "base.bulk_data.import.undo",
             json!({"run_id":undo_run,"version":imported.version}),
         )
         .await
         .map_err(|error| format!("undo scenario start: {error}"))?;
-    let undone = admin.settle(undo_run).await;
+    let undone = admin.settle(db, undo_run).await;
     println!(
         "undo: state {}, {} removed, {} edited, {} other errors",
         undone.state.as_str(),
@@ -794,6 +824,7 @@ async fn main() -> Result<(), Failure> {
         .collect();
     let listed = admin
         .read(
+            db,
             "base.bulk_data.import.rows",
             json!({"run_id":undo_run,"pass":"run","undo":"left","page_size":100}),
         )
@@ -811,6 +842,7 @@ async fn main() -> Result<(), Failure> {
 
     let expired = admin
         .upload(
+            db,
             "core/person.contacts",
             "expired-undo.csv",
             &csv(
@@ -820,7 +852,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     let expired_run = admin
-        .pass("base.bulk_data.import.start", expired, &mapping)
+        .pass(db, "base.bulk_data.import.start", expired, &mapping)
         .await?;
     sql.execute(
         "UPDATE base_bulk_data_runs SET finished_at=clock_timestamp()-interval '8 days' WHERE tenant_id=1 AND id=$1",
@@ -829,6 +861,7 @@ async fn main() -> Result<(), Failure> {
     .await?;
     let refused = admin
         .write(
+            db,
             "base.bulk_data.import.undo",
             json!({"run_id":expired,"version":expired_run.version}),
         )
@@ -844,6 +877,7 @@ async fn main() -> Result<(), Failure> {
     // It must stop, not record rows planned with the mapping it began with.
     let again = admin
         .upload(
+            db,
             "core/person.contacts",
             "again.csv",
             &csv(
@@ -852,19 +886,21 @@ async fn main() -> Result<(), Failure> {
             ),
         )
         .await?;
-    let version = admin.run(again).await.version;
+    let version = admin.run(db, again).await.version;
     admin
         .write(
+            db,
             "base.bulk_data.import.preview",
             json!({"run_id": again, "version": version, "mapping": mapping}),
         )
         .await?;
-    while admin.run(again).await.progress() < 50 {
+    while admin.run(db, again).await.progress() < 50 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let version = admin.run(again).await.version;
+    let version = admin.run(db, again).await.version;
     admin
         .write(
+            db,
             "base.bulk_data.import.cancel",
             json!({"run_id": again, "version": version}),
         )
@@ -875,7 +911,7 @@ async fn main() -> Result<(), Failure> {
         {"field": "email", "column": "Full name"}
     ], "duplicates": "skip"});
     let run = admin
-        .pass("base.bulk_data.import.preview", again, &failing)
+        .pass(db, "base.bulk_data.import.preview", again, &failing)
         .await?;
     counts("checked again with a mapping whose every row fails", &run);
     if run.preview.error != i64::from(run.row_count) || run.preview.create != 0 {

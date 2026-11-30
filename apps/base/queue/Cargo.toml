@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 bilibi-database.workspace = true
+# Each job slot opens one unit of work per attempt (ADR 36).
+bilibi-database-pool.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-audit.workspace = true

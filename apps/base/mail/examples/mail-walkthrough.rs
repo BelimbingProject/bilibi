@@ -5,6 +5,13 @@ use std::io::Write;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // A standalone mailer reads no settings, so this unit of work never
+    // connects; a mailer bound in the registry reads its limits through it.
+    let pool = bilibi_database_pool::pool(
+        &std::env::var("DATABASE_URL").unwrap_or_else(|_| "postgres://localhost/unused".into()),
+    )?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let also_smtp = args.iter().any(|arg| arg == "--also-smtp");
     let mailer = if also_smtp {
@@ -55,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     message
         .extra_headers
         .push(("X-Case-ID".into(), "case-123".into()));
-    let rendered = mailer.render(&message).await?;
+    let rendered = mailer.render(db, &message).await?;
     println!(
         "transport: {}; dev mailbox: {}",
         mailer.describe(),
@@ -69,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = args.iter().find(|arg| !arg.starts_with("--")) {
         std::fs::write(path, &rendered.bytes)?;
     }
-    let sent = mailer.deliver_rendered(rendered.clone()).await?;
+    let sent = mailer.deliver_rendered(db, rendered.clone()).await?;
     println!(
         "sent id: {}; exact rendered bytes returned: {}",
         sent.message_id,
@@ -80,7 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if smtp.dev_mailbox().is_some() {
             return Err("--also-smtp needs MAIL_HOST".into());
         }
-        let replay = smtp.deliver_rendered(rendered.clone()).await?;
+        let replay = smtp.deliver_rendered(db, rendered.clone()).await?;
         println!(
             "SMTP dev mailbox: {}; same Rendered bytes returned: {}",
             smtp.dev_mailbox().is_some(),

@@ -36,27 +36,18 @@ pub const MAX_PAGES: usize = 64;
 
 /// The account's memory of its list pages, over the settings store.
 pub struct PageViews {
-    db: Db,
     settings: Arc<Settings>,
     pub(crate) boundary: Arc<MutationBoundary>,
 }
 
 impl PageViews {
-    pub fn new(db: Db, settings: Arc<Settings>, boundary: Arc<MutationBoundary>) -> Self {
-        Self {
-            db,
-            settings,
-            boundary,
-        }
-    }
-
-    pub fn db(&self) -> &Db {
-        &self.db
+    pub fn new(settings: Arc<Settings>, boundary: Arc<MutationBoundary>) -> Self {
+        Self { settings, boundary }
     }
 
     /// The view this account last arranged on `page`, if it arranged one.
-    pub async fn fetch(&self, scope: &Scope, page: &str) -> Result<Option<View>> {
-        let client = self.db.get().await?;
+    pub async fn fetch(&self, db: &Db, scope: &Scope, page: &str) -> Result<Option<View>> {
+        let client = db.get().await?;
         Ok(self
             .read(&**client, scope)
             .await?
@@ -69,8 +60,8 @@ impl PageViews {
     /// Keeps `view` as the account's arrangement of its page (`view.table`),
     /// or forgets the page when the view is the page's own. A self-service
     /// write to the signed-in account's own preference.
-    pub async fn remember(&self, scope: &Scope, view: &View) -> Result<()> {
-        let mut client = self.db.get().await?;
+    pub async fn remember(&self, db: &mut Db, scope: &Scope, view: &View) -> Result<()> {
+        let client = db.get_mut().await?;
         let entries = self.read(&**client, scope).await?;
         let mut updated: Vec<Value> = entries
             .iter()
@@ -86,7 +77,7 @@ impl PageViews {
         let mut tx = self
             .boundary
             // A person's list columns are view state, not business data.
-            .begin_view_state(&mut client, scope.mutation_context("grid.page_columns"))
+            .begin_view_state(&mut *client, scope.mutation_context("grid.page_columns"))
             .await?;
         self.settings
             .put(
@@ -163,7 +154,6 @@ pub(crate) fn service(
     services: &bilibi_module_registry::Services,
 ) -> bilibi_module_registry::Result<bilibi_module_registry::Value> {
     let views = Arc::new(PageViews::new(
-        services.get::<Db>("base/database.pool")?.as_ref().clone(),
         services.get::<Settings>("base/settings.store")?,
         services.get::<MutationBoundary>("base/database.mutations")?,
     ));

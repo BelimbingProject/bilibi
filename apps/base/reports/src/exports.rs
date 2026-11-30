@@ -10,6 +10,7 @@
 //! `reports-monitor` principal. Each export is audited like a download.
 use crate::{authorize, contributions, export::Format, store, ReportError, Reports, EXPORT};
 use bilibi_artifacts::{Metadata, Operation, Owner, Reference};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_notifications::Notice;
 use bilibi_party_ids::OrganisationId;
@@ -232,10 +233,11 @@ impl Reports {
     /// `report` is given. Needs `reports.export`.
     pub async fn exports(
         &self,
+        db: &Db,
         scope: &Scope,
         report: Option<i64>,
     ) -> Result<Vec<Prepared>, ReportError> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, EXPORT).await?;
         let company = scope.current_company().ok_or(ReportError::NotFound)?.get();
         let rows = client
@@ -251,8 +253,13 @@ impl Reports {
     /// A ready export's file, for its requester only, until it expires, and
     /// only while what they may see of the report is what it was when the
     /// file was made: a lost share, source or field refuses it.
-    pub async fn exported(&self, scope: &Scope, export: i64) -> Result<crate::File, ReportError> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn exported(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        export: i64,
+    ) -> Result<crate::File, ReportError> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, EXPORT).await?;
         let current = scope.current_company().ok_or(ReportError::NotFound)?.get();
         let row = client
@@ -270,8 +277,8 @@ impl Reports {
         let reference_names: Vec<crate::ReferenceName> =
             serde_json::from_value(row.get(7)).map_err(|_| Error::Internal)?;
         let answers: Value = row.get(8);
-        drop(client);
-        let current_report = match self.access_report(scope, report).await {
+        db.release();
+        let current_report = match self.access_report(db, scope, report).await {
             Err(ReportError::Database(error)) => return Err(error.into()),
             other => other.ok(),
         };
@@ -284,28 +291,28 @@ impl Reports {
         };
         if access.contains(":subject:") {
             let format = Format::from_key(&format).ok_or(Error::Internal)?;
-            let cap = self.queued_rows(scope).await?;
+            let cap = self.queued_rows(db, scope).await?;
             let input = crate::RunInput {
                 answers: serde_json::from_value(answers).map_err(|_| Error::Internal)?,
                 ..crate::RunInput::default()
             };
             return self
-                .export_within(scope, definition, &input, format, cap, true)
+                .export_within(db, scope, definition, &input, format, cap, true)
                 .await;
         }
         if !self
-            .reference_names_current(scope, &reference_names)
+            .reference_names_current(db, scope, &reference_names)
             .await?
         {
             return Err(ReportError::Refused(
                 "What you may see of this report has changed since the file was made. Prepare it again.".into(),
             ));
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let document = self
             .artifacts
             .for_owner(scope, company, &ExportOwner)
-            .read(&mut client, &artifact)
+            .read(&mut *client, &artifact)
             .await
             .map_err(|_| ReportError::NotFound)?;
         Ok(crate::File {
@@ -328,6 +335,7 @@ impl Reports {
     /// anything is stored or announced.
     pub(crate) async fn prepare(
         &self,
+        db: &mut Db,
         execution: &Execution,
         export: i64,
         purpose: Purpose,
@@ -339,7 +347,7 @@ impl Reports {
         let Some(current) = scope.current_company() else {
             return JobOutcome::Cancel("company_missing");
         };
-        let Ok(mut client) = self.db.get().await else {
+        let Ok(client) = db.get_mut().await else {
             return JobOutcome::Retry("database_unavailable");
         };
         let row = client
@@ -373,26 +381,26 @@ impl Reports {
         let owned = self.artifacts.for_owner(scope, company, &ExportOwner);
         // Expired exports of the company go first; a failure here is not
         // this export's concern.
-        let _ = owned.purge_expired(&mut client).await;
-        drop(client);
-        let cap = match self.queued_rows(scope).await {
+        let _ = owned.purge_expired(client).await;
+        db.release();
+        let cap = match self.queued_rows(db, scope).await {
             Ok(cap) => cap,
             Err(_) => {
                 return self
-                    .give_up(execution, scope, export, "settings_unavailable", quiet)
+                    .give_up(db, execution, scope, export, "settings_unavailable", quiet)
                     .await;
             }
         };
         // What the requester may see is taken before the run: if it changes
         // during the run, the file is refused at download either way.
         let made = async {
-            let (definition, access) = self.access_report(scope, report).await?;
+            let (definition, access) = self.access_report(db, scope, report).await?;
             let input = crate::RunInput {
                 answers,
                 ..crate::RunInput::default()
             };
             let file = self
-                .export_within(scope, definition, &input, format, cap, true)
+                .export_within(db, scope, definition, &input, format, cap, true)
                 .await?;
             Ok::<_, ReportError>((access, file))
         }
@@ -402,7 +410,7 @@ impl Reports {
                 if file.empty && matches!(purpose, Purpose::Delivery { skip_empty: true }) =>
             {
                 return match self
-                    .finish(execution, scope, export, Finished::Failed(EMPTY), quiet)
+                    .finish(db, execution, scope, export, Finished::Failed(EMPTY), quiet)
                     .await
                 {
                     Ok(()) => JobOutcome::Completed,
@@ -412,13 +420,20 @@ impl Reports {
             Ok(made) => made,
             Err(ReportError::Database(_)) => {
                 return self
-                    .give_up(execution, scope, export, "report_unavailable", quiet)
+                    .give_up(db, execution, scope, export, "report_unavailable", quiet)
                     .await;
             }
             Err(refused) => {
                 let message = refused.to_string();
                 return match self
-                    .finish(execution, scope, export, Finished::Failed(&message), quiet)
+                    .finish(
+                        db,
+                        execution,
+                        scope,
+                        export,
+                        Finished::Failed(&message),
+                        quiet,
+                    )
                     .await
                 {
                     Ok(()) => JobOutcome::Completed,
@@ -426,9 +441,9 @@ impl Reports {
                 };
             }
         };
-        let Ok(mut client) = self.db.get().await else {
+        let Ok(client) = db.get_mut().await else {
             return self
-                .give_up(execution, scope, export, "database_unavailable", quiet)
+                .give_up(db, execution, scope, export, "database_unavailable", quiet)
                 .await;
         };
         let days = match self
@@ -437,9 +452,9 @@ impl Reports {
         {
             Ok(days) => days as i64,
             Err(_) => {
-                drop(client);
+                db.release();
                 return self
-                    .give_up(execution, scope, export, "settings_unavailable", quiet)
+                    .give_up(db, execution, scope, export, "settings_unavailable", quiet)
                     .await;
             }
         };
@@ -448,19 +463,20 @@ impl Reports {
             kind: "report-export".into(),
         };
         let stored = owned
-            .put_expiring(&mut client, reference, &file.bytes, file.content_type, days)
+            .put_expiring(client, reference, &file.bytes, file.content_type, days)
             .await;
-        drop(client);
+        db.release();
         let metadata = match stored {
             Ok(metadata) => metadata,
             Err(_) => {
                 return self
-                    .give_up(execution, scope, export, "store_failed", quiet)
+                    .give_up(db, execution, scope, export, "store_failed", quiet)
                     .await;
             }
         };
         match self
             .finish(
+                db,
                 execution,
                 scope,
                 export,
@@ -478,6 +494,7 @@ impl Reports {
     /// fails the request in words so it never waits for ever.
     async fn give_up(
         &self,
+        db: &mut Db,
         execution: &Execution,
         scope: &Scope,
         export: i64,
@@ -494,7 +511,14 @@ impl Reports {
             _ => "The export could not be prepared after several tries. Try again later.",
         };
         match self
-            .finish(execution, scope, export, Finished::Failed(message), quiet)
+            .finish(
+                db,
+                execution,
+                scope,
+                export,
+                Finished::Failed(message),
+                quiet,
+            )
             .await
         {
             Ok(()) => JobOutcome::Completed,
@@ -506,15 +530,16 @@ impl Reports {
     /// transaction fenced by the job's lease.
     async fn finish(
         &self,
+        db: &mut Db,
         execution: &Execution,
         scope: &Scope,
         export: i64,
         outcome: Finished<'_>,
         quiet: bool,
     ) -> Result<(), Error> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = execution
-            .begin(&mut client, "reports.export.finish")
+            .begin(&mut *client, "reports.export.finish")
             .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let (state, artifact, filename, rows, message, expires, access) = match &outcome {
@@ -603,11 +628,18 @@ pub(crate) fn last_attempt(execution: &Execution) -> bool {
 /// The queue handler bound to [`WORKER`].
 pub(crate) struct Preparer(pub Arc<Reports>);
 impl Handler for Preparer {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             match args["export"].as_i64() {
                 Some(export) if export > 0 => {
-                    self.0.prepare(execution, export, Purpose::Request).await
+                    self.0
+                        .prepare(db, execution, export, Purpose::Request)
+                        .await
                 }
                 _ => JobOutcome::Cancel("invalid_arguments"),
             }

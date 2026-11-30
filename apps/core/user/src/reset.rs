@@ -128,9 +128,9 @@ fn digest(token: &str) -> Vec<u8> {
 /// task that outlives the request (the sign-in lock notice is).
 #[derive(Clone)]
 pub(crate) struct ResetMail {
-    pub(crate) db: Db,
     pub(crate) mutations: Arc<MutationBoundary>,
     mailer: Arc<Mailer>,
+    background: Arc<bilibi_database::Background>,
     settings: Arc<bilibi_settings::Settings>,
     templates: Arc<bilibi_templates::Templates>,
     origin: String,
@@ -145,6 +145,7 @@ impl ResetMail {
     /// token and its digest never enter the change.
     async fn issue_token(
         &self,
+        db: &mut Db,
         tenant: i64,
         user: i64,
         address: &str,
@@ -152,11 +153,11 @@ impl ResetMail {
     ) -> Result<Option<String>, Error> {
         let token = random_token()?;
         let hash = digest(&token);
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, PRINCIPAL, "user.reset_requested"),
             )
             .await?;
@@ -210,35 +211,43 @@ impl ResetMail {
             Some((token, link)) => (Some(digest(token)), Some(link)),
             None => (None, None),
         };
-        tokio::spawn(async move {
-            let Err(error) = mail
-                .mailer
-                .deliver_linked_for(tenant, &message, action.as_deref())
-                .await
-            else {
-                return;
-            };
-            bilibi_module_registry::server_log!(
-                Warning,
-                "mail: reset link for user {user} was not delivered: {error}"
-            );
-            if let Some(hash) = hash {
-                if let Err(error) = mail.withdraw(tenant, user, hash).await {
-                    bilibi_module_registry::server_log!(
-                        Warning,
-                        "mail: reset link for user {user} was not withdrawn: {error}"
-                    );
+        self.background
+            .spawn("a password reset email", move |mut unit| async move {
+                let db = &mut unit;
+                let Err(error) = mail
+                    .mailer
+                    .deliver_linked_for(db, tenant, &message, action.as_deref())
+                    .await
+                else {
+                    return;
+                };
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "mail: reset link for user {user} was not delivered: {error}"
+                );
+                if let Some(hash) = hash {
+                    if let Err(error) = mail.withdraw(db, tenant, user, hash).await {
+                        bilibi_module_registry::server_log!(
+                            Warning,
+                            "mail: reset link for user {user} was not withdrawn: {error}"
+                        );
+                    }
                 }
-            }
-        });
+            });
     }
 
-    async fn withdraw(&self, tenant: i64, user: i64, hash: Vec<u8>) -> Result<(), Error> {
-        let mut client = self.db.get().await?;
+    async fn withdraw(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        user: i64,
+        hash: Vec<u8>,
+    ) -> Result<(), Error> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, PRINCIPAL, "user.reset_withdrawn"),
             )
             .await?;
@@ -272,11 +281,12 @@ impl ResetMail {
     /// requested reset.
     pub(crate) async fn mail_lock_notice(
         &self,
+        db: &mut Db,
         tenant: i64,
         user: i64,
         minutes: i64,
     ) -> Result<(), Error> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let Some(row) = client
             .query_opt(
                 "SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active'",
@@ -286,14 +296,14 @@ impl ResetMail {
         else {
             return Ok(());
         };
-        drop(client);
+        db.release();
         let (name, address): (String, String) = (row.get(0), row.get(1));
         let duration = format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" });
         let wording = self.templates.platform_wording(
             crate::wording::SIGN_IN_LOCKED,
             &[("duration", Fact::Text(&duration))],
         )?;
-        let token = self.issue_token(tenant, user, &address, false).await?;
+        let token = self.issue_token(db, tenant, user, &address, false).await?;
         let reset = token
             .as_deref()
             .map(|token| (token, reset_link(&self.origin, &address, token)));
@@ -314,13 +324,14 @@ impl ResetMail {
     /// failed delivery releases the token, as for a requested reset.
     pub(crate) async fn mail_with_reset_link(
         &self,
+        db: &mut Db,
         tenant: i64,
         user: i64,
         subject: &str,
         text: &str,
         verified: bool,
     ) -> Result<(), Error> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let Some(row) = client
             .query_opt(
                 "SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND (NOT $3 OR i.email_verified_at IS NOT NULL)",
@@ -330,9 +341,11 @@ impl ResetMail {
         else {
             return Ok(());
         };
-        drop(client);
+        db.release();
         let (name, address): (String, String) = (row.get(0), row.get(1));
-        let token = self.issue_token(tenant, user, &address, verified).await?;
+        let token = self
+            .issue_token(db, tenant, user, &address, verified)
+            .await?;
         let reset = token
             .as_deref()
             .map(|token| (token, reset_link(&self.origin, &address, token)));
@@ -358,12 +371,13 @@ impl ResetMail {
     /// a failed delivery withdraws the token so a retry can send again.
     pub(crate) async fn mail_owner_claim(
         &self,
+        db: &mut Db,
         tenant: i64,
         user: i64,
         name: &str,
         address: &str,
     ) -> Result<ClaimMail, Error> {
-        let Some(token) = self.issue_token(tenant, user, address, false).await? else {
+        let Some(token) = self.issue_token(db, tenant, user, address, false).await? else {
             return Ok(ClaimMail::RecentlySent);
         };
         let origin = &self.origin;
@@ -380,12 +394,12 @@ impl ResetMail {
         );
         match self
             .mailer
-            .deliver_linked_for(tenant, &message, Some(&link))
+            .deliver_linked_for(db, tenant, &message, Some(&link))
             .await
         {
             Ok(_) => Ok(ClaimMail::Sent),
             Err(error) => {
-                self.withdraw(tenant, user, digest(&token)).await?;
+                self.withdraw(db, tenant, user, digest(&token)).await?;
                 Ok(ClaimMail::NotDelivered(error.to_string()))
             }
         }
@@ -463,6 +477,7 @@ impl UserService {
     /// the holder. Other sessions of the account end; this one continues.
     pub async fn change_password(
         &self,
+        db: &mut Db,
         token: &str,
         csrf: &str,
         current: &str,
@@ -471,7 +486,7 @@ impl UserService {
         if current.len() > password::MAX_LENGTH {
             return Err(CredentialError::IncorrectPassword);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         if scope.csrf != csrf {
             return Err(Error::Forbidden.into());
@@ -496,7 +511,7 @@ impl UserService {
         let replacement = password::hash(new).await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("user.change_password"))
+            .begin(&mut *client, scope.mutation_context("user.change_password"))
             .await?;
         self.sessions
             .require_portable_authority(tx.sql(), &scope)
@@ -550,21 +565,26 @@ impl UserService {
     /// public form gives one response. Every normal outcome performs the same
     /// dummy password verification to reduce account-dependent timing clues.
     /// Mail delivery is asynchronous and is never awaited here.
-    pub async fn request_password_reset(&self, email: &str) -> Result<(), CredentialError> {
-        self.request_reset(Audience::Staff, None, email).await
+    pub async fn request_password_reset(
+        &self,
+        db: &mut Db,
+        email: &str,
+    ) -> Result<(), CredentialError> {
+        self.request_reset(db, Audience::Staff, None, email).await
     }
     /// [`UserService::request_password_reset`] for one audience; a customer's
     /// link opens the portal's reset page on the public site at `origin`,
     /// the one the request came to.
     pub(crate) async fn request_reset(
         &self,
+        db: &mut Db,
         audience: Audience,
         origin: Option<&str>,
         email: &str,
     ) -> Result<(), CredentialError> {
         let email = normalize_email(email)?;
         let public = origin;
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         // The account sign-in would choose (`identity::password_identity`):
         // last used, then the lowest live membership. Ambiguity (two
         // sign-ins under one address, possible only for customers) is
@@ -592,12 +612,12 @@ impl UserService {
         ) {
             return finish_reset_request().await;
         }
-        drop(client);
+        db.release();
         let mail = self.reset_mail();
         let wording = self
             .templates
             .platform_wording(crate::wording::PASSWORD_RESET, &[])?;
-        let Some(token) = mail.issue_token(tenant, user, &address, false).await? else {
+        let Some(token) = mail.issue_token(db, tenant, user, &address, false).await? else {
             return finish_reset_request().await;
         };
         let link = match public {
@@ -619,9 +639,9 @@ impl UserService {
     /// The owned handles a reset mail is issued and delivered with.
     pub(crate) fn reset_mail(&self) -> ResetMail {
         ResetMail {
-            db: self.db.clone(),
             mutations: self.mutations.clone(),
             mailer: self.mailer.clone(),
+            background: self.background.clone(),
             settings: self.settings.clone(),
             templates: self.templates.clone(),
             origin: self.origin.clone(),
@@ -635,13 +655,14 @@ impl UserService {
 
     /// Check a staff reset link before asking for a new password. Redemption
     /// repeats this check inside its mutation, so concurrent use still loses.
-    pub async fn reset_link_valid(&self, email: &str, token: &str) -> Result<bool, Error> {
-        self.reset_link_valid_for(Audience::Staff, email, token)
+    pub async fn reset_link_valid(&self, db: &Db, email: &str, token: &str) -> Result<bool, Error> {
+        self.reset_link_valid_for(db, Audience::Staff, email, token)
             .await
     }
 
     pub(crate) async fn reset_link_valid_for(
         &self,
+        db: &Db,
         audience: Audience,
         email: &str,
         token: &str,
@@ -652,7 +673,7 @@ impl UserService {
         if token.is_empty() || token.len() > 128 {
             return Ok(false);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(reset_account(&**client, audience, &email, &digest(token))
             .await?
             .is_some())
@@ -663,15 +684,17 @@ impl UserService {
     /// indistinguishable.
     pub async fn reset_password(
         &self,
+        db: &mut Db,
         email: &str,
         token: &str,
         new: &str,
     ) -> Result<(), CredentialError> {
-        self.reset(Audience::Staff, email, token, new).await
+        self.reset(db, Audience::Staff, email, token, new).await
     }
     /// [`UserService::reset_password`] for one audience.
     pub(crate) async fn reset(
         &self,
+        db: &mut Db,
         audience: Audience,
         email: &str,
         token: &str,
@@ -681,7 +704,7 @@ impl UserService {
         if token.is_empty() || token.len() > 128 {
             return Err(CredentialError::InvalidOrExpiredToken);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let presented = digest(token);
         let Some((user, tenant, identity)) =
             reset_account(&**client, audience, &email, &presented).await?
@@ -694,7 +717,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::user(tenant, user, "user.reset_password"),
             )
             .await?;

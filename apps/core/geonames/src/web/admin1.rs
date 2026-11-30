@@ -109,17 +109,25 @@ impl Admin1 {
         }
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let reader = reader(&self.pages, scope).await?;
-        let mut page = self.pages.geonames.page_admin1(&self.index_query()).await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let reader = reader(db, &self.pages, scope).await?;
+        let mut page = self
+            .pages
+            .geonames
+            .page_admin1(db, &self.index_query())
+            .await?;
         if self.list.clamp_to_last_page(page.total_pages, true) {
-            page = self.pages.geonames.page_admin1(&self.index_query()).await?;
+            page = self
+                .pages
+                .geonames
+                .page_admin1(db, &self.index_query())
+                .await?;
         }
         let mut filter_countries = vec![Choice::new("All Countries", "")];
         filter_countries.extend(
             self.pages
                 .geonames
-                .admin1_filter_countries()
+                .admin1_filter_countries(db)
                 .await?
                 .into_iter()
                 .map(|country| {
@@ -139,7 +147,13 @@ impl Admin1 {
         Ok(())
     }
 
-    async fn save_name(&mut self, scope: &Scope, id: Option<&str>, value: &str) -> Result<()> {
+    async fn save_name(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        id: Option<&str>,
+        value: &str,
+    ) -> Result<()> {
         let Some(id) = params::positive_id(id) else {
             self.flash.put(StatusKind::Error, NOT_SAVED);
             return Ok(());
@@ -148,7 +162,7 @@ impl Admin1 {
         match self
             .pages
             .geonames
-            .update_admin1_name(scope, id, value)
+            .update_admin1_name(db, scope, id, value)
             .await
         {
             Ok(updated) => {
@@ -189,9 +203,9 @@ impl Admin1 {
         Ok(())
     }
 
-    pub async fn view(&mut self, scope: &Scope, requery: bool) -> Result<String> {
+    pub async fn view(&mut self, db: &Db, scope: &Scope, requery: bool) -> Result<String> {
         if requery || self.shown.is_none() {
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         }
         let shown = self.shown.as_ref().ok_or(Error::Internal)?;
         let can_update = shown.reader.can_update;
@@ -341,7 +355,7 @@ impl LiveState<Scope, Error> for Admin1 {
                         Some("page") => self.list.put_page(get("page")),
                         Some("update-admin1") => {
                             self.update
-                                .start(&self.pages, request.scope, &mut self.flash)
+                                .start(request.db, &self.pages, request.scope, &mut self.flash)
                                 .await?;
                             requery = false;
                         }
@@ -350,7 +364,8 @@ impl LiveState<Scope, Error> for Admin1 {
                             if get("field") != Some("name") || value.len() > 4096 {
                                 return Err(Error::Invalid);
                             }
-                            self.save_name(request.scope, get("id"), value).await?;
+                            self.save_name(request.db, request.scope, get("id"), value)
+                                .await?;
                             requery = false;
                         }
                         Some("clear-flash") => {
@@ -361,7 +376,9 @@ impl LiveState<Scope, Error> for Admin1 {
                     }
                 }
             }
-            let html = self.view(request.scope, requery || settled).await?;
+            let html = self
+                .view(request.db, request.scope, requery || settled)
+                .await?;
             Ok(LiveBody {
                 html,
                 query: admin1_query(&self.list),

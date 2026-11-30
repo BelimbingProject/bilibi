@@ -74,14 +74,17 @@ impl ReadHandler for GetDefaults {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         _: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let defaults = owner()?.reminder_defaults(scope).await?;
+            let defaults = owner()?.reminder_defaults(db, scope).await?;
             Ok(defaults_record(&defaults).into())
         })
     }

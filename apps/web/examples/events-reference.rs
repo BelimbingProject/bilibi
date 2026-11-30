@@ -39,7 +39,7 @@ use bilibi_base::events::{
     SUBSCRIBERS,
 };
 use bilibi_base::queue::{Config, Executor, Queue};
-use bilibi_database::{pool, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{
     Catalog, Consumer, Contribution, Layer, Module, Provenance, Services,
 };
@@ -137,7 +137,6 @@ fn boot_refusals(modules: &[&'static Module]) {
 }
 
 struct Proof {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     queue: Arc<Queue>,
     events: Arc<Events>,
@@ -145,30 +144,36 @@ struct Proof {
 }
 impl Proof {
     /// Enqueues one publisher command as the admin, as a page or import would.
-    async fn command(&self, args: Value) -> Result<()> {
-        let mut client = self.db.get().await?;
+    async fn command(&self, db: &mut Db, args: Value) -> Result<()> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(&mut client, self.admin.mutation_context("events.reference"))
+            .begin(client, self.admin.mutation_context("events.reference"))
             .await?;
         self.queue
             .enqueue_for(&mut tx, &self.admin, COMMAND, args)
             .await?;
         tx.commit().await
     }
-    async fn receive(&self, receipt: &str, supplier: &str, quantity: &str) -> Result<()> {
+    async fn receive(
+        &self,
+        db: &mut Db,
+        receipt: &str,
+        supplier: &str,
+        quantity: &str,
+    ) -> Result<()> {
         println!("receive {receipt} from {supplier}");
-        self.command(json!({"action": "receive", "receipt": receipt, "supplier": supplier, "quantity": quantity}))
+        self.command(db, json!({"action": "receive", "receipt": receipt, "supplier": supplier, "quantity": quantity}))
             .await
     }
-    async fn give_back(&self, receipt: &str) -> Result<()> {
+    async fn give_back(&self, db: &mut Db, receipt: &str) -> Result<()> {
         println!("return {receipt}");
-        self.command(json!({"action": "return", "receipt": receipt}))
+        self.command(db, json!({"action": "return", "receipt": receipt}))
             .await
     }
     /// Waits for the publisher's commands to finish.
-    async fn commands_done(&self) -> Result<()> {
-        self.until("publisher commands", |db| async move {
+    async fn commands_done(&self, db: &mut Db) -> Result<()> {
+        self.until(db, "publisher commands", async |db: &mut Db| {
             let open: i64 = db.get().await?.query_one(
                 "SELECT count(*) FROM base_queue_jobs WHERE worker_id=$1 AND state NOT IN ('completed','cancelled','discarded')",
                 &[&COMMAND],
@@ -176,22 +181,25 @@ impl Proof {
             Ok(open == 0)
         }).await
     }
-    async fn until<F, Fut>(&self, what: &str, done: F) -> Result<()>
-    where
-        F: Fn(Db) -> Fut,
-        Fut: std::future::Future<Output = Result<bool>>,
-    {
+    async fn until(
+        &self,
+        db: &mut Db,
+        what: &str,
+        mut done: impl AsyncFnMut(&mut Db) -> Result<bool>,
+    ) -> Result<()> {
         for _ in 0..600 {
-            if done(self.db.clone()).await? {
+            if done(db).await? {
                 return Ok(());
             }
+            // The workers need the connections while the walkthrough waits.
+            db.release();
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         println!("timed out waiting for {what}");
         Err(Error::Internal)
     }
-    async fn state(&self, heading: &str) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn state(&self, db: &Db, heading: &str) -> Result<()> {
+        let client = db.get().await?;
         let recorded: i64 = client
             .query_one("SELECT count(*) FROM base_events WHERE tenant_id=1", &[])
             .await?
@@ -224,9 +232,9 @@ impl Proof {
     /// directly, since no publisher is mounted: three events for a subscriber
     /// this build does not mount, two delivered and one failing. The rows are
     /// removed again, so the later compositions start as before.
-    async fn operator_reads(&self) -> Result<()> {
+    async fn operator_reads(&self, db: &mut Db) -> Result<()> {
         const GONE: &str = "walkthrough/gone.receipts";
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         client.execute(
             "INSERT INTO base_events(tenant_id,publisher,name,version,subject,event_key,payload,trace_id) \
              SELECT 1,'walkthrough/gone','walkthrough/gone.noted',1,'note:1','noted:'||n,'{}'::jsonb,'walkthrough' FROM generate_series(1,3) n",
@@ -246,10 +254,7 @@ impl Proof {
              ($1,$4,1,NULL,NULL,clock_timestamp()),($2,$4,1,NULL,NULL,clock_timestamp()),($3,$4,2,'subscriber_refused',clock_timestamp(),NULL)",
             &[&ids[0], &ids[1], &ids[2], &GONE],
         ).await?;
-        let states = self
-            .events
-            .subscriber_states(&mut client, &self.admin)
-            .await?;
+        let states = self.events.subscriber_states(client, &self.admin).await?;
         let gone = states.iter().find(|state| state.subscriber == GONE);
         let read = gone.is_some_and(|state| {
             !state.mounted
@@ -278,10 +283,7 @@ impl Proof {
                 &[&GONE],
             )
             .await?;
-        let states = self
-            .events
-            .subscriber_states(&mut client, &self.admin)
-            .await?;
+        let states = self.events.subscriber_states(client, &self.admin).await?;
         let dropped = states.iter().all(|state| state.subscriber != GONE);
         println!(
             "{} with nothing pending, the unmounted subscriber is no longer listed",
@@ -305,8 +307,8 @@ impl Proof {
             Err(Error::Internal)
         }
     }
-    async fn copy(&self) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn copy(&self, db: &Db) -> Result<()> {
+        let client = db.get().await?;
         for row in client.query("SELECT receipt_number,supplier,quantity::text,returned_event IS NOT NULL FROM event_subscriber_receipts WHERE tenant_id=1 ORDER BY receipt_number", &[]).await? {
             println!(
                 "   subscriber's copy: {} from {} quantity {} returned {}",
@@ -318,7 +320,7 @@ impl Proof {
         }
         Ok(())
     }
-    async fn pending(db: Db) -> Result<i64> {
+    async fn pending(db: &mut Db) -> Result<i64> {
         let client = db.get().await?;
         Ok(client
             .query_one(
@@ -328,18 +330,19 @@ impl Proof {
             .await?
             .get(0))
     }
-    async fn onboard(&self, supplier: &str) -> Result<()> {
+    async fn onboard(&self, db: &Db, supplier: &str) -> Result<()> {
         println!("subscriber onboards supplier {supplier}");
-        self.db.get().await?.execute(
+        db.get().await?.execute(
             "INSERT INTO event_subscriber_suppliers(tenant_id,code) VALUES(1,$1) ON CONFLICT DO NOTHING",
             &[&supplier],
         ).await?;
         Ok(())
     }
-    async fn replay(&self) -> Result<()> {
+    async fn replay(&self, db: &mut Db) -> Result<()> {
         let replay = self
             .events
             .replay(
+                db,
                 &self.admin,
                 SUBSCRIBER,
                 bilibi_base::events::ReplayFrom::Event(1),
@@ -347,7 +350,7 @@ impl Proof {
             )
             .await?;
         println!("replay {SUBSCRIBER} from event 1: {replay:?}");
-        self.until("replayed deliveries", |db| async move {
+        self.until(db, "replayed deliveries", async |db: &mut Db| {
             Ok(Self::pending(db).await? == 0)
         })
         .await
@@ -360,20 +363,30 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_web::verify_composition(db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
     )?;
     services.install(&modules)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let events = services.get::<Events>(SERVICE)?;
 
     println!("mounted Domain modules: {:?}", bilibi_domains::MODULES);
@@ -392,13 +405,12 @@ async fn main() -> Result<()> {
         .get::<Authentication>("base/tenancy.authentication")?
         .authenticate(&**client, 1, 4, "events".into())
         .await?;
-    drop(client);
+    db.release();
     // Declaration grants nothing: the tenant admin grants delivery once.
     grants
-        .set_system(&admin, PRINCIPAL, DELIVER, Some(true))
+        .set_system(db, &admin, PRINCIPAL, DELIVER, Some(true))
         .await?;
     let proof = Proof {
-        db: db.clone(),
         boundary: services.get("base/database.mutations")?,
         queue: services.get("base/queue.store")?,
         events: events.clone(),
@@ -407,6 +419,7 @@ async fn main() -> Result<()> {
 
     let executor = Executor::from_services(
         &services,
+        &pool,
         Config {
             concurrency: 4,
             poll_interval: Duration::from_millis(100),
@@ -423,41 +436,46 @@ async fn main() -> Result<()> {
         (false, _) => {
             println!(
                 "publisher command while unmounted: {:?}",
-                proof.receive("GRN-0001", "ACME", "12.5").await
+                proof.receive(db, "GRN-0001", "ACME", "12.5").await
             );
             proof
-                .state("no publisher mounted: nothing new is recorded or delivered")
+                .state(
+                    db,
+                    "no publisher mounted: nothing new is recorded or delivered",
+                )
                 .await?;
-            proof.operator_reads().await
+            proof.operator_reads(db).await
         }
         (true, false) => {
-            proof.receive("GRN-0001", "ACME", "12.5").await?;
-            proof.commands_done().await?;
-            proof.state("recorded with no subscriber mounted").await
+            proof.receive(db, "GRN-0001", "ACME", "12.5").await?;
+            proof.commands_done(db).await?;
+            proof.state(db, "recorded with no subscriber mounted").await
         }
-        (true, true) => both(&proof).await,
+        (true, true) => both(db, &proof).await,
     };
     let _ = stop.send(true);
     let _ = worker.await;
     result
 }
 
-async fn both(proof: &Proof) -> Result<()> {
+async fn both(db: &mut Db, proof: &Proof) -> Result<()> {
     proof
-        .state("the subscriber is new: earlier events are not its deliveries")
+        .state(
+            db,
+            "the subscriber is new: earlier events are not its deliveries",
+        )
         .await?;
-    proof.onboard("ACME").await?;
-    proof.receive("GRN-0002", "GLOBEX", "3").await?;
+    proof.onboard(db, "ACME").await?;
+    proof.receive(db, "GRN-0002", "GLOBEX", "3").await?;
     // Publisher commands run concurrently; the receipt must exist before its return.
-    proof.commands_done().await?;
-    proof.give_back("GRN-0002").await?;
-    proof.receive("GRN-0003", "ACME", "7").await?;
+    proof.commands_done(db).await?;
+    proof.give_back(db, "GRN-0002").await?;
+    proof.receive(db, "GRN-0003", "ACME", "7").await?;
     // Exercise receiving an existing receipt, not two concurrent inserts.
-    proof.commands_done().await?;
-    proof.receive("GRN-0003", "ACME", "7").await?;
-    proof.commands_done().await?;
-    let recorded: i64 = proof
-        .db
+    proof.commands_done(db).await?;
+    proof.receive(db, "GRN-0003", "ACME", "7").await?;
+    proof.commands_done(db).await?;
+    let recorded: i64 = db
         .get()
         .await?
         .query_one(
@@ -469,35 +487,38 @@ async fn both(proof: &Proof) -> Result<()> {
     println!("GRN-0003 received twice: {recorded} event recorded under its key");
     // GRN-0003 is delivered; GRN-0002's receipt is refused at least once.
     proof
-        .until("the first refusal", |db| async move {
+        .until(db, "the first refusal", async |db: &mut Db| {
             let client = db.get().await?;
             let failed: i64 = client.query_one(
                 "SELECT count(*) FROM base_events_deliveries WHERE subscriber=$1 AND last_error IS NOT NULL AND delivered_at IS NULL",
                 &[&SUBSCRIBER],
             ).await?.get(0);
-            drop(client);
+            db.release();
             Ok(failed > 0 && Proof::pending(db).await? == 2)
         })
         .await?;
     proof
-        .state("GLOBEX is unknown: its receipt retries and its return waits behind it")
+        .state(
+            db,
+            "GLOBEX is unknown: its receipt retries and its return waits behind it",
+        )
         .await?;
-    proof.copy().await?;
-    proof.onboard("GLOBEX").await?;
+    proof.copy(db).await?;
+    proof.onboard(db, "GLOBEX").await?;
     proof
-        .until("the retry", |db| async move {
+        .until(db, "the retry", async |db: &mut Db| {
             Ok(Proof::pending(db).await? == 0)
         })
         .await?;
     proof
-        .state("after the retry, receipt then return, in order")
+        .state(db, "after the retry, receipt then return, in order")
         .await?;
-    proof.copy().await?;
-    proof.replay().await?;
+    proof.copy(db).await?;
+    proof.replay(db).await?;
     proof
-        .state("the replay delivered GRN-0001 to the new subscriber")
+        .state(db, "the replay delivered GRN-0001 to the new subscriber")
         .await?;
-    proof.copy().await?;
-    proof.replay().await?;
-    proof.copy().await
+    proof.copy(db).await?;
+    proof.replay(db).await?;
+    proof.copy(db).await
 }

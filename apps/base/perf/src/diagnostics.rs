@@ -1,5 +1,6 @@
 //! Bounded, non-blocking diagnostics from static server log templates.
 use crate::recorder::Recorder;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::{LogEvent, LogLevel};
 use std::{
@@ -73,6 +74,7 @@ impl Recorder {
 
     pub(crate) async fn write_diagnostics(
         self: Arc<Self>,
+        pool: bilibi_database_pool::Pool,
         mut receiver: mpsc::Receiver<LogEvent>,
         mut shutdown: watch::Receiver<bool>,
     ) {
@@ -81,26 +83,26 @@ impl Recorder {
             _ = shutdown.wait_for(|stopping| *stopping) => {}
             _ = async {
                 while let Some(item) = receiver.recv().await {
-                    let _ = timeout(Duration::from_secs(5), self.save_diagnostic(item)).await;
+                    let _ = timeout(Duration::from_secs(5), self.save_diagnostic(&pool.open(), item)).await;
                 }
             } => {}
         }
         receiver.close();
         let _ = timeout(Duration::from_secs(5), async {
             while let Some(item) = receiver.recv().await {
-                let _ = self.save_diagnostic(item).await;
+                let _ = self.save_diagnostic(&pool.open(), item).await;
             }
         })
         .await;
     }
-    async fn save_diagnostic(&self, item: LogEvent) -> Result<()> {
+    async fn save_diagnostic(&self, db: &Db, item: LogEvent) -> Result<()> {
         let severity = match item.level {
             LogLevel::Warning => "warning",
             LogLevel::Error => "error",
         };
         let source = item.source;
         let message = normalized(item.template);
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let keep = self
             .settings
             .get_global(&**client, KEEP_DAYS)

@@ -170,12 +170,11 @@ impl Panel {
             ..Modal::default()
         })
     }
-    pub(super) async fn create_modal(&self, scope: &Scope) -> Result<Html> {
+    pub(super) async fn create_modal(&self, db: &Db, scope: &Scope) -> Result<Html> {
         let draft = self.create.as_ref().ok_or(Error::Internal)?;
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "addresses").await?;
         let masked = bilibi_authz::restrictions_for(&**client, scope, "addresses").await?;
-        drop(client);
         let errors = |key: &str| -> Vec<String> {
             draft
                 .errors

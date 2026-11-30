@@ -2,6 +2,7 @@
 //! to the requested workplace. The caller authorizes its own operation first.
 use crate::UserService;
 use bilibi_company::require_live;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_security::Scope;
@@ -98,20 +99,22 @@ impl UserService {
     }
     pub async fn list_company_accounts(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Vec<CompanyAccount>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         Self::list_company_accounts_on(&**client, &scope, company).await
     }
     pub async fn company_account(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         user: i64,
     ) -> Result<CompanyAccount> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         Self::company_account_on(&**client, &scope, company, user).await
     }

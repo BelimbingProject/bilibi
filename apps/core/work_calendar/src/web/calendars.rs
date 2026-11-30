@@ -89,13 +89,21 @@ impl Calendars {
             page_size: self.list.page_size as i64,
         }
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let mut page = self.pages.calendars.calendars(scope, &self.listing()).await;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let mut page = self
+            .pages
+            .calendars
+            .calendars(db, scope, &self.listing())
+            .await;
         // A page past the last (a calendar went, or a stale link) shows the last.
         if let Ok(rows) = &page {
             let last = (rows.total as u64).div_ceil(self.list.page_size);
             if self.list.clamp_to_last_page(last, true) {
-                page = self.pages.calendars.calendars(scope, &self.listing()).await;
+                page = self
+                    .pages
+                    .calendars
+                    .calendars(db, scope, &self.listing())
+                    .await;
             }
         }
         let page = page?;
@@ -107,7 +115,13 @@ impl Calendars {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "filters" => self.list.apply_filters(&form(value, FILTERS_FORM)?),
             "page" => self
@@ -122,16 +136,16 @@ impl Calendars {
             },
             "clear-flash" => self.flash.dismiss(text(value, "key")),
             "new" => {
-                if !self.pages.allowed(scope, MANAGE).await? {
+                if !self.pages.allowed(db, scope, MANAGE).await? {
                     self.flash.put(StatusKind::Error, DENIED);
                     return Ok(());
                 }
                 let mut values = week::defaults();
-                values.insert("timezone".into(), self.pages.zone(scope).await?);
+                values.insert("timezone".into(), self.pages.zone(db, scope).await?);
                 values.insert("substitute".into(), "none".into());
                 values.insert(
                     "effective_from".into(),
-                    self.pages.today(scope).await?.to_string(),
+                    self.pages.today(db, scope).await?.to_string(),
                 );
                 self.flash.clear();
                 self.draft = Some(Draft {
@@ -140,12 +154,18 @@ impl Calendars {
                 });
             }
             "close_new" => self.draft = None,
-            "create_calendar" => self.create(scope, credential, value).await?,
+            "create_calendar" => self.create(db, scope, credential, value).await?,
             _ => return Err(Error::Invalid),
         }
         Ok(())
     }
-    async fn create(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn create(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let posted = form(value, "calendar")?;
         let field = |key: &str| posted.get(key).map_or("", String::as_str).trim().to_owned();
         let code = field("code");
@@ -162,6 +182,7 @@ impl Calendars {
         match self
             .pages
             .submit(
+                db,
                 scope,
                 credential,
                 "create_calendar",
@@ -274,13 +295,12 @@ impl Calendars {
         })
     }
 
-    async fn view(&self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "work_calendars").await?;
-        drop(client);
 
         let (can_view, can_manage) = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             let held = effective_capabilities(&**client, scope).await?;
             (held.contains(VIEW), held.contains(MANAGE))
         };
@@ -404,7 +424,8 @@ impl LiveState<Scope, Error> for Calendars {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
             if let Some(path) = self.redirect.take() {
@@ -414,8 +435,8 @@ impl LiveState<Scope, Error> for Calendars {
                     ..LiveBody::default()
                 });
             }
-            self.load(request.scope).await?;
-            let html = self.view(request.scope).await?;
+            self.load(request.db, request.scope).await?;
+            let html = self.view(request.db, request.scope).await?;
             Ok(body(html, self.list.to_params(), self.entries.len(), ""))
         })
     }

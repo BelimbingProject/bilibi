@@ -10,7 +10,7 @@ use bilibi_consent::{
     Answer, Batch, Capture, Channel, Consent, Contact, DecisionInput, Question, Reason, Recipient,
     Refusal, Source, SuppressionInput, WriteError, BATCH_MAX, SERVICE as CONSENT,
 };
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::PersonId;
 use bilibi_tenancy::Scope;
 use std::time::Instant;
@@ -51,7 +51,25 @@ fn question(company: i64, contact: Contact, channel: Channel) -> Question {
 }
 /// Whether a row lock of `mode` on company `id` is granted within a second
 /// on a connection of its own, then gives it back.
-async fn lockable(client: &mut Client, id: i64, mode: &str) -> Result<bool> {
+/// Whether another session takes company `id` in `mode` within a second: its
+/// own unit of work in its own task, as another request would (ADR 36).
+async fn lockable(pool: &bilibi_database_pool::Pool, id: i64, mode: &str) -> Result<bool> {
+    let (pool, mode) = (pool.clone(), mode.to_owned());
+    tokio::spawn(async move {
+        lock_attempt(&mut pool.open(), id, &mode)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(Into::into)
+}
+async fn lock_attempt(
+    db: &mut bilibi_database::Db,
+    id: i64,
+    mode: &str,
+) -> std::result::Result<bool, bilibi_database::Error> {
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     tx.batch_execute("SET LOCAL lock_timeout='1s'").await?;
     let taken = tx
@@ -133,28 +151,36 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if std::env::args().nth(1).as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
     // Consent writes need a desk in their company (ADR 19).
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human') ON CONFLICT DO NOTHING; \
         UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,4,2) ON CONFLICT DO NOTHING; \
         SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35574")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35574")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin = app.security.guard(&login.token).await?;
+    let admin = app.security.guard(db, &login.token).await?;
     let consent = app.services.get::<Consent>(CONSENT)?;
     let boundary = app
         .services
@@ -164,19 +190,13 @@ async fn main() -> Result<()> {
         boundary: &boundary,
         scope: &admin,
     };
-    let mut one = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let mut two = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let mut three = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
 
     println!("== #587: a held check does not hold the company exclusively");
     let mut held = boundary
-        .begin(&mut one, admin.mutation_context("walkthrough.consent"))
+        .begin(
+            db.get_mut().await?,
+            admin.mutation_context("walkthrough.consent"),
+        )
         .await?;
     consent
         .check(
@@ -189,29 +209,43 @@ async fn main() -> Result<()> {
         .await
         .map_err(|e| format!("held check: {e:?}"))?;
     ensure(
-        lockable(&mut two, 1, "FOR NO KEY UPDATE").await?,
+        lockable(&pool, 1, "FOR NO KEY UPDATE").await?,
         "another write into company 1 (FOR NO KEY UPDATE) is not kept waiting by the held check",
     )?;
+    // A second sender is another request: its own unit in its own task.
     let second = {
-        let mut tx = boundary
-            .begin(&mut two, admin.mutation_context("walkthrough.consent"))
-            .await?;
-        tx.sql()
-            .batch_execute("SET LOCAL lock_timeout='1s'")
-            .await?;
-        let answer = consent
-            .check(
-                &mut tx,
-                &admin,
-                &question(1, person(2), Channel::Email),
-                "held-2",
-                "walkthrough/campaigns",
-            )
-            .await;
-        if answer.is_ok() {
-            tx.commit().await?;
-        }
-        answer
+        let (boundary, consent, admin, mut other) = (
+            boundary.clone(),
+            consent.clone(),
+            admin.clone(),
+            pool.open(),
+        );
+        tokio::spawn(async move {
+            let mut tx = boundary
+                .begin(
+                    other.get_mut().await?,
+                    admin.mutation_context("walkthrough.consent"),
+                )
+                .await?;
+            tx.sql()
+                .batch_execute("SET LOCAL lock_timeout='1s'")
+                .await?;
+            let answer = consent
+                .check(
+                    &mut tx,
+                    &admin,
+                    &question(1, person(2), Channel::Email),
+                    "held-2",
+                    "walkthrough/campaigns",
+                )
+                .await;
+            if answer.is_ok() {
+                tx.commit().await?;
+            }
+            Ok::<_, bilibi_database::Error>(answer)
+        })
+        .await
+        .map_err(|e| e.to_string())??
     };
     ensure(
         second.is_ok(),
@@ -220,22 +254,26 @@ async fn main() -> Result<()> {
         ),
     )?;
     ensure(
-        !lockable(&mut three, 1, "FOR UPDATE").await?,
+        !lockable(&pool, 1, "FOR UPDATE").await?,
         "archiving company 1 (FOR UPDATE) still waits for the held check",
     )?;
     held.commit().await?;
     ensure(
-        lockable(&mut three, 1, "FOR UPDATE").await?,
+        lockable(&pool, 1, "FOR UPDATE").await?,
         "after the sender commits, archiving takes the company",
     )?;
-    three
+    db.get_mut()
+        .await?
         .execute(
             "UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=2",
             &[],
         )
         .await?;
     let mut tx = boundary
-        .begin(&mut one, admin.mutation_context("walkthrough.consent"))
+        .begin(
+            db.get_mut().await?,
+            admin.mutation_context("walkthrough.consent"),
+        )
         .await?;
     let archived = consent
         .check(
@@ -254,40 +292,40 @@ async fn main() -> Result<()> {
 
     println!("== #604: a later any-channel withdrawal ends an earlier channel grant");
     proof
-        .decide(&mut one, person(3), Channel::Email, true)
+        .decide(db.get_mut().await?, person(3), Channel::Email, true)
         .await?;
     let before = proof
-        .check(&mut one, &question(1, person(3), Channel::Email))
+        .check(db.get_mut().await?, &question(1, person(3), Channel::Email))
         .await?;
     ensure(before == Answer::Allowed, "the email grant allows email")?;
     proof
-        .decide(&mut one, person(3), Channel::Any, false)
+        .decide(db.get_mut().await?, person(3), Channel::Any, false)
         .await?;
     let after = proof
-        .check(&mut one, &question(1, person(3), Channel::Email))
+        .check(db.get_mut().await?, &question(1, person(3), Channel::Email))
         .await?;
     ensure(
         after == Answer::Refused(Refusal::Withdrawn),
         &format!("after \"stop everything\" on any channel, email is withdrawn ({after:?})"),
     )?;
     proof
-        .decide(&mut one, person(3), Channel::Email, true)
+        .decide(db.get_mut().await?, person(3), Channel::Email, true)
         .await?;
     let regranted = proof
-        .check(&mut one, &question(1, person(3), Channel::Email))
+        .check(db.get_mut().await?, &question(1, person(3), Channel::Email))
         .await?;
     ensure(
         regranted == Answer::Allowed,
         "a newer email grant after the blanket withdrawal allows email again",
     )?;
     proof
-        .decide(&mut one, person(3), Channel::Sms, false)
+        .decide(db.get_mut().await?, person(3), Channel::Sms, false)
         .await?;
     proof
-        .decide(&mut one, person(3), Channel::Any, true)
+        .decide(db.get_mut().await?, person(3), Channel::Any, true)
         .await?;
     let sms = proof
-        .check(&mut one, &question(1, person(3), Channel::Sms))
+        .check(db.get_mut().await?, &question(1, person(3), Channel::Sms))
         .await?;
     ensure(
         sms == Answer::Refused(Refusal::Withdrawn),
@@ -296,11 +334,14 @@ async fn main() -> Result<()> {
 
     println!("== #587: check_many answers as check does, in one pass");
     proof
-        .decide(&mut one, person(1), Channel::Email, true)
+        .decide(db.get_mut().await?, person(1), Channel::Email, true)
         .await?;
     {
         let mut tx = boundary
-            .begin(&mut one, admin.mutation_context("walkthrough.consent"))
+            .begin(
+                db.get_mut().await?,
+                admin.mutation_context("walkthrough.consent"),
+            )
             .await?;
         consent
             .suppress(
@@ -341,7 +382,7 @@ async fn main() -> Result<()> {
     for contact in &contacts {
         singles.push(
             consent
-                .preview(&admin, &question(1, contact.clone(), Channel::Email))
+                .preview(db, &admin, &question(1, contact.clone(), Channel::Email))
                 .await
                 .map_err(|e| format!("preview: {e:?}"))?,
         );
@@ -359,9 +400,12 @@ async fn main() -> Result<()> {
             })
             .collect(),
     };
-    let rows = log_rows(&one).await?;
+    let rows = log_rows(&**db.get_mut().await?).await?;
     let mut tx = boundary
-        .begin(&mut one, admin.mutation_context("walkthrough.consent"))
+        .begin(
+            db.get_mut().await?,
+            admin.mutation_context("walkthrough.consent"),
+        )
         .await?;
     let answers = consent
         .check_many(&mut tx, &admin, &batch, "walkthrough/campaigns")
@@ -372,7 +416,9 @@ async fn main() -> Result<()> {
         answers == expected && answers == singles,
         &format!("each recipient gets the answer check gives it, in order ({answers:?})"),
     )?;
-    let logged: Vec<(String, String, Option<String>)> = one
+    let logged: Vec<(String, String, Option<String>)> = db
+        .get_mut()
+        .await?
         .query(
             "SELECT key,outcome,address FROM core_consent_log WHERE key LIKE 'batch-%' ORDER BY id",
             &[],
@@ -382,7 +428,7 @@ async fn main() -> Result<()> {
         .map(|r| (r.get(0), r.get(1), r.get(2)))
         .collect();
     ensure(
-        log_rows(&one).await? == rows + 6
+        log_rows(&**db.get_mut().await?).await? == rows + 6
             && logged.len() == 6
             && logged
                 .iter()
@@ -394,11 +440,14 @@ async fn main() -> Result<()> {
             && logged[3].2.as_deref() == Some("new.reader@example.net"),
         "one log row per recipient under its own key and outcome, the address normalised",
     )?;
-    let rows = log_rows(&one).await?;
+    let rows = log_rows(&**db.get_mut().await?).await?;
     let mut bad = batch.clone();
     bad.recipients[1].key = " ".into();
     let mut tx = boundary
-        .begin(&mut one, admin.mutation_context("walkthrough.consent"))
+        .begin(
+            db.get_mut().await?,
+            admin.mutation_context("walkthrough.consent"),
+        )
         .await?;
     let refused = consent
         .check_many(&mut tx, &admin, &bad, "walkthrough/campaigns")
@@ -406,7 +455,7 @@ async fn main() -> Result<()> {
     drop(tx);
     ensure(
         matches!(&refused, Err(WriteError::Invalid(errors)) if errors.iter().any(|e| e.field == "key" && e.message.starts_with("recipient 2:")))
-            && log_rows(&one).await? == rows,
+            && log_rows(&**db.get_mut().await?).await? == rows,
         &format!(
             "a batch with an invalid recipient is refused whole, naming recipient 2 ({refused:?})"
         ),
@@ -419,7 +468,10 @@ async fn main() -> Result<()> {
         })
         .collect();
     let mut tx = boundary
-        .begin(&mut one, admin.mutation_context("walkthrough.consent"))
+        .begin(
+            db.get_mut().await?,
+            admin.mutation_context("walkthrough.consent"),
+        )
         .await?;
     let over = consent
         .check_many(&mut tx, &admin, &over, "walkthrough/campaigns")
@@ -439,7 +491,10 @@ async fn main() -> Result<()> {
         .collect();
     let started = Instant::now();
     let mut tx = boundary
-        .begin(&mut one, admin.mutation_context("walkthrough.consent"))
+        .begin(
+            db.get_mut().await?,
+            admin.mutation_context("walkthrough.consent"),
+        )
         .await?;
     for recipient in &recipients {
         consent
@@ -457,7 +512,10 @@ async fn main() -> Result<()> {
     let singly = started.elapsed();
     let started = Instant::now();
     let mut tx = boundary
-        .begin(&mut one, admin.mutation_context("walkthrough.consent"))
+        .begin(
+            db.get_mut().await?,
+            admin.mutation_context("walkthrough.consent"),
+        )
         .await?;
     let answers = consent
         .check_many(

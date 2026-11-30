@@ -10,7 +10,8 @@
 //! connects to a local server on the checked address only, within one time
 //! limit. Refused setting values are named. Exits non-zero when a check fails.
 //! Run against a freshly migrated database.
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_integration::{
     ConnectorPolicy, Unusable, CONNECTOR_ALLOWED_DESTINATIONS, CONNECTOR_PRIVATE_NETWORKS,
     DESTINATION_REFUSED,
@@ -30,7 +31,6 @@ type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 struct Proof {
     settings: Arc<Settings>,
     boundary: Arc<MutationBoundary>,
-    db: bilibi_database::Db,
     operator: Scope,
     failed: usize,
 }
@@ -44,12 +44,12 @@ impl Proof {
     }
 
     /// Writes one global setting as the operator; `false` when it is refused.
-    async fn put(&self, key: &str, value: Value) -> Outcome<bool> {
-        let mut client = self.db.get().await?;
+    async fn put(&self, db: &mut Db, key: &str, value: Value) -> Outcome<bool> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                client,
                 self.operator
                     .mutation_context("integration.walkthrough.connector_destinations"),
             )
@@ -68,8 +68,8 @@ impl Proof {
         }
     }
 
-    async fn policy(&self) -> Outcome<ConnectorPolicy> {
-        let client = self.db.get().await?;
+    async fn policy(&self, db: &Db) -> Outcome<ConnectorPolicy> {
+        let client = db.get().await?;
         Ok(ConnectorPolicy::load(&self.settings, &**client).await?)
     }
 }
@@ -117,12 +117,21 @@ async fn main() -> Outcome {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
@@ -137,13 +146,12 @@ async fn main() -> Outcome {
     let mut proof = Proof {
         settings: services.get::<Settings>("base/settings.store")?,
         boundary: services.get::<MutationBoundary>("base/database.mutations")?,
-        db: db.clone(),
         operator,
         failed: 0,
     };
 
     println!("== the default policy: public addresses only");
-    let policy = proof.policy().await?;
+    let policy = proof.policy(db).await?;
     let local = [
         ("127.0.0.1", 993),
         ("::1", 993),
@@ -240,9 +248,11 @@ async fn main() -> Outcome {
     println!("== the operator opens private networks");
     proof.check(
         "the operator turns private networks on",
-        proof.put(CONNECTOR_PRIVATE_NETWORKS, json!(true)).await?,
+        proof
+            .put(db, CONNECTOR_PRIVATE_NETWORKS, json!(true))
+            .await?,
     );
-    let policy = proof.policy().await?;
+    let policy = proof.policy(db).await?;
     all(
         &mut proof,
         &policy,
@@ -270,7 +280,9 @@ async fn main() -> Outcome {
     );
     proof.check(
         "the operator turns private networks off again",
-        proof.put(CONNECTOR_PRIVATE_NETWORKS, json!(false)).await?,
+        proof
+            .put(db, CONNECTOR_PRIVATE_NETWORKS, json!(false))
+            .await?,
     );
 
     println!("== the operator allows named destinations");
@@ -287,12 +299,13 @@ async fn main() -> Outcome {
         "an allowed host on one port is saved",
         proof
             .put(
+                db,
                 CONNECTOR_ALLOWED_DESTINATIONS,
                 json!([format!("localhost:{port}")]),
             )
             .await?,
     );
-    let policy = proof.policy().await?;
+    let policy = proof.policy(db).await?;
     let destination = policy.resolve("localhost", port);
     let connected = destination
         .as_ref()
@@ -328,6 +341,7 @@ async fn main() -> Outcome {
         "an allowed address and an address block are saved",
         proof
             .put(
+                db,
                 CONNECTOR_ALLOWED_DESTINATIONS,
                 json!([
                     format!("127.0.0.1:{port}"),
@@ -338,7 +352,7 @@ async fn main() -> Outcome {
             )
             .await?,
     );
-    let policy = proof.policy().await?;
+    let policy = proof.policy(db).await?;
     let connected = policy
         .resolve("127.0.0.1", port)
         .ok()
@@ -391,6 +405,7 @@ async fn main() -> Outcome {
         "entries naming link-local, metadata and unspecified addresses are saved",
         proof
             .put(
+                db,
                 CONNECTOR_ALLOWED_DESTINATIONS,
                 json!([
                     "169.254.0.0/16",
@@ -402,7 +417,7 @@ async fn main() -> Outcome {
             )
             .await?,
     );
-    let policy = proof.policy().await?;
+    let policy = proof.policy(db).await?;
     all(
         &mut proof,
         &policy,
@@ -438,7 +453,7 @@ async fn main() -> Outcome {
         Value::from(vec![Value::from("mail.example.com"); 201]),
     ] {
         let saved = proof
-            .put(CONNECTOR_ALLOWED_DESTINATIONS, value.clone())
+            .put(db, CONNECTOR_ALLOWED_DESTINATIONS, value.clone())
             .await?;
         let shown = value.to_string();
         let shown = if shown.len() > 60 {
@@ -452,6 +467,7 @@ async fn main() -> Outcome {
         "the forms the help names are accepted",
         proof
             .put(
+                db,
                 CONNECTOR_ALLOWED_DESTINATIONS,
                 json!([
                     "mail.example.com",
@@ -467,9 +483,11 @@ async fn main() -> Outcome {
     );
     proof.check(
         "the operator clears the list",
-        proof.put(CONNECTOR_ALLOWED_DESTINATIONS, json!([])).await?,
+        proof
+            .put(db, CONNECTOR_ALLOWED_DESTINATIONS, json!([]))
+            .await?,
     );
-    let policy = proof.policy().await?;
+    let policy = proof.policy(db).await?;
     proof.check(
         "with the list cleared, loopback is refused again",
         verdict(&policy, "127.0.0.1", port) == DESTINATION_REFUSED,

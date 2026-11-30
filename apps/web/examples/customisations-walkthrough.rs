@@ -2,7 +2,7 @@
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_authz::grants::Grants;
 use bilibi_base::session::session_id;
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
@@ -12,14 +12,34 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 fn request<'a>(
+    db: &'a mut Db,
     scope: &'a Scope,
     credential: &'a str,
     input: LiveInput<'a>,
 ) -> LiveRequest<'a, Scope> {
     LiveRequest {
+        db,
         scope,
         credential,
         input,
+    }
+}
+
+/// The index page's request for `scope`, on the walkthrough's unit.
+fn index<'a>(
+    db: &'a mut Db,
+    scope: &'a Scope,
+    path: &'a HashMap<String, String>,
+    query: &'a HashMap<String, String>,
+) -> PageRequest<'a, Scope> {
+    PageRequest {
+        db,
+        operation: "index",
+        scope: Some(scope),
+        path,
+        query,
+        body: &[],
+        framed: false,
     }
 }
 
@@ -50,7 +70,7 @@ fn confirmation_event(html: &str, event: &str) -> Value {
 
 /// "What can I change here?" through the read contract, for both tenants.
 async fn discovery(
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     contracts: &PageContracts,
     one: &Scope,
     two: &Scope,
@@ -74,7 +94,7 @@ async fn discovery(
     };
 
     // Every section answers, on one bounded page, with choices nobody changed.
-    let all = contracts.read(one, KEY, &json!({})).await?;
+    let all = contracts.read(db, one, KEY, &json!({})).await?;
     let sections = section_ids(&all);
     for id in [
         "base/labels.customisations",
@@ -89,17 +109,18 @@ async fn discovery(
     assert_eq!(all["result"]["choices"].as_array().map(Vec::len), Some(25));
     assert!(page["total"].as_u64().is_some_and(|total| total > 25));
     let last = contracts
-        .read(one, KEY, &json!({"page": 1000000, "page_size": 100}))
+        .read(db, one, KEY, &json!({"page": 1000000, "page_size": 100}))
         .await?;
     assert_eq!(last["result"]["choices"], json!([]));
     assert!(contracts
-        .read(one, KEY, &json!({"page_size": 101}))
+        .read(db, one, KEY, &json!({"page_size": 101}))
         .await
         .is_err());
 
     // By record kind: the label override, the custom field and the list's views.
     let company = contracts
         .read(
+            db,
             one,
             KEY,
             &json!({"record_kind": "company", "page_size": 100}),
@@ -143,7 +164,7 @@ async fn discovery(
         .is_some_and(|limits| limits.contains("60")));
 
     let company_page = contracts
-        .read(one, KEY, &json!({"on_page": "/companies"}))
+        .read(db, one, KEY, &json!({"on_page": "/companies"}))
         .await?;
     for subject in [
         "record:companies",
@@ -178,7 +199,7 @@ async fn discovery(
         ),
     ] {
         let listed = contracts
-            .read(one, KEY, &json!({"on_page":page,"page_size":100}))
+            .read(db, one, KEY, &json!({"on_page":page,"page_size":100}))
             .await?;
         for subject in subjects {
             assert!(
@@ -192,6 +213,7 @@ async fn discovery(
     }
     let columns = contracts
         .read(
+            db,
             one,
             KEY,
             &json!({"on_page":"/companies","purpose":"rename a column"}),
@@ -209,6 +231,7 @@ async fn discovery(
             .starts_with("menu:")));
     let add_fields = contracts
         .read(
+            db,
             one,
             KEY,
             &json!({"on_page":"/companies","purpose":"add field"}),
@@ -227,13 +250,13 @@ async fn discovery(
         json!({"on_page":""}),
     ] {
         assert_eq!(
-            contracts.read(one, KEY, &filters).await?["result"]["choices"],
+            contracts.read(db, one, KEY, &filters).await?["result"]["choices"],
             json!([])
         );
     }
     // By page, and by purpose.
     let here = contracts
-        .read(one, KEY, &json!({"on_page": "/admin/labels"}))
+        .read(db, one, KEY, &json!({"on_page": "/admin/labels"}))
         .await?;
     assert_eq!(here["meta"]["page"]["total"], 1);
     assert_eq!(here["result"]["choices"][0]["value"], "Second override");
@@ -253,12 +276,12 @@ async fn discovery(
     };
     let input = override_choice["input"].clone();
     assert_eq!(
-        contracts.preview(&clear, input.clone()).await?["valid"],
+        contracts.preview(db, &clear, input.clone()).await?["valid"],
         true
     );
-    contracts.commit(&clear, input).await?;
+    contracts.commit(db, &clear, input).await?;
     let restored = contracts
-        .read(one, KEY, &json!({"on_page": "/admin/labels"}))
+        .read(db, one, KEY, &json!({"on_page": "/admin/labels"}))
         .await?;
     let default = &restored["result"]["choices"][0];
     assert_eq!(default["value"], "Labels");
@@ -268,6 +291,7 @@ async fn discovery(
     input["label"] = json!("Second override");
     contracts
         .submit(
+            db,
             &Call {
                 scope: one,
                 credential,
@@ -279,14 +303,14 @@ async fn discovery(
         )
         .await?;
     let order = contracts
-        .read(one, KEY, &json!({"purpose": "Sidebar navigation"}))
+        .read(db, one, KEY, &json!({"purpose": "Sidebar navigation"}))
         .await?;
     assert_eq!(section_ids(&order), ["base/menu_order.customisations"]);
     let preview = &order["result"]["sections"][0]["operations"]["preview"];
     assert_eq!(preview["key"], "base.menu_order.preview");
 
     let theirs = contracts
-        .read(two, KEY, &json!({"on_page": "/companies"}))
+        .read(db, two, KEY, &json!({"on_page": "/companies"}))
         .await?;
     assert_eq!(
         choice(&theirs, "record:companies").ok_or("missing tenant two label")?["value"],
@@ -295,7 +319,7 @@ async fn discovery(
     assert!(choice(&theirs, "company.walkthrough_field").is_none());
     db.get().await?.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,4,'base.custom-fields.view',false)", &[]).await?;
     let denied = contracts
-        .read(one, KEY, &json!({"on_page": "/companies"}))
+        .read(db, one, KEY, &json!({"on_page": "/companies"}))
         .await?;
     assert!(choice(&denied, "company.walkthrough_field").is_none());
     assert!(choice(&denied, "record:companies").is_some());
@@ -313,14 +337,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_CUSTOMISATIONS_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_CUSTOMISATIONS_DEMO=disposable on a disposable database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_web::modules()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35567")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35567")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let auth = app
         .services
@@ -416,17 +442,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         contracts
             .submit(
+                db,
                 &label_call(scope, credential, "base.labels.set"),
                 json!({"kind":"record", "subject":"companies", "label":label, "version":"0:0"}),
             )
             .await?;
     }
-    contracts.submit(
+    contracts.submit(db,
         &label_call(&one, &token1, "base.labels.set"),
         json!({"kind":"menu", "subject":"admin.labels", "label":"Second override", "version":"0:0"}),
     ).await?;
-    contracts.submit(&Call { scope: &one, credential: &token1, service: "base/custom_fields.pages", event: "create", contract: "base.custom_fields.define" }, json!({"record_type":"company", "key":"walkthrough_field", "label":"Tenant one field", "kind":"reference", "target":"company"})).await?;
-    discovery(&db, &contracts, &one, &two, &token1).await?;
+    contracts.submit(db, &Call { scope: &one, credential: &token1, service: "base/custom_fields.pages", event: "create", contract: "base.custom_fields.define" }, json!({"record_type":"company", "key":"walkthrough_field", "label":"Tenant one field", "kind":"reference", "target":"company"})).await?;
+    discovery(db, &contracts, &one, &two, &token1).await?;
     // Personal list arrangements must not crowd tenant customisations out of
     // the first bounded history page. A separate Tenant Owner sees its own
     // receipt values while attribution remains restricted.
@@ -436,10 +463,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for i in 0..30 {
         let mut view = bilibi_grid::View::new("companies");
         view.add_column(if i % 2 == 0 { "name" } else { "code" });
-        views.remember(&one, &view).await?;
+        views.remember(db, &one, &view).await?;
     }
     let recent = contracts
-        .read(&one, "base.labels.receipts", &json!({"limit":1}))
+        .read(db, &one, "base.labels.receipts", &json!({"limit":1}))
         .await?;
     assert!(
         !recent["result"]["receipts"]
@@ -455,7 +482,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             || json!({"limit":1}),
             |before| json!({"limit":1,"before":before}),
         );
-        let page = contracts.read(&one, "base.labels.receipts", &input).await?;
+        let page = contracts
+            .read(db, &one, "base.labels.receipts", &input)
+            .await?;
         for group in page["result"]["receipts"]
             .as_array()
             .ok_or("missing receipts")?
@@ -481,7 +510,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "cursor must reach all tenant changes"
     );
     let owner_history = contracts
-        .read(&two, "base.labels.receipts", &json!({"limit":25}))
+        .read(db, &two, "base.labels.receipts", &json!({"limit":25}))
         .await?;
     let changes: Vec<_> = owner_history["result"]["receipts"]
         .as_array()
@@ -503,16 +532,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let path = HashMap::new();
     let query = HashMap::new();
-    let show = |scope| PageRequest {
-        operation: "index",
-        scope: Some(scope),
-        path: &path,
-        query: &query,
-        body: &[],
-        framed: false,
-    };
-    let a = pages.0.render(show(&one)).await?.html;
-    let b = pages.0.render(show(&two)).await?.html;
+    let a = pages.0.render(index(db, &one, &path, &query)).await?.html;
+    let b = pages.0.render(index(db, &two, &path, &query)).await?.html;
     assert!(
         a.contains("Tenant one word")
             && a.contains("Tenant one field")
@@ -522,7 +543,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(attributed.contains("Alex Admin") && attributed.contains("<time"));
     {
         db.get().await?.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,4,'admin.audit.log.list',false)", &[]).await?;
-        let denied = pages.0.render(show(&one)).await?.html;
+        let denied = pages.0.render(index(db, &one, &path, &query)).await?.html;
         let restricted = row_for(&denied, "Tenant one word");
         assert!(
             restricted.contains("Restricted")
@@ -539,7 +560,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     {
         db.get().await?.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,4,'base.custom-fields.view',false)", &[]).await?;
-        let restricted = pages.0.render(show(&one)).await?.html;
+        let restricted = pages.0.render(index(db, &one, &path, &query)).await?.html;
         assert!(restricted.contains("Tenant one word"));
         assert!(restricted.contains("You do not have access to these sections"));
         assert!(
@@ -550,29 +571,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut live = pages
         .0
-        .mount(show(&one))
+        .mount(index(db, &one, &path, &query))
         .await?
         .ok_or("missing live page")?;
-    live.update(request(&one, &token1, LiveInput::Refresh))
+    live.update(request(db, &one, &token1, LiveInput::Refresh))
         .await?;
     live.update(request(
+        db,
         &one,
         &token1,
         LiveInput::Event(&json!({"type":"grid","op":"remove","spec":"actor"})),
     ))
     .await?;
     live.update(request(
+        db,
         &one,
         &token1,
         LiveInput::Event(&json!({"type":"grid","op":"suggest","add":"Changed by"})),
     ))
     .await?;
     let refreshed = live
-        .update(request(&one, &token1, LiveInput::Refresh))
+        .update(request(db, &one, &token1, LiveInput::Refresh))
         .await?
         .html;
     assert!(refreshed.contains("customisations-table-suggest-actor"));
-    let labels = contracts.read(&one, "base.labels.list", &json!({})).await?;
+    let labels = contracts
+        .read(db, &one, "base.labels.list", &json!({}))
+        .await?;
     let label_rows = labels["result"].as_array().ok_or("missing labels")?;
     let mut shown = Vec::new();
     for (subject, word) in [
@@ -587,23 +612,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (id, revision) = token.split_once(':').ok_or("invalid label version")?;
         let open = json!({"type":"request_undo","key":format!("label:{id}@{revision}")});
         let dialog = live
-            .update(request(&one, &token1, LiveInput::Event(&open)))
+            .update(request(db, &one, &token1, LiveInput::Event(&open)))
             .await?
             .html;
         assert!(dialog.contains(&format!("→ {word}?")));
         shown.push(confirmation_event(&dialog, "customisation.labels"));
     }
     let stale = live
-        .update(request(&one, &token1, LiveInput::Event(&shown[0])))
+        .update(request(db, &one, &token1, LiveInput::Event(&shown[0])))
         .await?
         .html;
     assert!(stale.contains("Tenant one word") && stale.contains("Second override"));
     let cleared = live
-        .update(request(&one, &token1, LiveInput::Event(&shown[1])))
+        .update(request(db, &one, &token1, LiveInput::Event(&shown[1])))
         .await?
         .html;
     assert!(cleared.contains("Tenant one word"));
-    let labels = contracts.read(&one, "base.labels.list", &json!({})).await?;
+    let labels = contracts
+        .read(db, &one, "base.labels.list", &json!({}))
+        .await?;
     let restored = labels["result"]
         .as_array()
         .ok_or("missing labels")?
@@ -615,7 +642,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "the override must be removed even though its receipt remains visible"
     );
     let fields = contracts
-        .read(&one, "base.custom_fields.list", &json!({}))
+        .read(db, &one, "base.custom_fields.list", &json!({}))
         .await?;
     let field = fields["result"]
         .as_array()
@@ -625,23 +652,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("missing field")?;
     let archive = json!({"type":"request_undo", "key":format!("custom_field:{}@{}", field["id"], field["version"])});
     let confirmation = live
-        .update(request(&one, &token1, LiveInput::Event(&archive)))
+        .update(request(db, &one, &token1, LiveInput::Event(&archive)))
         .await?
         .html;
     assert!(confirmation.contains("Approved watchers that use this field may stop running"));
     let commit = confirmation_event(&confirmation, "customisation.fields");
-    contracts.submit(
+    contracts.submit(db,
         &Call { scope: &one, credential: &token1, service: "base/custom_fields.pages", event: "save_field", contract: "base.custom_fields.update" },
         json!({"record_type":"company","key":"walkthrough_field","label":"Renamed field","version":field["version"]}),
     ).await?;
     let rejected = live
-        .update(request(&one, &token1, LiveInput::Event(&commit)))
+        .update(request(db, &one, &token1, LiveInput::Event(&commit)))
         .await?
         .html;
     assert!(rejected.contains("The customisation changed. Review again before trying."));
     assert!(!rejected.contains("Archived custom fields") && rejected.contains("Renamed field"));
     let fields = contracts
-        .read(&one, "base.custom_fields.list", &json!({}))
+        .read(db, &one, "base.custom_fields.list", &json!({}))
         .await?;
     let field = fields["result"]
         .as_array()
@@ -651,24 +678,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("missing field")?;
     let archive = json!({"type":"request_undo","key":format!("custom_field:{}@{}", field["id"], field["version"])});
     let confirmation = live
-        .update(request(&one, &token1, LiveInput::Event(&archive)))
+        .update(request(db, &one, &token1, LiveInput::Event(&archive)))
         .await?
         .html;
     let commit = confirmation_event(&confirmation, "customisation.fields");
     let after = live
-        .update(request(&one, &token1, LiveInput::Event(&commit)))
+        .update(request(db, &one, &token1, LiveInput::Event(&commit)))
         .await?
         .html;
     assert!(after.contains("Archived custom fields") && after.contains("Renamed field"));
-    let other = pages.0.render(show(&two)).await?.html;
+    let other = pages.0.render(index(db, &two, &path, &query)).await?.html;
     assert!(other.contains("Tenant two word"));
     {
         let client = db.get().await?;
         client.execute("INSERT INTO base_settings(key, tenant_id, scope_type, scope_id, value, is_encrypted) VALUES('base.custom_fields.max_fields',1,'tenant',1,'1',false)", &[]).await?;
     }
-    contracts.submit(&Call { scope: &one, credential: &token1, service: "base/custom_fields.pages", event: "create", contract: "base.custom_fields.define" }, json!({"record_type":"company", "key":"active_field", "label":"Active field", "kind":"text"})).await?;
+    contracts.submit(db, &Call { scope: &one, credential: &token1, service: "base/custom_fields.pages", event: "create", contract: "base.custom_fields.define" }, json!({"record_type":"company", "key":"active_field", "label":"Active field", "kind":"text"})).await?;
     let fields = contracts
         .read(
+            db,
             &one,
             "base.custom_fields.list",
             &json!({"include_archived":true}),
@@ -681,10 +709,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find(|row| row["key"] == "walkthrough_field")
         .ok_or("missing archived field")?;
     let restore = json!({"type":"request_undo", "key":format!("custom_field:{}@{}", archived["id"], archived["version"])});
-    live.update(request(&one, &token1, LiveInput::Refresh))
+    live.update(request(db, &one, &token1, LiveInput::Refresh))
         .await?;
     let confirmation = live
-        .update(request(&one, &token1, LiveInput::Event(&restore)))
+        .update(request(db, &one, &token1, LiveInput::Event(&restore)))
         .await?
         .html;
     assert!(

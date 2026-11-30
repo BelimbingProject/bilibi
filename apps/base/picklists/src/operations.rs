@@ -15,7 +15,7 @@ use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
     ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_database::{Db, Error, MutationTransaction};
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Map, Value};
@@ -25,12 +25,11 @@ use std::{
 };
 
 struct Bound {
-    db: Db,
     lists: Arc<PickLists>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
-pub(crate) fn bind(db: Db, lists: Arc<PickLists>) -> bilibi_module_registry::Result<()> {
-    BOUND.set(Bound { db, lists }).map_err(|_| {
+pub(crate) fn bind(lists: Arc<PickLists>) -> bilibi_module_registry::Result<()> {
+    BOUND.set(Bound { lists }).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate pick-list agent binding".into())
     })
 }
@@ -123,14 +122,14 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let bound = bound()?;
-            let client = bound.db.get().await.map_err(Error::from)?;
+            let client = _client.sql_client().await?;
             let value = match self {
                 Self::Lists => {
                     // Only the lists whose own capability the caller holds.
                     let mut lists = Vec::new();
                     for list in bound.lists.lists() {
                         if let Some(capability) = list.capability {
-                            match bilibi_authz::authorize_key(&**client, scope, capability).await {
+                            match bilibi_authz::authorize_key(client, scope, capability).await {
                                 Ok(()) => {}
                                 Err(Error::Forbidden) => continue,
                                 Err(error) => return Err(error.into()),
@@ -151,7 +150,7 @@ impl ReadHandler for Read {
                     bound
                         .lists
                         .values(
-                            &**client,
+                            client,
                             scope,
                             input["list"].as_str().ok_or(Error::Invalid)?,
                             input["include_retired"].as_bool().unwrap_or(false),
@@ -258,13 +257,13 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 36).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = bound()?.db.get().await.map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let unit = client.sql_client().await?;
+                    self.preview_on(unit, scope, input).await
                 }
             }
         })

@@ -60,7 +60,6 @@ impl Request {
 #[derive(Clone)]
 pub struct Engine {
     pub(crate) approval: Arc<crate::approval_store::Services>,
-    pub(crate) db: Db,
     pub(crate) boundary: Arc<MutationBoundary>,
     pub(crate) authentication: Arc<Authentication>,
     pub(crate) registry: Arc<Registry>,
@@ -68,7 +67,6 @@ pub struct Engine {
 }
 impl Engine {
     pub fn new(
-        db: Db,
         boundary: Arc<MutationBoundary>,
         authentication: Arc<Authentication>,
         registry: Registry,
@@ -76,7 +74,6 @@ impl Engine {
     ) -> Self {
         Self {
             approval: Arc::new(crate::approval_store::Services::default()),
-            db,
             boundary,
             authentication,
             registry: Arc::new(registry),
@@ -88,12 +85,12 @@ impl Engine {
     }
     /// Explicit insert-only initialization. Existing disabled/configured rows
     /// win; startup does not call this. Run from a trusted seed/admin adapter.
-    pub async fn initialize(&self, scope: &Scope) -> Result<()> {
-        let mut client = self.db.get().await?;
+    pub async fn initialize(&self, db: &mut Db, scope: &Scope) -> Result<()> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("workflow.definitions.initialized"),
             )
             .await?;
@@ -109,17 +106,18 @@ impl Engine {
     }
     pub async fn transition(
         &self,
+        db: &mut Db,
         scope: &Scope,
         kind: &str,
         id: i64,
         to: &str,
         request: Request,
     ) -> Result<history::Fact> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("workflow.transition.completed"),
             )
             .await?;
@@ -153,17 +151,18 @@ impl Engine {
     }
     pub async fn record(
         &self,
+        db: &mut Db,
         scope: &Scope,
         kind: &str,
         id: i64,
         operation: Operation,
         request: Request,
     ) -> Result<history::Fact> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context(match operation {
                     Operation::RecordInitial => "workflow.history.initial_recorded",
                     Operation::RecordComment => "workflow.history.comment_recorded",
@@ -181,12 +180,12 @@ impl Engine {
     /// flow may be inactive; the owner authorizes `Operation::Adopt` itself.
     /// Like a transition, it may be driven by an account or by the named
     /// system principal sealed on the scope.
-    pub async fn adopt(&self, scope: &Scope, kind: &str, id: i64) -> Result<i64> {
-        let mut client = self.db.get().await?;
+    pub async fn adopt(&self, db: &mut Db, scope: &Scope, kind: &str, id: i64) -> Result<i64> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("workflow.subject.adopted"),
             )
             .await?;
@@ -456,8 +455,14 @@ impl Engine {
         Ok(edge)
     }
     /// Owner/read authorization applies even when there are no available edges.
-    pub async fn available(&self, scope: &Scope, kind: &str, id: i64) -> Result<Vec<Transition>> {
-        let mut client = self.db.get().await?;
+    pub async fn available(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        kind: &str,
+        id: i64,
+    ) -> Result<Vec<Transition>> {
+        let client = db.get_mut().await?;
         let sql = client.transaction().await?;
         let scope = self.live(&sql, scope).await?;
         let (owner, flow) = self.registry.subject(kind)?;

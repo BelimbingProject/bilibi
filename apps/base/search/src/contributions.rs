@@ -180,17 +180,29 @@ impl ReadHandler for Records {
     fn owner(&self) -> &'static str {
         "base/search"
     }
+    /// The ranking reads grants and rows in one snapshot: the door's.
+    fn requires_transaction(&self) -> bool {
+        true
+    }
+    fn isolation(&self) -> tokio_postgres::IsolationLevel {
+        tokio_postgres::IsolationLevel::RepeatableRead
+    }
     fn call<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let search = crate::bound()?;
+            let tx = client
+                .transaction()
+                .ok_or(bilibi_database::Error::Internal)?;
+            // The owner decides again, logged, after the contract's own decision.
+            bilibi_authz::authorize_key(tx, scope, crate::SEARCH).await?;
             let text = input["q"].as_str().unwrap_or_default();
             if input["mode"].as_str() == Some("suggest") {
-                let found = search.suggest(scope, text).await?;
+                let found = search.suggest_on(tx, scope, text).await?;
                 return Ok(Output::Data(Data::Json(answer(&found, None))));
             }
             let kind = input["kind"].as_str().filter(|kind| !kind.is_empty());
@@ -202,7 +214,9 @@ impl ReadHandler for Records {
             }
             let page = input["page"].as_u64().unwrap_or(1).max(1);
             let page_size = input["page_size"].as_u64().unwrap_or(25).clamp(1, 100);
-            let found = search.find(scope, text, kind, page, page_size).await?;
+            let found = search
+                .find_on(tx, scope, text, kind, page, page_size)
+                .await?;
             Ok(Output::Data(Data::Json(answer(
                 &found,
                 Some((kind, page, page_size)),

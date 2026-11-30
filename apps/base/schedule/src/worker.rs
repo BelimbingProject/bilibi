@@ -12,11 +12,12 @@ use crate::{
     occurrence::{self, Trigger},
     Eligibility, Schedule, RESERVED_ARGUMENT,
 };
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_queue::{Execution, Outcome};
 use jiff::Timestamp;
 use serde_json::{json, Value};
-use std::{future::Future, time::Instant};
+use std::time::Instant;
 
 /// Claim facts carried in the reserved argument; validated again at execution.
 #[derive(Clone, Debug)]
@@ -142,11 +143,11 @@ impl Schedule {
     /// the occurrence is failed and the job cancelled with a bounded code.
     /// Each attempt is a run row; the occurrence finishes when the outcome is
     /// terminal (success, cancel, or the last retry). Recording is best effort
-    /// and never changes the owner's outcome.
-    pub async fn run<F, Fut>(&self, execution: &Execution, args: Value, owner: F) -> Outcome
+    /// and never changes the owner's outcome. The bookkeeping and the owner
+    /// share the attempt's unit of work (ADR 36), which the owner receives.
+    pub async fn run<F>(&self, db: &mut Db, execution: &Execution, args: Value, owner: F) -> Outcome
     where
-        F: FnOnce(Value) -> Fut,
-        Fut: Future<Output = Outcome>,
+        F: AsyncFnOnce(&mut Db, Value) -> Outcome,
     {
         let (business, metadata) = match split(args) {
             Ok((business, Some(metadata))) => (business, metadata),
@@ -160,13 +161,16 @@ impl Schedule {
             .get(metadata.key.as_str())
             .is_some_and(|item| item.definition.reach == Reach::EachTenant);
         let (occurrence, tenant_run) = if each_tenant {
-            match self.authorize_tenant_run(&metadata, execution).await {
+            match self.authorize_tenant_run(db, &metadata, execution).await {
                 Ok(Ok((run, occurrence))) => (occurrence, Some(run)),
                 Ok(Err(code)) => return Outcome::Cancel(code),
                 Err(_) => return Outcome::Retry("schedule_state_unavailable"),
             }
         } else {
-            match self.authorize_execution(&metadata, execution.job_id).await {
+            match self
+                .authorize_execution(db, &metadata, execution.job_id)
+                .await
+            {
                 Ok(Ok(id)) => (id, None),
                 Ok(Err(code)) => return Outcome::Cancel(code),
                 Err(_) => return Outcome::Retry("schedule_state_unavailable"),
@@ -174,11 +178,12 @@ impl Schedule {
         };
         let tenant = tenant_run.map(|_| execution.tenant());
         let run = self
-            .start_run(&metadata, occurrence, execution, tenant)
+            .start_run(db, &metadata, occurrence, execution, tenant)
             .await;
         let started = Instant::now();
-        let outcome = owner(business).await;
+        let outcome = owner(db, business).await;
         self.finish_run(
+            db,
             &metadata,
             (occurrence, tenant_run),
             run,
@@ -213,11 +218,12 @@ impl Schedule {
     /// occurrence must be unfinished and bound to this job.
     pub(crate) async fn authorize_execution(
         &self,
+        db: &mut Db,
         metadata: &Metadata,
         job_id: i64,
     ) -> Result<std::result::Result<i64, &'static str>> {
-        let mut client = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut client;
+        let client = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = client;
         let tx = client.transaction().await?;
         lock(&tx, &metadata.key).await?;
         let refusal = self.start_refusal(&tx, metadata).await?;
@@ -254,11 +260,12 @@ impl Schedule {
     /// and its occurrence.
     async fn authorize_tenant_run(
         &self,
+        db: &mut Db,
         metadata: &Metadata,
         execution: &Execution,
     ) -> Result<std::result::Result<(i64, i64), &'static str>> {
-        let mut client = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut client;
+        let client = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = client;
         let tx = client.transaction().await?;
         lock(&tx, &metadata.key).await?;
         let row = tx
@@ -314,13 +321,14 @@ impl Schedule {
     }
     async fn start_run(
         &self,
+        db: &Db,
         metadata: &Metadata,
         occurrence: i64,
         execution: &Execution,
         tenant: Option<i64>,
     ) -> Option<i64> {
         let result = async {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             Ok::<_, Error>(client.query_one(
                 "INSERT INTO base_schedule_runs(key,name,expression,trigger,triggered_by_user_id,triggered_by_name,status,started_at,occurrence_id,job_id,attempt,tenant_id) \
                  VALUES($1,$2,$3,$4,$5,$6,'running',clock_timestamp(),$7,$8,$9,$10) RETURNING id",
@@ -342,6 +350,7 @@ impl Schedule {
     }
     async fn finish_run(
         &self,
+        db: &Db,
         metadata: &Metadata,
         (occurrence, tenant_run): (i64, Option<i64>),
         run: Option<i64>,
@@ -360,7 +369,7 @@ impl Schedule {
         };
         let runtime = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
         let result = async {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             if let Some(run) = run {
                 client.execute(
                     "UPDATE base_schedule_runs SET status=$2,finished_at=clock_timestamp(),runtime_ms=$3,output_excerpt=$4,updated_at=clock_timestamp() WHERE id=$1",

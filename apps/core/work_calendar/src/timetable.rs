@@ -20,7 +20,6 @@ use jiff::{
     SignedDuration, Timestamp, ToSpan,
 };
 use serde_json::Value;
-use tokio_postgres::GenericClient;
 
 /// The widest window one load reads.
 pub const MAX_WINDOW_DAYS: i64 = 731;
@@ -103,7 +102,7 @@ impl Timetable {
     /// at most 731 days). Retired calendars still compute. An unknown code is
     /// `NotFound`; a reversed or too wide window is `Invalid`.
     pub async fn load(
-        client: &(impl GenericClient + Sync),
+        client: &dyn bilibi_tenancy::ReadClient,
         scope: &Scope,
         code: &str,
         from: Date,
@@ -420,7 +419,7 @@ FROM c,w";
 /// The calendar with its rule versions, the holidays of its included sets,
 /// and its exceptions in the window.
 async fn source(
-    client: &(impl GenericClient + Sync),
+    client: &dyn bilibi_tenancy::ReadClient,
     tenant: i64,
     code: &str,
     from: Date,
@@ -509,7 +508,7 @@ fn day(value: &Value) -> Result<Date> {
 /// holidays (each within that many days of the one before) from `last`. A
 /// calendar that substitutes nothing moves only the holidays' own dates.
 pub(crate) async fn reach(
-    client: &(impl GenericClient + Sync),
+    client: &dyn bilibi_tenancy::ReadClient,
     tenant: i64,
     set: Option<i64>,
     calendar: Option<i64>,

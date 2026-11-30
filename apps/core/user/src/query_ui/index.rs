@@ -73,6 +73,7 @@ impl Index {
     }
     async fn event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         value: &Value,
         editor: bool,
@@ -108,7 +109,7 @@ impl Index {
                     self.pending = Some(
                         self.pages
                             .queries
-                            .get(scope, queries::QueryKey::Id(id))
+                            .get(db, scope, queries::QueryKey::Id(id))
                             .await
                             .map_err(database_error)?,
                     );
@@ -116,7 +117,7 @@ impl Index {
                     match self
                         .pages
                         .queries
-                        .duplicate(scope, queries::QueryKey::Id(id))
+                        .duplicate(db, scope, queries::QueryKey::Id(id))
                         .await
                     {
                         Ok(query) => {
@@ -133,7 +134,7 @@ impl Index {
                     match self
                         .pages
                         .queries
-                        .delete(scope, queries::QueryKey::Id(query.id), query.version)
+                        .delete(db, scope, queries::QueryKey::Id(query.id), query.version)
                         .await
                     {
                         Ok(_) => self.success = format!("Query “{}” was deleted.", query.name),
@@ -149,12 +150,12 @@ impl Index {
 impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let editor = self.pages.editor(request.scope).await?;
+            let editor = self.pages.editor(request.db, request.scope).await?;
             let mut redirect = None;
             match request.input {
                 LiveInput::Params(query) => self.list = parse(query, SPEC.clone())?,
                 LiveInput::Event(value) => {
-                    redirect = self.event(request.scope, value, editor).await?
+                    redirect = self.event(request.db, request.scope, value, editor).await?
                 }
                 LiveInput::Refresh => {}
             }
@@ -180,7 +181,7 @@ impl LiveState<Scope, Error> for Index {
             let mut found = self
                 .pages
                 .queries
-                .list(request.scope, &query)
+                .list(request.db, request.scope, &query)
                 .await
                 .map_err(database_error)?;
             if self.list.clamp_to_last_page(found.last_page as u64, true) {
@@ -188,6 +189,7 @@ impl LiveState<Scope, Error> for Index {
                     .pages
                     .queries
                     .list(
+                        request.db,
                         request.scope,
                         &queries::ListQuery {
                             page: self.list.page as i64,
@@ -198,6 +200,7 @@ impl LiveState<Scope, Error> for Index {
                     .map_err(database_error)?;
             }
             let html = view::index(
+                request.db,
                 &self.pages,
                 request.scope,
                 &self.list,

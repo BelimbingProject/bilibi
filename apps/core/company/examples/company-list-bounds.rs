@@ -7,7 +7,7 @@
 //! ```
 use bilibi_agent_api::Registry;
 use bilibi_company::SearchQuery;
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -26,12 +26,12 @@ fn prove(label: &str, passed: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 
 #[tokio::main]
@@ -41,18 +41,18 @@ async fn main() -> Result<(), Failure> {
             "set BILIBI_COMPANY_LIST_BOUNDS=disposable on a freshly migrated disposable DB".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:43231")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43231")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
-    let manager = login(&app, "manager@example.test").await?;
+    let manager = login(db, &app, "manager@example.test").await?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
 
     // A large tenant: explicit ids far above the fixture's, so the identity
     // sequence and the fixture rows never collide.
@@ -77,15 +77,12 @@ async fn main() -> Result<(), Failure> {
     let list = |search: &'static str| {
         let registry = registry.clone();
         let manager = manager.clone();
-        let db = db.clone();
+        let mut db = pool.open();
         async move {
-            let mut client = db
-                .get_detached("the walkthrough's own checking connection")
-                .await?;
             let started = Instant::now();
             let result = registry
-                .call(
-                    &mut **client,
+                .read(
+                    &mut db,
                     &manager,
                     "core.company.list",
                     &json!({"search": search, "page_size": 5}),
@@ -143,8 +140,8 @@ async fn main() -> Result<(), Failure> {
         .map(|row| row.get(0))
         .collect();
     let third = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             &manager,
             "core.company.list",
             &json!({"search": "bulkfill", "page": 3, "page_size": 5}),
@@ -159,14 +156,12 @@ async fn main() -> Result<(), Failure> {
     // this transaction, from PostgreSQL's own per-transaction counters. An
     // index scan counts its heap fetches on the index, so every index of
     // `companies` is summed in.
-    let mut reader = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut reader = bilibi_walkthrough_fixture::checking().await?;
     let tx = reader.transaction().await?;
     let read = "SELECT sum(pg_stat_get_xact_tuples_returned(oid)+pg_stat_get_xact_tuples_fetched(oid))::bigint FROM (SELECT 'companies'::regclass::oid AS oid UNION ALL SELECT indexrelid FROM pg_index WHERE indrelid='companies'::regclass) relations";
     let before: i64 = tx.query_one(read, &[]).await?.get(0);
     let page = bilibi_company::search(
-        &*tx,
+        &tx,
         &manager,
         &SearchQuery {
             search: "zebra".into(),
@@ -188,9 +183,7 @@ async fn main() -> Result<(), Failure> {
 
     // Bounds: another transaction holds `companies` exclusively. A bounded
     // read gives up at Grid's lock timeout; an unbounded one waits for ever.
-    let mut holder = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut holder = bilibi_walkthrough_fixture::checking().await?;
     let lock = holder.transaction().await?;
     lock.batch_execute("LOCK TABLE companies IN ACCESS EXCLUSIVE MODE")
         .await?;

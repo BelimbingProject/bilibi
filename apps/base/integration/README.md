@@ -60,7 +60,7 @@ For URLs supplied by an untrusted caller, use `Outgoing::public_https()`. It acc
 A connector that speaks its own protocol to a server a tenant configures (IMAP, SMTP, a phone system's manager interface) opens a TCP socket, not an HTTP call, so `public_https` cannot guard it. Without a check, a tenant administrator could point it at the loopback, the installation's private network or a cloud metadata address, and read from its health codes which internal addresses answer. `ConnectorPolicy` is the installation's check, applied when connecting, not only when saving, so a name cannot be re-pointed after it was accepted.
 
 ```rust
-// On the connection you already hold (no second pooled connection).
+// On the connection or transaction you already hold.
 let policy = ConnectorPolicy::load(&settings, client).await?;
 // On the blocking thread that connects, right before connecting.
 let destination = policy

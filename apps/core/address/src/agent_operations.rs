@@ -129,9 +129,12 @@ impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         "core/address"
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
@@ -139,7 +142,7 @@ impl ReadHandler for Read {
             let service = owner()?;
             Ok(match self {
                 Self::List => {
-                    let page = service.search(scope, &parse::<Search>(input)?).await?;
+                    let page = service.search(db, scope, &parse::<Search>(input)?).await?;
                     Output::Page(Page {
                         entries: Data::Array(
                             page.entries.iter().map(|a| record(a).into()).collect(),
@@ -150,23 +153,23 @@ impl ReadHandler for Read {
                     })
                 }
                 Self::Get => {
-                    let detail = service.detail(scope, address_id(input)?).await?;
+                    let detail = service.detail(db, scope, address_id(input)?).await?;
                     let owners: Vec<_> = detail.owners.iter().map(|o| json!({"attachment":attachment(&o.attachment),"name":o.name,"read_only":o.read_only})).collect();
                     json!({"address":record(&detail.address),"country_name":detail.country_name,"admin1_name":detail.admin1_name,"owners":owners}).into()
                 }
                 Self::Attached(kind) => {
-                    let rows = service.attached(scope, kind.party(input)?).await?;
+                    let rows = service.attached(db, scope, kind.party(input)?).await?;
                     let rows: Vec<_> = rows.iter().map(|a| json!({"address":record(&a.address),"attachment":attachment(&a.attachment)})).collect();
                     json!(rows).into()
                 }
                 Self::Available(kind) => {
                     let q = input.get("q").and_then(Value::as_str).map(str::to_owned);
-                    let rows = service.available(scope, kind.party(input)?, &q).await?;
+                    let rows = service.available(db, scope, kind.party(input)?, &q).await?;
                     json!(rows.iter().map(record).collect::<Vec<_>>()).into()
                 }
                 Self::Location => {
                     let location: Location = parse(input)?;
-                    json!({"countries":service.geonames().country_options().await?,"options":service.options(&location).await?}).into()
+                    json!({"countries":service.geonames().country_options(db).await?,"options":service.options(db, &location).await?}).into()
                 }
                 Self::Suggest => {
                     let incoming: Location = parse(&input["incoming"])?;
@@ -176,8 +179,8 @@ impl ReadHandler for Read {
                         .map(parse)
                         .transpose()?
                         .unwrap_or_default();
-                    let (location, auto) = service.suggest(&incoming, &previous, auto).await?;
-                    json!({"location":location,"auto":auto,"options":service.options(&location).await?}).into()
+                    let (location, auto) = service.suggest(db, &incoming, &previous, auto).await?;
+                    json!({"location":location,"auto":auto,"options":service.options(db, &location).await?}).into()
                 }
             })
         })

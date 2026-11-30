@@ -95,7 +95,6 @@ pub(crate) fn text_summary(value: &Value) -> String {
 /// the SHA-256 of the stored session ID's text, as sealed by Tenancy on the
 /// agent facet. No session credential enters a URL or card payload.
 pub struct Reviews {
-    db: Db,
     changed: broadcast::Sender<String>,
 }
 
@@ -118,9 +117,8 @@ impl BrowserReview {
 }
 
 impl Reviews {
-    pub fn new(db: Db) -> Self {
+    pub fn new() -> Self {
         Self {
-            db,
             changed: broadcast::channel(128).0,
         }
     }
@@ -131,6 +129,7 @@ impl Reviews {
     /// belongs to someone else, is left alone.
     async fn create(
         &self,
+        db: &mut Db,
         scope: &bilibi_tenancy::Scope,
         id: &str,
         card: &Value,
@@ -143,7 +142,7 @@ impl Reviews {
             .ok_or(Error::Forbidden)?;
         let report = agent.self_report().map(|value| value.as_str());
         let client_identity = agent.client_identity().map(|value| value.as_str());
-        let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let tx = client
             .transaction()
             .await
@@ -169,15 +168,15 @@ impl Reviews {
     /// Open the owning account's review. A connection may also open a review
     /// from its working tenant in the exact browser session that holds it.
     /// The browser page re-proves that connection before serving card data.
-    pub async fn browser(&self, scope: &bilibi_tenancy::Scope, id: &str) -> Result<BrowserReview> {
+    pub async fn browser(&self, db: &Db, scope: &bilibi_tenancy::Scope, id: &str) -> Result<BrowserReview> {
         if scope.impersonator().is_some() {
             return Err(Error::Forbidden);
         }
         let session = scope
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
-        self.end_orphaned(scope.tenant(), scope.user()).await?;
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        self.end_orphaned(db, scope.tenant(), scope.user()).await?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client.query_opt(
             "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
             &[&id, &scope.tenant(), &scope.user(), &session],
@@ -196,6 +195,7 @@ impl Reviews {
 
     pub async fn finish_agent(
         &self,
+        db: &Db,
         scope: &bilibi_tenancy::Scope,
         id: &str,
         status: &str,
@@ -205,12 +205,13 @@ impl Reviews {
         let session = agent
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
-        self.finish(scope, id, agent.connection(), session, status, outcome)
+        self.finish(db, scope, id, agent.connection(), session, status, outcome)
             .await
     }
 
     async fn finish(
         &self,
+        db: &Db,
         scope: &bilibi_tenancy::Scope,
         id: &str,
         connection: i64,
@@ -229,7 +230,7 @@ impl Reviews {
             )])));
         }
         let terminal = status != "refused";
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let changed = client.execute(
             "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
             &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &outcome, &terminal],
@@ -249,12 +250,13 @@ impl Reviews {
     /// after a detached cancellation was scheduled is never ended by it.
     pub async fn cancel_connection_session(
         &self,
+        db: &Db,
         connection: i64,
         session: &str,
         before: Option<std::time::SystemTime>,
         reason: &str,
     ) -> Result<()> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client.query(
             "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$3::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE connection_id=$1 AND browser_session_hash=sha256(convert_to($2,'UTF8')) AND ($4::timestamptz IS NULL OR created_at<$4) AND status IN ('open','refused') RETURNING id",
             &[&connection, &session, &reason, &before],
@@ -267,8 +269,8 @@ impl Reviews {
 
     /// Session termination may arrive without an account scope. `session` is
     /// the ended stored id (`bilibi_session::Terminated::id`).
-    pub async fn cancel_session(&self, session: &str) -> Result<()> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+    pub async fn cancel_session(&self, db: &Db, session: &str) -> Result<()> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client.query(
             "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE browser_session_hash=sha256(convert_to($1,'UTF8')) AND status IN ('open','refused') RETURNING id",
             &[&session],
@@ -287,8 +289,8 @@ impl Reviews {
     /// session is matched by its digest alone: a connection working in
     /// another membership of the same person (`core.agent.tenant.switch`)
     /// keeps its holder session in its own tenant.
-    async fn end_orphaned(&self, tenant: i64, user: i64) -> Result<()> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+    async fn end_orphaned(&self, db: &Db, tenant: i64, user: i64) -> Result<()> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client.query(
             "UPDATE base_agent_api_reviews r SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.status IN ('open','refused') AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.expires_at>now() AND sha256(convert_to(s.id,'UTF8'))=r.browser_session_hash) RETURNING r.id",
             &[&tenant, &user],
@@ -301,6 +303,7 @@ impl Reviews {
 
     pub async fn status(
         &self,
+        db: &Db,
         scope: &bilibi_tenancy::Scope,
         id: &str,
         wait_seconds: u64,
@@ -309,9 +312,9 @@ impl Reviews {
         let session = agent
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
-        self.end_orphaned(scope.tenant(), scope.user()).await?;
+        self.end_orphaned(db, scope.tenant(), scope.user()).await?;
         let read = || async {
-            let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let row = client.query_opt(
                 "SELECT status,outcome,browser_session_hash=$5 FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4",
                 &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
@@ -341,16 +344,23 @@ impl Reviews {
     }
 }
 
+impl Default for Reviews {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl bilibi_notifications::TodoSource for Reviews {
     fn read<'a>(
         &'a self,
+        db: &'a mut Db,
         scope: &'a bilibi_tenancy::Scope,
     ) -> bilibi_notifications::TodoFuture<'a> {
         Box::pin(async move {
-            self.end_orphaned(scope.tenant(), scope.user())
+            self.end_orphaned(db, scope.tenant(), scope.user())
                 .await
                 .map_err(|_| bilibi_database::Error::Internal)?;
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             let rows = client
                 .query(
                     "SELECT id,COALESCE(card#>>'{operation,title}','AI changes') FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND status IN ('open','refused') ORDER BY created_at DESC LIMIT 100",
@@ -531,12 +541,13 @@ fn draft(input: Value) -> Result<(Vec<crate::plans::PlannedOperation>, bool)> {
     }
 }
 pub(crate) async fn open(
+    db: &mut bilibi_database::Db,
     registry: &Registry,
     plans: &Plans,
     session: &Session<'_>,
     input: Value,
 ) -> Result<Value> {
-    let review_settings = plans.review_settings().await?;
+    let review_settings = plans.review_settings(db).await?;
     let review_max_entries = MAX_REVIEW_ENTRIES;
     let too_many = |field: &str| {
         crate::invalid(
@@ -583,10 +594,7 @@ pub(crate) async fn open(
     let mut descriptions = Vec::new();
     let mut review_schemas = std::collections::BTreeMap::<&str, Value>::new();
     {
-        let client = crate::Pooled {
-            db: session.db,
-            connection: tokio::sync::OnceCell::new(),
-        };
+        let client = crate::UnitRead(db);
         for op in &operations {
             let mut description = match registry
                 .describe(
@@ -660,7 +668,7 @@ pub(crate) async fn open(
         .map_err(|_| Error::Backend(bilibi_database::Error::Internal))?;
     let mut card = json!({"key":operations[0].key,"entries":operations.iter().map(|op|&op.input).collect::<Vec<_>>(),"operation":descriptions[0],
         "operations":if linked {Some(&operations)} else {None},"descriptions":descriptions,"linked":linked,
-        "instance":plans.instance().await?.agent_json(),"plan_max_operations":review_settings.max_operations,"mcp_requests_per_minute":review_settings.requests_per_minute,"review_max_entries":review_max_entries,"two_factor_methods":methods,
+        "instance":plans.instance(db).await?.agent_json(),"plan_max_operations":review_settings.max_operations,"mcp_requests_per_minute":review_settings.requests_per_minute,"review_max_entries":review_max_entries,"two_factor_methods":methods,
         "meta":{"content_notice":crate::CONTENT_NOTICE}});
     let review_id = uuid::Uuid::new_v4().simple().to_string();
     let origin = card
@@ -680,6 +688,7 @@ pub(crate) async fn open(
     session
         .reviews
         .create(
+            db,
             session.scope,
             &review_id,
             &card,

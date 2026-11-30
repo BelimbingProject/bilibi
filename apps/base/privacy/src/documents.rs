@@ -180,6 +180,7 @@ struct HoldLine {
 impl HtmlOwner for RequestDocuments {
     fn render_html<'a>(
         &'a self,
+        _client: &'a dyn bilibi_tenancy::ReadClient,
         _scope: &'a Scope,
         _company: OrganisationId,
         _reference: &'a Reference,

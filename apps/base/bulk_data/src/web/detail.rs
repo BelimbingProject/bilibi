@@ -11,6 +11,7 @@ use crate::{
 };
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::effective_capabilities;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -257,6 +258,7 @@ impl Detail {
     /// Runs one contract as the page's person; true when it went through.
     async fn submit(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &'static str,
@@ -270,7 +272,7 @@ impl Detail {
             event,
             contract,
         };
-        match self.pages.contracts.submit(&call, input).await {
+        match self.pages.contracts.submit(db, &call, input).await {
             Ok(_) => {
                 self.errors.clear();
                 Ok(true)
@@ -324,7 +326,13 @@ impl Detail {
         }
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let event = get("type").ok_or(Error::Invalid)?;
         match event {
@@ -345,7 +353,7 @@ impl Detail {
                     ("start", "base.bulk_data.import.start")
                 };
                 if self
-                    .submit(scope, credential, event, contract, input)
+                    .submit(db, scope, credential, event, contract, input)
                     .await?
                 {
                     self.state.filters.insert("pass".into(), "latest".into());
@@ -389,6 +397,7 @@ impl Detail {
                 let input = json!({"run_id": run.id, "version": run.version});
                 if self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "cancel",
@@ -409,6 +418,7 @@ impl Detail {
                 let input = json!({"run_id": run.id, "version": run.version});
                 if self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "undo",
@@ -490,6 +500,7 @@ impl Detail {
                     json!({"record_type": run.record_type, "name": name, "mapping": mapping});
                 if self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "save_mapping",
@@ -524,10 +535,10 @@ impl Detail {
         Ok(())
     }
 
-    pub(super) async fn render(&mut self, scope: &Scope) -> Result<String> {
+    pub(super) async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let object = pages.db.get().await?;
-        let client: &tokio_postgres::Client = &object;
+        let object = db.get().await?;
+        let client: &tokio_postgres::Client = object;
         let run = pages.bulk.run(client, scope, self.id).await?;
         let info = match pages
             .bulk
@@ -574,7 +585,6 @@ impl Detail {
                 self.state.page_size as i64,
             )
             .await?;
-        drop(object);
         if self.draft.is_none() {
             self.draft = run
                 .mapping
@@ -639,7 +649,7 @@ impl Detail {
             parts.push(self.results(&run, info.as_ref(), pass, &results, total, counts)?);
         }
         if self.confirm.is_some() {
-            let banner = banner(&pages, "import-confirm-instance").await?;
+            let banner = banner(db, &pages, "import-confirm-instance").await?;
             if let Some(dialog) = self.dialog(&run, &label, banner)? {
                 parts.push(dialog);
             }
@@ -1484,10 +1494,11 @@ impl LiveState<Scope, Error> for Detail {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),

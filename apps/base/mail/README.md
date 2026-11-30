@@ -209,7 +209,7 @@ It prints what each message parsed to (a `render` round trip, attachments with a
 - Replace `Transport::send(&lettre::Message)` with `send_raw(&Envelope, &[u8])`. SMTP envelope addresses are now public Mail types.
 - `Mailer::deliver` returns `Sent`; map success to `()` when your facade still returns no value. Archive `Sent.bytes` when required.
 - Pass a resolved `Limits` snapshot as the third argument to standalone `Mailer::new`.
-- A walkthrough or proof that follows an emailed link from the dev mailbox stores the development instance role first (`bilibi_walkthrough_fixture::set_instance_role(&db, "development")`, or a `seed` prepare with `BILIBI_ENV=development`): on a migrate-only database the role is Production and `deliver` refuses.
+- A walkthrough or proof that follows an emailed link from the dev mailbox stores the development instance role first (`bilibi_walkthrough_fixture::set_instance_role(db, "development")`, or a `seed` prepare with `BILIBI_ENV=development`): on a migrate-only database the role is Production and `deliver` refuses.
 
 ## Where to go next
 

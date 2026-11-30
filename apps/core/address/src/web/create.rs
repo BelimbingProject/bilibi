@@ -96,10 +96,10 @@ pub(super) struct Create {
     attempted: bool,
 }
 impl Create {
-    pub async fn new(pages: Pages) -> Result<Self> {
-        let location = LocationDraft::new(&pages.addresses, Location::default()).await?;
+    pub async fn new(db: &Db, pages: Pages) -> Result<Self> {
+        let location = LocationDraft::new(db, &pages.addresses, Location::default()).await?;
         Ok(Self {
-            countries: pages.countries().await?,
+            countries: pages.countries(db).await?,
             pages,
             input: AddressInput {
                 source: Some("manual".into()),
@@ -114,11 +114,11 @@ impl Create {
             attempted: false,
         })
     }
-    async fn take(&mut self, value: &Value) -> Result<()> {
+    async fn take(&mut self, db: &Db, value: &Value) -> Result<()> {
         let fields = form(value, "address")?;
         let get = |key: &str| fields.get(key).cloned();
         self.location
-            .change(&self.pages.addresses, &LocationDraft::posted(&fields))
+            .change(db, &self.pages.addresses, &LocationDraft::posted(&fields))
             .await?;
         self.input = AddressInput {
             label: get("label"),
@@ -151,13 +151,14 @@ impl Create {
         };
         self.lines.max(held)
     }
-    async fn save(&mut self, scope: &Scope, credential: &str) -> Result<()> {
+    async fn save(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         if !self.errors.is_empty() {
             return Ok(());
         }
         match self
             .pages
             .submit(
+                db,
                 scope,
                 credential,
                 "create",
@@ -179,7 +180,7 @@ impl Create {
         }
         Ok(())
     }
-    async fn view(&self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         if self.created {
             return Ok(LiveBody {
                 redirect: Some("/addresses".into()),
@@ -187,11 +188,10 @@ impl Create {
                 ..LiveBody::default()
             });
         }
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "addresses").await?;
         let masked = bilibi_authz::restrictions_for(&**client, scope, "addresses").await?;
-        drop(client);
-        let can_create = self.pages.allowed(scope, CREATE).await?;
+        let can_create = self.pages.allowed(db, scope, CREATE).await?;
         let label_of = |key: &str| words.get(&super::fields::get(key));
         let errors = |key: &str| -> Vec<String> {
             self.errors
@@ -338,12 +338,13 @@ impl LiveState<Scope, Error> for Create {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
                 match event(value)? {
-                    "validate" => self.take(value).await?,
+                    "validate" => self.take(request.db, value).await?,
                     "create" if !self.created => {
                         self.flash.clear();
                         self.attempted = true;
-                        self.take(value).await?;
-                        self.save(request.scope, request.credential).await?;
+                        self.take(request.db, value).await?;
+                        self.save(request.db, request.scope, request.credential)
+                            .await?;
                     }
                     "add_line" => self.lines = (self.shown_lines() + 1).min(3),
                     "create" => {}
@@ -351,7 +352,7 @@ impl LiveState<Scope, Error> for Create {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

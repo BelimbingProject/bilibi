@@ -51,7 +51,6 @@ struct View<'a> {
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub(crate) db: Db,
     pub(crate) boundary: Arc<MutationBoundary>,
     pub(crate) queue: Arc<Queue>,
     pub(crate) display: Arc<DisplayPolicy>,
@@ -120,11 +119,15 @@ pub(crate) fn job_arguments(args: Value) -> Result<Value> {
 
 /// Walks one verification as the operator who asked for it.
 pub(crate) struct VerifyJob {
-    pub(crate) db: Db,
     pub(crate) queue: Arc<Queue>,
 }
 impl Handler for VerifyJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(id) = args.get("verification").and_then(Value::as_i64) else {
                 return Outcome::Cancel("invalid_verification");
@@ -132,7 +135,7 @@ impl Handler for VerifyJob {
             let Some(scope) = execution.scope() else {
                 return Outcome::Cancel("needs_operator");
             };
-            match self.walk(execution, scope, id).await {
+            match self.walk(db, execution, scope, id).await {
                 Ok(()) => Outcome::Completed,
                 Err(Error::Forbidden | Error::NotFound | Error::Invalid) => {
                     Outcome::Cancel("verification_refused")
@@ -146,17 +149,17 @@ impl VerifyJob {
     /// Steps until the verification finishes or this job's time is up; then a
     /// fresh job continues from the stored place. A repeated job finds the
     /// verification where the last step left it, so nothing is walked twice.
-    async fn walk(&self, execution: &Execution, scope: &Scope, id: i64) -> Result<()> {
-        let mut client = self.db.get().await?;
+    async fn walk(&self, db: &mut Db, execution: &Execution, scope: &Scope, id: i64) -> Result<()> {
+        let client = db.get_mut().await?;
         bilibi_tenancy::prove_operator(&**client, scope).await?;
         let who = Attribution::from_context(&scope.mutation_context("audit.chain.verify"))?;
         let started = Instant::now();
-        while bilibi_audit::advance_verification(&mut client, id, &who)
+        while bilibi_audit::advance_verification(&mut *client, id, &who)
             .await?
             .running()
         {
             if started.elapsed() >= JOB_BUDGET {
-                let mut tx = execution.begin(&mut client, "audit.chain.verify").await?;
+                let mut tx = execution.begin(&mut *client, "audit.chain.verify").await?;
                 self.queue
                     .enqueue_for(&mut tx, scope, VERIFY_WORKER, json!({"verification": id}))
                     .await?;
@@ -171,14 +174,14 @@ impl Integrity {
     /// Starts a verification and its job in one audited transaction. The
     /// route guard already proved the operator; this asks again, since the
     /// evidence is every tenant's.
-    async fn verify(&mut self, scope: &Scope) -> Result<()> {
-        let mut client = self.pages.db.get().await?;
+    async fn verify(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        let client = db.get_mut().await?;
         bilibi_tenancy::prove_operator(&**client, scope).await?;
         let started: Result<()> = async {
             let mut tx = self
                 .pages
                 .boundary
-                .begin(&mut client, scope.mutation_context("audit.chain.verify"))
+                .begin(client, scope.mutation_context("audit.chain.verify"))
                 .await?;
             let id = bilibi_audit::request_verification(&mut tx, scope).await?;
             self.pages
@@ -277,9 +280,9 @@ impl Integrity {
         Ok(body)
     }
 
-    async fn render(&self, scope: &Scope) -> Result<String> {
+    async fn render(&self, db: &Db, scope: &Scope) -> Result<String> {
         let (display, latest) = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             let locale = self
                 .pages
                 .locales
@@ -328,13 +331,13 @@ impl LiveState<Scope, Error> for Integrity {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
                 match value.get("type").and_then(Value::as_str) {
-                    Some("verify") => self.verify(request.scope).await?,
+                    Some("verify") => self.verify(request.db, request.scope).await?,
                     Some("clear-flash") => self.flash = None,
                     _ => return Err(Error::Invalid),
                 }
             }
             Ok(LiveBody {
-                html: self.render(request.scope).await?,
+                html: self.render(request.db, request.scope).await?,
                 ..LiveBody::default()
             })
         })
@@ -358,7 +361,7 @@ impl Page<Scope, Error> for Pages {
                 flash: None,
             };
             Ok(PageBody {
-                html: page.render(scope).await?,
+                html: page.render(request.db, scope).await?,
                 live: true,
                 title: None,
             })

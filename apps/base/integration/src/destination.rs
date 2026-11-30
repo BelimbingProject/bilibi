@@ -57,8 +57,7 @@ pub struct Destination {
 }
 
 impl ConnectorPolicy {
-    /// The policy now, read on the caller's connection, so a caller holding
-    /// a pooled connection takes no second one.
+    /// The policy now, read on the caller's connection or transaction.
     pub async fn load(settings: &Settings, client: &dyn ReadClient) -> Result<Self> {
         let private_networks = settings
             .get_global(client, CONNECTOR_PRIVATE_NETWORKS)

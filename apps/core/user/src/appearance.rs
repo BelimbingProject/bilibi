@@ -7,6 +7,7 @@
 //! another account.
 use crate::{PreferenceError, Presentation, UserService};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_security::Scope;
 use bilibi_ui::{
@@ -59,8 +60,8 @@ pub struct Stored {
 }
 
 impl Stored {
-    pub async fn load(users: &UserService, scope: &Scope) -> Result<Self, Error> {
-        let client = users.db.get().await?;
+    pub async fn load(db: &Db, users: &UserService, scope: &Scope) -> Result<Self, Error> {
+        let client = db.get().await?;
         let presentation = crate::presentation(users, &**client, scope).await?;
         let installation = users.locales.resolve_global(&**client, scope, None).await?;
         Ok(Self {
@@ -182,7 +183,7 @@ impl AppearancePage {
 
     async fn save(
         &mut self,
-        request: &LiveRequest<'_, Scope>,
+        request: &mut LiveRequest<'_, Scope>,
         submitted: [(&'static str, &'static str, Option<String>, String); 3],
     ) -> Result<(), Error> {
         let mut saved = Vec::new();
@@ -193,7 +194,13 @@ impl AppearancePage {
             };
             match self
                 .users
-                .save_preference(request.credential, &request.scope.csrf, kind, &value)
+                .save_preference(
+                    request.db,
+                    request.credential,
+                    &request.scope.csrf,
+                    kind,
+                    &value,
+                )
                 .await
             {
                 Ok(()) => saved.push(field),
@@ -209,7 +216,7 @@ impl AppearancePage {
                 Err(error) => refused.push((field, error)),
             }
         }
-        self.stored = Stored::load(&self.users, request.scope).await?;
+        self.stored = Stored::load(request.db, &self.users, request.scope).await?;
         self.notice = Notice::default();
         if saved.is_empty() && refused.is_empty() {
             return Ok(());
@@ -296,11 +303,11 @@ impl LiveState<Scope, Error> for AppearancePage {
         vec![Subscription { receiver }]
     }
 
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {
-                    self.stored = Stored::load(&self.users, request.scope).await?;
+                    self.stored = Stored::load(request.db, &self.users, request.scope).await?;
                 }
                 LiveInput::Params(_) => return Err(Error::Invalid),
                 LiveInput::Event(value) => {
@@ -328,7 +335,7 @@ impl LiveState<Scope, Error> for AppearancePage {
                                     presentation.own_locale.to_owned(),
                                 ),
                             ];
-                            self.save(&request, submitted).await?;
+                            self.save(&mut request, submitted).await?;
                         }
                         Event::ClearFlash { key } => match key.as_str() {
                             "success" => self.notice.success = false,

@@ -248,24 +248,27 @@ pub enum ImportError {
 }
 
 pub struct ReferenceImport {
-    db: Db,
     integration: Arc<Integration>,
 }
 impl ReferenceImport {
-    pub fn new(db: Db, integration: Arc<Integration>) -> Self {
-        Self { db, integration }
+    pub fn new(integration: Arc<Integration>) -> Self {
+        Self { integration }
     }
 
     /// The operator command's import: no signed-in actor. Downloads are
     /// recorded as system exchanges (installation-wide data, no tenant).
     /// Datasets run first, in dependency order, then each opted-in
     /// country's postcodes.
-    pub async fn run(&self, options: &ImportOptions) -> Result<Vec<DatasetReport>, ImportError> {
+    pub async fn run(
+        &self,
+        db: &mut Db,
+        options: &ImportOptions,
+    ) -> Result<Vec<DatasetReport>, ImportError> {
         let mut reports = Vec::new();
         for dataset in Dataset::ALL {
             if options.datasets.contains(&dataset) {
                 reports.push(
-                    self.download_and_import(Target::Dataset(dataset), options)
+                    self.download_and_import(db, Target::Dataset(dataset), options)
                         .await?,
                 );
             }
@@ -274,7 +277,7 @@ impl ReferenceImport {
             let iso =
                 normalize_iso(iso).ok_or_else(|| ImportError::InvalidCountryIso(iso.clone()))?;
             reports.push(
-                self.download_and_import(Target::Postcodes(iso), options)
+                self.download_and_import(db, Target::Postcodes(iso), options)
                     .await?,
             );
         }
@@ -285,11 +288,12 @@ impl ReferenceImport {
     /// platform capability) at the moment of the call.
     pub async fn run_as(
         &self,
+        db: &mut Db,
         scope: &Scope,
         options: &ImportOptions,
     ) -> Result<Vec<DatasetReport>, ImportError> {
-        self.authorize(scope).await?;
-        self.run(options).await
+        self.authorize(db, scope).await?;
+        self.run(db, options).await
     }
 
     /// One target of a screen's import, checked like `run_as`. A screen that
@@ -299,22 +303,24 @@ impl ReferenceImport {
     /// read; the target names what runs.
     pub async fn import_as(
         &self,
+        db: &mut Db,
         scope: &Scope,
         target: Target,
         options: &ImportOptions,
     ) -> Result<DatasetReport, ImportError> {
-        self.authorize(scope).await?;
-        self.download_and_import(target, options).await
+        self.authorize(db, scope).await?;
+        self.download_and_import(db, target, options).await
     }
 
-    async fn authorize(&self, scope: &Scope) -> Result<(), ImportError> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+    async fn authorize(&self, db: &Db, scope: &Scope) -> Result<(), ImportError> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         bilibi_authz::authorize_key(&**client, scope, UPDATE).await?;
         Ok(())
     }
 
     async fn download_and_import(
         &self,
+        db: &mut Db,
         target: Target,
         options: &ImportOptions,
     ) -> Result<DatasetReport, ImportError> {
@@ -325,7 +331,7 @@ impl ReferenceImport {
             .await
             .map_err(|error| ImportError::Download(target.clone(), error))?;
         let result = self
-            .attempt(&target, options, &destination, extracted.as_deref())
+            .attempt(db, &target, options, &destination, extracted.as_deref())
             .await;
         match &result {
             Ok(_) => backup.discard().await,
@@ -341,12 +347,16 @@ impl ReferenceImport {
 
     async fn attempt(
         &self,
+        db: &mut Db,
         target: &Target,
         options: &ImportOptions,
         destination: &Path,
         extracted: Option<&Path>,
     ) -> Result<DatasetReport, ImportError> {
         let url = target.url(options);
+        // A dataset download takes minutes: no connection is held meanwhile
+        // (ADR 36).
+        db.release();
         let downloaded = download::download(
             &self.integration,
             Request {
@@ -369,10 +379,10 @@ impl ReferenceImport {
             _ => destination.to_path_buf(),
         };
         let counts = match target {
-            Target::Dataset(Dataset::Countries) => importer::countries(&self.db, &path).await,
-            Target::Dataset(Dataset::Admin1) => importer::admin1(&self.db, &path).await,
-            Target::Dataset(Dataset::Cities) => importer::cities(&self.db, &path).await,
-            Target::Postcodes(iso) => importer::postcodes(&self.db, iso, &path).await,
+            Target::Dataset(Dataset::Countries) => importer::countries(db, &path).await,
+            Target::Dataset(Dataset::Admin1) => importer::admin1(db, &path).await,
+            Target::Dataset(Dataset::Cities) => importer::cities(db, &path).await,
+            Target::Postcodes(iso) => importer::postcodes(db, iso, &path).await,
         }
         .map_err(|error| ImportError::Import(target.clone(), error))?;
         Ok(DatasetReport {

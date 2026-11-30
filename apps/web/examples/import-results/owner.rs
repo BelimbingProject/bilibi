@@ -34,7 +34,7 @@ macro_rules! provenance {
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Extensions,
     dependencies: &["base/agent_api", "base/authz", "base/bulk_data", "base/database", "base/grid", "base/module_registry", "base/tenancy", "base/ui"],
-    migrations: &[("reference-import-results-001-records", "CREATE TABLE reference_import_records(id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, company_id bigint NOT NULL, code text NOT NULL, UNIQUE(tenant_id,company_id,code)); CREATE TABLE reference_import_tasks(id bigserial PRIMARY KEY,tenant_id bigint NOT NULL,record_id bigint NOT NULL REFERENCES reference_import_records(id));")], services: &[bilibi_module_registry::Service { id: "reference/import_results.pages", factory: |services| Ok(std::sync::Arc::new(bilibi_ui::page::PageService::<Scope, Error>(std::sync::Arc::new(Pages(services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone()))))) }],
+    migrations: &[("reference-import-results-001-records", "CREATE TABLE reference_import_records(id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, company_id bigint NOT NULL, code text NOT NULL, UNIQUE(tenant_id,company_id,code)); CREATE TABLE reference_import_tasks(id bigserial PRIMARY KEY,tenant_id bigint NOT NULL,record_id bigint NOT NULL REFERENCES reference_import_records(id));")], services: &[bilibi_module_registry::Service { id: "reference/import_results.pages", factory: |_services| Ok(std::sync::Arc::new(bilibi_ui::page::PageService::<Scope, Error>(std::sync::Arc::new(Pages)))) }],
 } }
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &VocabularyContribution {
     domains: &["reference"], verbs: &[], capabilities: &[C::company(CAPABILITY), C::company(VIEW_CAPABILITY)],
@@ -250,7 +250,7 @@ const OPERATIONS: &[Operation] = &[
 ];
 inventory::submit! { Contribution::new(DEFINITIONS, MODULE, provenance!(), &Definitions { operations: OPERATIONS, guides: &[] }) }
 
-struct Pages(bilibi_database::Db);
+struct Pages;
 impl bilibi_ui::page::Page<Scope, Error> for Pages {
     fn render<'a>(
         &'a self,
@@ -258,7 +258,7 @@ impl bilibi_ui::page::Page<Scope, Error> for Pages {
     ) -> bilibi_ui::page::PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let client = self.0.get().await?;
+            let client = request.db.get().await?;
             bilibi_authz::authorize_key(&**client, scope, CAPABILITY).await?;
             let id = request
                 .path

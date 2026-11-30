@@ -10,7 +10,7 @@
 //! `BILIBI_PDF_DEMO_PORT` (first of three free local ports), the disposable-DB
 //! variables from the README and a database that is migrated.
 use bilibi_artifacts::{Artifacts, HtmlFuture, HtmlOwner, Operation, Owner, Reference, Served};
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
@@ -36,7 +36,6 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const RED: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MCIgaGVpZ2h0PSI2MCI+PHJlY3Qgd2lkdGg9IjYwIiBoZWlnaHQ9IjYwIiBmaWxsPSIjZmYwMDAwIi8+PC9zdmc+";
 
 struct Orders {
-    db: bilibi_database::Db,
     probe: u16,
     marker: String,
 }
@@ -65,6 +64,7 @@ impl Owner for Orders {
 impl HtmlOwner for Orders {
     fn render_html<'a>(
         &'a self,
+        _: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Scope,
         _: OrganisationId,
         reference: &'a Reference,
@@ -76,8 +76,9 @@ impl HtmlOwner for Orders {
             }
             if data["revoke_after"].as_bool() == Some(true) {
                 // Permission disappears after the document was selected but
-                // before it is published: Base must refuse to store it.
-                if let Ok(client) = self.db.get().await {
+                // before it is published: Base must refuse to store it. An
+                // operator elsewhere revokes it, on a connection of their own.
+                if let Ok(client) = bilibi_walkthrough_fixture::checking().await {
                     let _ = client
                         .execute(
                             "DELETE FROM walkthrough_html_orders WHERE subject='order-1'",
@@ -154,13 +155,14 @@ async fn proxy(
     port: u16,
     app: u16,
     wire: Arc<Mutex<Wire>>,
-    db: bilibi_database::Db,
+    pool: bilibi_database_pool::Pool,
 ) -> Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {
         while let Ok((mut browser, _)) = listener.accept().await {
-            let (wire, db) = (wire.clone(), db.clone());
+            // Each proxied request is a unit of work of its own (ADR 36).
+            let (wire, db) = (wire.clone(), pool.open());
             tokio::spawn(async move {
                 let mut first = vec![0u8; 8192];
                 let Ok(read) = browser.read(&mut first).await else {
@@ -280,8 +282,10 @@ async fn main() -> Result<()> {
         &marker,
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><rect width="60" height="60" fill="#ff00ff"/></svg>"##,
     )?;
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // Three consecutive free ports; pick a base outside the ephemeral range.
     let base: u16 = std::env::var("BILIBI_PDF_DEMO_PORT")
         .ok()
@@ -290,11 +294,11 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", base)).await?;
     let app_port = listener.local_addr()?.port();
     let wire = Arc::new(Mutex::new(Wire::default()));
-    let proxy_port = proxy(base + 1, app_port, wire.clone(), db.clone()).await?;
+    let proxy_port = proxy(base + 1, app_port, wire.clone(), pool.clone()).await?;
     let (probe_port, hits) = probe(base + 2).await?;
     // The reverse proxy preserves its browser-facing authority for the exact Host guard.
     let origin = format!("http://127.0.0.1:{proxy_port}");
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let store = app.services.get::<Artifacts>("base/artifacts.store")?;
     let router = bilibi_web::staff_router(app.clone());
     tokio::spawn(async move { axum::serve(listener, router).await });
@@ -303,9 +307,7 @@ async fn main() -> Result<()> {
     let authentication = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let actor = authentication
         .authenticate(&**client, 1, 1, "walkthrough".into())
         .await?;
@@ -314,7 +316,6 @@ async fn main() -> Result<()> {
         .await?;
     let company = OrganisationId::new(1).map_err(|_| "invalid company")?;
     let owner = Orders {
-        db: db.clone(),
         probe: probe_port,
         marker: marker.display().to_string(),
     };
@@ -325,12 +326,12 @@ async fn main() -> Result<()> {
         .get::<MutationBoundary>("base/database.mutations")?;
     let configure = |key: &'static str, value: Value| {
         let (settings, boundary, actor) = (settings.clone(), boundary.clone(), actor.clone());
-        let db = db.clone();
+        let mut db = pool.open();
         async move {
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             let mut tx = boundary
                 .begin(
-                    &mut client,
+                    client,
                     actor.mutation_context("artifacts.walkthrough.configure"),
                 )
                 .await?;

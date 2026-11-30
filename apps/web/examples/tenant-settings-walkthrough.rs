@@ -12,7 +12,8 @@ use bilibi_base::settings::{
     Definition, Editor, ScopeKind, Setting, TenantAdmin, ValueType, DEFINITIONS, TENANT_ADMIN,
 };
 use bilibi_base::settings_editor::{TENANT_MANAGE, TENANT_VIEW};
-use bilibi_database::{pool, Error};
+use bilibi_database::Db;
+use bilibi_database::Error;
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance};
 use bilibi_tenancy::ProofFuture;
 use serde_json::{json, Value};
@@ -93,17 +94,12 @@ fn restore(key: &str) -> PlannedOperation {
 }
 
 async fn list(
+    db: &mut Db,
     registry: &Registry,
-    client: &mut tokio_postgres::Client,
     scope: &bilibi_tenancy::Scope,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(registry
-        .call(
-            client,
-            scope,
-            "base.settings_editor.tenant.list",
-            &json!({}),
-        )
+        .read(db, scope, "base.settings_editor.tenant.list", &json!({}))
         .await?)
 }
 
@@ -152,39 +148,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_TENANT_SETTINGS_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_TENANT_SETTINGS_DEMO=disposable and DATABASE_URL to a disposable migrated database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35579")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35579")?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let admin_login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
     let other_login = app
         .user
         .login(
+            db,
             "manager@other.example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
-    let admin = app.security.guard(&admin_login.token).await?;
-    let other = app.security.guard(&other_login.token).await?;
+    let admin = app.security.guard(db, &admin_login.token).await?;
+    let other = app.security.guard(db, &other_login.token).await?;
     let admin_browser = Browser {
         app: &app,
         token: &admin_login.token,
     };
-    let before = {
-        let mut client = db.get().await?;
-        list(&registry, &mut client, &admin).await?
-    };
+    let before = list(db, &registry, &admin).await?;
     prove_masked(&before)?;
     // Customisation discovery lists the same delegated settings and keeps the secret unread.
     let discovered = registry
-        .call(
-            &mut **db.get().await?,
+        .read(
+            db,
             &admin,
             "base.labels.customisations.discover",
             &json!({"purpose":"tenant configuration","page_size":100}),
@@ -219,7 +219,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("tenant 1 before: {before}");
 
     let secret_operations = [setting(SECRET, SUBMITTED_SECRET)];
-    let secret_preview = plans.preview(&admin_browser, &secret_operations).await?;
+    let secret_preview = plans
+        .preview(db, &admin_browser, &secret_operations)
+        .await?;
     if secret_preview["valid"] != false {
         return Err("dry run accepted an encrypted Set".into());
     }
@@ -228,7 +230,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &secret_preview["results"][0]["error"]["fields"],
     )?;
     match plans
-        .commit(&admin, &admin_browser, &secret_operations)
+        .commit(db, &admin, &admin_browser, &secret_operations)
         .await
     {
         Err(bilibi_agent_api::Error::PlanRejected(results)) => {
@@ -242,32 +244,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get::<bilibi_step_up::StepUp>(bilibi_step_up::SERVICE)?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let device = access
-        .start_device(CLIENT_ID, "Tenant settings walkthrough")
+        .start_device(db, CLIENT_ID, "Tenant settings walkthrough")
         .await?;
     access
-        .decide(&admin, &device.user_code, Decision::Approve)
+        .decide(db, &admin, &device.user_code, Decision::Approve)
         .await?;
     let connection = access
-        .list_connections(&admin)
+        .list_connections(db, &admin)
         .await?
         .into_iter()
         .next()
         .ok_or("device approval did not create a connection")?;
     let claims = access
-        .review_claims(&admin, connection.id, admin.tenant(), admin.user())
+        .review_claims(db, &admin, connection.id, admin.tenant(), admin.user())
         .await?;
     let agent = access
-        .seal(&claims, "tenant-settings-walkthrough", None)
+        .seal(db, &claims, "tenant-settings-walkthrough", None)
         .await?;
     let plain_draft = setting(PLAIN, "tenant-one");
     let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
         "name":"review_entries","arguments":{"key":plain_draft.key,"entries":[plain_draft.input]}
     }});
     let Outcome::Reply(reply) = mcp::dispatch(
+        db,
         &registry,
         &plans,
         Some(Session {
-            db: &db,
             scope: &agent,
             authority: &admin_browser,
             step_up: &step_up,
@@ -327,10 +329,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":"review_entries","arguments":arguments}});
             let Outcome::Reply(reply) = mcp::dispatch(
+                db,
                 &registry,
                 &plans,
                 Some(Session {
-                    db: &db,
                     scope: &admin,
                     authority: &admin_browser,
                     step_up: &step_up,
@@ -362,7 +364,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("encrypted Set is refused without reflecting its value");
 
     let matching_default = [setting(PLAIN, "inherited")];
-    let preview = plans.preview(&admin_browser, &matching_default).await?;
+    let preview = plans.preview(db, &admin_browser, &matching_default).await?;
     let change = &preview["results"][0]["preview"]["result"];
     if preview["valid"] != true
         || preview["operations"][0]["input"]["value"] != "inherited"
@@ -373,11 +375,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("setting the inherited value must preview a new override".into());
     }
     plans
-        .commit(&admin, &admin_browser, &matching_default)
+        .commit(db, &admin, &admin_browser, &matching_default)
         .await?;
     {
-        let mut client = db.get().await?;
-        let listed = list(&registry, &mut client, &admin).await?;
+        let listed = list(db, &registry, &admin).await?;
         let plain = listed["result"]["settings"]
             .as_array()
             .and_then(|settings| settings.iter().find(|setting| setting["key"] == PLAIN))
@@ -391,19 +392,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let operations = [setting(PLAIN, "tenant-one")];
-    let preview = plans.preview(&admin_browser, &operations).await?;
+    let preview = plans.preview(db, &admin_browser, &operations).await?;
     println!("set review: {preview}");
-    let set = plans.commit(&admin, &admin_browser, &operations).await?;
+    let set = plans
+        .commit(db, &admin, &admin_browser, &operations)
+        .await?;
     println!("set result: {set}");
 
-    let tenant_one = {
-        let mut client = db.get().await?;
-        list(&registry, &mut client, &admin).await?
-    };
-    let tenant_two = {
-        let mut client = db.get().await?;
-        list(&registry, &mut client, &other).await?
-    };
+    let tenant_one = { list(db, &registry, &admin).await? };
+    let tenant_two = { list(db, &registry, &other).await? };
     prove_masked(&tenant_one)?;
     prove_masked(&tenant_two)?;
     if tenant_one["result"]["settings"] == tenant_two["result"]["settings"] {
@@ -413,9 +410,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("tenant 2 remains inherited: {tenant_two}");
 
     let operations = [restore(PLAIN)];
-    let preview = plans.preview(&admin_browser, &operations).await?;
+    let preview = plans.preview(db, &admin_browser, &operations).await?;
     println!("restore review: {preview}");
-    let restored = plans.commit(&admin, &admin_browser, &operations).await?;
+    let restored = plans
+        .commit(db, &admin, &admin_browser, &operations)
+        .await?;
     println!("restore result: {restored}");
 
     let client = db.get().await?;

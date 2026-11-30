@@ -8,3 +8,12 @@
 
 # A facade with more arguments than this takes a request or options type.
 too-many-arguments-threshold = 12
+
+# A raw PostgreSQL connection beside the pool: code reaches the database only
+# through the unit of work its host opened (ADR 36). The few host sites that
+# own a separate connection on purpose (the release follower's LISTEN, the
+# installer, a walkthrough's checking connection) `#[expect]` it with why.
+disallowed-methods = [
+    { path = "tokio_postgres::connect", reason = "take the `Db` your caller passed; only a host opens units (`bilibi_database_pool::Pool::open`), ADR 36" },
+    { path = "tokio_postgres::Config::connect", reason = "take the `Db` your caller passed; only a host opens units (`bilibi_database_pool::Pool::open`), ADR 36" },
+]

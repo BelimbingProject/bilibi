@@ -10,7 +10,7 @@ mod web;
 pub use image_panel::EMBED as IMAGE_EMBED;
 
 use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, Error};
+use bilibi_database::Error;
 use bilibi_module_registry::{
     contributions::{Access, Embed, EmbedContext, Method, Route, EMBEDS, ROUTES},
     Consumer, Contribution, Entry, Module, Provenance, RegistryError, Service,
@@ -157,7 +157,6 @@ inventory::submit! {
         }}, Service { id: "base/settings_editor.pages", factory: |services| {
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
             Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages::new(web::Core {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 settings: services.get("base/settings.store")?,
                 boundary: services.get("base/database.mutations")?,
                 parties: services.get("base/tenancy.parties")?,

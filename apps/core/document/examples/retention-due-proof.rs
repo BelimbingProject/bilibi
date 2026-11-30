@@ -13,7 +13,7 @@
 //!
 //! `BILIBI_DOCUMENT_RETENTION_PROOF=disposable BILIBI_DOCUMENT_RETENTION_ROOT=… DATABASE_URL=…
 //! cargo run -p bilibi-document --example retention-due-proof --locked`
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_document::{Documents, Draft, Filter, ScanStatus, Source, Upload, SERVICE};
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_queue::{Config, Executor};
@@ -134,11 +134,17 @@ impl Proof {
     /// Clean file documents filed by the administrator, retained one day.
     /// Media scans each upload in a Queue job, so an executor runs meanwhile;
     /// it stops before anything is counted, since the relay sees its polls.
-    async fn file_all(&self, names: &[String]) -> Result<Vec<i64>> {
+    async fn file_all(
+        &self,
+        db: &mut Db,
+        pool: &bilibi_database_pool::Pool,
+        names: &[String],
+    ) -> Result<Vec<i64>> {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let worker = tokio::spawn(
             Executor::from_services(
                 &self.app.services,
+                pool,
                 Config {
                     concurrency: 2,
                     poll_interval: Duration::from_millis(100),
@@ -149,16 +155,17 @@ impl Proof {
         );
         let mut ids = Vec::new();
         for name in names {
-            ids.push(self.file(name).await?);
+            ids.push(self.file(db, name).await?);
         }
         stop.send(true)?;
         worker.await??;
         Ok(ids)
     }
-    async fn file(&self, name: &str) -> Result<i64> {
+    async fn file(&self, db: &mut Db, name: &str) -> Result<i64> {
         let stored = self
             .documents
             .store_file(
+                db,
                 &self.scope,
                 Upload {
                     file_name: "record.txt",
@@ -170,12 +177,12 @@ impl Proof {
         if stored.scan_status != ScanStatus::Clean {
             return Err(format!("{name} is not clean").into());
         }
-        let mut client = self.app.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .app
             .mutations
             .begin(
-                &mut client,
+                client,
                 self.scope.mutation_context("core.document.retention_proof"),
             )
             .await?;
@@ -197,8 +204,8 @@ impl Proof {
         Ok(document.id)
     }
     /// Moves the documents' files past retain-until (and holds them) in SQL.
-    async fn age(&self, ids: &[i64], hold: bool) -> Result<()> {
-        let mut client = self.app.db.get().await?;
+    async fn age(&self, db: &mut Db, ids: &[i64], hold: bool) -> Result<()> {
+        let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         tx.batch_execute(
             "ALTER TABLE base_artifacts DISABLE TRIGGER base_artifacts_retention_guard",
@@ -222,7 +229,12 @@ impl Proof {
         Ok(())
     }
     /// One Retention due page and the statements it sent.
-    async fn due(&self, page: i64, page_size: i64) -> Result<(bilibi_document::Page, u64)> {
+    async fn due(
+        &self,
+        db: &Db,
+        page: i64,
+        page_size: i64,
+    ) -> Result<(bilibi_document::Page, u64)> {
         let filter = Filter {
             retention_due: true,
             page,
@@ -232,7 +244,7 @@ impl Proof {
         let before = self.statements.load(Ordering::Relaxed);
         let result = self
             .documents
-            .list(&self.scope, &filter)
+            .list(db, &self.scope, &filter)
             .await
             .map_err(|e| format!("due list: {e:?}"))?;
         Ok((result, self.statements.load(Ordering::Relaxed) - before))
@@ -246,8 +258,10 @@ async fn main() -> Result<()> {
     }
     let statements = Arc::new(AtomicU64::new(0));
     let url = counting_relay(&std::env::var("DATABASE_URL")?, statements.clone()).await?;
-    let db = pool(&url)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     db.get().await?.batch_execute(
         "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'retention_proof_admin','Retention Proof Admin','human'
             WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id
@@ -282,16 +296,20 @@ async fn main() -> Result<()> {
             )
             .await?;
     }
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:4475")?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:4475")?;
     app.services
         .get::<Media>("base/media.store")?
         .bind_scanner(Arc::new(CleanScanner))?;
     let documents = app.services.get::<Documents>(SERVICE)?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let scope: Scope = app.security.guard(&login.token).await?;
+    let scope: Scope = app.security.guard(db, &login.token).await?;
     let mut proof = Proof {
         app,
         documents,
@@ -302,23 +320,27 @@ async fn main() -> Result<()> {
 
     // Controls: still retained, and past retain-until but on legal hold.
     let controls = proof
-        .file_all(&[
-            "Retention proof: still retained".into(),
-            "Retention proof: on legal hold".into(),
-        ])
+        .file_all(
+            db,
+            &pool,
+            &[
+                "Retention proof: still retained".into(),
+                "Retention proof: on legal hold".into(),
+            ],
+        )
         .await?;
     let (retained, held) = (controls[0], controls[1]);
-    proof.age(&[held], true).await?;
+    proof.age(db, &[held], true).await?;
     let mut due = BTreeSet::new();
     let mut counts = Vec::new();
     for round in 0..2 {
         let names: Vec<String> = (0..ROUND)
             .map(|i| format!("Retention proof: due {round}-{i}"))
             .collect();
-        let ids = proof.file_all(&names).await?;
-        proof.age(&ids, false).await?;
+        let ids = proof.file_all(db, &pool, &names).await?;
+        proof.age(db, &ids, false).await?;
         due.extend(ids);
-        let (page, sent) = proof.due(1, 300).await?;
+        let (page, sent) = proof.due(db, 1, 300).await?;
         let listed: BTreeSet<i64> = page.entries.iter().map(|d| d.id).collect();
         println!(
             "Retention due over {} due files: {} statements",
@@ -362,7 +384,7 @@ async fn main() -> Result<()> {
             2 * ROUND
         ),
     );
-    let (second, _) = proof.due(2, 25).await?;
+    let (second, _) = proof.due(db, 2, 25).await?;
     proof.check(
         second.entries.len() == 25
             && second.entries.iter().all(|d| due.contains(&d.id))

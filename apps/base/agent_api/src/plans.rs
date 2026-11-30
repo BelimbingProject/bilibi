@@ -1,7 +1,7 @@
 //! Dry-run reviews and writes, with same-request record references.
 //! Owners validate/lock reference facts and write through the outer audit transaction.
 use crate::{Error, Handler, Registry, Result, WriteHandler, CONTENT_NOTICE};
-use bilibi_database::{Connection, Context, Db, MutationBoundary};
+use bilibi_database::{Context, Db, MutationBoundary};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Settings;
 use bilibi_system::Instance;
@@ -77,7 +77,6 @@ impl PlanAuthority for TenantSetup<'_> {
 }
 
 pub struct Plans {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     registry: Arc<Registry>,
     settings: Arc<Settings>,
@@ -89,14 +88,12 @@ pub(crate) struct ReviewSettings {
 }
 impl Plans {
     pub fn new(
-        db: Db,
         boundary: Arc<MutationBoundary>,
         registry: Arc<Registry>,
         settings: Arc<Settings>,
         authentication: Arc<Authentication>,
     ) -> Self {
         Self {
-            db,
             boundary,
             registry,
             settings,
@@ -218,12 +215,12 @@ impl Plans {
         }
     }
     /// Seals `scope` (the operator's, as its door authenticated it) for
-    /// `tenant`'s setup on a connection of its own, for a door to pass to
+    /// `tenant`'s setup on the caller’s unit, for a door to pass to
     /// [`Registry::read`], `commit` or `submit` with [`Plans::tenant_setup`].
     /// Refused unless the scope holds live platform-operator standing and
     /// `tenant` is another live, active tenant.
-    pub async fn seal_tenant_setup(&self, scope: &Scope, tenant: i64) -> Result<Scope> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+    pub async fn seal_tenant_setup(&self, db: &Db, scope: &Scope, tenant: i64) -> Result<Scope> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.authentication
             .for_tenant_setup(&**client, scope, tenant)
             .await
@@ -231,12 +228,12 @@ impl Plans {
     }
     /// The installation every plan and commit names (`instance` in both
     /// answers), so the person's review says where the change lands.
-    pub async fn instance(&self) -> bilibi_database::Result<Instance> {
-        let client = self.db.get().await?;
+    pub async fn instance(&self, db: &Db) -> bilibi_database::Result<Instance> {
+        let client = db.get().await?;
         Instance::resolve(&self.settings, &**client).await
     }
-    pub(crate) async fn review_settings(&self) -> Result<ReviewSettings> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+    pub(crate) async fn review_settings(&self, db: &Db) -> Result<ReviewSettings> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let max_operations = max_operations(&self.settings, &**client).await?;
         let requests_per_minute = self
             .settings
@@ -386,25 +383,29 @@ impl Plans {
     /// attest that consent.
     pub async fn preview(
         &self,
+        db: &mut Db,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
-        self.on_connection(async |client| self.preview_on(client, authority, operations).await)
-            .await
+        self.on_connection(db, async |client| {
+            self.preview_on(client, authority, operations).await
+        })
+        .await
     }
     async fn on_connection<T>(
         &self,
+        db: &mut Db,
         work: impl AsyncFnOnce(&mut tokio_postgres::Client) -> Result<T>,
     ) -> Result<T> {
-        let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
-        let result = work(&mut client).await;
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+        let result = work(client).await;
         if matches!(
             result,
             Err(Error::Backend(
                 bilibi_database::Error::UnrecoveredTransaction(_)
             ))
         ) {
-            drop(Connection::take(client));
+            db.discard();
         }
         result
     }
@@ -452,12 +453,13 @@ impl Plans {
     /// schemas, capabilities and owner previews are all fresh for this write.
     pub async fn commit(
         &self,
+        db: &mut Db,
         scope: &Scope,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
-        let prepared = self.prepared(scope, authority, operations).await?;
-        self.on_connection(async |client| {
+        let prepared = self.prepared(db, scope, authority, operations).await?;
+        self.on_connection(db, async |client| {
             self.commit_on(client, scope, authority, operations, &prepared)
                 .await
         })
@@ -547,12 +549,13 @@ impl Plans {
     /// fence recognises a repeat.
     pub async fn submit(
         &self,
+        db: &mut Db,
         scope: &Scope,
         authority: &dyn PlanAuthority,
         op: &PlannedOperation,
     ) -> Result<Value> {
-        let prepared = self.prepared_one(scope, authority, op).await?;
-        self.on_connection(async |client| {
+        let prepared = self.prepared_one(db, scope, authority, op).await?;
+        self.on_connection(db, async |client| {
             self.submit_on(client, scope, authority, op, prepared.as_ref())
                 .await
         })
@@ -641,6 +644,7 @@ impl Plans {
     /// waits on a second connection while this door holds one.
     async fn prepared(
         &self,
+        db: &mut Db,
         scope: &Scope,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
@@ -651,8 +655,8 @@ impl Plans {
             return Ok(prepared);
         }
         let work_scope = {
-            let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
-            let client: &mut tokio_postgres::Client = &mut client;
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let client: &mut tokio_postgres::Client = client;
             let tx = client
                 .transaction()
                 .await
@@ -681,6 +685,7 @@ impl Plans {
     /// owner's `prepare` with no connection held.
     async fn prepared_one(
         &self,
+        db: &mut Db,
         scope: &Scope,
         authority: &dyn PlanAuthority,
         op: &PlannedOperation,
@@ -690,8 +695,8 @@ impl Plans {
             return Ok(None);
         };
         {
-            let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
-            let client: &mut tokio_postgres::Client = &mut client;
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let client: &mut tokio_postgres::Client = client;
             let tx = client
                 .transaction()
                 .await

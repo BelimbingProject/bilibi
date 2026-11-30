@@ -15,7 +15,6 @@ use bilibi_base::{
     },
     security::{Authentication, Scope},
 };
-use bilibi_database::pool;
 use std::{collections::HashSet, sync::Arc};
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -193,12 +192,14 @@ async fn visible(menu: &Menu, client: &tokio_postgres::Client, scope: &Scope) ->
 
 #[tokio::main]
 async fn main() -> Result {
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:3000")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:3000")?;
     let modules = bilibi_web::modules()?;
     let client = db.get().await?;
-    let client: &tokio_postgres::Client = &client;
+    let client: &tokio_postgres::Client = client;
     client
         .batch_execute(
             "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE VALUES(900,'staff','nora@example.test','!',1),(901,'staff','gary@example.test','!',1) ON CONFLICT DO NOTHING;

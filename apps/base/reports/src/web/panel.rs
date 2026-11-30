@@ -9,6 +9,7 @@ use super::{render, report_path, result, Pages};
 use crate::{ReportError, RunInput, RunResult};
 use askama::Template;
 use bilibi_dashboard::{PanelArgs, PanelCache, Provided, ProvidedFuture};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -72,7 +73,7 @@ impl Panel {
         })
     }
 
-    async fn draw(&self, scope: &Scope) -> Result<String> {
+    async fn draw(&self, db: &mut Db, scope: &Scope) -> Result<String> {
         let root = self.args.id();
         let chart_id = format!("{root}-chart");
         let mut note = String::new();
@@ -80,7 +81,7 @@ impl Panel {
         let (title, body) = match self
             .pages
             .reports
-            .run(scope, self.id, &RunInput::default())
+            .run(db, scope, self.id, &RunInput::default())
             .await
         {
             Ok(run) => {
@@ -189,12 +190,12 @@ impl LiveState<Scope, Error> for Panel {
             let html = if self.args.revision().is_some_and(|revision| {
                 revision.contains(":ref:") || revision.contains(":subject:")
             }) {
-                self.draw(request.scope).await?
+                self.draw(request.db, request.scope).await?
             } else {
                 match self.cache.fresh(&self.args) {
                     Some(html) => html.to_owned(),
                     _ => {
-                        let html = self.draw(request.scope).await?;
+                        let html = self.draw(request.db, request.scope).await?;
                         self.cache.store(html)
                     }
                 }

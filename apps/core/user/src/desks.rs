@@ -1,5 +1,6 @@
 //! Staff desks: an extension to Core User's account panels and
 //! Core Company's directory. One operation serves company, person and agents.
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
@@ -239,15 +240,16 @@ impl crate::UserService {
 impl crate::UserService {
     pub async fn set_desk(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         person: i64,
         assigned: bool,
     ) -> Result<Value> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("user.desk.set"))
+            .begin(&mut *client, scope.mutation_context("user.desk.set"))
             .await?;
         let result = self
             .set_desk_in(&mut tx, scope, company, person, assigned)

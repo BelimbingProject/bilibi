@@ -70,7 +70,6 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub events: Arc<Events>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
@@ -170,7 +169,13 @@ impl Index {
         self.flash = Some((kind, message.into()));
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.state.apply_filters(
@@ -227,6 +232,7 @@ impl Index {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &call,
                         json!({"subscriber": key, "from_event": request.from, "limit": 1000}),
                     )
@@ -272,9 +278,9 @@ impl Index {
         Ok(())
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let mut client = pages.db.get().await?;
+        let client = db.get_mut().await?;
         let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
         let display = pages
             .display
@@ -283,7 +289,7 @@ impl Index {
         let can_replay = effective_capabilities(&**client, scope)
             .await?
             .contains(REPLAY);
-        let mut all = pages.events.subscriber_states(&mut client, scope).await?;
+        let mut all = pages.events.subscriber_states(client, scope).await?;
         let search = self.state.search.to_lowercase();
         if !search.is_empty() {
             all.retain(|row| row.subscriber.to_lowercase().contains(&search));
@@ -486,10 +492,11 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => self.state = parse(values)?,
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -516,7 +523,7 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut index = Index::new(self.clone(), request.query)?;
-            let html = index.render(scope).await?;
+            let html = index.render(request.db, scope).await?;
             Ok(PageBody {
                 html,
                 live: true,

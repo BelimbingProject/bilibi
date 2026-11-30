@@ -270,18 +270,32 @@ impl JobContracts {
             .envelope(key))
     }
 
-    /// A read contract as the job's person: the same validation and logged
-    /// capability decision as `Registry::call`.
+    /// A read contract as the job's person, on the job's unit of work: the
+    /// same validation and logged capability decision as `Registry::read`.
     pub async fn read(
         &self,
-        client: &mut (impl GenericClient + Sync),
+        db: &mut bilibi_database::Db,
         execution: &Execution,
         key: &str,
         input: &Value,
     ) -> Result<Value> {
         let scope = Self::read_scope(execution)?;
         self.readable(key)?;
-        self.registry.call(client, &scope, key, input).await
+        self.registry.read(db, &scope, key, input).await
+    }
+
+    /// [`JobContracts::read`] on a client the job already holds mid-work: no
+    /// read that needs the job's whole unit (`ReadHandler::on_unit`).
+    pub async fn read_on(
+        &self,
+        client: &tokio_postgres::Client,
+        execution: &Execution,
+        key: &str,
+        input: &Value,
+    ) -> Result<Value> {
+        let scope = Self::read_scope(execution)?;
+        self.readable(key)?;
+        self.registry.call_on(client, &scope, key, input).await
     }
 
     pub async fn read_in(

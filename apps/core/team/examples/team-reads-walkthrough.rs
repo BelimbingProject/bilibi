@@ -5,7 +5,8 @@
 //! works in stay visible. Explicit disposable DB with the walkthrough fixture
 //! only; fails the executable when a check does not hold.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_team::{MemberChange, TeamInput, TeamQuery, Teams, SERVICE};
 use bilibi_tenancy::Scope;
 
@@ -21,12 +22,12 @@ fn prove(label: &str, passed: bool) -> Result<(), Failure> {
     println!("PASS: {label}");
     Ok(())
 }
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 
 #[tokio::main]
@@ -36,8 +37,10 @@ async fn main() -> Result<(), Failure> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // The admin (grant-all) works in companies 1 and 2; the manager, a reader
     // here, works in company 1 only (the fixture's desk).
     db.get().await?.batch_execute(
@@ -46,10 +49,10 @@ async fn main() -> Result<(), Failure> {
          INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,4,2) ON CONFLICT DO NOTHING; \
          SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));",
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:43232")?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43232")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     db.get()
         .await?
@@ -57,13 +60,13 @@ async fn main() -> Result<(), Failure> {
             "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'teams.view'),(1,1,'teams.manage') ON CONFLICT DO NOTHING",
         )
         .await?;
-    let admin = login(&app, "admin@example.test").await?;
-    let reader = login(&app, "manager@example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let reader = login(db, &app, "manager@example.test").await?;
     let teams = app.services.get::<Teams>(SERVICE)?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
 
     // Lee Viewer (user 2) leads the hidden team; Sam Staff (user 3) the others.
     let mut ids = Vec::new();
@@ -73,7 +76,7 @@ async fn main() -> Result<(), Failure> {
         ("Company 2 crew", Some(2), 2),
     ] {
         let mut tx = boundary
-            .begin(&mut client, admin.mutation_context("walkthrough.team"))
+            .begin(client, admin.mutation_context("walkthrough.team"))
             .await?;
         let team = teams
             .create(
@@ -93,7 +96,7 @@ async fn main() -> Result<(), Failure> {
     }
     let (open, mine, hidden) = (ids[0], ids[1], ids[2]);
     let mut tx = boundary
-        .begin(&mut client, admin.mutation_context("walkthrough.team"))
+        .begin(client, admin.mutation_context("walkthrough.team"))
         .await?;
     teams
         .change_members(&mut tx, &admin, hidden, &MemberChange::Add(vec![3]))
@@ -198,7 +201,7 @@ async fn main() -> Result<(), Failure> {
 
     let version = teams.get(&**client, &admin, open).await?.version;
     let mut tx = boundary
-        .begin(&mut client, admin.mutation_context("walkthrough.team"))
+        .begin(client, admin.mutation_context("walkthrough.team"))
         .await?;
     teams
         .update(
@@ -285,7 +288,7 @@ async fn main() -> Result<(), Failure> {
         preview.as_ref().is_ok_and(|t| t.parent_id.is_none() && t.name == "Company 2 crew"),
     )?;
     let mut tx = boundary
-        .begin(&mut client, reader.mutation_context("walkthrough.team"))
+        .begin(client, reader.mutation_context("walkthrough.team"))
         .await?;
     let saved = teams
         .update(

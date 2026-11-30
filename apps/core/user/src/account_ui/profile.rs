@@ -9,6 +9,7 @@ use crate::{
     AccountError, LandingPage,
 };
 use bilibi_agent_api::{page::Call, Error as OperationError};
+use bilibi_database::Db;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     Button, ButtonVariant, Card, Choice, Field, FlashGroup, Form, Header, IdentityImage, InputKind,
@@ -86,8 +87,8 @@ impl Profile {
     }
     /// Re-read from the domain, never the session seed: a save must show the
     /// values it stored.
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.pages.db.get().await?;
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         let row = client
             .query_opt(
                 "SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL",
@@ -97,11 +98,11 @@ impl Profile {
             .ok_or(Error::Unauthorized)?;
         self.name = row.get(0);
         self.email = row.get(1);
-        drop(client);
+        db.release();
         let landing = self
             .pages
             .contracts
-            .read(scope, LANDING_READ, &json!({}))
+            .read(db, scope, LANDING_READ, &json!({}))
             .await
             .map_err(|error| match error {
                 OperationError::Backend(error) => error,
@@ -148,15 +149,15 @@ impl Profile {
             })
             .collect()
     }
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         if !self.loaded {
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         }
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
         let pages: Vec<LandingPage> = self.pages.users.landing_pages(&**client, scope).await?;
         let image_url = self.pages.users.profile_image_url(&**client, scope).await;
-        drop(client);
+        db.release();
         let name = render(
             &Field::in_form("profile", "name")
                 .id("profile-name")
@@ -314,12 +315,13 @@ impl Profile {
         }
         errors
     }
-    async fn save(&mut self, request: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn save(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
         let previous = self.email.clone();
         let outcome = self
             .pages
             .users
             .update_profile(
+                request.db,
                 request.credential,
                 &request.scope.csrf,
                 &self.name,
@@ -341,6 +343,7 @@ impl Profile {
                     self.pages
                         .contracts
                         .submit(
+                            request.db,
                             &Call {
                                 scope: request.scope,
                                 credential: request.credential,
@@ -353,7 +356,7 @@ impl Profile {
                         .await
                         .map(|_| ())
                 };
-                self.load(request.scope).await?;
+                self.load(request.db, request.scope).await?;
                 match landing {
                     Ok(()) => {
                         self.flash
@@ -386,13 +389,13 @@ impl Profile {
             Err(_) => {
                 self.flash
                     .error("Your profile was not saved. Check your access or try again.");
-                self.load(request.scope).await?;
+                self.load(request.db, request.scope).await?;
             }
         }
         Ok(())
     }
 
-    async fn save_image(&mut self, scope: &Scope) -> Result<()> {
+    async fn save_image(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let Some(file) = self
             .uploads
             .consume(PROFILE_IMAGE_UPLOAD)
@@ -405,7 +408,7 @@ impl Profile {
         match self
             .pages
             .users
-            .save_profile_image(
+            .save_profile_image(db,
                 scope,
                 bilibi_media::Upload {
                     filename: file.name,
@@ -435,8 +438,8 @@ impl Profile {
         Ok(())
     }
 
-    async fn remove_image(&mut self, scope: &Scope) -> Result<()> {
-        match self.pages.users.remove_profile_image(scope).await {
+    async fn remove_image(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        match self.pages.users.remove_profile_image(db, scope).await {
             Ok(()) => {
                 self.uploads.clear(PROFILE_IMAGE_UPLOAD);
                 self.flash.success("Profile picture removed.");
@@ -452,16 +455,16 @@ impl Profile {
     }
 }
 impl LiveState<Scope, Error> for Profile {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
                 match event(value)? {
                     "clear-flash" => self.flash.dismiss(value.get("key").and_then(Value::as_str)),
-                    "save_profile_image" => self.save_image(request.scope).await?,
-                    "remove_profile_image" => self.remove_image(request.scope).await?,
+                    "save_profile_image" => self.save_image(request.db, request.scope).await?,
+                    "remove_profile_image" => self.remove_image(request.db, request.scope).await?,
                     action @ ("validate" | "save_profile") => {
                         if !self.loaded {
-                            self.load(request.scope).await?;
+                            self.load(request.db, request.scope).await?;
                         }
                         let fields = bilibi_ui::params::form_values_checked(
                             value,
@@ -475,13 +478,13 @@ impl LiveState<Scope, Error> for Profile {
                         self.errors = self.validate();
                         self.flash.clear();
                         if action == "save_profile" && self.errors.is_empty() {
-                            self.save(&request).await?;
+                            self.save(&mut request).await?;
                         }
                     }
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
     fn uploads(&mut self) -> Option<&mut Uploads> {

@@ -1,6 +1,7 @@
 //! `/imports/new`: choose what the rows are and the CSV file. Receiving the
 //! file opens its run and goes on to map it.
 use super::{dismiss, render, view, Pages, INDEX};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -37,13 +38,12 @@ impl Upload {
         }
     }
 
-    pub(super) async fn render(&mut self, scope: &Scope) -> Result<String> {
+    pub(super) async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let object = pages.db.get().await?;
-        let client: &tokio_postgres::Client = &object;
+        let object = db.get().await?;
+        let client: &tokio_postgres::Client = object;
         let types = pages.bulk.types(client, scope).await?;
         let (max_bytes, max_rows) = pages.bulk.limits(client).await?;
-        drop(object);
         let header = render(Header {
             title: Html::text("New Import"),
             subtitle: DESCRIPTION,
@@ -108,6 +108,7 @@ impl Upload {
     /// Opens the run for the chosen file; `Some(path)` to go on to it.
     async fn receive(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         value: &serde_json::Value,
     ) -> Result<Option<String>> {
@@ -127,7 +128,7 @@ impl Upload {
         match self
             .pages
             .bulk
-            .upload(scope, &self.record_type, &file.name, &file.bytes)
+            .upload(db, scope, &self.record_type, &file.name, &file.bytes)
             .await
         {
             Ok(Ok(id)) => Ok(Some(format!("/imports/{id}"))),
@@ -160,13 +161,15 @@ impl LiveState<Scope, Error> for Upload {
                 LiveInput::Event(value) => {
                     let get = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
                     match get("type").ok_or(Error::Invalid)? {
-                        "receive" => redirect = self.receive(request.scope, value).await?,
+                        "receive" => {
+                            redirect = self.receive(request.db, request.scope, value).await?
+                        }
                         "clear-flash" => dismiss(&mut self.flash, get("key")),
                         _ => return Err(Error::Invalid),
                     }
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             let flash = redirect.as_ref().map(|_| {
                 (
                     StatusKind::Success,

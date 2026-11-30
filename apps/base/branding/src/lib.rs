@@ -103,7 +103,6 @@ pub(crate) struct Stored {
 
 /// The brand facade: one read for every page, with or without a session.
 pub struct Branding {
-    pub(crate) db: Db,
     pub(crate) settings: Arc<Settings>,
     pub(crate) media: Arc<Media>,
 }
@@ -146,11 +145,11 @@ impl Branding {
         })
     }
 
-    /// [`Branding::resolve`] on a pooled connection, never failing a page: a
+    /// [`Branding::resolve`] on the unit's connection, never failing a page: a
     /// read that fails is logged and the page carries Bilibi's own brand.
-    pub async fn current(&self) -> Brand {
+    pub async fn current(&self, db: &Db) -> Brand {
         let resolved = async {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             self.resolve(&**client).await
         };
         match resolved.await {
@@ -196,7 +195,6 @@ inventory::submit! { Module {
     migrations: &[],
     services: &[Service { id: SERVICE, factory: |services| {
         let branding = Arc::new(Branding {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             settings: services.get("base/settings.store")?,
             media: services.get(bilibi_media::SERVICE)?,
         });

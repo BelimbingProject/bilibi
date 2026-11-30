@@ -61,7 +61,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub watchers: Arc<Watchers>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
@@ -187,6 +186,7 @@ impl Index {
     /// Answers `Some((watcher, version))` when the editor saved a draft.
     async fn event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -209,8 +209,8 @@ impl Index {
                 if let editor::Outcome::Saved {
                     watcher_id,
                     version,
-                } =
-                    editor::Editor::event(&mut self.editor, &self.pages, call, kind, value).await?
+                } = editor::Editor::event(db, &mut self.editor, &self.pages, call, kind, value)
+                    .await?
                 {
                     return Ok(Some((watcher_id, version)));
                 }
@@ -232,10 +232,10 @@ impl Index {
         }
         Ok(None)
     }
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
-        let display = pages.display(&client, scope).await?;
+        let client = db.get().await?;
+        let display = pages.display(client, scope).await?;
         let size = self.state.page_size as i64;
         let offset = (self.state.page.saturating_sub(1) * self.state.page_size) as i64;
         let (rows, total) = pages
@@ -245,7 +245,7 @@ impl Index {
         let can_draft = bilibi_authz::decide(&**client, scope, MANAGE)
             .await?
             .allowed;
-        drop(client);
+        db.release();
         if self.rows_changed {
             self.columns.load(&rows, |row| row.id.to_string());
         }
@@ -341,7 +341,7 @@ impl Index {
             ..Card::default()
         })?;
         let dialog = match &self.editor {
-            Some(editor) => editor.dialog(&pages, scope).await?,
+            Some(editor) => editor.dialog(db, &pages, scope).await?,
             None => Html::EMPTY,
         };
         IndexView {
@@ -366,7 +366,9 @@ impl LiveState<Scope, Error> for Index {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
                 LiveInput::Event(value) => {
-                    let saved = self.event(request.scope, request.credential, value).await?;
+                    let saved = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await?;
                     if let Some((watcher_id, version)) = saved {
                         // A finished draft lands on the watcher, where an approver acts.
                         return Ok(LiveBody {
@@ -380,7 +382,7 @@ impl LiveState<Scope, Error> for Index {
                     }
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -414,7 +416,7 @@ impl Page<Scope, Error> for Pages {
             match request.operation {
                 "index" => {
                     let mut index = Index::new(self.clone(), request.query, request.framed)?;
-                    let html = index.render(scope).await?;
+                    let html = index.render(request.db, scope).await?;
                     Ok(PageBody {
                         html,
                         live: true,
@@ -423,8 +425,8 @@ impl Page<Scope, Error> for Pages {
                 }
                 "show" => {
                     let mut show = show::Show::new(self.clone(), watcher_id(&request)?)?;
-                    let html = show.render(scope).await?;
-                    let client = self.db.get().await?;
+                    let html = show.render(request.db, scope).await?;
+                    let client = request.db.get().await?;
                     let name = self
                         .watchers
                         .get(&**client, scope, show.id)

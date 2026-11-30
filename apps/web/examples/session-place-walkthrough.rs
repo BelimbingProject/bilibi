@@ -2,7 +2,7 @@
 //! file and quietly leaves the place empty for private, unknown and missing
 //! database cases.
 use bilibi_base::session::{session_id, Sessions, PLACE_DATABASE_PATH_KEY};
-use bilibi_database::{pool, Db};
+use bilibi_database::Db;
 use bilibi_module_registry::Services;
 use mmdb_writer::Writer;
 use serde_json::json;
@@ -75,11 +75,13 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_web::verify_composition(db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     db.get().await?.execute(
         "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES($1,0,'global',0,$2,false) ON CONFLICT(key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
         &[
@@ -88,12 +90,19 @@ async fn main() -> Result<()> {
         ],
     ).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     let sessions = services.get::<Sessions>("base/session.sessions")?;
 
-    let (token, id) = add_session(&db, 1, 1).await?;
+    let (token, id) = add_session(db, 1, 1).await?;
     sessions
         .describe(
             &**db.get().await?,
@@ -102,7 +111,7 @@ async fn main() -> Result<()> {
             Some("Walkthrough browser"),
         )
         .await?;
-    let found = recorded_place(&db, &id).await?;
+    let found = recorded_place(db, &id).await?;
     check(
         "the city and country are stored with the session and sign-in history",
         found.0.as_deref() == Some("London, United Kingdom") && found.1 == found.0,
@@ -113,7 +122,7 @@ async fn main() -> Result<()> {
         ("a private address has no place", "10.0.0.1"),
         ("an unknown public address has no place", "8.8.8.8"),
     ] {
-        let (token, id) = add_session(&db, 1, 1).await?;
+        let (token, id) = add_session(db, 1, 1).await?;
         sessions
             .describe(
                 &**db.get().await?,
@@ -122,7 +131,7 @@ async fn main() -> Result<()> {
                 Some("Walkthrough browser"),
             )
             .await?;
-        let found = recorded_place(&db, &id).await?;
+        let found = recorded_place(db, &id).await?;
         check(label, found == (None, None), found)?;
     }
 
@@ -137,7 +146,7 @@ async fn main() -> Result<()> {
             ],
         )
         .await?;
-    let (token, id) = add_session(&db, 1, 1).await?;
+    let (token, id) = add_session(db, 1, 1).await?;
     sessions
         .describe(
             &**db.get().await?,
@@ -146,7 +155,7 @@ async fn main() -> Result<()> {
             Some("Walkthrough browser"),
         )
         .await?;
-    let found = recorded_place(&db, &id).await?;
+    let found = recorded_place(db, &id).await?;
     check(
         "a missing database leaves the place empty and the sign-in succeeds",
         found == (None, None),

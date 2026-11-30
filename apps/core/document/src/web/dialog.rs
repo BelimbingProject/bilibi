@@ -9,6 +9,7 @@ use crate::{
     LIST_SUB_CATEGORY, LIST_TYPE, RECORD,
 };
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_records::{Hit, Resolved};
 use bilibi_tenancy::Scope;
@@ -115,7 +116,13 @@ impl State {
         Ok(())
     }
     /// Consumes the chosen file and keeps it with `store_file`.
-    async fn receive(&mut self, pages: &Pages, scope: &Scope, uploads: &mut Uploads) -> Result<()> {
+    async fn receive(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+        uploads: &mut Uploads,
+    ) -> Result<()> {
         self.errors.remove("file");
         self.notice.clear();
         let Some(file) = uploads.consume(UPLOAD).into_iter().next() else {
@@ -123,14 +130,21 @@ impl State {
                 .insert("file".into(), vec!["needs a file chosen first".into()]);
             return Ok(());
         };
-        self.keep(pages, scope, file).await
+        self.keep(db, pages, scope, file).await
     }
     /// Keeps one received file with `store_file` and names the document from
     /// it when the name is still blank.
-    async fn keep(&mut self, pages: &Pages, scope: &Scope, file: UploadedFile) -> Result<()> {
+    async fn keep(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+        file: UploadedFile,
+    ) -> Result<()> {
         match pages
             .documents
             .store_file(
+                db,
                 scope,
                 Upload {
                     bytes: &file.bytes,
@@ -145,14 +159,14 @@ impl State {
                 }
                 self.duplicates = pages
                     .documents
-                    .duplicates_of_file(scope, &stored.sha256)
+                    .duplicates_of_file(db, scope, &stored.sha256)
                     .await?
                     .into_iter()
                     .map(|d| (d.id, d.name))
                     .collect();
                 // The file this one replaces is never attached now.
                 if let Some(replaced) = self.stored.replace(stored) {
-                    discard(pages, scope, replaced).await;
+                    discard(db, pages, scope, replaced).await;
                 }
             }
             Err(error) => {
@@ -163,9 +177,9 @@ impl State {
         Ok(())
     }
     /// Discards the file the dialog holds, when it is closed without filing.
-    async fn discard(&mut self, pages: &Pages, scope: &Scope) {
+    async fn discard(&mut self, db: &mut Db, pages: &Pages, scope: &Scope) {
         if let Some(stored) = self.stored.take() {
-            discard(pages, scope, stored).await;
+            discard(db, pages, scope, stored).await;
         }
     }
     /// Keeps a refused contract call's reasons on their fields.
@@ -361,10 +375,10 @@ struct Options {
 /// or the dialog closed) at once, rather than when its 24-hour discard job
 /// runs (#699). That job stays the way out when this fails or the tab closes,
 /// so a failure is only logged, by the file's token.
-async fn discard(pages: &Pages, scope: &Scope, stored: StoredFile) {
+async fn discard(db: &mut Db, pages: &Pages, scope: &Scope, stored: StoredFile) {
     match pages
         .documents
-        .discard_files(scope, std::slice::from_ref(&stored.artifact_id))
+        .discard_files(db, scope, std::slice::from_ref(&stored.artifact_id))
         .await
     {
         Ok(failed) => {
@@ -394,13 +408,18 @@ pub(crate) struct NewDocument {
 }
 impl NewDocument {
     /// Closing without creating removes the file the dialog stored.
-    pub async fn discard(&mut self, pages: &Pages, scope: &Scope) {
-        self.state.discard(pages, scope).await;
+    pub async fn discard(&mut self, db: &mut Db, pages: &Pages, scope: &Scope) {
+        self.state.discard(db, pages, scope).await;
     }
-    pub async fn new(pages: &Pages, scope: &Scope, fixed: Option<Resolved>) -> Result<Self> {
+    pub async fn new(
+        db: &Db,
+        pages: &Pages,
+        scope: &Scope,
+        fixed: Option<Resolved>,
+    ) -> Result<Self> {
         let mut state = State::default();
         state.values.insert("source".into(), "internal".into());
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         if let Some(status) = pages
             .picklists
             .default(&**client, scope, LIST_STATUS)
@@ -408,7 +427,6 @@ impl NewDocument {
         {
             state.values.insert("status".into(), status);
         }
-        drop(client);
         let mut dialog = Self {
             state,
             fixed,
@@ -417,9 +435,9 @@ impl NewDocument {
             hits: Vec::new(),
             options: Options::default(),
         };
-        dialog.options.categories = pages.choices(scope, LIST_CATEGORY, None).await?;
-        dialog.options.types = pages.choices(scope, LIST_TYPE, None).await?;
-        dialog.options.statuses = pages.choices(scope, LIST_STATUS, None).await?;
+        dialog.options.categories = pages.choices(db, scope, LIST_CATEGORY, None).await?;
+        dialog.options.types = pages.choices(db, scope, LIST_TYPE, None).await?;
+        dialog.options.statuses = pages.choices(db, scope, LIST_STATUS, None).await?;
         Ok(dialog)
     }
     fn source(&self) -> Source {
@@ -429,6 +447,7 @@ impl NewDocument {
     /// The dialog's own events; `false` for an event it does not own.
     pub async fn event(
         &mut self,
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         name: &str,
@@ -436,8 +455,8 @@ impl NewDocument {
         uploads: &mut Uploads,
     ) -> Result<bool> {
         match name {
-            "document_change" => self.read(pages, scope, value).await?,
-            "upload" => self.state.receive(pages, scope, uploads).await?,
+            "document_change" => self.read(db, pages, scope, value).await?,
+            "upload" => self.state.receive(db, pages, scope, uploads).await?,
             "pick_related" => {
                 let (kind, id) = value["record"]
                     .as_str()
@@ -445,7 +464,7 @@ impl NewDocument {
                     .ok_or(Error::Invalid)?;
                 self.related = pages
                     .records
-                    .resolve(scope, &[Reference::new(kind, id)])
+                    .resolve(db, scope, &[Reference::new(kind, id)])
                     .await?
                     .into_iter()
                     .next();
@@ -462,7 +481,13 @@ impl NewDocument {
         }
         Ok(true)
     }
-    async fn read(&mut self, pages: &Pages, scope: &Scope, value: &Value) -> Result<()> {
+    async fn read(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+        value: &Value,
+    ) -> Result<()> {
         let category = self.state.value("category").to_owned();
         self.state.read(
             value,
@@ -489,7 +514,7 @@ impl NewDocument {
                 Vec::new()
             } else {
                 pages
-                    .choices(scope, LIST_SUB_CATEGORY, Some(&category))
+                    .choices(db, scope, LIST_SUB_CATEGORY, Some(&category))
                     .await?
             };
         }
@@ -514,7 +539,7 @@ impl NewDocument {
                         .filter(|key| *key != RECORD)
                         .take(bilibi_records::MAX_SEARCH_KINDS)
                         .collect();
-                    pages.records.search(scope, &kinds, &self.query).await?
+                    pages.records.search(db, scope, &kinds, &self.query).await?
                 };
             }
         }
@@ -570,12 +595,13 @@ impl NewDocument {
     /// Saves through `core.document.create`. `Some` is the new document's id.
     pub async fn submit(
         &mut self,
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
         value: &Value,
     ) -> Result<Option<i64>> {
-        self.read(pages, scope, value).await?;
+        self.read(db, pages, scope, value).await?;
         self.state.submitted = true;
         self.state.errors.clear();
         self.state.notice.clear();
@@ -594,7 +620,7 @@ impl NewDocument {
             return Ok(None);
         }
         let call = pages.call(scope, credential, "create", "core.document.create");
-        match pages.contracts.submit(&call, self.input()).await {
+        match pages.contracts.submit(db, &call, self.input()).await {
             Ok(result) => Ok(result["result"]["id"].as_i64()),
             Err(error) => {
                 self.state
@@ -792,8 +818,8 @@ pub(crate) struct NewRevision {
 }
 impl NewRevision {
     /// Closing without adding the revision removes the file it stored.
-    pub async fn discard(&mut self, pages: &Pages, scope: &Scope) {
-        self.state.discard(pages, scope).await;
+    pub async fn discard(&mut self, db: &mut Db, pages: &Pages, scope: &Scope) {
+        self.state.discard(db, pages, scope).await;
     }
     pub fn new(source: Source, latest: i32, revisions: &[Revision]) -> Self {
         let mut state = State::default();
@@ -825,6 +851,7 @@ impl NewRevision {
     /// The dialog's own events; `false` for an event it does not own.
     pub async fn event(
         &mut self,
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         name: &str,
@@ -842,7 +869,7 @@ impl NewRevision {
                     "replaces_revision_id",
                 ],
             )?,
-            "upload" => self.state.receive(pages, scope, uploads).await?,
+            "upload" => self.state.receive(db, pages, scope, uploads).await?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -850,6 +877,7 @@ impl NewRevision {
     /// Saves through `core.document.add_revision`; `true` once saved.
     pub async fn submit(
         &mut self,
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -919,7 +947,7 @@ impl NewRevision {
             "add_revision",
             "core.document.add_revision",
         );
-        match pages.contracts.submit(&call, input).await {
+        match pages.contracts.submit(db, &call, input).await {
             Ok(_) => Ok(true),
             Err(error) => {
                 self.state
