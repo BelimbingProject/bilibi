@@ -887,7 +887,7 @@ impl TenantsPage {
             self.may(db, scope, Move::Reactivate.capability()).await?,
             self.rename_allowed(db, scope, scope.tenant()).await?,
             can_create,
-            self.may(scope, bilibi_tenancy::SETUP).await?,
+            self.may(db, scope, bilibi_tenancy::SETUP).await?,
         );
         let display = self.display(db, scope).await?;
         let rows = present(
