@@ -322,7 +322,10 @@ async fn invoke(
                 return Err(mismatch());
             }
             let instance = plans.instance().await.map_err(Error::Backend)?;
-            Ok(crate::hello(&instance, message.as_deref()).ok_or_else(mismatch)?)
+            Ok(
+                crate::hello(&instance, Some(session.scope), message.as_deref())
+                    .ok_or_else(mismatch)?,
+            )
         }
         "search" if args.len() == 1 => {
             let query = string(&args, "query").ok_or_else(mismatch)?;
@@ -381,7 +384,7 @@ async fn invoke(
                 None => plans.preview(session.authority, &operations).await?,
             })
         }
-        "commit" if (1..=2).contains(&args.len()) => {
+        "commit" if (1..=4).contains(&args.len()) => {
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
             // The account holder's step-up code, when an operation asked for it.
             let scope = match args.remove("step_up_code") {
@@ -389,16 +392,42 @@ async fn invoke(
                 Some(Value::String(step_up)) => session.scope.clone().presenting_step_up(&step_up),
                 Some(_) => return Err(mismatch()),
             };
-            if !args.is_empty() {
+            let without_review = match args.remove("without_review") {
+                None => false,
+                Some(Value::Bool(flag)) => flag,
+                Some(_) => return Err(mismatch()),
+            };
+            let review_id = match args.remove("review_id") {
+                None => None,
+                Some(Value::String(id)) => Some(id),
+                Some(_) => return Err(mismatch()),
+            };
+            if !args.is_empty() || (without_review && review_id.is_some()) {
                 return Err(mismatch());
             }
+            let review = match (without_review, review_id) {
+                (true, _) => crate::plans::CommitReview::WithoutReview,
+                (false, Some(id)) => {
+                    if !session.reviews.is_pending(session.scope, &id).await? {
+                        return Err(Invoke::Failed(Error::Forbidden));
+                    }
+                    crate::plans::CommitReview::ReviewedCard
+                }
+                (false, None) => crate::plans::CommitReview::Standard,
+            };
             Ok(match tenant {
                 Some(tenant) => {
                     let scope = plans.seal_tenant_setup(&scope, tenant).await?;
                     let authority = plans.tenant_setup(session.authority, tenant);
-                    plans.commit(&scope, &authority, &operations).await?
+                    plans
+                        .commit_with_review(&scope, &authority, &operations, review)
+                        .await?
                 }
-                None => plans.commit(&scope, session.authority, &operations).await?,
+                None => {
+                    plans
+                        .commit_with_review(&scope, session.authority, &operations, review)
+                        .await?
+                }
             })
         }
         "review_status" if (1..=2).contains(&args.len()) => {
@@ -486,6 +515,11 @@ fn failure(error: Error) -> Value {
             json!({"error": "forbidden", "reason": "missing_capability"})
         }
         Error::PlanRejected(results) => json!({"error": "plan_rejected", "results": results}),
+        Error::ReviewRequired { settings_url } => json!({
+            "error": "review_required",
+            "message": format!("Save without asking me is off for this AI connection. Show a review to the person, or point them to {settings_url} to switch it on."),
+            "settings_url": settings_url,
+        }),
         Error::Backend(Backend::StepUpRequired { operation, reason }) => {
             bilibi_step_up::refusal(operation, reason)
         }
@@ -656,8 +690,14 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "commit",
-            &format!("Recheck and write the exact unchanged operations after explicit approval. {} Send a requested 2FA code as step_up_code.", crate::REVIEW_INSTRUCTIONS),
-            json!({"operations": operations, "step_up_code": {"type": "string", "description": "The account holder's current authenticator code, only when a commit answered step_up_required."}, "tenant_id": tenant_argument()}),
+            &format!("Recheck and write the exact unchanged operations after explicit approval, or with without_review: true only when the connection's Save without asking me setting is on. {} Send a requested 2FA code as step_up_code.", crate::REVIEW_INSTRUCTIONS),
+            json!({
+                "operations": operations,
+                "step_up_code": {"type": "string", "description": "The account holder's current authenticator code, only when a commit answered step_up_required."},
+                "without_review": {"type": "boolean", "description": "Set true to commit directly without a review card when hello/plan reports save_without_asking: true on this connection. Refused with review_required when the setting is off."},
+                "review_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Passed by the review_entries card when the person approves in the card."},
+                "tenant_id": tenant_argument()
+            }),
             false,
         ),
         tool(
@@ -682,7 +722,12 @@ fn tool(name: &str, description: &str, mut properties: Value, read: bool) -> Val
                 .filter(|key| {
                     !matches!(
                         key.as_str(),
-                        "step_up_code" | "wait_seconds" | "message" | crate::TENANT_ARGUMENT
+                        "step_up_code"
+                            | "without_review"
+                            | "review_id"
+                            | "wait_seconds"
+                            | "message"
+                            | crate::TENANT_ARGUMENT
                     )
                 })
                 .cloned()

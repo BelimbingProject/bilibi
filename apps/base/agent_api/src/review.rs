@@ -199,6 +199,32 @@ impl Reviews {
             .await
     }
 
+    /// Confirms that `id` is a live pending review owned by this exact agent
+    /// connection and browser session, so a card commit can be distinguished
+    /// from an unreviewed commit without trusting a caller-supplied string.
+    pub async fn is_pending(&self, scope: &bilibi_tenancy::Scope, id: &str) -> Result<bool> {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Ok(false);
+        }
+        let agent = scope.agent().ok_or(Error::Forbidden)?;
+        let session = agent
+            .browser_session_fingerprint()
+            .ok_or(Error::Forbidden)?;
+        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let found = client
+            .query_opt(
+                "SELECT 1 FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
+                &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
+            )
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        Ok(found.is_some())
+    }
+
     async fn finish(
         &self,
         scope: &bilibi_tenancy::Scope,
@@ -728,7 +754,7 @@ inventory::submit! { Contribution::new(APPS, "agent-api.review", Provenance {mod
     source: AppSource::ReviewEntries,
     html: include_str!("../card/review-entries-v1.html"),
     connect_domains: &[], resource_domains: &[],
-    skill: "# Review entries\n\nDiscover and describe the write, then call review_entries. Use this shared card for both one record and a batch (a key whose output says x-plan-only, such as core.agent.tenant.switch, is refused: use plan and commit); never generate a separate write form or an HTML page of your own. A host with MCP Apps opens the card inline. Otherwise show the compact review and browser link returned by the tool, then call review_status with its review id until the person finishes. The same signed-in account must open the link while the originating AI connection remains switched on.\n\nOne write key, one or more records: `{\"key\":\"core.company.create\",\"entries\":[{...},{...}]}`. A review holds at most 1,000 entries; if it refuses a larger review, split at the exact size in the refusal.\n\nSeveral keys or records that depend on each other: `{\"operations\":[{\"key\":\"core.company.create\",\"input\":{\"name\":\"Acme\",\"code\":\"Acme\"}},{\"key\":\"core.affiliation.contact.create\",\"input\":{\"name\":\"Ann Lee\",\"organisation_id\":{\"$ref\":\"1.id\"}}}]}`. Each step is exactly `key` and `input`, one step per record. `{\"$ref\":\"N.id\"}` stands for the record step N creates (one-based, earlier steps only; describe shows what a key creates). One person at two organisations: create the contact once with `core.affiliation.contact.create`, then add a `core.affiliation.create` step whose `person_id` is `{\"$ref\":\"<that step>.id\"}`. Send `operations` alone, never with `key` or `entries`. All steps stay in one atomic write and one approval; do not split a task to obtain IDs.\n\nSend only these arguments and the optional `agent_self_report`; a refusal names the field and the fix, so correct that and call again. The person can edit values (each edit is checked automatically), paste spreadsheet rows, stop a long check, explicitly exclude refused rows and approve the checked operations. When a new review corrects or supersedes one you opened earlier, pass that review's id as `replaces`, so only the new one can be approved. A schema-marked secret is never stored for the browser hand-off, so the person enters it in the card. Keep the instance visible. Do not call commit yourself while the card owns the review. The card reports committed, refused, cancelled and uncertain outcomes through model context and review_status. A refused review stays open: the person corrects it and approves again, and review_status then reports the latest state (refused, later saved). A review ends when it is saved, cancelled, uncertain, or replaced by a newer review opened with `replaces`; when the card is not shown, show the entry digest from the tool text; read records to verify an uncertain outcome, never automatically retry it.\n",
+    skill: "# Review entries\n\nDiscover and describe the write, then call review_entries unless `hello` or `plan` reports `save_without_asking: true` on this connection (in which case dry-run each group with `plan`, commit with `without_review: true`, and report results; never claim it is on when `false`. If the person asks to turn it on, call `plan` and `commit` on `core.agent.save_without_asking.enable` to get a short Bilibi `confirm_url` where they enter 2FA, then wait with `core.agent.confirm.status`). Use this shared card for both one record and a batch (a key whose output says x-plan-only, such as core.agent.tenant.switch or core.agent.save_without_asking.enable, is refused: use plan and commit); never generate a separate write form or an HTML page of your own. A host with MCP Apps opens the card inline. Otherwise show the compact review and browser link returned by the tool, then call review_status with its review id until the person finishes. The same signed-in account must open the link while the originating AI connection remains switched on.\n\nOne write key, one or more records: `{\"key\":\"core.company.create\",\"entries\":[{...},{...}]}`. A review holds at most 1,000 entries; if it refuses a larger review, split at the exact size in the refusal.\n\nSeveral keys or records that depend on each other: `{\"operations\":[{\"key\":\"core.company.create\",\"input\":{\"name\":\"Acme\",\"code\":\"Acme\"}},{\"key\":\"core.affiliation.contact.create\",\"input\":{\"name\":\"Ann Lee\",\"organisation_id\":{\"$ref\":\"1.id\"}}}]}`. Each step is exactly `key` and `input`, one step per record. `{\"$ref\":\"N.id\"}` stands for the record step N creates (one-based, earlier steps only; describe shows what a key creates). One person at two organisations: create the contact once with `core.affiliation.contact.create`, then add a `core.affiliation.create` step whose `person_id` is `{\"$ref\":\"<that step>.id\"}`. Send `operations` alone, never with `key` or `entries`. All steps stay in one atomic write and one approval; do not split a task to obtain IDs.\n\nSend only these arguments and the optional `agent_self_report`; a refusal names the field and the fix, so correct that and call again. The person can edit values (each edit is checked automatically), paste spreadsheet rows, stop a long check, explicitly exclude refused rows and approve the checked operations. When a new review corrects or supersedes one you opened earlier, pass that review's id as `replaces`, so only the new one can be approved. A schema-marked secret is never stored for the browser hand-off, so the person enters it in the card. Keep the instance visible. Do not call commit yourself while the card owns the review. The card reports committed, refused, cancelled and uncertain outcomes through model context and review_status. A refused review stays open: the person corrects it and approves again, and review_status then reports the latest state (refused, later saved). A review ends when it is saved, cancelled, uncertain, or replaced by a newer review opened with `replaces`; when the card is not shown, show the entry digest from the tool text; read records to verify an uncertain outcome, never automatically retry it.\n",
 }) }
 
 inventory::submit! { Contribution::new(bilibi_ui::PUBLIC_ASSETS, "agent-api.review-card", Provenance {module:"base/agent_api",source:file!(),line:line!()}, &bilibi_ui::PublicAsset {

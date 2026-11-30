@@ -80,7 +80,7 @@ type State = Box<dyn LiveState<Scope, Error>>;
 impl Page<Scope, Error> for Pages {
     fn chrome(&self, operation: &str) -> PageChrome {
         match operation {
-            "device" | "authorize" => PageChrome::StandaloneReview,
+            "device" | "authorize" | "confirm" => PageChrome::StandaloneReview,
             _ => PageChrome::Workspace,
         }
     }
@@ -88,6 +88,7 @@ impl Page<Scope, Error> for Pages {
         match operation {
             "connections" => Some("My settings"),
             "review" => Some("Review entries"),
+            "confirm" => Some(crate::confirm_page::CONFIRM_TITLE),
             // Named so the shell's search finds it: a person holding a code
             // gets here without the app's link.
             "device" => Some(DEVICE_TITLE),
@@ -110,9 +111,18 @@ impl Page<Scope, Error> for Pages {
                         .view(scope)
                         .await?
                 }
-                "connections" => ConnectionsPage::new(self.clone())?.view(scope).await?,
+                "connections" => {
+                    ConnectionsPage::new(self.clone(), None)?
+                        .view(scope)
+                        .await?
+                }
                 "review" => {
                     BrowserReviewPage::new(self.clone(), request.path)?
+                        .view(scope)
+                        .await?
+                }
+                "confirm" => {
+                    crate::confirm_page::ConfirmPage::new(self.clone(), request.path)?
                         .view(scope)
                         .await?
                 }
@@ -138,8 +148,12 @@ impl Page<Scope, Error> for Pages {
                 "authorize" => {
                     Box::new(AuthorizePage::new(self.clone(), request.query, scope).await?)
                 }
-                "connections" => Box::new(ConnectionsPage::new(self.clone())?),
+                "connections" => Box::new(ConnectionsPage::new(self.clone(), Some(scope.clone()))?),
                 "review" => Box::new(BrowserReviewPage::new(self.clone(), request.path)?),
+                "confirm" => Box::new(crate::confirm_page::ConfirmPage::new(
+                    self.clone(),
+                    request.path,
+                )?),
                 "ai_status" => Box::new(crate::ai_status::AiStatus::new(
                     self.clone(),
                     Some(scope.clone()),
@@ -832,8 +846,10 @@ impl LiveState<Scope, Error> for AuthorizePage {
 
 struct ConnectionsPage {
     pages: Pages,
+    viewer: Option<Scope>,
     columns: ListColumns,
     pending: Option<i64>,
+    pending_auto_save: Option<crate::save_without_asking_ui::PendingAutoSave>,
     flash: Option<Flash>,
     show_earlier: bool,
 }
@@ -855,6 +871,19 @@ enum ConnectionsEvent {
     SwitchOff {
         id: String,
     },
+    AutoSaveOn {
+        id: String,
+    },
+    AutoSaveOff {
+        id: String,
+    },
+    CancelAutoSave,
+    ConfirmAutoSave {
+        #[serde(default)]
+        duration: String,
+        #[serde(default)]
+        code: String,
+    },
     ShowEarlier,
     HideEarlier,
     #[serde(rename = "clear-flash")]
@@ -870,6 +899,7 @@ pub struct ConnectionRow {
     pub agent_id: String,
     pub approved_client: String,
     pub enabled: bool,
+    pub save_without_asking: Html,
     pub status: String,
     /// Other stated IDs, sorted, comma-separated; empty when none.
     pub seen: String,
@@ -879,6 +909,14 @@ pub struct ConnectionRow {
     pub client_identity: String,
     pub last_used: Html,
     pub revoked: bool,
+}
+#[derive(Template)]
+#[template(path = "auto_save_cell.html")]
+struct AutoSaveCell {
+    enabled: bool,
+    active: bool,
+    until: Option<Instant>,
+    toggle: Html,
 }
 #[derive(Template)]
 #[template(
@@ -897,6 +935,7 @@ struct ConnectionsView {
     table: Html,
     history: Html,
     pending: Option<i64>,
+    auto_save_modal: Html,
     /// Impersonation and an agent facet see the table's refusal, not the prompt.
     show_setup: bool,
     /// The paste-ready text, shown whole so the person sees what the agent is told.
@@ -923,9 +962,10 @@ struct Setup {
 }
 impl ConnectionsPage {
     /// The address takes no query. Older links carried `?client_id=` and still open the tab.
-    fn new(pages: Pages) -> Result<Self> {
+    fn new(pages: Pages, viewer: Option<Scope>) -> Result<Self> {
         Ok(Self {
             pages,
+            viewer,
             columns: ListColumns::mount(
                 "agent-connections",
                 vec![
@@ -933,6 +973,7 @@ impl ConnectionsPage {
                     BuiltinColumn::new("approved_client", "Approved from"),
                     BuiltinColumn::new("last_used", "Last used"),
                     BuiltinColumn::new("status", "Status"),
+                    BuiltinColumn::new("save_without_asking", "Save without asking me"),
                 ],
             )
             .map_err(|_| Error::Internal)?
@@ -954,6 +995,7 @@ impl ConnectionsPage {
                 ),
             ]),
             pending: None,
+            pending_auto_save: None,
             flash: None,
             show_earlier: false,
         })
@@ -1027,6 +1069,43 @@ impl ConnectionsPage {
                     revoke_id: format!("revoke-{}", row.id),
                     approved_client: row.approved_client,
                     enabled: row.enabled,
+                    save_without_asking: if row.revoked_at.is_some() {
+                        Html::EMPTY
+                    } else {
+                        let id_text = row.id.to_string();
+                        let toggle_id = format!("connection-auto-save-{}-toggle", row.id);
+                        let toggle = Html::render(&Toggle {
+                            on: row.save_without_asking,
+                            label: &format!("Save without asking me for {}", row.agent_id),
+                            id: &toggle_id,
+                            event: if row.save_without_asking {
+                                "auto_save_off"
+                            } else {
+                                "auto_save_on"
+                            },
+                            name: "id",
+                            value: &id_text,
+                            ..Toggle::default()
+                        })
+                        .map_err(|_| Error::Internal)?;
+                        let until = row
+                            .save_without_asking_until
+                            .map(|at| {
+                                instant(
+                                    &display,
+                                    format!("connection-{}-auto-save-until", row.id),
+                                    at,
+                                )
+                            })
+                            .transpose()?;
+                        Html::render(&AutoSaveCell {
+                            enabled: row.enabled,
+                            active: row.save_without_asking,
+                            until,
+                            toggle,
+                        })
+                        .map_err(|_| Error::Internal)?
+                    },
                     status: if row.revoked_at.is_some() {
                         match row.end_reason.as_deref() {
                             Some("password_changed") => "Revoked: you changed your password",
@@ -1085,6 +1164,7 @@ impl ConnectionsPage {
                     .slot("approved_client", Html::text(&row.approved_client))
                     .slot("last_used", row.last_used)
                     .slot("status", Html::text(&row.status))
+                    .slot("save_without_asking", row.save_without_asking)
                     .slot(
                         "seen",
                         if row.seen.is_empty() {
@@ -1139,6 +1219,18 @@ impl ConnectionsPage {
             EmptyState::missing("No AI apps connected", "").id("connections-empty")
         }));
         let render = |rendered: askama::Result<Html>| rendered.map_err(|_| Error::Internal);
+        let auto_save_modal = match &self.pending_auto_save {
+            Some(pending) => {
+                crate::save_without_asking_ui::render_modal(
+                    &self.pages,
+                    scope,
+                    "connections-auto-save",
+                    pending,
+                )
+                .await?
+            }
+            None => Html::EMPTY,
+        };
         let setup = self.setup(scope).await?;
         let prompt = setup.as_ref().map(|setup| setup.prompt.clone());
         let show_setup = prompt.is_some();
@@ -1168,6 +1260,7 @@ impl ConnectionsPage {
                 Html::EMPTY
             },
             pending: self.pending,
+            auto_save_modal,
             show_setup,
             prompt_text: prompt.unwrap_or_default(),
             local_help: setup.as_ref().is_some_and(|setup| setup.local_only),
@@ -1251,6 +1344,75 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                         ConnectionsEvent::SwitchOff { id } => {
                             self.switch(request.scope, &id, false).await?;
                         }
+                        ConnectionsEvent::AutoSaveOn { id } => {
+                            let id = id
+                                .parse::<i64>()
+                                .ok()
+                                .filter(|id| *id > 0)
+                                .ok_or(Error::Invalid)?;
+                            let app = self
+                                .pages
+                                .access
+                                .list_connections(request.scope)
+                                .await
+                                .map_err(oauth_error)?
+                                .into_iter()
+                                .find(|row| row.id == id && row.revoked_at.is_none())
+                                .map(|row| row.agent_id)
+                                .ok_or(Error::NotFound)?;
+                            self.pending_auto_save = Some(
+                                crate::save_without_asking_ui::PendingAutoSave::open(id, app),
+                            );
+                        }
+                        ConnectionsEvent::AutoSaveOff { id } => {
+                            let id = id
+                                .parse::<i64>()
+                                .ok()
+                                .filter(|id| *id > 0)
+                                .ok_or(Error::Invalid)?;
+                            if crate::save_without_asking_ui::turn_off(
+                                &self.pages,
+                                request.scope,
+                                id,
+                            )
+                            .await?
+                            {
+                                self.flash = Some(Flash {
+                                    kind: StatusKind::Success,
+                                    message: "Save without asking me turned off.",
+                                });
+                            }
+                        }
+                        ConnectionsEvent::CancelAutoSave => self.pending_auto_save = None,
+                        ConnectionsEvent::ConfirmAutoSave { duration, code } => {
+                            if let Some(mut pending) = self.pending_auto_save.take() {
+                                match crate::save_without_asking_ui::confirm(
+                                    &self.pages,
+                                    request.scope,
+                                    &mut pending,
+                                    &duration,
+                                    &code,
+                                )
+                                .await?
+                                {
+                                    crate::save_without_asking_ui::ConfirmOutcome::Saved => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Success,
+                                            message: "Save without asking me turned on.",
+                                        });
+                                    }
+                                    crate::save_without_asking_ui::ConfirmOutcome::Retry => {
+                                        self.pending_auto_save = Some(pending);
+                                    }
+                                    crate::save_without_asking_ui::ConfirmOutcome::Gone => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Error,
+                                            message: "That connection is no longer active.",
+                                        });
+                                    }
+                                }
+                            }
+                        }
                         ConnectionsEvent::ShowEarlier => self.show_earlier = true,
                         ConnectionsEvent::HideEarlier => self.show_earlier = false,
                         ConnectionsEvent::ClearFlash { key } => clear_flash(&mut self.flash, &key),
@@ -1262,5 +1424,12 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                 ..LiveBody::default()
             })
         })
+    }
+    fn subscriptions(&mut self) -> Vec<bilibi_ui::page::Subscription> {
+        let mut subscriptions = vec![self.pages.access.subscribe_connections()];
+        if let Some(viewer) = &self.viewer {
+            subscriptions.push(self.pages.access.subscribe_liveness(viewer));
+        }
+        subscriptions
     }
 }

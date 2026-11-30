@@ -455,6 +455,7 @@ enum Cell {
     Actor {
         label: String,
         sub: String,
+        saved_without_review: bool,
     },
     Event {
         kind: BadgeKind,
@@ -564,6 +565,7 @@ fn row(display: &DisplayContext, open: bool, mutation: &MutationEntry) -> Result
             cell(Cell::Actor {
                 label: present::actor_label(&mutation.into()),
                 sub: present::actor_sub(&mutation.into()),
+                saved_without_review: mutation.saved_without_review,
             })?,
         ),
         ("event", cell(Cell::Event { kind, label })?),

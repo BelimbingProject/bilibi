@@ -105,6 +105,14 @@ A tenant-setup scope (the platform operator on another tenant's setup, `Scope::s
 
 On the web `required` replaces `code_required`. `refusal(operation, reason)` builds the answer body.
 
+**The person types the code in Bilibi, not in chat** ([ADR 36](../../../docs/architecture/decisions/36-save-without-asking-on-ai-connections.md)). Codes expire in seconds, so the agent edges (`/mcp`, `/api/v1`) add `confirm_id`, `confirm_url` (`/ai/confirm/{id}`, owned by Core Agent) and `status_operation` to a `step_up_required` answer. The person opens the link, enters the code, and the agent waits on `core.agent.confirm.status`, then repeats the commit. A code passed as `step_up_code` still works.
+
+| Method | Use |
+|---|---|
+| `confirm_for_connection(scope, connection, key, target)` | Browser confirmation for an AI connection: spends the code, opens that connection's window, and leaves one 5-minute check for `key` so an every-time operation passes once (migration `base-step-up-002-agent-fresh-check`) |
+| `require_code_for_connection(scope, connection, key, target)` | `require_code` for an `.always()` operation, then opens that connection's window |
+| `operation_label(key)` | The declared label, for a confirmation screen |
+
 ## Audit
 
 Every check that applies writes one action:

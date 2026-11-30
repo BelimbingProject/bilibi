@@ -40,6 +40,7 @@ const ALL_ACTIVITY: &str = "/system/api-exchanges?direction=incoming";
 pub(crate) struct AiStatus {
     pages: Pages,
     viewer: Option<Scope>,
+    pending_auto_save: Option<crate::save_without_asking_ui::PendingAutoSave>,
 }
 
 /// One live connection as the panel lists it.
@@ -53,6 +54,9 @@ struct ConnectionView {
     working_in: Option<String>,
     enabled: bool,
     toggle: Html,
+    save_without_asking: bool,
+    save_without_asking_until: Option<Instant>,
+    auto_save_toggle: Html,
 }
 /// One request the person's AI made, in words.
 struct ActivityView {
@@ -71,8 +75,10 @@ struct ActivityView {
 struct AiStatusView {
     /// The rendered `StatusbarTag`.
     tag: Html,
-    /// "On" or "Off", under the panel's title.
+    /// "On", "Off", or "On · Save without asking", under the panel's title.
     state_text: &'static str,
+    any_auto_save: bool,
+    auto_save_modal: Html,
     /// False for an impersonating or agent session, which manages nothing here.
     own_account: bool,
     connected: bool,
@@ -99,7 +105,11 @@ struct AiStatusView {
 
 impl AiStatus {
     pub(crate) fn new(pages: Pages, viewer: Option<Scope>) -> Self {
-        Self { pages, viewer }
+        Self {
+            pages,
+            viewer,
+            pending_auto_save: None,
+        }
     }
     pub(crate) async fn view(&self, scope: &Scope) -> Result<String> {
         // The person's own grants; a borrowed or agent session is refused.
@@ -162,6 +172,25 @@ impl AiStatus {
                 let id = row.id.to_string();
                 let enabled = row.enabled;
                 let toggle_id = format!("app-ai-connection-{id}-toggle");
+                let auto_save_toggle = if enabled {
+                    let auto_id = format!("app-ai-auto-save-{id}-toggle");
+                    Html::render(&Toggle {
+                        on: row.save_without_asking,
+                        label: &format!("Save without asking me for {}", row.agent_id),
+                        id: &auto_id,
+                        event: if row.save_without_asking {
+                            "auto_save_off"
+                        } else {
+                            "auto_save_on"
+                        },
+                        name: "id",
+                        value: &id,
+                        ..Toggle::default()
+                    })
+                    .map_err(|_| Error::Internal)?
+                } else {
+                    Html::EMPTY
+                };
                 Ok(ConnectionView {
                     id: row.id,
                     name: row.agent_id.clone(),
@@ -183,6 +212,18 @@ impl AiStatus {
                         ..Toggle::default()
                     })
                     .map_err(|_| Error::Internal)?,
+                    save_without_asking: row.save_without_asking,
+                    save_without_asking_until: row
+                        .save_without_asking_until
+                        .map(|at| {
+                            instant(
+                                &display,
+                                format!("app-ai-connection-{}-auto-save-until", row.id),
+                                at,
+                            )
+                        })
+                        .transpose()?,
+                    auto_save_toggle,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -210,12 +251,30 @@ impl AiStatus {
             .collect::<Result<Vec<_>>>()?;
         let connected = !connections.is_empty();
         let enabled = connections.iter().any(|connection| connection.enabled);
+        let any_auto_save = connections
+            .iter()
+            .any(|connection| connection.save_without_asking);
         let tag_title = if !own_account {
             "AI apps are connected from your own account".to_owned()
+        } else if any_auto_save {
+            "Save without asking me is on for an AI connection. Open to manage or turn it off."
+                .to_owned()
         } else if !enabled {
             "AI is off. Open to switch on a connection.".to_owned()
         } else {
             "One or more AI connections are on. Open to manage them.".to_owned()
+        };
+        let auto_save_modal = match &self.pending_auto_save {
+            Some(pending) => {
+                crate::save_without_asking_ui::render_modal(
+                    &self.pages,
+                    scope,
+                    "app-ai-auto-save",
+                    pending,
+                )
+                .await?
+            }
+            None => Html::EMPTY,
         };
         let prompt = own_account.then(|| setup_prompt::prompt(&instance));
         let address = setup_prompt::address(&instance);
@@ -223,10 +282,20 @@ impl AiStatus {
         html(AiStatusView {
             tag: render(Html::render(&StatusbarTag {
                 id: "app-ai-tag",
-                label: "AI",
+                label: if any_auto_save {
+                    "AI · Auto-save"
+                } else {
+                    "AI"
+                },
                 title: &tag_title,
                 controls: "app-ai-panel",
-                state: if enabled { "on" } else { "off" },
+                state: if any_auto_save {
+                    "warning"
+                } else if enabled {
+                    "on"
+                } else {
+                    "off"
+                },
                 quiet: !enabled,
             }))?,
             manage_link: render(Html::render(&ActionLink {
@@ -249,7 +318,15 @@ impl AiStatus {
             } else {
                 Html::EMPTY
             },
-            state_text: if enabled { "On" } else { "Off" },
+            state_text: if any_auto_save {
+                "On · Save without asking"
+            } else if enabled {
+                "On"
+            } else {
+                "Off"
+            },
+            any_auto_save,
+            auto_save_modal,
             own_account,
             connected,
             connections,
@@ -394,25 +471,84 @@ impl LiveState<Scope, Error> for AiStatus {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => return Err(Error::Invalid),
                 LiveInput::Event(value) => {
-                    let enable = match value.get("type").and_then(serde_json::Value::as_str) {
-                        Some("switch_on") => true,
-                        Some("switch_off") => false,
-                        _ => return Err(Error::Invalid),
-                    };
-                    let id = value
-                        .get("id")
+                    let event_type = value
+                        .get("type")
                         .and_then(serde_json::Value::as_str)
-                        .and_then(|id| id.parse::<i64>().ok())
-                        .filter(|id| *id > 0)
                         .ok_or(Error::Invalid)?;
-                    self.pages
-                        .access
-                        .set_enabled(request.scope, id, enable)
-                        .await
-                        .map_err(|error| match error {
-                            crate::OAuthError::Other(error) => error,
-                            _ => Error::Forbidden,
-                        })?;
+                    let parse_id = || {
+                        value
+                            .get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .and_then(|id| id.parse::<i64>().ok())
+                            .filter(|id| *id > 0)
+                            .ok_or(Error::Invalid)
+                    };
+                    match event_type {
+                        "switch_on" | "switch_off" => {
+                            let id = parse_id()?;
+                            self.pages
+                                .access
+                                .set_enabled(request.scope, id, event_type == "switch_on")
+                                .await
+                                .map_err(|error| match error {
+                                    crate::OAuthError::Other(error) => error,
+                                    _ => Error::Forbidden,
+                                })?;
+                        }
+                        "auto_save_on" => {
+                            let id = parse_id()?;
+                            let app = self
+                                .pages
+                                .access
+                                .list_connections(request.scope)
+                                .await
+                                .map_err(|error| match error {
+                                    crate::OAuthError::Other(error) => error,
+                                    _ => Error::Forbidden,
+                                })?
+                                .into_iter()
+                                .find(|row| row.id == id && row.revoked_at.is_none())
+                                .map(|row| row.agent_id)
+                                .ok_or(Error::NotFound)?;
+                            self.pending_auto_save = Some(
+                                crate::save_without_asking_ui::PendingAutoSave::open(id, app),
+                            );
+                        }
+                        "auto_save_off" => {
+                            let id = parse_id()?;
+                            crate::save_without_asking_ui::turn_off(&self.pages, request.scope, id)
+                                .await?;
+                        }
+                        "cancel_auto_save" => self.pending_auto_save = None,
+                        "confirm_auto_save" => {
+                            let duration = value
+                                .get("duration")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default();
+                            let code = value
+                                .get("code")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default();
+                            if let Some(mut pending) = self.pending_auto_save.take() {
+                                match crate::save_without_asking_ui::confirm(
+                                    &self.pages,
+                                    request.scope,
+                                    &mut pending,
+                                    duration,
+                                    code,
+                                )
+                                .await?
+                                {
+                                    crate::save_without_asking_ui::ConfirmOutcome::Saved
+                                    | crate::save_without_asking_ui::ConfirmOutcome::Gone => {}
+                                    crate::save_without_asking_ui::ConfirmOutcome::Retry => {
+                                        self.pending_auto_save = Some(pending);
+                                    }
+                                }
+                            }
+                        }
+                        _ => return Err(Error::Invalid),
+                    }
                 }
             }
             Ok(LiveBody {

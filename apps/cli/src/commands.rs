@@ -128,14 +128,27 @@ impl Cli {
             format!("/hello?message={}", wire::query(&args.join(" ")))
         };
         let hello = self.api(&path, None).await?;
+        let auto_save = hello
+            .get("save_without_asking")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut doc = Doc::default()
+            .put_some("message", hello.get("message").cloned())
+            .put_some("server", hello.get("server_name").cloned())
+            .put_some("instance", hello.pointer("/instance/notice").cloned());
+        if auto_save {
+            doc = doc.put("save_without_asking", true).put_some(
+                "save_without_asking_until",
+                hello
+                    .get("save_without_asking_until")
+                    .filter(|value| !value.is_null())
+                    .cloned(),
+            );
+        }
         Ok(Reply {
-            doc: Doc::default()
-                .put_some("message", hello.get("message").cloned())
-                .put_some("server", hello.get("server_name").cloned())
-                .put_some("instance", hello.pointer("/instance/notice").cloned())
-                .help(&[
-                    "The connection and the sign-in work; a refusal from another command is about permission or input".to_owned(),
-                ]),
+            doc: doc.help(&[
+                "The connection and the sign-in work; a refusal from another command is about permission or input".to_owned(),
+            ]),
             raw: hello,
         })
     }
@@ -400,6 +413,7 @@ impl Cli {
             ));
         }
         let reference = args.remove(0);
+        let without_review = flag(&mut args, "--without-review");
         // The person's 2FA code comes on standard input: never an argument,
         // never a variable of the environment.
         let code = if flag(&mut args, "--code-stdin") {
@@ -442,6 +456,9 @@ impl Cli {
         let mut body = json!({"operations": operations});
         if let Some(code) = code {
             body["step_up_code"] = json!(code);
+        }
+        if without_review {
+            body["without_review"] = json!(true);
         }
         let committed = self.api("/plans/commit", Some(&body)).await?;
         let doc = Doc::default()

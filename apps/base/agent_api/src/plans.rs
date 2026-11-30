@@ -23,6 +23,23 @@ pub(super) async fn max_operations(settings: &Settings, client: &dyn ReadClient)
         .ok_or(bilibi_database::Error::Invalid.into())
 }
 
+/// How a commit caller presents its review standing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CommitReview {
+    /// Reviewed in a browser page, CLI or chat flow. If the agent connection
+    /// has "Save without asking me" turned on and no review card owns this
+    /// commit, the audit facet still records `saved_without_review`.
+    #[default]
+    Standard,
+    /// Committed from an active review card (`review_entries` or browser
+    /// review page). Always recorded as reviewed (`saved_without_review = false`).
+    ReviewedCard,
+    /// Explicitly commits without a review card. Hard-refused with
+    /// `Error::ReviewRequired` unless the connection's live
+    /// "Save without asking me" setting is active on initial and final proof.
+    WithoutReview,
+}
+
 /// Wire input is bounded before handlers run. Ordering and exact JSON types are
 /// part of the contract; unknown keys and non-object inputs are refused.
 #[derive(Clone, Serialize, Deserialize)]
@@ -175,9 +192,22 @@ impl Plans {
                 explicit = Some(company);
             }
         }
-        let company = explicit
-            .or_else(|| scope.current_company())
-            .ok_or(bilibi_database::Error::Forbidden)?;
+        let needs_company = operations.iter().any(|op| {
+            self.registry
+                .operations
+                .get(op.key.as_str())
+                .is_none_or(|registered| match registered.definition.handler {
+                    Handler::SafeWrite(owner) => owner.requires_work_company(),
+                    _ => true,
+                })
+        });
+        let Some(company) = explicit.or_else(|| scope.current_company()) else {
+            return if needs_company {
+                Err(bilibi_database::Error::Forbidden.into())
+            } else {
+                Ok(scope.clone())
+            };
+        };
         self.authentication
             .reprove_work_company(tx, scope, company)
             .await
@@ -444,7 +474,14 @@ impl Plans {
                 }
             }
         }
-        let response = json!({"valid":valid,"instance":instance.agent_json(),"work_company_id":plan_scope.current_company().map(OrganisationId::get),"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
+        let mut response = json!({"valid":valid,"instance":instance.agent_json(),"work_company_id":plan_scope.current_company().map(OrganisationId::get),"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
+        if let Some(agent) = identity.scope.agent() {
+            response["save_without_asking"] = json!(agent.save_without_asking());
+            response["save_without_asking_until"] = json!(agent
+                .save_without_asking_until()
+                .and_then(crate::utc_rfc3339));
+            response["settings_url"] = json!(crate::settings_url(&instance));
+        }
         tx.commit().await.map_err(bilibi_database::Error::from)?;
         Ok(response)
     }
@@ -456,9 +493,32 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
-        let prepared = self.prepared(scope, authority, operations).await?;
+        self.commit_with_review(scope, authority, operations, CommitReview::Standard)
+            .await
+    }
+    /// Recheck and write with an explicit review standing (`ReviewedCard` for
+    /// a live review card, `WithoutReview` for an agent committing directly
+    /// under "Save without asking me").
+    pub async fn commit_with_review(
+        &self,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        review: CommitReview,
+    ) -> Result<Value> {
+        if review == CommitReview::WithoutReview
+            && !scope
+                .agent()
+                .is_some_and(|agent| agent.save_without_asking())
+        {
+            let instance = self.instance().await?;
+            return Err(Error::ReviewRequired {
+                settings_url: crate::settings_url(&instance),
+            });
+        }
+        let prepared = self.prepared(scope, authority, operations, review).await?;
         self.on_connection(async |client| {
-            self.commit_on(client, scope, authority, operations, &prepared)
+            self.commit_on(client, scope, authority, operations, &prepared, review)
                 .await
         })
         .await
@@ -470,21 +530,56 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         prepared: &[Option<Value>],
+        review: CommitReview,
     ) -> Result<Value> {
-        let context = self.transaction_context(scope, operations, "base.agent_api.write")?;
+        let save_without_review = match review {
+            CommitReview::ReviewedCard => false,
+            CommitReview::WithoutReview | CommitReview::Standard => scope
+                .agent()
+                .is_some_and(|agent| agent.save_without_asking()),
+        };
+        if review == CommitReview::WithoutReview && !save_without_review {
+            let instance = Instance::resolve(&self.settings, client).await?;
+            return Err(Error::ReviewRequired {
+                settings_url: crate::settings_url(&instance),
+            });
+        }
+        let effective_scope = if save_without_review {
+            scope.clone().saving_without_review()
+        } else {
+            scope.clone()
+        };
+        let context =
+            self.transaction_context(&effective_scope, operations, "base.agent_api.write")?;
         let mut tx = self.boundary.begin(client, context).await?;
         let identity = self
             .workplace_proof(tx.sql(), async {
                 authority.verify(tx.sql()).await.map_err(Error::from)
             })
             .await?;
-        if scope_binding(scope) != scope_binding(&identity.scope) {
+        if scope_binding(&effective_scope) != scope_binding(&identity.scope) {
             return Err(bilibi_database::Error::Unauthorized.into());
+        }
+        let live_auto_save = identity
+            .scope
+            .agent()
+            .is_some_and(|agent| agent.save_without_asking());
+        if (review == CommitReview::WithoutReview || save_without_review) && !live_auto_save {
+            let instance = Instance::resolve(&self.settings, tx.sql()).await?;
+            return Err(Error::ReviewRequired {
+                settings_url: crate::settings_url(&instance),
+            });
+        }
+        if review == CommitReview::Standard && !save_without_review && live_auto_save {
+            return Err(bilibi_database::Error::Conflict.into());
         }
         let binding = binding(&identity)?;
         self.shape(tx.sql(), operations).await?;
         let work_scope = self
-            .workplace_proof(tx.sql(), self.plan_scope(tx.sql(), scope, operations))
+            .workplace_proof(
+                tx.sql(),
+                self.plan_scope(tx.sql(), &effective_scope, operations),
+            )
             .await?;
         let (results, valid) = self.previews(tx.sql(), &work_scope, operations).await?;
         if !valid {
@@ -514,6 +609,27 @@ impl Plans {
                 authority.verify(tx.sql()).await.map_err(Error::from)
             })
             .await?;
+        let disabling_auto_save = operations.iter().any(|op| {
+            self.registry
+                .operations
+                .get(op.key.as_str())
+                .is_some_and(|registered| match registered.definition.handler {
+                    Handler::SafeWrite(owner) => owner.disables_save_without_asking(),
+                    _ => false,
+                })
+        });
+        if save_without_review
+            && !disabling_auto_save
+            && !final_identity
+                .scope
+                .agent()
+                .is_some_and(|agent| agent.save_without_asking())
+        {
+            let instance = Instance::resolve(&self.settings, tx.sql()).await?;
+            return Err(Error::ReviewRequired {
+                settings_url: crate::settings_url(&instance),
+            });
+        }
         let final_scope = if let Some(company) = work_scope.current_company() {
             self.workplace_proof(tx.sql(), async {
                 self.authentication
@@ -535,9 +651,11 @@ impl Plans {
         }
         let instance = Instance::resolve(&self.settings, tx.sql()).await?;
         tx.commit().await?;
-        Ok(
-            json!({"instance":instance.agent_json(),"results":committed,"meta":{"content_notice":CONTENT_NOTICE}}),
-        )
+        let mut answer = json!({"instance":instance.agent_json(),"results":committed,"meta":{"content_notice":CONTENT_NOTICE}});
+        if save_without_review {
+            answer["saved_without_review"] = json!(true);
+        }
+        Ok(answer)
     }
     /// One write reviewed and committed in a single transaction, for a caller
     /// whose person has just reviewed the input (a page's form). The owner's
@@ -644,6 +762,7 @@ impl Plans {
         scope: &Scope,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
+        review: CommitReview,
     ) -> Result<Vec<Option<Value>>> {
         let stagers = self.stagers(operations);
         let mut prepared = vec![None; operations.len()];
@@ -657,7 +776,18 @@ impl Plans {
                 .transaction()
                 .await
                 .map_err(bilibi_database::Error::from)?;
-            self.verified(&tx, scope, authority).await?;
+            let identity = self.verified(&tx, scope, authority).await?;
+            if review == CommitReview::WithoutReview
+                && !identity
+                    .scope
+                    .agent()
+                    .is_some_and(|agent| agent.save_without_asking())
+            {
+                let instance = Instance::resolve(&self.settings, &tx).await?;
+                return Err(Error::ReviewRequired {
+                    settings_url: crate::settings_url(&instance),
+                });
+            }
             self.shape(&tx, operations).await?;
             let work_scope = self
                 .workplace_proof(&tx, self.plan_scope(&tx, scope, operations))
@@ -717,7 +847,7 @@ impl Plans {
         tx: &Transaction<'_>,
         scope: &Scope,
         authority: &dyn PlanAuthority,
-    ) -> Result<()> {
+    ) -> Result<PlanIdentity> {
         let identity = self
             .workplace_proof(tx, async {
                 authority.verify(tx).await.map_err(Error::from)
@@ -727,7 +857,7 @@ impl Plans {
             return Err(bilibi_database::Error::Unauthorized.into());
         }
         binding(&identity)?;
-        Ok(())
+        Ok(identity)
     }
 }
 fn scope_binding(scope: &Scope) -> Value {

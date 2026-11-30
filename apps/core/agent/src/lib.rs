@@ -8,6 +8,9 @@
 //! (`base/tenancy.authentication`, `base/tenancy.parties`); this module runs no
 //! SQL against Core account, company or person tables.
 mod ai_status;
+mod auto_save;
+mod confirm_page;
+mod confirmations;
 mod contributions;
 mod device_page;
 mod oauth_client;
@@ -17,6 +20,7 @@ mod working;
 use provider::prove_provider;
 mod registration;
 mod retention;
+mod save_without_asking_ui;
 mod secrets;
 mod setup_prompt;
 mod throttle;
@@ -71,6 +75,17 @@ pub const STEP_UP_APPROVE: &str = "core.agent.connection.approve";
 bilibi_step_up::declare!(
     "core/agent",
     bilibi_step_up::Operation::new(STEP_UP_APPROVE, "Approve an AI connection").off_by_default()
+);
+/// Base Step-up operation: turning on "Save without asking me" on an AI
+/// connection. Always requires a fresh 2FA code, including in development.
+pub const STEP_UP_SAVE_WITHOUT_ASKING: &str = "core.agent.connection.save_without_asking";
+bilibi_step_up::declare!(
+    "core/agent",
+    bilibi_step_up::Operation::new(
+        STEP_UP_SAVE_WITHOUT_ASKING,
+        "Allow an AI connection to save without asking",
+    )
+    .always()
 );
 pub const ACCESS_TOKEN_SECONDS: i64 = 3600;
 pub const SEEN_LIMIT: usize = 20;
@@ -207,6 +222,10 @@ pub struct ConnectionSummary {
     pub observed_clients: BTreeMap<String, String>,
     pub approved_client: String,
     pub enabled: bool,
+    /// Whether "Save without asking me" is currently active on this connection.
+    pub save_without_asking: bool,
+    /// Optional wall-clock end time for "Save without asking me".
+    pub save_without_asking_until: Option<SystemTime>,
     pub revoked_at: Option<SystemTime>,
     pub end_reason: Option<String>,
     pub created_at: SystemTime,
@@ -234,7 +253,7 @@ async fn replace_connections(
     ids: &[i64],
 ) -> Result<Vec<Change>> {
     let rows = sql.query(
-        "UPDATE core_agent_connections SET revoked_at=now(),end_reason='replaced',updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND agent_id=$3 AND id=ANY($4) AND revoked_at IS NULL RETURNING id",
+        "UPDATE core_agent_connections SET revoked_at=now(),end_reason='replaced',save_without_asking=false,save_without_asking_until=NULL,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND agent_id=$3 AND id=ANY($4) AND revoked_at IS NULL RETURNING id",
         &[&tenant, &user, &name, &ids],
     ).await?;
     Ok(rows
@@ -269,6 +288,9 @@ pub struct AgentAccess {
     /// Wakes the person's own live panels (the status bar's AI tag) after a
     /// connection of theirs is approved or revoked, once that commit stands.
     connections: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
+    /// Wakes waiting `core.agent.confirm.status` long-polls when the person
+    /// confirms or cancels `/ai/confirm/{id}`.
+    confirmations: tokio::sync::broadcast::Sender<String>,
     session_bridge: std::sync::Once,
 }
 
@@ -291,6 +313,8 @@ struct Connection {
     acting: Option<(i64, i64)>,
     /// The company this connection works in, if it chose one.
     acting_company: Option<i64>,
+    save_without_asking: bool,
+    save_without_asking_until: Option<SystemTime>,
 }
 struct PendingAuthorization {
     tenant: i64,
@@ -336,6 +360,7 @@ impl PendingAuthorization {
             client_identity: None,
             agent_connection: None,
             actor_tenant: None,
+            saved_without_review: false,
         }
     }
 }
@@ -346,9 +371,13 @@ const ACTING_TENANT: &str =
     "(CASE WHEN switched_at >= now() THEN previous_tenant_id ELSE acting_tenant_id END)";
 const ACTING_USER: &str =
     "(CASE WHEN switched_at >= now() THEN previous_user_id ELSE acting_user_id END)";
-const CONNECTION_COLUMNS: &str = "id,tenant_id,user_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,seen_agent_ids,self_reported_agents,observed_clients,revoked_at IS NULL AS live,enabled_session_id,(CASE WHEN switched_at >= now() THEN previous_tenant_id ELSE acting_tenant_id END) AS acting_tenant_id,(CASE WHEN switched_at >= now() THEN previous_user_id ELSE acting_user_id END) AS acting_user_id,(CASE WHEN switched_at >= now() THEN previous_company_id ELSE acting_company_id END) AS acting_company_id";
+const CONNECTION_COLUMNS: &str = "id,tenant_id,user_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,seen_agent_ids,self_reported_agents,observed_clients,revoked_at IS NULL AS live,enabled_session_id,(CASE WHEN switched_at >= now() THEN previous_tenant_id ELSE acting_tenant_id END) AS acting_tenant_id,(CASE WHEN switched_at >= now() THEN previous_user_id ELSE acting_user_id END) AS acting_user_id,(CASE WHEN switched_at >= now() THEN previous_company_id ELSE acting_company_id END) AS acting_company_id,(save_without_asking AND (save_without_asking_until IS NULL OR save_without_asking_until > now())) AS save_without_asking_active,save_without_asking_until";
 impl Connection {
     fn from_row(row: &Row) -> Self {
+        let save_without_asking: bool = row.get("save_without_asking_active");
+        let save_without_asking_until: Option<SystemTime> = save_without_asking
+            .then(|| row.get("save_without_asking_until"))
+            .flatten();
         Self {
             id: row.get("id"),
             tenant: row.get("tenant_id"),
@@ -368,6 +397,8 @@ impl Connection {
                 .get::<_, Option<i64>>("acting_tenant_id")
                 .zip(row.get::<_, Option<i64>>("acting_user_id")),
             acting_company: row.get("acting_company_id"),
+            save_without_asking,
+            save_without_asking_until,
         }
     }
     /// Token requests have no session: the account acts through its grant.
@@ -386,6 +417,7 @@ impl Connection {
             client_identity: None,
             agent_connection: Some(self.id),
             actor_tenant: None,
+            saved_without_review: false,
         }
     }
     fn knows(&self, label: &str) -> bool {
@@ -1158,12 +1190,17 @@ impl AgentAccess {
         }
         let scope = self.live(tx, &connection).await.map_err(unproven)?;
         let scope = self.working(tx, &connection, scope).await?;
-        Ok(scope.for_agent(
-            connection.id,
-            claims.enabled_session.as_deref(),
-            trace.to_owned(),
-            self_report.cloned(),
-        ))
+        Ok(scope
+            .for_agent(
+                connection.id,
+                claims.enabled_session.as_deref(),
+                trace.to_owned(),
+                self_report.cloned(),
+            )
+            .with_save_without_asking(
+                connection.save_without_asking,
+                connection.save_without_asking_until,
+            ))
     }
     /// `prove` in its own read transaction, for a request with no other work
     /// to share it with.
@@ -1280,7 +1317,7 @@ impl AgentAccess {
         let client = self.db.get().await?;
         let rows = client
             .query(
-                "SELECT c.id,c.agent_id,c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,t.name FROM core_agent_connections c LEFT JOIN tenants t ON t.id=c.acting_tenant_id WHERE c.tenant_id=$1 AND c.user_id=$2 ORDER BY (c.revoked_at IS NULL) DESC,c.id DESC",
+                "SELECT c.id,c.agent_id,c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,t.name,(c.save_without_asking AND (c.save_without_asking_until IS NULL OR c.save_without_asking_until > now())) AS save_without_asking_active,c.save_without_asking_until FROM core_agent_connections c LEFT JOIN tenants t ON t.id=c.acting_tenant_id WHERE c.tenant_id=$1 AND c.user_id=$2 ORDER BY (c.revoked_at IS NULL) DESC,c.id DESC",
                 &[&scope.tenant(), &scope.user()],
             )
             .await?;
@@ -1295,6 +1332,10 @@ impl AgentAccess {
                 }
                 None => false,
             };
+            let save_without_asking = enabled && row.get::<_, bool>(11);
+            let save_without_asking_until = save_without_asking
+                .then(|| row.get::<_, Option<SystemTime>>(12))
+                .flatten();
             summaries.push(ConnectionSummary {
                 id: row.get(0),
                 agent_id: row.get(1),
@@ -1306,6 +1347,8 @@ impl AgentAccess {
                 created_at: row.get(7),
                 approved_client: bilibi_session::client_name(Some(&row.get::<_, String>(8))),
                 enabled,
+                save_without_asking,
+                save_without_asking_until,
                 working_in: row.get(10),
             });
         }
@@ -1382,13 +1425,15 @@ impl AgentAccess {
         let updated_session = session.clone();
         let previous_session = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(
-                "WITH previous AS (SELECT enabled_session_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE), updated AS (UPDATE core_agent_connections AS connection SET enabled_session_id=$4,updated_at=now() FROM previous WHERE connection.id=$1 RETURNING previous.enabled_session_id AS previous_session_id,connection.enabled_session_id AS current_session_id) SELECT previous_session_id,current_session_id FROM updated",
+                "WITH previous AS (SELECT enabled_session_id,save_without_asking FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE), updated AS (UPDATE core_agent_connections AS connection SET enabled_session_id=$4,save_without_asking=CASE WHEN $4 IS NULL OR previous.enabled_session_id IS DISTINCT FROM $4 THEN false ELSE connection.save_without_asking END,save_without_asking_until=CASE WHEN $4 IS NULL OR previous.enabled_session_id IS DISTINCT FROM $4 THEN NULL ELSE connection.save_without_asking_until END,updated_at=now() FROM previous WHERE connection.id=$1 RETURNING previous.enabled_session_id AS previous_session_id,connection.enabled_session_id AS current_session_id,previous.save_without_asking AS had_auto_save,connection.save_without_asking AS has_auto_save) SELECT previous_session_id,current_session_id,had_auto_save,has_auto_save FROM updated",
                 &[&id, &tenant, &user, &updated_session],
             ).await?;
             let Some(row) = row else { return Err(Error::NotFound); };
             let was_enabled = row.get::<_, Option<String>>(0).is_some();
             let is_enabled = row.get::<_, Option<String>>(1).is_some();
-            Ok((row.get::<_, Option<String>>(0), vec![change("agent_connection", id, json!({"enabled":was_enabled}), json!({"enabled":is_enabled,"session_bound":is_enabled}))]))
+            let had_auto_save: bool = row.get(2);
+            let has_auto_save: bool = row.get(3);
+            Ok((row.get::<_, Option<String>>(0), vec![change("agent_connection", id, json!({"enabled":was_enabled,"save_without_asking":had_auto_save}), json!({"enabled":is_enabled,"session_bound":is_enabled,"save_without_asking":has_auto_save}))]))
         })).await?;
         tx.commit().await?;
         if let Some(previous_session) =
@@ -1403,9 +1448,136 @@ impl AgentAccess {
                     "The AI connection switch changed.",
                 )
                 .await;
+            self.cancel_confirmations_for_connection(id).await;
         }
         self.connections_changed(scope);
         Ok(())
+    }
+    /// Turns "Save without asking me" on or off for one of the person's live
+    /// connections. Only a signed-in browser session may call this: agents,
+    /// impersonators and customers are refused. Turning it on requires the
+    /// connection's live session switch to be on and always spends a fresh 2FA
+    /// code (`STEP_UP_SAVE_WITHOUT_ASKING`); turning it off needs no 2FA.
+    pub async fn set_save_without_asking(
+        &self,
+        scope: &Scope,
+        id: i64,
+        enabled: bool,
+        until: Option<SystemTime>,
+    ) -> std::result::Result<(), OAuthError> {
+        self_service(scope)?;
+        if id <= 0 || (!enabled && until.is_some()) {
+            return Err(OAuthError::InvalidRequest);
+        }
+        if enabled && until.is_some_and(|at| at <= SystemTime::now()) {
+            return Err(OAuthError::InvalidRequest);
+        }
+        let tenant = scope.tenant();
+        let user = scope.user();
+        if enabled {
+            // Confirm the connection is live and turned on before spending a 2FA code,
+            // then drop the pooled connection before calling Base Step-up.
+            let is_live_and_on = {
+                let client = self.db.get().await?;
+                let row = client
+                    .query_opt(
+                        "SELECT enabled_session_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL",
+                        &[&id, &tenant, &user],
+                    )
+                    .await?;
+                let Some(row) = row else {
+                    return Err(OAuthError::NotFound);
+                };
+                match row.get::<_, Option<String>>(0).as_deref() {
+                    Some(session) => {
+                        self.sessions
+                            .is_live(&**client, tenant, user, session)
+                            .await?
+                    }
+                    None => false,
+                }
+            };
+            if !is_live_and_on {
+                return Err(OAuthError::InvalidRequest);
+            }
+            self.step_up
+                .require_code_for_connection(
+                    scope,
+                    id,
+                    STEP_UP_SAVE_WITHOUT_ASKING,
+                    &format!("agent_connection:{id}"),
+                )
+                .await?;
+        }
+        let mut client = self.db.get().await?;
+        let mut tx = self
+            .mutations
+            .begin(
+                &mut client,
+                scope.mutation_context("agent_access.connection.save_without_asking"),
+            )
+            .await?;
+        let sessions = self.sessions.clone();
+        let updated = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let row = sql
+                        .query_opt(
+                            "SELECT enabled_session_id,save_without_asking,save_without_asking_until::text FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE",
+                            &[&id, &tenant, &user],
+                        )
+                        .await?;
+                    let Some(row) = row else {
+                        return Err(Error::NotFound);
+                    };
+                    if enabled {
+                        let session: Option<String> = row.get(0);
+                        let is_on = match session.as_deref() {
+                            Some(session) => sessions.is_live(sql, tenant, user, session).await?,
+                            None => false,
+                        };
+                        if !is_on {
+                            return Err(Error::Invalid);
+                        }
+                    }
+                    let old_enabled: bool = row.get(1);
+                    let old_until: Option<String> = row.get(2);
+                    let after = sql
+                        .query_one(
+                            "UPDATE core_agent_connections SET save_without_asking=$4,save_without_asking_until=$5,updated_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3 RETURNING save_without_asking_until::text",
+                            &[&id, &tenant, &user, &enabled, &until],
+                        )
+                        .await?;
+                    let new_until: Option<String> = after.get(0);
+                    Ok((
+                        (),
+                        vec![change(
+                            "agent_connection",
+                            id,
+                            json!({"save_without_asking":old_enabled,"save_without_asking_until":old_until}),
+                            json!({"save_without_asking":enabled,"save_without_asking_until":new_until}),
+                        )],
+                    ))
+                })
+            })
+            .await;
+        match updated {
+            Ok(()) => {
+                tx.commit().await?;
+                self.cancel_confirmations_for_connection(id).await;
+                self.connections_changed(scope);
+                Ok(())
+            }
+            Err(Error::NotFound) => {
+                tx.rollback().await?;
+                Err(OAuthError::NotFound)
+            }
+            Err(Error::Invalid) => {
+                tx.rollback().await?;
+                Err(OAuthError::InvalidRequest)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
     /// Ends one of the person's live connections and every token under it.
     pub async fn revoke(&self, scope: &Scope, id: i64) -> std::result::Result<(), OAuthError> {
@@ -1433,6 +1605,7 @@ impl AgentAccess {
         match revoked {
             Ok(()) => {
                 tx.commit().await?;
+                self.cancel_confirmations_for_connection(id).await;
                 self.connections_changed(scope);
                 Ok(())
             }
@@ -1668,7 +1841,7 @@ async fn revoke_rows(
 ) -> Result<Vec<Change>> {
     let rows = sql
         .query(
-            "UPDATE core_agent_connections SET revoked_at=now(),end_reason=$4,enabled_session_id=NULL,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND ($3::bigint IS NULL OR id=$3) AND revoked_at IS NULL RETURNING id",
+            "UPDATE core_agent_connections SET revoked_at=now(),end_reason=$4,enabled_session_id=NULL,save_without_asking=false,save_without_asking_until=NULL,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND ($3::bigint IS NULL OR id=$3) AND revoked_at IS NULL RETURNING id",
             &[&tenant, &user, &id, &reason],
         )
         .await?;
@@ -1749,17 +1922,22 @@ impl bilibi_tenancy::AgentVerifier for GrantVerifier {
                 return Err(Error::Unauthorized);
             }
             let agent = scope.agent().ok_or(Error::Unauthorized)?;
+            let auto_save_check = if agent.saved_without_review() {
+                " AND save_without_asking AND (save_without_asking_until IS NULL OR save_without_asking_until > now())"
+            } else {
+                ""
+            };
             // A connection working in another membership is proved there by
             // `AgentAccess::prove` on every request (Core User re-proves the
             // shared identity); its own membership's facets do not apply.
             if client.query_opt(
-                &format!("SELECT 1 FROM core_agent_connections WHERE id=$1 AND {ACTING_TENANT}=$2 AND {ACTING_USER}=$3 AND revoked_at IS NULL"),
+                &format!("SELECT 1 FROM core_agent_connections WHERE id=$1 AND {ACTING_TENANT}=$2 AND {ACTING_USER}=$3 AND revoked_at IS NULL{auto_save_check}"),
                 &[&agent.connection(), &scope.tenant(), &scope.user()],
             ).await?.is_some() {
                 return Ok(());
             }
             let row = client.query_opt(
-                &format!("SELECT organisation_id,person_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL AND {ACTING_TENANT} IS NULL"),
+                &format!("SELECT organisation_id,person_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL AND {ACTING_TENANT} IS NULL{auto_save_check}"),
                 &[&agent.connection(), &scope.tenant(), &scope.user()],
             ).await?.ok_or(Error::Unauthorized)?;
             if row.get::<_, Option<i64>>(0) != scope.actor().organisation().map(OrganisationId::get)
@@ -1782,7 +1960,7 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/agent", layer: bilibi_module_registry::Layer::Core,
         dependencies: &["base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/datetime", "base/locale", "base/system", "base/step_up", "base/queue", "base/schedule", "core/user", "core/company"],
-        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql"))],
+        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql"))],
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
@@ -1801,10 +1979,12 @@ inventory::submit! {
             metadata_throttle: Throttle::default(),
             device_lookups: Throttle::default(),
             connections: tokio::sync::broadcast::channel(128).0,
+            confirmations: tokio::sync::broadcast::channel(128).0,
             session_bridge: std::sync::Once::new(),
             });
             services.get::<bilibi_session::Sessions>("base/session.sessions")?.register_credential_revoker("core.agent", access.clone())?;
             working::bind(access.clone())?;
+            auto_save::bind(access.clone())?;
             Ok(access) } }, bilibi_module_registry::Service { id: "core/agent.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(web::Pages {
             access: services.get("core/agent.grants")?,
             db: services.get::<Db>("base/database.pool")?.as_ref().clone(),

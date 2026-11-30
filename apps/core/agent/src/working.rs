@@ -340,12 +340,17 @@ impl WriteHandler for SwitchTenant {
             let acting = match entering {
                 Some(entering) => {
                     let agent = scope.agent().ok_or(Error::Forbidden)?;
-                    let mut entering = entering.for_agent(
-                        connection.id,
-                        connection.enabled_session.as_deref(),
-                        agent.trace().to_owned(),
-                        agent.self_report().cloned(),
-                    );
+                    let mut entering = entering
+                        .for_agent(
+                            connection.id,
+                            connection.enabled_session.as_deref(),
+                            agent.trace().to_owned(),
+                            agent.self_report().cloned(),
+                        )
+                        .with_save_without_asking(
+                            agent.save_without_asking(),
+                            agent.save_without_asking_until(),
+                        );
                     if let Some(code) = scope.step_up_code() {
                         entering = entering.presenting_step_up(code.expose());
                     }
