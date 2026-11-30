@@ -10,6 +10,7 @@ use crate::{
     ConnectionSummary, Decision, DeviceReview, OAuthError,
 };
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -109,12 +110,13 @@ impl DevicePage {
     /// The page as its address opens it: a complete code goes straight to
     /// the approval step, so the app's link costs the person no retyping.
     pub(crate) async fn open(
+        db: &Db,
         pages: Pages,
         query: &HashMap<String, String>,
         scope: &Scope,
     ) -> Result<Self> {
         let mut page = Self::new(pages, query)?;
-        page.lookup_complete(scope).await?;
+        page.lookup_complete(db, scope).await?;
         Ok(page)
     }
     fn code(raw: &str) -> Result<String> {
@@ -125,10 +127,10 @@ impl DevicePage {
     }
     /// Looks the code up when it has the full `XXXX-XXXX` shape; a partial
     /// one stays in the field for the person to finish.
-    async fn lookup_complete(&mut self, scope: &Scope) -> Result<()> {
+    async fn lookup_complete(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         if self.code.len() == 9 {
             let code = self.code.clone();
-            self.lookup(scope, &code).await?;
+            self.lookup(db, scope, &code).await?;
         }
         Ok(())
     }
@@ -147,15 +149,15 @@ impl DevicePage {
         })
         .map_err(|_| Error::Internal)
     }
-    pub(crate) async fn view(&self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    pub(crate) async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let display = self.pages.display(&**client, scope).await?;
-        drop(client);
         let completed = self.completed.as_ref().map(|done| CompletedView {
             approved: done.approved,
             agent_id: &done.agent_id,
         });
-        let duplicates = duplicate_views(&self.pages, scope, &self.duplicates, &display).await?;
+        let duplicates =
+            duplicate_views(db, &self.pages, scope, &self.duplicates, &display).await?;
         let mut approval_actions = Html::render(&Button {
             variant: ButtonVariant::Primary,
             id: "device-approve",
@@ -209,12 +211,12 @@ impl DevicePage {
             completed,
         })
     }
-    async fn lookup(&mut self, scope: &Scope, raw: &str) -> Result<()> {
+    async fn lookup(&mut self, db: &Db, scope: &Scope, raw: &str) -> Result<()> {
         self.code = Self::code(raw)?;
         self.completed = None;
-        match self.pages.access.device(scope, &self.code).await {
+        match self.pages.access.device(db, scope, &self.code).await {
             Ok(device) => {
-                self.duplicates = duplicates(&self.pages, scope, &device.agent_id).await?;
+                self.duplicates = duplicates(db, &self.pages, scope, &device.agent_id).await?;
                 self.device = Some(device);
                 self.error = None;
             }
@@ -225,7 +227,13 @@ impl DevicePage {
         }
         Ok(())
     }
-    async fn decide(&mut self, scope: &Scope, decision: Decision, replace: bool) -> Result<()> {
+    async fn decide(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        decision: Decision,
+        replace: bool,
+    ) -> Result<()> {
         let Some(device) = &self.device else {
             return Ok(());
         };
@@ -233,6 +241,7 @@ impl DevicePage {
             .pages
             .access
             .decide_replacing(
+                db,
                 scope,
                 &self.code,
                 decision,
@@ -289,7 +298,7 @@ impl LiveState<Scope, Error> for DevicePage {
                     if code != self.code {
                         self.reset();
                         self.code = code;
-                        self.lookup_complete(request.scope).await?;
+                        self.lookup_complete(request.db, request.scope).await?;
                     }
                 }
                 LiveInput::Event(value) => {
@@ -297,19 +306,20 @@ impl LiveState<Scope, Error> for DevicePage {
                         .map_err(|_| Error::Invalid)?
                     {
                         DeviceEvent::Lookup { user_code } => {
-                            self.lookup(request.scope, &user_code).await?
+                            self.lookup(request.db, request.scope, &user_code).await?
                         }
                         DeviceEvent::Approve { fields } => {
                             if let Some(replace) = replacement(&fields, !self.duplicates.is_empty())
                             {
-                                self.decide(request.scope, Decision::Approve, replace)
+                                self.decide(request.db, request.scope, Decision::Approve, replace)
                                     .await?
                             } else {
                                 self.error = Some(device_message(&OAuthError::InvalidRequest));
                             }
                         }
                         DeviceEvent::Deny => {
-                            self.decide(request.scope, Decision::Deny, false).await?
+                            self.decide(request.db, request.scope, Decision::Deny, false)
+                                .await?
                         }
                         DeviceEvent::Another => self.reset(),
                         DeviceEvent::Dismiss => self.error = None,
@@ -321,7 +331,7 @@ impl LiveState<Scope, Error> for DevicePage {
                 query.insert("user_code".into(), self.code.clone());
             }
             Ok(LiveBody {
-                html: self.view(request.scope).await?,
+                html: self.view(request.db, request.scope).await?,
                 query,
                 ..LiveBody::default()
             })

@@ -1,6 +1,7 @@
 //! Real owner and Records calls on an explicitly disposable migrated database.
 //! This installs the walkthrough fixture. Never use a shared database.
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_product::{PriceInput, ProductInput, Products};
 use bilibi_records::{Records, Reference};
 use bilibi_tenancy::Scope;
@@ -17,21 +18,23 @@ inventory::submit! {
 }
 
 type Error = Box<dyn std::error::Error>;
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_PRODUCT_WALKTHROUGH").as_deref() != Ok("disposable") {
         return Err("Set BILIBI_PRODUCT_WALKTHROUGH=disposable on a disposable database.".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "https://core-product-build.localhost")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "https://core-product-build.localhost")?;
     let products = app.services.get::<Products>(bilibi_product::SERVICE)?;
     let records = app.services.get::<Records>(bilibi_records::SERVICE)?;
     let boundary = app
@@ -40,11 +43,11 @@ async fn main() -> Result<(), Error> {
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let manager = login(&app, "manager@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
-    let other = login(&app, "manager@other.example.test").await?;
-    let mut client = db.get().await?;
+    grants.reconcile(db).await?;
+    let manager = login(db, &app, "manager@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
+    let other = login(db, &app, "manager@other.example.test").await?;
+    let client = db.get_mut().await?;
     let input = ProductInput {
         code: String::new(),
         name: "Walkthrough annual support".into(),
@@ -57,7 +60,7 @@ async fn main() -> Result<(), Error> {
         products.preview_create(&**client, &viewer, &input).await
     );
     let mut tx = boundary
-        .begin(&mut client, manager.mutation_context("product.walkthrough"))
+        .begin(client, manager.mutation_context("product.walkthrough"))
         .await?;
     let product = products
         .create(&mut tx, &manager, &input)
@@ -98,7 +101,7 @@ async fn main() -> Result<(), Error> {
     }
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("product.price.walkthrough"),
         )
         .await?;
@@ -132,7 +135,7 @@ async fn main() -> Result<(), Error> {
     };
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("product.price.walkthrough"),
         )
         .await?;
@@ -156,15 +159,15 @@ async fn main() -> Result<(), Error> {
         );
     }
     // Release our connection before Records opens its own bounded queries.
-    drop(client);
+    db.release();
     let hits = records
-        .search(&manager, &["product"], "Walkthrough annual")
+        .search(db, &manager, &["product"], "Walkthrough annual")
         .await?;
     println!("active picker: {hits:?}");
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("product.retire.walkthrough"),
         )
         .await?;
@@ -211,17 +214,18 @@ async fn main() -> Result<(), Error> {
             )
             .await?
     );
-    drop(client);
+    db.release();
     println!(
         "retired picker: {:?}",
         records
-            .search(&manager, &["product"], "Walkthrough annual")
+            .search(db, &manager, &["product"], "Walkthrough annual")
             .await?
     );
     println!(
         "earlier reference: {:?}",
         records
             .resolve(
+                db,
                 &manager,
                 &[Reference::new("product", product.id.to_string())]
             )

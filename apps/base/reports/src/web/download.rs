@@ -21,7 +21,7 @@ impl Download<Scope, Error> for Csv {
                 .ok_or(Error::NotFound)?;
             let report = self
                 .reports
-                .get(request.scope, id)
+                .get(request.db, request.scope, id)
                 .await
                 .map_err(page_error)?;
             let input = crate::RunInput {
@@ -37,7 +37,7 @@ impl Download<Scope, Error> for Csv {
             };
             let file = self
                 .reports
-                .export(request.scope, id, &input, format)
+                .export(request.db, request.scope, id, &input, format)
                 .await
                 .map_err(refused)?;
             Ok(FileBody::attachment(
@@ -74,7 +74,7 @@ impl Download<Scope, Error> for Prepared {
                 .ok_or(Error::NotFound)?;
             let file = self
                 .reports
-                .exported(request.scope, id)
+                .exported(request.db, request.scope, id)
                 .await
                 .map_err(refused)?;
             Ok(FileBody::attachment(

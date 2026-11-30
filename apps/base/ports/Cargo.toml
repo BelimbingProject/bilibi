@@ -9,7 +9,6 @@ license.workspace = true
 bilibi-database.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-tenancy = { path = "../tenancy" }
-deadpool-postgres.workspace = true
 inventory.workspace = true
 futures-util.workspace = true
 tokio.workspace = true

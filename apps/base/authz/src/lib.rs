@@ -694,10 +694,10 @@ pub async fn explicitly_granted(
     }
     Ok(client.query_one("SELECT NOT EXISTS(SELECT 1 FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND NOT is_allowed) AND (EXISTS(SELECT 1 FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND is_allowed) OR EXISTS(SELECT 1 FROM authz_roles_for($1,$2,$4) p JOIN role_capabilities r ON r.tenant_id=p.tenant_id AND r.role_id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND r.capability=$3))",&[&scope.tenant(),&scope.user(),&key,&scope.current_company().map(|id|id.get()).filter(|_|vocabulary().is_ok_and(|v|v.capabilities.get(key).is_some_and(|c|c.definition.company_scoped)))]).await?.get(0))
 }
-/// The `base/tenancy.authorization` binding: `authorize_operator` on a pooled
-/// connection, so Tenancy's own screens decide `CREATE` without importing Authz.
+/// The `base/tenancy.authorization` binding: `authorize_operator` on the
+/// caller's connection, so Tenancy's own screens decide `CREATE` without
+/// importing Authz.
 pub struct OperatorAuthorizer {
-    db: bilibi_database::Db,
     step_up: Arc<bilibi_step_up::StepUp>,
 }
 impl bilibi_tenancy::OperatorAuthorizer for OperatorAuthorizer {
@@ -718,13 +718,11 @@ impl bilibi_tenancy::OperatorAuthorizer for OperatorAuthorizer {
     }
     fn authorize_operator<'a>(
         &'a self,
+        client: &'a tokio_postgres::Client,
         scope: &'a Scope,
         key: &'a str,
     ) -> bilibi_tenancy::ProofFuture<'a, bilibi_tenancy::OperatorProof> {
-        Box::pin(async move {
-            let client = self.db.get().await?;
-            authorize_operator(&**client, scope, key).await
-        })
+        Box::pin(async move { authorize_operator(client, scope, key).await })
     }
     fn authorize_scope_in<'a>(
         &'a self,
@@ -761,22 +759,19 @@ inventory::submit! { bilibi_module_registry::Module {
     dependencies:&["base/module_registry","base/database","base/tenancy","base/audit","base/menu","base/settings","base/ui","base/locale","base/datetime","base/step_up"],
     migrations:&[("base-authz-012-external-roles",include_str!("../migrations/012-external-roles.sql")),("007-authz-policy",include_str!("../migrations/007-policy.sql")),("base-authz-008-decision-log-restrictions",include_str!("../migrations/008-decision-log-restrictions.sql")),("base-authz-009-roles-admin",include_str!("../migrations/009-roles-admin.sql")),("base-authz-010-decision-log-retention",include_str!("../migrations/010-decision-log-retention.sql")),("base-authz-011-role-company",include_str!("../migrations/011-role-company.sql")),("base-authz-013-field-masks",include_str!("../migrations/013-field-masks.sql")),("base-authz-014-assignment-bounds",include_str!("../migrations/014-assignment-bounds.sql")),("base-authz-015-optional-engagement-dates",include_str!("../migrations/015-optional-engagement-dates.sql")),("base-authz-016-group-roles",include_str!("../migrations/016-group-roles.sql")),("base-authz-017-grant-reach",include_str!("../migrations/017-grant-reach.sql"))],
     services:&[bilibi_module_registry::Service {id:"base/authz.grants",factory:|services| Ok(Arc::new(grants::Grants::new(
-        services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
         services.get("base/database.mutations")?, vocabulary::Vocabulary::from_inventory()?, services.get("base/tenancy.authentication")?,
         services.get("base/tenancy.parties")?, services.get(bilibi_step_up::SERVICE)?,
     ))) }, bilibi_module_registry::Service { id:"base/authz.seeds", factory:|services| Ok(Arc::new(bilibi_database::seeds::SeedService(services.get::<grants::Grants>("base/authz.grants")?))) },
     bilibi_module_registry::Service {id:"base/authz.field_restrictions",factory:|services| Ok(Arc::new(restrictions::FieldRestrictions::new(
-        services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
         services.get("base/database.mutations")?, services.get("base/tenancy.authentication")?,
     ))) },
     // Tenancy sits below Authz, so Authz binds the decision its screens need.
     bilibi_module_registry::Service {id:"base/authz.operator",factory:|services| {
-        let authorizer = Arc::new(OperatorAuthorizer { db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(), step_up:services.get(bilibi_step_up::SERVICE)? });
+        let authorizer = Arc::new(OperatorAuthorizer { step_up:services.get(bilibi_step_up::SERVICE)? });
         services.get::<bilibi_tenancy::Authorization>("base/tenancy.authorization")?.bind(authorizer.clone())?;
         Ok(authorizer)
     }},
     bilibi_module_registry::Service {id:"base/authz.pages",factory:|services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-        db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
         display: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?,
         grants: services.get("base/authz.grants")?,
         restrictions: services.get("base/authz.field_restrictions")?,

@@ -1,7 +1,8 @@
 //! Operator-driven private owner specimen. Commands execute real PostgreSQL
 //! transactions; this is not a unit-test runner or an application route.
 use bilibi_authz::{SystemAuthentication, SystemScope};
-use bilibi_database::{pool, Change, Error, MutationBoundary, Result};
+use bilibi_database::Db;
+use bilibi_database::{Change, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution as Registration, Services};
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_workflow::{
@@ -49,6 +50,7 @@ fn print_view(view: &RunView) {
 /// The page's view of a human action: the first available entry for
 /// `action_key`, with the subject and work versions it would echo back.
 async fn page_request(
+    db: &mut Db,
     engine: &Engine,
     scope: &Scope,
     id: i64,
@@ -57,7 +59,7 @@ async fn page_request(
     payload: Option<&String>,
 ) -> Result<ActionRequest> {
     let available = engine
-        .available_actions(scope, "reference.record", id)
+        .available_actions(db, scope, "reference.record", id)
         .await?;
     let entry = available
         .actions
@@ -94,12 +96,22 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -155,23 +167,30 @@ async fn main() -> Result<()> {
             _ => scope,
         }
     };
-    drop(client);
+    db.release();
     let engine = services.get::<Engine>("base/workflow.engine")?;
     match command {
-        "delivery" => println!("delivery={:?}", engine.deliver_transition(id).await?),
+        "delivery" => println!("delivery={:?}", engine.deliver_transition(db, id).await?),
         "delivery-race" => {
-            let (first, second) =
-                tokio::join!(engine.deliver_transition(id), engine.deliver_transition(id));
+            let deliver = |engine: std::sync::Arc<Engine>| {
+                move |mut db: Db| async move { engine.deliver_transition(&mut db, id).await }
+            };
+            let (first, second) = bilibi_walkthrough_fixture::race(
+                &pool,
+                deliver(engine.clone()),
+                deliver(engine.clone()),
+            )
+            .await?;
             println!("first={first:?} second={second:?}");
         }
         "proof-delivery" => {
-            reference::proofs::delivery(&db, &services, &engine, &scope, id).await?
+            reference::proofs::delivery(&pool, db, &services, &engine, &scope, id).await?
         }
-        "proof-maintenance" => reference::proofs::maintenance(&db, &engine, &scope).await?,
-        "proof-bell" => reference::proofs::bell(&db, &services, &engine, &scope).await?,
+        "proof-maintenance" => reference::proofs::maintenance(db, &engine, &scope).await?,
+        "proof-bell" => reference::proofs::bell(db, &services, &engine, &scope).await?,
         "maintenance" => println!(
             "maintenance={:?}",
-            engine.maintain_workflows(&scope, 100, 30).await?
+            engine.maintain_workflows(db, &scope, 100, 30).await?
         ),
         "listeners-ready" | "listeners-fail" | "listeners-wait" => {
             let client = db.get().await?;
@@ -195,15 +214,15 @@ async fn main() -> Result<()> {
         }
         "schedule-review" => {
             let schedule = services.get::<bilibi_schedule::Schedule>("base/schedule.store")?;
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             schedule
-                .review(&mut client, &scope, "base/workflow.maintenance", true)
+                .review(client, &scope, "base/workflow.maintenance", true)
                 .await?;
             println!("workflow maintenance reviewed/enabled");
         }
         "schedule-run" => {
             let schedule = services.get::<bilibi_schedule::Schedule>("base/schedule.store")?;
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             let now = args
                 .get(3)
                 .ok_or(Error::Invalid)?
@@ -212,13 +231,16 @@ async fn main() -> Result<()> {
             println!(
                 "schedule claim={:?}",
                 schedule
-                    .run_now(&mut client, &scope, "base/workflow-maintenance", now)
+                    .run_now(client, &scope, "base/workflow-maintenance", now)
                     .await?
             );
         }
         "execute-queue" => {
-            let executor =
-                bilibi_queue::Executor::from_services(&services, bilibi_queue::Config::default())?;
+            let executor = bilibi_queue::Executor::from_services(
+                &services,
+                &pool,
+                bilibi_queue::Config::default(),
+            )?;
             let (shutdown, receiver) = tokio::sync::watch::channel(false);
             let task = tokio::spawn(executor.run(receiver));
             tokio::time::sleep(std::time::Duration::from_secs(4)).await;
@@ -229,7 +251,7 @@ async fn main() -> Result<()> {
         "seed" => {
             // The production seed path, with no operator and no `initialize`.
             let catalog = bilibi_module_registry::Catalog::discover(&modules)?;
-            for run in bilibi_database::seeds::run(&db, &modules, &catalog, &services).await? {
+            for run in bilibi_database::seeds::run(db, &modules, &catalog, &services).await? {
                 if run.version.starts_with("workflow-") {
                     println!("seed {} applied={}", run.version, run.applied);
                 }
@@ -248,23 +270,21 @@ async fn main() -> Result<()> {
             let client = db.get().await?;
             client.execute("INSERT INTO workflow_reference_approval_facts(record_id,tenant_id,company_id,prepared_by) SELECT id,tenant_id,1,1 FROM workflow_reference_records WHERE tenant_id=1 ON CONFLICT DO NOTHING",&[]).await?;
             client.execute("INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT 1,1,id FROM roles WHERE tenant_id=1 AND code='admin' ON CONFLICT DO NOTHING",&[]).await?;
-            drop(client);
-            let mut client = db
-                .get_detached("the walkthrough's own checking connection")
-                .await?;
+            db.release();
+            let expected = engine
+                .approval_policy(db, &scope, "reference.approval", 1)
+                .await
+                .ok()
+                .map(|(id, _)| id);
+            let client = db.get_mut().await?;
             let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
             let mut tx = boundary
                 .begin(
-                    &mut client,
+                    client,
                     scope.mutation_context("reference.approval.initialized"),
                 )
                 .await?;
             let policy = reference::default_approval_policy(&reference::APPROVAL_CASE);
-            let expected = engine
-                .approval_policy(&scope, "reference.approval", 1)
-                .await
-                .ok()
-                .map(|(id, _)| id);
             let policy_id = engine
                 .publish_approval_policy_in(
                     &mut tx,
@@ -289,18 +309,15 @@ async fn main() -> Result<()> {
             } else {
                 reference::APPROVAL_CASE.key
             };
-            let expected = match engine.approval_policy(&scope, case, id).await {
+            let expected = match engine.approval_policy(db, &scope, case, id).await {
                 Ok((id, _)) => Some(id),
                 Err(Error::NotFound) => None,
                 Err(e) => return Err(e),
             };
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
             let mut tx = boundary
-                .begin(
-                    &mut client,
-                    scope.mutation_context("reference.approval.rules"),
-                )
+                .begin(client, scope.mutation_context("reference.approval.rules"))
                 .await?;
             let id = engine
                 .publish_approval_policy_in(
@@ -320,17 +337,14 @@ async fn main() -> Result<()> {
         }
         "approval-history" => println!(
             "{}",
-            serde_json::to_string(&engine.approval_history(&scope, id, 0, 100).await?)
+            serde_json::to_string(&engine.approval_history(db, &scope, id, 0, 100).await?)
                 .map_err(|_| Error::Invalid)?
         ),
         "approval-recall" | "approval-review" | "approval-exception" => {
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
             let mut tx = boundary
-                .begin(
-                    &mut client,
-                    scope.mutation_context("reference.approval.control"),
-                )
+                .begin(client, scope.mutation_context("reference.approval.control"))
                 .await?;
             match command {
                 "approval-recall" => {
@@ -379,12 +393,11 @@ async fn main() -> Result<()> {
         }
         "approval-agent-read" => {
             let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
-            let mut client = db.get().await?;
             println!(
                 "{:?}",
                 registry
-                    .call(
-                        &mut **client,
+                    .read(
+                        db,
                         &scope,
                         "base.workflow.approvals.list",
                         &json!({"page_size":100})
@@ -393,11 +406,11 @@ async fn main() -> Result<()> {
             );
         }
         "approval-submit" | "strict-submit" => {
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
             let mut tx = boundary
                 .begin(
-                    &mut client,
+                    client,
                     scope.mutation_context("reference.approval.submitted"),
                 )
                 .await?;
@@ -424,6 +437,7 @@ async fn main() -> Result<()> {
         "approval-inbox" => {
             let page = engine
                 .my_approvals(
+                    db,
                     &scope,
                     &bilibi_workflow::ApprovalQuery {
                         limit: 100,
@@ -439,7 +453,7 @@ async fn main() -> Result<()> {
         }
         "approval-detail" => println!(
             "{}",
-            serde_json::to_string(&engine.approval_detail(&scope, id).await?)
+            serde_json::to_string(&engine.approval_detail(db, &scope, id).await?)
                 .map_err(|_| Error::Invalid)?
         ),
         "approval-vote" | "strict-vote" => {
@@ -461,7 +475,7 @@ async fn main() -> Result<()> {
             print_result(
                 "approval",
                 engine
-                    .execute_action(&scope, "reference.record", id, request)
+                    .execute_action(db, &scope, "reference.record", id, request)
                     .await,
             );
         }
@@ -469,8 +483,8 @@ async fn main() -> Result<()> {
             let client = db.get().await?;
             // Disposable specimen only: initialize needs the platform operator.
             client.execute("INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING",&[]).await?;
-            drop(client);
-            engine.initialize(&scope).await?;
+            db.release();
+            engine.initialize(db, &scope).await?;
             let client = db.get().await?;
             client.execute("INSERT INTO workflow_reference_records(id,tenant_id) SELECT n,1 FROM generate_series(1,20) n ON CONFLICT DO NOTHING",&[]).await?;
             client.execute("INSERT INTO workflow_reference_records(id,tenant_id) VALUES(100,2) ON CONFLICT DO NOTHING",&[]).await?;
@@ -485,7 +499,7 @@ async fn main() -> Result<()> {
         }
         "history" => {
             let page = engine
-                .history(&scope, "ReferenceRecord", id, None, 50)
+                .history(db, &scope, "ReferenceRecord", id, None, 50)
                 .await?;
             println!(
                 "{}",
@@ -511,13 +525,13 @@ async fn main() -> Result<()> {
         }
         "adopt" => println!(
             "binding={}",
-            engine.adopt(&scope, "ReferenceRecord", id).await?
+            engine.adopt(db, &scope, "ReferenceRecord", id).await?
         ),
         // Opens the owner transaction under the other kind of actor (the
         // person for a principal scope, the reference principal otherwise),
         // so adoption must refuse the borrowed attribution.
         "adopt-borrowed" => {
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             let other = if scope.principal().is_some() {
                 authentication
                     .authenticate_session(&**client, 1, 4, None, None, String::new())
@@ -529,10 +543,7 @@ async fn main() -> Result<()> {
             };
             let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
             let mut tx = boundary
-                .begin(
-                    &mut client,
-                    other.mutation_context("workflow.subject.adopted"),
-                )
+                .begin(client, other.mutation_context("workflow.subject.adopted"))
                 .await?;
             let binding = engine
                 .adopt_in(&mut tx, &scope, "ReferenceRecord", id)
@@ -589,7 +600,7 @@ async fn main() -> Result<()> {
         }
         "available" => println!(
             "{}",
-            serde_json::to_string(&engine.available(&scope, "reference.record", id).await?)
+            serde_json::to_string(&engine.available(db, &scope, "reference.record", id).await?)
                 .map_err(|_| Error::Internal)?
         ),
         "start" | "start-v1" | "start-changed" | "start-deny" | "start-borrowed" | "drift"
@@ -640,7 +651,6 @@ async fn main() -> Result<()> {
                 let registry = Registry::build(&entries, Some(bilibi_authz::vocabulary()?))?;
                 options.version = Some(1);
                 Arc::new(Engine::new(
-                    db.clone(),
                     services.get::<MutationBoundary>("base/database.mutations")?,
                     services.get::<Authentication>("base/tenancy.authentication")?,
                     registry,
@@ -659,16 +669,13 @@ async fn main() -> Result<()> {
             };
             println!("compiled {key} v{version} fingerprint={fingerprint}");
             let result = if command == "start-borrowed" {
-                let mut client = db.get().await?;
+                let client = db.get_mut().await?;
                 let person = authentication
                     .authenticate_session(&**client, 1, 4, None, None, String::new())
                     .await?;
                 let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
                 let mut tx = boundary
-                    .begin(
-                        &mut client,
-                        person.mutation_context("workflow.process.started"),
-                    )
+                    .begin(client, person.mutation_context("workflow.process.started"))
                     .await?;
                 match engine
                     .start_run_in(&mut tx, &scope, process_key, "ReferenceRecord", id, options)
@@ -682,14 +689,14 @@ async fn main() -> Result<()> {
                 }
             } else {
                 engine
-                    .start_run(&scope, process_key, "ReferenceRecord", id, options)
+                    .start_run(db, &scope, process_key, "ReferenceRecord", id, options)
                     .await
             };
             match result {
                 Ok(run) if scope.principal().is_some() => {
                     println!("started run={} status={}", run.id, run.status)
                 }
-                Ok(run) => print_view(&engine.get_run(&scope, run.id).await?),
+                Ok(run) => print_view(&engine.get_run(db, &scope, run.id).await?),
                 Err(error) => println!("start refused: {error:?}"),
             }
         }
@@ -734,7 +741,7 @@ async fn main() -> Result<()> {
                     reason: args.get(4).cloned().unwrap_or("Operator blocked".into()),
                 },
                 _ => {
-                    let view = engine.get_run(&scope, id).await?;
+                    let view = engine.get_run(db, &scope, id).await?;
                     let item = view
                         .work_items
                         .iter()
@@ -761,15 +768,12 @@ async fn main() -> Result<()> {
                 }
             };
             if command == "complete-outer-fail" {
-                let view = engine.get_run(&scope, id).await?;
+                let view = engine.get_run(db, &scope, id).await?;
                 let subject_id = view.run.subject_id;
-                let mut client = db.get().await?;
+                let client = db.get_mut().await?;
                 let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
                 let mut tx = boundary
-                    .begin(
-                        &mut client,
-                        scope.mutation_context("reference.facade.updated"),
-                    )
+                    .begin(client, scope.mutation_context("reference.facade.updated"))
                     .await?;
                 tx.mutate(move |sql|Box::pin(async move {
                     sql.execute("UPDATE workflow_reference_records SET facade_value=facade_value+1 WHERE tenant_id=1 AND id=$1",&[&subject_id]).await?;
@@ -784,7 +788,7 @@ async fn main() -> Result<()> {
                 );
                 tx.rollback().await?;
             } else {
-                match engine.update_run(&scope, id, command_value).await {
+                match engine.update_run(db, &scope, id, command_value).await {
                     Ok(view) => print_view(&view),
                     Err(error) => println!("command refused: {error:?}"),
                 }
@@ -801,13 +805,31 @@ async fn main() -> Result<()> {
             };
             let worker = args.get(4).cloned().unwrap_or("worker-a".into());
             let claims = if command == "claim-race" {
-                let (a, b) = tokio::join!(
-                    engine.claim_work(&scope, "worker-a", options.clone()),
-                    engine.claim_work(&scope, "worker-b", options)
-                );
+                // Two workers, each its own unit of work in its own task.
+                let (a, b) = bilibi_walkthrough_fixture::race(
+                    &pool,
+                    {
+                        let (engine, scope, options) =
+                            (engine.clone(), scope.clone(), options.clone());
+                        move |mut db| async move {
+                            engine
+                                .claim_work(&mut db, &scope, "worker-a", options)
+                                .await
+                        }
+                    },
+                    {
+                        let (engine, scope) = (engine.clone(), scope.clone());
+                        move |mut db| async move {
+                            engine
+                                .claim_work(&mut db, &scope, "worker-b", options)
+                                .await
+                        }
+                    },
+                )
+                .await?;
                 vec![a, b]
             } else {
-                vec![engine.claim_work(&scope, &worker, options).await]
+                vec![engine.claim_work(db, &scope, &worker, options).await]
             };
             for claimed in claims {
                 match claimed {
@@ -856,7 +878,7 @@ async fn main() -> Result<()> {
                     result_ref: None,
                 },
             };
-            match engine.update_work(&scope, &claim, work).await {
+            match engine.update_work(db, &scope, &claim, work).await {
                 Ok(WorkView { run, work_item }) => println!(
                     "run={} status={} work={} step={} status={} attempts={}/{} lease_expires_at={:?} outcome={:?} version={} error={:?}",
                     run.id, run.status, work_item.id, work_item.step_key, work_item.status, work_item.attempts, work_item.max_attempts, work_item.lease_expires_at, work_item.outcome, work_item.version, work_item.last_error
@@ -868,7 +890,7 @@ async fn main() -> Result<()> {
             "{}",
             serde_json::to_string_pretty(
                 &engine
-                    .available_actions(&scope, "reference.record", id)
+                    .available_actions(db, &scope, "reference.record", id)
                     .await?
             )
             .map_err(|_| Error::Internal)?
@@ -881,7 +903,7 @@ async fn main() -> Result<()> {
                 .unwrap_or("reference.acknowledge");
             let key = args.get(4).map(String::as_str).unwrap_or("ack:1");
             let mut request =
-                page_request(&engine, &scope, id, action_key, key, args.get(5)).await?;
+                page_request(db, &engine, &scope, id, action_key, key, args.get(5)).await?;
             match command {
                 "act-stale" => request.expected_subject_version += 1,
                 "act-work-stale" => {
@@ -898,20 +920,34 @@ async fn main() -> Result<()> {
             );
             if command == "act-race" {
                 // Two connections submit the same request from the same page.
-                let (a, b) = tokio::join!(
-                    engine.execute_action(&scope, "reference.record", id, request.clone()),
-                    engine.execute_action(&scope, "reference.record", id, request)
-                );
+                let (a, b) = bilibi_walkthrough_fixture::race(
+                    &pool,
+                    {
+                        let (engine, scope, request) =
+                            (engine.clone(), scope.clone(), request.clone());
+                        move |mut db| async move {
+                            engine
+                                .execute_action(&mut db, &scope, "reference.record", id, request)
+                                .await
+                        }
+                    },
+                    {
+                        let (engine, scope) = (engine.clone(), scope.clone());
+                        move |mut db| async move {
+                            engine
+                                .execute_action(&mut db, &scope, "reference.record", id, request)
+                                .await
+                        }
+                    },
+                )
+                .await?;
                 print_result("first", a);
                 print_result("second", b);
             } else if command == "act-outer-fail" {
-                let mut client = db.get().await?;
+                let client = db.get_mut().await?;
                 let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
                 let mut tx = boundary
-                    .begin(
-                        &mut client,
-                        scope.mutation_context("reference.facade.updated"),
-                    )
+                    .begin(client, scope.mutation_context("reference.facade.updated"))
                     .await?;
                 print_result(
                     "inside owner transaction",
@@ -925,7 +961,7 @@ async fn main() -> Result<()> {
                 print_result(
                     command,
                     engine
-                        .execute_action(&scope, "reference.record", id, request)
+                        .execute_action(db, &scope, "reference.record", id, request)
                         .await,
                 );
             }
@@ -936,6 +972,7 @@ async fn main() -> Result<()> {
             let key = args.get(4).map(String::as_str).unwrap_or("cross:1");
             let wait = Some("{\"handler_wait\":true}".to_string());
             let first = page_request(
+                db,
                 &engine,
                 &scope,
                 id,
@@ -945,6 +982,7 @@ async fn main() -> Result<()> {
             )
             .await?;
             let second = page_request(
+                db,
                 &engine,
                 &scope,
                 other,
@@ -953,10 +991,26 @@ async fn main() -> Result<()> {
                 wait.as_ref(),
             )
             .await?;
-            let (a, b) = tokio::join!(
-                engine.execute_action(&scope, "reference.record", id, first),
-                engine.execute_action(&scope, "reference.record", other, second)
-            );
+            let (a, b) = bilibi_walkthrough_fixture::race(
+                &pool,
+                {
+                    let (engine, scope) = (engine.clone(), scope.clone());
+                    move |mut db| async move {
+                        engine
+                            .execute_action(&mut db, &scope, "reference.record", id, first)
+                            .await
+                    }
+                },
+                {
+                    let (engine, scope) = (engine.clone(), scope.clone());
+                    move |mut db| async move {
+                        engine
+                            .execute_action(&mut db, &scope, "reference.record", other, second)
+                            .await
+                    }
+                },
+            )
+            .await?;
             print_result(&format!("record {id}"), a);
             print_result(&format!("record {other}"), b);
         }
@@ -975,7 +1029,6 @@ async fn main() -> Result<()> {
                     })
                     .collect::<bilibi_module_registry::Result<_>>()?;
                 Arc::new(Engine::new(
-                    db.clone(),
                     services.get::<MutationBoundary>("base/database.mutations")?,
                     services.get::<Authentication>("base/tenancy.authentication")?,
                     Registry::build(&entries, Some(bilibi_authz::vocabulary()?))?,
@@ -984,7 +1037,7 @@ async fn main() -> Result<()> {
             } else {
                 engine.clone()
             };
-            match engine.get_run(&scope, id).await {
+            match engine.get_run(db, &scope, id).await {
                 Ok(view) => println!(
                     "{}",
                     serde_json::to_string_pretty(&view).map_err(|_| Error::Internal)?
@@ -993,7 +1046,7 @@ async fn main() -> Result<()> {
             }
         }
         "events" => {
-            let page = engine.run_events(&scope, id, None, 50).await?;
+            let page = engine.run_events(db, &scope, id, None, 50).await?;
             for event in page.entries {
                 println!(
                     "seq={} type={} work={:?} payload={}",
@@ -1016,6 +1069,7 @@ async fn main() -> Result<()> {
             };
             let fact = engine
                 .record(
+                    db,
                     &scope,
                     "reference.record",
                     id,
@@ -1044,13 +1098,10 @@ async fn main() -> Result<()> {
                 ..Request::default()
             };
             if command == "outer-fail" || command == "cancel" {
-                let mut client = db.get().await?;
+                let client = db.get_mut().await?;
                 let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
                 let mut tx = boundary
-                    .begin(
-                        &mut client,
-                        scope.mutation_context("reference.facade.updated"),
-                    )
+                    .begin(client, scope.mutation_context("reference.facade.updated"))
                     .await?;
                 tx.mutate(|sql|Box::pin(async move {
                     sql.execute("UPDATE workflow_reference_records SET facade_value=facade_value+1 WHERE tenant_id=1 AND id=$1",&[&id]).await?;
@@ -1090,7 +1141,7 @@ async fn main() -> Result<()> {
                 println!("outer commit={:?}", tx.commit().await);
             } else {
                 let fact = engine
-                    .transition(&scope, "ReferenceRecord", id, "approved", request)
+                    .transition(db, &scope, "ReferenceRecord", id, "approved", request)
                     .await?;
                 println!(
                     "history={} status={} version={}",

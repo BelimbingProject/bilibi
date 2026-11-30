@@ -9,6 +9,7 @@ use super::{
 };
 use crate::render;
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -71,11 +72,12 @@ fn column_id(column: &catalog::Column) -> String {
 
 impl Show {
     pub(super) async fn new(
+        db: &Db,
         tables: DatabaseTables,
         request: &PageRequest<'_, Scope>,
     ) -> Result<Self> {
         let name = request.path.get("table").ok_or(Error::NotFound)?;
-        let client = tables.gate.db().get().await?;
+        let client = db.get().await?;
         let table = catalog::table(&**client, name).await?;
         let found = catalog::columns(&**client, &table).await?;
         let names: Vec<&str> = found.iter().map(|column| column.name.as_str()).collect();
@@ -197,14 +199,14 @@ impl Show {
         query
     }
 
-    pub(super) async fn body(&mut self, scope: &Scope) -> Result<Html> {
+    pub(super) async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
         let back = render(BackLink {
             href: INDEX,
             id: "database-table-back",
             title: "All tables",
             class: "",
         })?;
-        let mut client = self.tables.gate.db().get().await?;
+        let client = db.get_mut().await?;
         let table = catalog::table(&**client, &self.name).await?;
         let found = catalog::columns(&**client, &table).await?;
         let indexes = catalog::indexes(&**client, &table).await?;
@@ -285,13 +287,7 @@ impl Show {
             }
             _ => {
                 self.data_tab(
-                    &mut client,
-                    &table,
-                    &found,
-                    &masks,
-                    &indexes,
-                    &outgoing,
-                    filtered,
+                    client, &table, &found, &masks, &indexes, &outgoing, filtered,
                 )
                 .await?
             }
@@ -311,7 +307,7 @@ impl Show {
 
     async fn data_tab(
         &mut self,
-        client: &mut bilibi_database::Connection,
+        client: &mut tokio_postgres::Client,
         table: &catalog::Table,
         found: &[catalog::Column],
         masks: &[Mask],
@@ -855,7 +851,7 @@ struct Source<'a> {
 impl LiveState<Scope, Error> for Show {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.tables.gate.owner(request.scope).await?;
+            self.tables.gate.owner(request.db, request.scope).await?;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
@@ -885,7 +881,7 @@ impl LiveState<Scope, Error> for Show {
                     None => return Err(Error::Invalid),
                 },
             }
-            let html = self.body(request.scope).await?.to_string();
+            let html = self.body(request.db, request.scope).await?.to_string();
             Ok(LiveBody {
                 html,
                 query: self.query(),

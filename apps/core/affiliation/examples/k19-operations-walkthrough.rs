@@ -6,7 +6,6 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry, SearchOptions,
 };
-use bilibi_database::pool;
 use bilibi_person::{PersonInput, PersonKind, PersonService};
 use bilibi_tenancy::ProofFuture;
 use serde_json::{json, Value};
@@ -41,25 +40,25 @@ async fn main() -> Result<(), Failure> {
     if std::env::var("BILIBI_AFFILIATION_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_AFFILIATION_DEMO=disposable for a migrated disposable DB".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35579")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35579")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let people = app.services.get::<PersonService>(bilibi_person::SERVICE)?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let manager_login = app.user.login("manager@example.test", password).await?;
-    let viewer_login = app.user.login("viewer@example.test", password).await?;
-    let manager = app.security.guard(&manager_login.token).await?;
-    let viewer = app.security.guard(&viewer_login.token).await?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let client: &mut tokio_postgres::Client = &mut client;
+    let manager_login = app.user.login(db, "manager@example.test", password).await?;
+    let viewer_login = app.user.login(db, "viewer@example.test", password).await?;
+    let manager = app.security.guard(db, &manager_login.token).await?;
+    let viewer = app.security.guard(db, &viewer_login.token).await?;
+    let client = db.get_mut().await?;
+    let client: &mut tokio_postgres::Client = client;
 
     // Discovery: ranked search, describe and the guide, as an agent sees them.
     let found = registry
@@ -99,6 +98,7 @@ async fn main() -> Result<(), Failure> {
 
     let person = people
         .create(
+            db,
             &manager,
             &PersonInput {
                 name: "K19 Headless Contact".into(),
@@ -117,10 +117,10 @@ async fn main() -> Result<(), Failure> {
         key: "core.affiliation.create".into(),
         input: json!({"person_id":person.id,"organisation_id":2,"title":"  Advisor ","work_email":"advisor@company002.test","effective_from":"2026-01-01"}),
     }];
-    let plan = plans.preview(&browser, &ops).await?;
+    let plan = plans.preview(db, &browser, &ops).await?;
     show("create preview valid", &plan["valid"]);
     show("create preview", brief(&plan["results"][0]["preview"]));
-    let committed = plans.commit(&manager, &browser, &ops).await?;
+    let committed = plans.commit(db, &manager, &browser, &ops).await?;
     show("committed create", brief(&committed));
     let created = &committed["results"][0]["result"]["result"];
     let (id, version) = (
@@ -133,8 +133,8 @@ async fn main() -> Result<(), Failure> {
         "list on 2026-06-01",
         brief(
             &registry
-                .call(
-                    client,
+                .read(
+                    db,
                     &manager,
                     "core.affiliation.list",
                     &json!({"person_id":person.id,"on":"2026-06-01"}),
@@ -146,8 +146,8 @@ async fn main() -> Result<(), Failure> {
         "list on 2025-06-01 (before it started)",
         brief(
             &registry
-                .call(
-                    client,
+                .read(
+                    db,
                     &manager,
                     "core.affiliation.list",
                     &json!({"person_id":person.id,"on":"2025-06-01"}),
@@ -159,8 +159,8 @@ async fn main() -> Result<(), Failure> {
         "get",
         brief(
             &registry
-                .call(
-                    client,
+                .read(
+                    db,
                     &manager,
                     "core.affiliation.get",
                     &json!({"affiliation_id":id}),
@@ -176,7 +176,7 @@ async fn main() -> Result<(), Failure> {
     }];
     show(
         "reversed dates preview",
-        brief(&plans.preview(&browser, &bad).await?),
+        brief(&plans.preview(db, &browser, &bad).await?),
     );
     let stale = [PlannedOperation {
         key: "core.affiliation.update".into(),
@@ -184,7 +184,7 @@ async fn main() -> Result<(), Failure> {
     }];
     show(
         "stale version preview",
-        brief(&plans.preview(&browser, &stale).await?),
+        brief(&plans.preview(db, &browser, &stale).await?),
     );
     let archived = [PlannedOperation {
         key: "core.affiliation.create".into(),
@@ -192,12 +192,13 @@ async fn main() -> Result<(), Failure> {
     }];
     show(
         "missing company preview",
-        brief(&plans.preview(&browser, &archived).await?),
+        brief(&plans.preview(db, &browser, &archived).await?),
     );
     show(
         "viewer cannot preview a write",
         plans
             .preview(
+                db,
                 &Browser {
                     app: &app,
                     token: &viewer_login.token,
@@ -213,8 +214,8 @@ async fn main() -> Result<(), Failure> {
         key: "core.affiliation.update".into(),
         input: json!({"affiliation_id":id,"version":version,"title":"Senior Advisor","work_phone":"+60 12 0000000","effective_from":"2026-01-01"}),
     }];
-    let _review = plans.preview(&browser, &ops).await?;
-    let updated = plans.commit(&manager, &browser, &ops).await?;
+    let _review = plans.preview(db, &browser, &ops).await?;
+    let updated = plans.commit(db, &manager, &browser, &ops).await?;
     show("committed update", brief(&updated));
     let version = updated["results"][0]["result"]["result"]["version"]
         .as_i64()
@@ -223,8 +224,8 @@ async fn main() -> Result<(), Failure> {
         key: "core.affiliation.end".into(),
         input: json!({"affiliation_id":id,"version":version,"effective_to":"2026-12-31"}),
     }];
-    let _review = plans.preview(&browser, &ops).await?;
-    let ended = plans.commit(&manager, &browser, &ops).await?;
+    let _review = plans.preview(db, &browser, &ops).await?;
+    let ended = plans.commit(db, &manager, &browser, &ops).await?;
     show("committed end", brief(&ended));
     let version = ended["results"][0]["result"]["result"]["version"]
         .as_i64()
@@ -233,17 +234,17 @@ async fn main() -> Result<(), Failure> {
         key: "core.affiliation.unlink".into(),
         input: json!({"affiliation_id":id,"version":version}),
     }];
-    let _review = plans.preview(&browser, &ops).await?;
+    let _review = plans.preview(db, &browser, &ops).await?;
     show(
         "committed unlink",
-        brief(&plans.commit(&manager, &browser, &ops).await?),
+        brief(&plans.commit(db, &manager, &browser, &ops).await?),
     );
     show(
         "list hides unlinked by default",
         brief(
             &registry
-                .call(
-                    client,
+                .read(
+                    db,
                     &manager,
                     "core.affiliation.list",
                     &json!({"person_id":person.id}),
@@ -255,8 +256,8 @@ async fn main() -> Result<(), Failure> {
         "list with include_unlinked",
         brief(
             &registry
-                .call(
-                    client,
+                .read(
+                    db,
                     &manager,
                     "core.affiliation.list",
                     &json!({"person_id":person.id,"include_unlinked":true}),
@@ -264,7 +265,7 @@ async fn main() -> Result<(), Failure> {
                 .await?,
         ),
     );
-    let evidence = client.query_one("SELECT (SELECT count(*) FROM person_affiliations WHERE person_id=$1),(SELECT count(*) FROM base_audit_mutations WHERE auditable_type='affiliation' AND auditable_id=$2),(SELECT count(*) FROM users)", &[&person.id.get(), &id.to_string()]).await?;
+    let evidence = db.get_mut().await?.query_one("SELECT (SELECT count(*) FROM person_affiliations WHERE person_id=$1),(SELECT count(*) FROM base_audit_mutations WHERE auditable_type='affiliation' AND auditable_id=$2),(SELECT count(*) FROM users)", &[&person.id.get(), &id.to_string()]).await?;
     println!(
         "retained affiliations={}, affiliation mutations={}, accounts={}",
         evidence.get::<_, i64>(0),

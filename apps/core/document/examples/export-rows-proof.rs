@@ -18,7 +18,7 @@
 //! `BILIBI_DOCUMENT_EXPORT_DOCUMENTS` (310) is how many documents to file: more
 //! than one list page (300). Set it above 5,000 to see the export's own limit
 //! and its closing line.
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_document::{Documents, Draft, Filter, Source, SERVICE};
 use bilibi_tenancy::Scope;
 use bilibi_ui::download::{DownloadRequest, DownloadService};
@@ -57,30 +57,36 @@ async fn main() -> Result<()> {
         Ok(value) => value.parse()?,
         Err(_) => 310,
     };
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // The administrator files every document, so needs a workplace.
     db.get().await?.batch_execute(
         "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'export_proof_admin','Export Proof Admin','human' WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND i.email='admin@example.test' AND u.person_id IS NOT NULL) RETURNING id),
               u AS (UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING",
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35585")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35585")?;
     let documents = app.services.get::<Documents>(SERVICE)?;
     let files = app.services.get::<DownloadService<Scope, Error>>(FILES)?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin: Scope = app.security.guard(&login.token).await?;
+    let admin: Scope = app.security.guard(db, &login.token).await?;
 
     println!("== filing {size} link documents");
     let mut filed = 0;
     while filed < size {
-        let mut client = app.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(&mut client, admin.mutation_context("core.document.create"))
+            .begin(client, admin.mutation_context("core.document.create"))
             .await?;
         for i in filed..size.min(filed + BATCH) {
             let draft = Draft {
@@ -102,7 +108,7 @@ async fn main() -> Result<()> {
         page_size: 1,
         ..Filter::default()
     };
-    let total = usize::try_from(documents.list(&admin, &filter).await?.total)?;
+    let total = usize::try_from(documents.list(db, &admin, &filter).await?.total)?;
     println!("== the list counts {total} documents for the administrator");
     ensure(
         total >= size,
@@ -113,6 +119,7 @@ async fn main() -> Result<()> {
     let file = files
         .0
         .serve(DownloadRequest {
+            db,
             operation: "export",
             scope: &admin,
             path: &nothing,
@@ -165,6 +172,7 @@ async fn main() -> Result<()> {
     let narrow = files
         .0
         .serve(DownloadRequest {
+            db,
             operation: "export",
             scope: &admin,
             path: &nothing,
@@ -176,8 +184,7 @@ async fn main() -> Result<()> {
         .filter(|l| !l.is_empty())
         .count()
         - 1;
-    let actions = app
-        .db
+    let actions = db
         .get()
         .await?
         .query(

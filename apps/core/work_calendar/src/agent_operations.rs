@@ -11,6 +11,7 @@ use bilibi_agent_api::{
     Channels, Definitions, Error as AgentError, Guide, Handler, Operation, OperationClient,
     OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
+use bilibi_database::Db;
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, RegistryError};
 use bilibi_tenancy::Scope;
@@ -139,9 +140,12 @@ impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         "core/work_calendar"
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
@@ -151,7 +155,7 @@ impl ReadHandler for Read {
             let data = match self {
                 Self::List => {
                     let listing = listing(input)?;
-                    let page = calendars.calendars(scope, &listing).await?;
+                    let page = calendars.calendars(db, scope, &listing).await?;
                     json!({
                         "calendars": page.rows.iter().map(|c| json!({"code": c.code, "name": c.name, "status": c.status, "timezone": c.timezone, "holiday_sets": {"rows": c.holiday_sets.rows, "total": c.holiday_sets.total}})).collect::<Vec<_>>(),
                         "total": page.total, "page": listing.page, "page_size": listing.page_size,
@@ -159,14 +163,14 @@ impl ReadHandler for Read {
                 }
                 Self::HolidaySets => {
                     let listing = listing(input)?;
-                    let page = calendars.holiday_sets(scope, &listing).await?;
+                    let page = calendars.holiday_sets(db, scope, &listing).await?;
                     json!({
                         "holiday_sets": page.rows.iter().map(|s| json!({"code": s.code, "name": s.name, "country_iso": s.country_iso, "admin1_code": s.admin1_code, "installation": s.installation})).collect::<Vec<_>>(),
                         "total": page.total, "page": listing.page, "page_size": listing.page_size,
                     })
                 }
                 Self::Get => calendars
-                    .calendar(scope, code, page(input)?)
+                    .calendar(db, scope, code, page(input)?)
                     .await
                     .map(|calendar: Calendar| calendar.to_json())
                     .map_err(|error| read_refusal(error, "code"))?,
@@ -179,6 +183,7 @@ impl ReadHandler for Read {
                     };
                     calendars
                         .holiday_set(
+                            db,
                             scope,
                             code,
                             optional("from")?,
@@ -192,12 +197,12 @@ impl ReadHandler for Read {
                 Self::Days => {
                     let (from, to) = (date(input, "from")?, date(input, "to")?);
                     let days = calendars
-                        .days(scope, code, from, to)
+                        .days(db, scope, code, from, to)
                         .await
                         .map_err(|error| read_refusal(error, "code"))?;
                     json!({"code": code, "days": days.iter().map(|day| day.to_json()).collect::<Vec<_>>()})
                 }
-                Self::BusinessTime => business_time(calendars, scope, code, input).await?,
+                Self::BusinessTime => business_time(db, calendars, scope, code, input).await?,
             };
             Ok(Output::Data(Data::Json(data)))
         })
@@ -207,6 +212,7 @@ impl ReadHandler for Read {
 /// One arithmetic question on a window loaded around it. `Beyond` is an
 /// answer (`"beyond": true`), not a failure.
 async fn business_time(
+    db: &Db,
     calendars: &WorkCalendars,
     scope: &Scope,
     code: &str,
@@ -255,7 +261,7 @@ async fn business_time(
         ));
     }
     let timetable: Timetable = calendars
-        .timetable(scope, code, from, to)
+        .timetable(db, scope, code, from, to)
         .await
         .map_err(|error| read_refusal(error, "code"))?;
     let answer: Result<Value, TimeError> = match operation {
@@ -353,13 +359,13 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 36).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = calendars()?.db.get().await.map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let pooled = client.sql_client().await?;
+                    self.preview_on(pooled, scope, input).await
                 }
             }
         })

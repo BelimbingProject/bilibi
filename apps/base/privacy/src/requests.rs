@@ -7,6 +7,7 @@
 //! a person who may approve runs it again. An erasure is approved only
 //! through Workflow's shared approval case (`crate::approval`).
 use crate::{Privacy, MONITOR, REQUEST_APPROVE, REQUEST_FAIL, REQUEST_RECEIVE, REQUEST_VIEW};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::{OrganisationId, PersonId};
@@ -805,8 +806,13 @@ impl Privacy {
     /// What every mounted store holds about the request's subject, with each
     /// store's records that match only an email or phone listed one by one,
     /// for the operator to confirm when verifying.
-    pub async fn locate(&self, scope: &Scope, id: i64) -> Result<Vec<(String, String, Located)>> {
-        let mut client = self.db.get().await?;
+    pub async fn locate(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Vec<(String, String, Located)>> {
+        let client = db.get_mut().await?;
         let request = locate_request(&**client, scope, id).await?;
         // Store reads may log authorization decisions; preserve those writes.
         let tx = client.transaction().await?;

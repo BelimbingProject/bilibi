@@ -14,6 +14,7 @@ use super::{
     event, path, render, Pages, Region, INDEX,
 };
 use crate::{Filter, Reference, LIST_CATEGORY};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -63,6 +64,7 @@ pub(crate) struct Panel {
 
 impl Panel {
     pub(crate) async fn new(
+        db: &Db,
         pages: Pages,
         scope: &Scope,
         request: &PageRequest<'_, Scope>,
@@ -75,7 +77,7 @@ impl Panel {
         {
             return Err(Error::Invalid);
         }
-        let uploads = dialog::uploads(pages.documents.upload_limit(scope).await?);
+        let uploads = dialog::uploads(pages.documents.upload_limit(db, scope).await?);
         Ok(Self {
             pages,
             record: record(request.operation, request)?,
@@ -99,8 +101,8 @@ impl Panel {
     }
 
     /// The Quick add, opened for this record when the reader may see it.
-    async fn open_quick(&mut self, scope: &Scope) -> Result<()> {
-        if !self.pages.documents.may_manage(scope).await? {
+    async fn open_quick(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        if !self.pages.documents.may_manage(db, scope).await? {
             self.notice = Some((
                 NoticeKind::Error,
                 "You do not have permission to create documents.".into(),
@@ -110,7 +112,7 @@ impl Panel {
         let fixed = self
             .pages
             .records
-            .resolve(scope, std::slice::from_ref(&self.record))
+            .resolve(db, scope, std::slice::from_ref(&self.record))
             .await?
             .into_iter()
             .next();
@@ -122,20 +124,20 @@ impl Panel {
             return Ok(());
         }
         self.uploads.clear(dialog::UPLOAD);
-        self.quick = Some(QuickDocument::new(&self.pages, scope, fixed).await?);
+        self.quick = Some(QuickDocument::new(db, &self.pages, scope, fixed).await?);
         Ok(())
     }
 
-    async fn view(&self, scope: &Scope) -> Result<Html> {
-        let client = self.pages.db.get().await?;
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<Html> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "documents").await?;
-        drop(client);
 
         let anchor = &self.anchor;
         let page = self
             .pages
             .documents
             .list(
+                db,
                 scope,
                 &Filter {
                     related: Some(self.record.clone()),
@@ -144,13 +146,13 @@ impl Panel {
                 },
             )
             .await?;
-        let clock = self.pages.clock(scope).await?;
+        let clock = self.pages.clock(db, scope).await?;
         let mut rows = Vec::with_capacity(page.entries.len());
         for d in &page.entries {
             let id = d.id.to_string();
             let category = self
                 .pages
-                .label(scope, LIST_CATEGORY, d.category.as_deref())
+                .label(db, scope, LIST_CATEGORY, d.category.as_deref())
                 .await?;
             rows.push(
                 FlexRow::new(&id)
@@ -179,7 +181,7 @@ impl Panel {
         }
         let list = format!("{INDEX}?related={}:{}", self.record.kind, self.record.id);
         let mut actions = Html::EMPTY;
-        if self.pages.documents.may_manage(scope).await? {
+        if self.pages.documents.may_manage(db, scope).await? {
             actions.push(&render(Button {
                 id: &format!("{anchor}-quick"),
                 button_type: "button",
@@ -264,11 +266,11 @@ impl LiveState<Scope, Error> for Panel {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
-                self.handle(request.scope, request.credential, value)
+                self.handle(request.db, request.scope, request.credential, value)
                     .await?;
             }
             Ok(LiveBody {
-                html: self.view(request.scope).await?.to_string(),
+                html: self.view(request.db, request.scope).await?.to_string(),
                 ..LiveBody::default()
             })
         })
@@ -279,7 +281,13 @@ impl LiveState<Scope, Error> for Panel {
 }
 
 impl Panel {
-    async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let name = event(value)?;
         if let Some(quick) = &mut self.quick {
             if quick.event(name, value)? {
@@ -292,10 +300,10 @@ impl Panel {
                     .map_err(Error::refused)?;
                 self.columns.handle(&values);
             }
-            "quick" => self.open_quick(scope).await?,
+            "quick" => self.open_quick(db, scope).await?,
             "close_quick" => {
                 if let Some(mut quick) = self.quick.take() {
-                    quick.discard(&self.pages, scope).await;
+                    quick.discard(db, &self.pages, scope).await;
                 }
                 self.uploads.clear(dialog::UPLOAD);
             }
@@ -305,7 +313,7 @@ impl Panel {
                     return Ok(());
                 };
                 if let Some(added) = quick
-                    .submit(&pages, scope, credential, &mut self.uploads, value)
+                    .submit(db, &pages, scope, credential, &mut self.uploads, value)
                     .await?
                 {
                     self.quick = None;

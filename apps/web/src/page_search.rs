@@ -1,6 +1,7 @@
 //! Page navigation results shared by the top bar and agent discovery.
 use crate::App;
 use bilibi_base::{authz, menu, tenancy};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::contributions::{Access, Method, PageSection, Route, Viewer};
 use bilibi_tenancy::Scope;
@@ -269,6 +270,7 @@ fn search_query(text: &str) -> String {
 
 /// Agent discovery reads the same authorized page list with a bounded result set.
 pub(crate) async fn hits(
+    db: &Db,
     app: &App,
     scope: &Scope,
     words: &str,
@@ -278,7 +280,7 @@ pub(crate) async fn hits(
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    let client = app.db.get().await?;
+    let client = db.get().await?;
     let capabilities = authz::effective_capabilities(&**client, scope).await?;
     let owner = match tenancy::prove_owner(&**client, scope).await {
         Ok(_) => true,
@@ -295,13 +297,12 @@ pub(crate) async fn hits(
             bilibi_company::platform_operator_company(&**client).await,
             Ok(None)
         );
-    drop(client);
     let manage_instance = operator
         && capabilities.contains(bilibi_base::system::INSTANCE_MANAGE)
         && app
             .services
             .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)?
-            .is_core_administrator(scope)
+            .is_core_administrator(db, scope)
             .await?;
     let tree = app.menu.visible_staff_tree(&capabilities, owner);
     let viewer = Viewer {

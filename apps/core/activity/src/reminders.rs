@@ -79,7 +79,6 @@ struct Reminded {
 
 pub(crate) struct Sweep {
     pub schedule: Arc<Schedule>,
-    pub db: Db,
     pub authentication: Arc<Authentication>,
     pub notifications: Arc<NotificationBoundary>,
     pub settings: Arc<Settings>,
@@ -92,9 +91,14 @@ pub(crate) struct Sweep {
     pub origin: String,
 }
 impl Handler for Sweep {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
-            match self.sweep(execution).await {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
+            match self.sweep(db, execution).await {
                 Ok(()) => Outcome::Completed,
                 Err(error) => {
                     bilibi_module_registry::server_log!(
@@ -110,10 +114,10 @@ impl Handler for Sweep {
 impl Sweep {
     /// Finds what is due now in the job's tenant (level-triggered: a missed
     /// minute is caught by the next run) and reminds each assignee once.
-    async fn sweep(&self, execution: &Execution) -> Result<()> {
+    async fn sweep(&self, db: &mut Db, execution: &Execution) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Internal)?;
         let (minutes, email) = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             let minutes = self
                 .settings
                 .get(&**client, scope, Target::Tenant, REMINDER_MINUTES)
@@ -132,7 +136,7 @@ impl Sweep {
         };
         let mut reminded = Vec::new();
         for _ in 0..BATCHES {
-            let batch = self.batch(execution, minutes, email).await?;
+            let batch = self.batch(db, execution, minutes, email).await?;
             let full = batch.len() as i64 == BATCH;
             reminded.extend(batch);
             if !full {
@@ -143,9 +147,9 @@ impl Sweep {
         // transaction. The bell already holds each one; a refused message is
         // logged and not sent again.
         for reminder in reminded.iter().filter(|r| r.email) {
-            self.mail(execution.tenant(), reminder).await;
+            self.mail(db, execution.tenant(), reminder).await;
             if reminder.kind.timed() {
-                self.queue_guests(execution.tenant(), reminder).await;
+                self.queue_guests(db, execution.tenant(), reminder).await;
             }
         }
         Ok(())
@@ -156,14 +160,15 @@ impl Sweep {
     /// several offsets due at once (the sweep was down) is reminded once.
     async fn batch(
         &self,
+        db: &mut Db,
         execution: &Execution,
         minutes: i64,
         email: bool,
     ) -> Result<Vec<Reminded>> {
         let tenant = execution.tenant();
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = execution
-            .begin(&mut client, "core.activity.reminders")
+            .begin(&mut *client, "core.activity.reminders")
             .await?;
         // The tenant's lead time is the one reminder of an activity with no
         // offsets of its own; `reminders_sent` marks it -1, so changing the
@@ -267,8 +272,8 @@ impl Sweep {
     /// with someone to remind) as the assignee, else the creator: the job
     /// asks every invitation gate as that person, as an invitation does. A
     /// failure is logged and not retried, like the assignee's email.
-    async fn queue_guests(&self, tenant: i64, reminder: &Reminded) {
-        if let Err(error) = self.try_queue_guests(tenant, reminder).await {
+    async fn queue_guests(&self, db: &mut Db, tenant: i64, reminder: &Reminded) {
+        if let Err(error) = self.try_queue_guests(db, tenant, reminder).await {
             bilibi_module_registry::server_log!(
                 Error,
                 "error: activity {} guest reminders could not be queued: {error}",
@@ -276,11 +281,11 @@ impl Sweep {
             );
         }
     }
-    async fn try_queue_guests(&self, tenant: i64, reminder: &Reminded) -> Result<()> {
+    async fn try_queue_guests(&self, db: &mut Db, tenant: i64, reminder: &Reminded) -> Result<()> {
         let Some(due) = reminder.due else {
             return Ok(());
         };
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let anyone = client
             .query_opt(
                 "SELECT 1 FROM core_activity_guests WHERE tenant_id=$1 AND activity_id=$2 AND guest_user_id IS NULL AND response<>'declined' AND invite_sent_at IS NOT NULL LIMIT 1",
@@ -302,7 +307,7 @@ impl Sweep {
             let mut tx = self
                 .mutations
                 .begin(
-                    &mut client,
+                    &mut *client,
                     scope.mutation_context("core.activity.guest_reminders"),
                 )
                 .await?;
@@ -322,8 +327,8 @@ impl Sweep {
 
     /// Emails one reminder to its assignee: the kind, title and when, and a
     /// link to the activity. Notes and the description stay in Bilibi.
-    async fn mail(&self, tenant: i64, reminder: &Reminded) {
-        let Ok(client) = self.db.get().await else {
+    async fn mail(&self, db: &mut Db, tenant: i64, reminder: &Reminded) {
+        let Ok(client) = db.get().await else {
             return;
         };
         // An assignee who can no longer sign in is not mailed.
@@ -371,7 +376,7 @@ impl Sweep {
                 ),
             )
             .await;
-        drop(client);
+        db.release();
         let Ok(wording) = wording else {
             bilibi_module_registry::server_log!(
                 Error,
@@ -391,7 +396,7 @@ impl Sweep {
         );
         if self
             .mailer
-            .deliver_linked_for(tenant, &message, Some(&link))
+            .deliver_linked_for(db, tenant, &message, Some(&link))
             .await
             .is_err()
         {
@@ -418,15 +423,14 @@ fn what(kind: Kind) -> &'static str {
 /// of and have not declined. A row opens the related record when the reader
 /// may view it, else the activity.
 pub(crate) struct Todos {
-    pub db: Db,
     pub authentication: Arc<Authentication>,
     pub records: Arc<Records>,
 }
 impl TodoSource for Todos {
-    fn read<'a>(&'a self, scope: &'a Scope) -> TodoFuture<'a> {
+    fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope) -> TodoFuture<'a> {
         Box::pin(async move {
             let (rows, count) = {
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 let scope = self.authentication.reprove(&**client, scope).await?;
                 if !holds_proof(&**client, &scope, VIEW).await? {
                     return Ok(TodoList::default());
@@ -457,7 +461,7 @@ impl TodoSource for Todos {
                     ))
                 })
                 .collect();
-            let named = self.records.resolve(scope, &related).await?;
+            let named = self.records.resolve(db, scope, &related).await?;
             let mut named = named.into_iter();
             let mut items = Vec::with_capacity(rows.len());
             for row in &rows {

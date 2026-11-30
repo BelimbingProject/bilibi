@@ -1,6 +1,7 @@
 //! The installed-principal section of the shared automation administration page.
 use super::*;
 use crate::principals::{LIST, SET};
+use bilibi_database::Db;
 use bilibi_ui::{Fact, Facts, Modal};
 
 #[derive(Template)]
@@ -57,7 +58,7 @@ fn token(principal: &str, capability: &str, rule: &str, expected: &str) -> Strin
 impl State {
     pub(super) async fn principal_event(
         &mut self,
-        request: &LiveRequest<'_, Scope>,
+        request: &mut LiveRequest<'_, Scope>,
         value: &Value,
     ) -> Result<bool> {
         let event = text(&value["type"]);
@@ -89,7 +90,7 @@ impl State {
                     event,
                     contract: SET,
                 };
-                match self.pages.contracts.preview(&call, input.clone()).await {
+                match self.pages.contracts.preview(request.db, &call, input.clone()).await {
                     Ok(reply) if reply["valid"] == true => {
                         let facts = reply["results"][0]["preview"]["result"].clone();
                         self.pending = None;
@@ -114,7 +115,7 @@ impl State {
                 match self
                     .pages
                     .contracts
-                    .commit(&call, review.input.clone())
+                    .commit(request.db, &call, review.input.clone())
                     .await
                 {
                     Ok(_) => {
@@ -136,11 +137,16 @@ impl State {
         Ok(true)
     }
 
-    pub(super) async fn principal_card(&mut self, scope: &Scope, search: &str) -> Result<Html> {
+    pub(super) async fn principal_card(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        search: &str,
+    ) -> Result<Html> {
         let reply = self
             .pages
             .contracts
-            .read(scope, LIST, &json!({}))
+            .read(db, scope, LIST, &json!({}))
             .await
             .map_err(backend)?;
         let mut rows = Vec::new();
@@ -236,11 +242,11 @@ impl State {
         })
     }
 
-    pub(super) async fn principal_dialog(&self) -> Result<Html> {
+    pub(super) async fn principal_dialog(&self, db: &Db) -> Result<Html> {
         let Some(review) = &self.principals.pending else {
             return Ok(Html::EMPTY);
         };
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let instance = bilibi_system::Instance::resolve(&self.pages.settings, &**client).await?;
         let mut body = instance
             .banner("principal-review-instance", "")

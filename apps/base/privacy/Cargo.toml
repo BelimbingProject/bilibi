@@ -27,7 +27,6 @@ bilibi-step-up.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 bilibi-workflow.workspace = true
-deadpool-postgres.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 serde.workspace = true
@@ -37,6 +36,7 @@ tokio-postgres.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+bilibi-database-pool.workspace = true
 hmac.workspace = true
 sha1.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }

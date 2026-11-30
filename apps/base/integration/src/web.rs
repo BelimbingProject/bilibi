@@ -94,7 +94,6 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub integration: Arc<Integration>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
@@ -266,12 +265,17 @@ impl Index {
 
     /// The address the page opened with: the list state and, through
     /// `PageColumns`, the arrangement it carries or the account's memory.
-    async fn open(&mut self, scope: &Scope, query: &HashMap<String, String>) -> Result<()> {
-        self.columns.from_params(scope, query).await
+    async fn open(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<()> {
+        self.columns.from_params(db, scope, query).await
     }
 
-    async fn clock(&self, scope: &Scope) -> Result<Clock> {
-        let client = self.pages.db.get().await?;
+    async fn clock(&self, db: &Db, scope: &Scope) -> Result<Clock> {
+        let client = db.get().await?;
         let display = self.pages.context(&**client, scope).await?;
         Ok(display.clock(self.browser_zone.as_deref(), Timestamp::now()))
     }
@@ -374,9 +378,9 @@ impl Index {
         Ok(row)
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        self.columns.refresh_views(scope).await?;
-        let client = self.pages.db.get().await?;
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.refresh_views(db, scope).await?;
+        let client = db.get().await?;
         let display = self.pages.context(&**client, scope).await?;
         let clock = display.clock(self.browser_zone.as_deref(), Timestamp::now());
         let period = Period::parse(|key| self.period_params.get(key).cloned(), clock.today);
@@ -420,7 +424,7 @@ impl Index {
         };
         if self.reload {
             let keys: Vec<Value> = page.entries.iter().map(|row| json!(row.id)).collect();
-            self.columns.load(scope, &keys, &display).await?;
+            self.columns.load(db, scope, &keys, &display).await?;
             self.reload = false;
         }
         let hrefs: Vec<(String, &str, &str)> = DIRECTIONS
@@ -497,7 +501,13 @@ impl Index {
         view.render().map_err(|_| Error::Internal)
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let kind = get("type").ok_or(Error::Invalid)?;
         match kind {
@@ -520,6 +530,7 @@ impl Index {
                 match self
                     .columns
                     .handle(
+                        db,
                         scope,
                         &PageColumns::event_values(value)?,
                         bilibi_grid::ViewCaller {
@@ -543,7 +554,7 @@ impl Index {
                 self.reload = true;
             }
             _ => {
-                let clock = self.clock(scope).await?;
+                let clock = self.clock(db, scope).await?;
                 match self
                     .filter
                     .event_checked(kind, value, &clock)
@@ -575,14 +586,15 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Params(values) => {
                     self.list = parse(values)?;
                     self.period_params = period_params(values);
-                    self.open(request.scope, values).await?;
+                    self.open(request.db, request.scope, values).await?;
                     self.reload = true;
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.query(),
@@ -626,8 +638,8 @@ impl Show {
         })
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let exchange = self
             .pages
             .integration
@@ -695,11 +707,11 @@ impl Show {
     }
 
     /// `Some(path)` is a full navigation after a completed deletion.
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<Option<String>> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<Option<String>> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "payload" => {
-                let client = self.pages.db.get().await?;
+                let client = db.get().await?;
                 match self
                     .pages
                     .integration
@@ -718,11 +730,11 @@ impl Show {
             "cancel_delete" => self.confirming = false,
             "delete" => {
                 self.confirming = false;
-                let mut client = self.pages.db.get().await?;
+                let client = db.get_mut().await?;
                 match self
                     .pages
                     .integration
-                    .delete(&mut client, scope, &self.id)
+                    .delete(&mut *client, scope, &self.id)
                     .await
                 {
                     Ok(()) => {
@@ -750,7 +762,7 @@ impl LiveState<Scope, Error> for Show {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => return Err(Error::Invalid),
                 LiveInput::Event(value) => {
-                    if let Some(to) = self.event(request.scope, value).await? {
+                    if let Some(to) = self.event(request.db, request.scope, value).await? {
                         return Ok(LiveBody {
                             redirect: Some(to),
                             flash: self.flash.take(),
@@ -759,7 +771,7 @@ impl LiveState<Scope, Error> for Show {
                     }
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 ..LiveBody::default()
@@ -796,12 +808,12 @@ impl Page<Scope, Error> for Pages {
             let html = match request.operation {
                 "exchanges" => {
                     let mut index = Index::new(self.clone(), request.query)?;
-                    index.open(scope, request.query).await?;
-                    index.render(scope).await?
+                    index.open(request.db, scope, request.query).await?;
+                    index.render(request.db, scope).await?
                 }
                 "exchange" => {
                     Show::new(self.clone(), exchange_id(&request)?)
-                        .render(scope)
+                        .render(request.db, scope)
                         .await?
                 }
                 _ => return Err(Error::NotFound),
@@ -820,7 +832,7 @@ impl Page<Scope, Error> for Pages {
                 "exchanges" => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
                     let mut index = Index::new(self.clone(), request.query)?;
-                    index.open(scope, request.query).await?;
+                    index.open(request.db, scope, request.query).await?;
                     Box::new(index)
                 }
                 "exchange" => Box::new(Show::new(self.clone(), exchange_id(&request)?)),

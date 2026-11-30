@@ -33,6 +33,7 @@ uuid.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+bilibi-database-pool.workspace = true
 bilibi-web.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-base = { path = ".." }

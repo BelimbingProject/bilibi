@@ -4,6 +4,7 @@
 //! open invitation; sending it again replaces it with the new roles.
 use super::*;
 use crate::{contributions::INVITE, FieldError, InvitationError, InvitationInput};
+use bilibi_database::Db;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     BackLink, Button, ButtonVariant, Choice, Field, Header, InputKind, MultiSelect, PageVariant,
@@ -56,18 +57,18 @@ impl Invite {
     /// Fills the form from the open invitation `?user=` names and notes the
     /// roles it carries that this inviter may not give; one no longer open
     /// leaves it blank.
-    async fn start_from_invitation(&mut self, scope: &Scope) -> Result<()> {
+    async fn start_from_invitation(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let Some(user) = self.again.take() else {
             return Ok(());
         };
         match self
             .pages
             .users
-            .pending_member_invitation(scope, user)
+            .pending_member_invitation(db, scope, user)
             .await
         {
             Ok(Some((mut input, named))) => {
-                let offered = self.grantable_roles(scope).await?;
+                let offered = self.grantable_roles(db, scope).await?;
                 self.withheld = named
                     .into_iter()
                     .filter(|(id, _)| !offered.iter().any(|offer| offer.id == *id))
@@ -104,9 +105,10 @@ impl Invite {
 
     async fn grantable_roles(
         &self,
+        db: &Db,
         scope: &Scope,
     ) -> Result<Vec<bilibi_authz::roles::RoleSummary>> {
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         self.pages.users.grantable_roles(&**client, scope).await
     }
 
@@ -123,12 +125,11 @@ impl Invite {
         )
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.pages.db.get().await?;
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
-        drop(client);
-        let can_invite = self.pages.allowed(scope, INVITE).await?;
-        let roles = self.grantable_roles(scope).await?;
+        let can_invite = self.pages.allowed(db, scope, INVITE).await?;
+        let roles = self.grantable_roles(db, scope).await?;
         let field = |key: &str, label: &str| {
             let field = Field::in_form("invitation", key)
                 .id(format!("invitation-{key}"))
@@ -239,14 +240,15 @@ impl Invite {
 impl LiveState<Scope, Error> for Invite {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.start_from_invitation(request.scope).await?;
+            self.start_from_invitation(request.db, request.scope)
+                .await?;
             if let LiveInput::Event(value) = request.input {
                 let action = event(value)?;
                 if !["validate", "invite"].contains(&action) {
                     return Err(Error::Invalid);
                 }
                 if self.invited {
-                    return self.view(request.scope).await;
+                    return self.view(request.db, request.scope).await;
                 }
                 let fields = bilibi_ui::params::form_values_checked(
                     value,
@@ -272,22 +274,22 @@ impl LiveState<Scope, Error> for Invite {
                 self.notice.clear();
                 if action == "invite" {
                     if !self.withheld.is_empty() {
-                        return self.view(request.scope).await;
+                        return self.view(request.db, request.scope).await;
                     }
                     let offered = self
-                        .grantable_roles(request.scope)
+                        .grantable_roles(request.db, request.scope)
                         .await?
                         .into_iter()
                         .map(|role| role.id)
                         .collect::<Vec<_>>();
                     if self.input.roles.iter().any(|role| !offered.contains(role)) {
                         self.notice = "One of those roles can no longer be assigned.".into();
-                        return self.view(request.scope).await;
+                        return self.view(request.db, request.scope).await;
                     }
                     match self
                         .pages
                         .users
-                        .invite_member(request.scope, &self.input)
+                        .invite_member(request.db, request.scope, &self.input)
                         .await
                     {
                         Ok(_) => {
@@ -314,7 +316,7 @@ impl LiveState<Scope, Error> for Invite {
                     self.errors = crate::memberships::validate_invitation_input(&self.input);
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

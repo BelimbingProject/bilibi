@@ -22,26 +22,27 @@ const SOURCE: Provenance = Provenance {
 };
 
 struct LocateWorker {
-    db: Arc<Db>,
     contracts: Arc<JobContracts>,
 }
 
 impl Handler for LocateWorker {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
-            let Ok(mut connection) = self.db.get().await else {
+            // The job's unit holds the pool's only connection; the read runs
+            // on it and never asks for another (ADR 36).
+            if db.get().await.is_err() {
                 return Outcome::Cancel("no_connection");
-            };
-            assert_eq!(self.db.status().max_size, 1);
-            assert_eq!(self.db.status().available, 0);
+            }
+            assert_eq!(db.status().max_size, 1);
+            assert_eq!(db.status().available, 0);
             let result = self
                 .contracts
-                .read(
-                    &mut **connection,
-                    execution,
-                    "base.privacy.request.locate",
-                    &args,
-                )
+                .read(db, execution, "base.privacy.request.locate", &args)
                 .await;
             match result {
                 Ok(answer)
@@ -75,7 +76,6 @@ inventory::submit! { Module {
     dependencies: &["base/agent_api", "base/database", "base/privacy", "base/queue"],
     migrations: &[], services: &[Service { id: SERVICE, factory: |services| {
         Ok(Arc::new(HandlerService(Arc::new(LocateWorker {
-            db: services.get("base/database.pool")?,
             contracts: services.get(bilibi_agent_api::job::SERVICE)?,
         }))))
     }}],
@@ -91,18 +91,19 @@ inventory::submit! { Contribution::new(bilibi_queue::HANDLERS, WORKER, SOURCE, &
 }) }
 
 pub(super) async fn run(
+    pool: &bilibi_database_pool::Pool,
     app: &bilibi_web::App,
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     privacy: &Privacy,
     boundary: &MutationBoundary,
 ) -> Result<()> {
     let queue = app.services.get::<Queue>(bilibi_queue::SERVICE)?;
-    let mut client = db.get().await?;
-    super::case_files::install(&client, app.services.get("base/media.store")?).await?;
+    let client = db.get_mut().await?;
+    super::case_files::install(client, app.services.get("base/media.store")?).await?;
     let request = privacy
         .receive(
-            &mut client,
+            client,
             scope,
             NewRequest {
                 kind: RequestKind::Access,
@@ -113,20 +114,18 @@ pub(super) async fn run(
         )
         .await?;
     let mut tx = boundary
-        .begin(
-            &mut client,
-            scope.mutation_context("privacy.walkthrough.locate"),
-        )
+        .begin(client, scope.mutation_context("privacy.walkthrough.locate"))
         .await?;
     let id = queue
         .enqueue_for(&mut tx, scope, WORKER, json!({"id": request.id}))
         .await?
         .id();
     tx.commit().await?;
-    drop(client);
+    db.release();
 
     let executor = Executor::from_services(
         &app.services,
+        pool,
         Config {
             concurrency: 1,
             ..Config::default()
@@ -134,12 +133,12 @@ pub(super) async fn run(
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(executor.run(stopped));
+    // The walkthrough watches on its own connection, outside the pool: the
+    // job's unit takes the pool's only one.
+    let checking = bilibi_walkthrough_fixture::checking().await?;
     let status = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let status = {
-                let client = db.get().await?;
-                bilibi_queue::lookup(&**client, scope.tenant(), id).await?
-            };
+            let status = bilibi_queue::lookup(&**checking, scope.tenant(), id).await?;
             if status.state.terminal() {
                 break Ok::<_, bilibi_database::Error>(status);
             }

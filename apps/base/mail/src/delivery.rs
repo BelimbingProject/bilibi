@@ -53,7 +53,9 @@ pub type ObserveFuture<'a> = Pin<Box<dyn Future<Output = Result<bool>> + Send + 
 /// record's tenant itself and trusts nothing in the report.
 pub struct Observer {
     pub kind: &'static str,
-    pub observe: for<'a> fn(&'a str, &'a DeliveryReport) -> ObserveFuture<'a>,
+    /// Runs on the report's unit of work (ADR 36), which the host opened.
+    pub observe:
+        for<'a> fn(&'a mut bilibi_database::Db, &'a str, &'a DeliveryReport) -> ObserveFuture<'a>,
 }
 
 pub(crate) fn validate(
@@ -72,9 +74,13 @@ pub(crate) fn validate(
     Ok(())
 }
 
+/// An observer's hook: the report on the report's unit of work.
+type Observe =
+    for<'a> fn(&'a mut bilibi_database::Db, &'a str, &'a DeliveryReport) -> ObserveFuture<'a>;
+
 /// The one door an adapter reports through.
 pub struct DeliveryReports {
-    observers: BTreeMap<&'static str, for<'a> fn(&'a str, &'a DeliveryReport) -> ObserveFuture<'a>>,
+    observers: BTreeMap<&'static str, Observe>,
 }
 impl DeliveryReports {
     pub(crate) fn from_inventory() -> Self {
@@ -92,7 +98,11 @@ impl DeliveryReports {
     /// Hands a report to the owner its reference names. `Ok(false)`: no owner
     /// of that kind, or the owner holds no such record (an old or foreign
     /// message); the adapter ignores it. A malformed report is `Invalid`.
-    pub async fn report(&self, report: &DeliveryReport) -> Result<bool> {
+    pub async fn report(
+        &self,
+        db: &mut bilibi_database::Db,
+        report: &DeliveryReport,
+    ) -> Result<bool> {
         let well_formed = report.reference.len() <= REFERENCE_MAX
             && report.address.len() <= ADDRESS_MAX
             && !report.reference.chars().any(char::is_control)
@@ -105,6 +115,6 @@ impl DeliveryReports {
         };
         let mut report = report.clone();
         report.detail = report.detail.chars().take(DETAIL_MAX).collect();
-        observe(record, &report).await
+        observe(db, record, &report).await
     }
 }

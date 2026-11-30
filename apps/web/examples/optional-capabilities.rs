@@ -201,17 +201,17 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_OPTIONAL_PROOF").as_deref() != Ok("disposable") {
         return Err("set BILIBI_OPTIONAL_PROOF=disposable for the live decisions".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "https://optional-proof.localhost")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "https://optional-proof.localhost")?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    grants.reconcile(db).await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let client: &tokio_postgres::Client = &client;
     let worker = SystemScope::rehydrate(client, 1, Some(PRINCIPAL)).await?;
     for key in [RUN, USE, ABSENT_USE] {
@@ -244,7 +244,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     let admin = auth.authenticate(client, 1, 4, String::new()).await?;
     grants
-        .set_system(&admin, PRINCIPAL, USE, Some(false))
+        .set_system(db, &admin, PRINCIPAL, USE, Some(false))
         .await?;
     let denied = decide_system(client, &worker, USE).await?;
     println!(
@@ -252,11 +252,11 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         if denied.allowed { "allow" } else { "deny" },
         denied.reason
     );
-    grants.set_system(&admin, PRINCIPAL, USE, None).await?;
+    grants.set_system(db, &admin, PRINCIPAL, USE, None).await?;
     println!(
         "set_system for {ABSENT_USE}: {:?}",
         grants
-            .set_system(&admin, PRINCIPAL, ABSENT_USE, Some(true))
+            .set_system(db, &admin, PRINCIPAL, ABSENT_USE, Some(true))
             .await
             .err()
     );

@@ -5,7 +5,6 @@ use bilibi_agent_api::{
     reach, Registry, SearchOptions,
 };
 use bilibi_authz::grants::Grants;
-use bilibi_database::pool;
 use serde_json::json;
 use std::collections::HashSet;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -16,33 +15,42 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_AGENT_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_AGENT_DEMO=disposable for this walkthrough".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35571")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35571")?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     let admin_login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
     let viewer_login = app
         .user
-        .login("viewer@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "viewer@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
     let other_login = app
         .user
         .login(
+            db,
             "manager@other.example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
-    let admin = app.security.guard(&admin_login.token).await?;
-    let viewer = app.security.guard(&viewer_login.token).await?;
-    let other = app.security.guard(&other_login.token).await?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let client: &mut tokio_postgres::Client = &mut client;
+    let admin = app.security.guard(db, &admin_login.token).await?;
+    let viewer = app.security.guard(db, &viewer_login.token).await?;
+    let other = app.security.guard(db, &other_login.token).await?;
+    let client = db.get_mut().await?;
+    let client: &mut tokio_postgres::Client = client;
     let key = "base.agent_api.reference.read";
     let cap = "base.agent-api.reference.view";
     println!(
@@ -88,7 +96,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!(
         "read: {}",
         registry
-            .call(client, &admin, key, &json!({"message":"Runtime reference"}))
+            .read(db, &admin, key, &json!({"message":"Runtime reference"}))
             .await?
     );
     for input in [
@@ -101,27 +109,27 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ] {
         println!(
             "invalid input {input}: {:?}",
-            registry.call(client, &admin, key, &input).await
+            registry.read(db, &admin, key, &input).await
         );
     }
-    println!("valid schema sample: {}",registry.call(client,&admin,key,&json!({"sample":{"label":"reference","enabled":true,"amount":1.5,"date":"2026-10-14","at":"2026-10-14T12:00:00+08:00","email":"reference@example.test","tags":["example"]}})).await?);
+    println!("valid schema sample: {}",registry.read(db, &admin,key,&json!({"sample":{"label":"reference","enabled":true,"amount":1.5,"date":"2026-10-14","at":"2026-10-14T12:00:00+08:00","email":"reference@example.test","tags":["example"]}})).await?);
     println!(
         "unknown: {:?}",
         registry
-            .call(client, &admin, "uninstalled.operation", &json!({}))
+            .read(db, &admin, "uninstalled.operation", &json!({}))
             .await
     );
     println!(
         "write: {:?}",
         registry
-            .call(client, &admin, "base.agent_api.reference.write", &json!({}))
+            .read(db, &admin, "base.agent_api.reference.write", &json!({}))
             .await
     );
     println!(
         "viewer browse: {}",
         json!(
             registry
-                .search(client, &viewer, "", SearchOptions::default())
+                .search(&**db.get().await?, &viewer, "", SearchOptions::default())
                 .await?
         )
     );
@@ -130,7 +138,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         json!(
             registry
                 .search(
-                    client,
+                    &**db.get().await?,
                     &viewer,
                     "",
                     SearchOptions {
@@ -143,20 +151,21 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "viewer describe: {:?}",
-        registry.describe(client, &viewer, key).await
+        registry.describe(&**db.get().await?, &viewer, key).await
     );
     println!(
         "viewer guide: {:?}",
         registry
-            .guide(client, &viewer, "base.agent_api.reference")
+            .guide(&**db.get().await?, &viewer, "base.agent_api.reference")
             .await
     );
     println!(
         "viewer call: {:?}",
-        registry.call(client, &viewer, key, &json!({})).await
+        registry.read(db, &viewer, key, &json!({})).await
     );
     grants
         .set_direct(
+            db,
             &admin,
             viewer.user(),
             cap,
@@ -167,19 +176,22 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!(
         "viewer granted: {}",
-        registry.call(client, &viewer, key, &json!({})).await?
+        registry.read(db, &viewer, key, &json!({})).await?
     );
     println!(
         "other tenant remains denied: {:?}",
-        registry.call(client, &other, key, &json!({})).await
+        registry.read(db, &other, key, &json!({})).await
     );
-    grants.set_direct(&admin, viewer.user(), cap, None).await?;
+    grants
+        .set_direct(db, &admin, viewer.user(), cap, None)
+        .await?;
     println!(
         "viewer revoked, same sealed scope: {:?}",
-        registry.call(client, &viewer, key, &json!({})).await
+        registry.read(db, &viewer, key, &json!({})).await
     );
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             cap,
@@ -188,20 +200,22 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!(
         "admin deny overrides grant_all: {:?}",
-        registry.call(client, &admin, key, &json!({})).await
+        registry.read(db, &admin, key, &json!({})).await
     );
     println!(
         "admin deny hidden from discovery: {}",
         json!(
             registry
-                .search(client, &admin, "", SearchOptions::default())
+                .search(&**db.get().await?, &admin, "", SearchOptions::default())
                 .await?
         )
     );
-    grants.set_direct(&admin, admin.user(), cap, None).await?;
+    grants
+        .set_direct(db, &admin, admin.user(), cap, None)
+        .await?;
     println!(
         "impersonation absent from admin reach: {}",
-        reach::capabilities(client, &admin)
+        reach::capabilities(&**db.get().await?, &admin)
             .await?
             .iter()
             .any(|key| reach::impersonation(key))
@@ -217,17 +231,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         total: 1,
     });
     println!("restricted page envelope: {}", page.envelope(key));
-    for row in client.query("SELECT allowed,reason,count(*) FROM authz_decision_log WHERE capability LIKE 'base.agent-api.%' GROUP BY allowed,reason ORDER BY reason",&[]).await? {
+    for row in db.get_mut().await?.query("SELECT allowed,reason,count(*) FROM authz_decision_log WHERE capability LIKE 'base.agent-api.%' GROUP BY allowed,reason ORDER BY reason",&[]).await? {
         println!("decision allowed={} reason={} count={}",row.get::<_,bool>(0),row.get::<_,String>(1),row.get::<_,i64>(2));
     }
     app.user
-        .logout(&admin_login.token, &admin_login.csrf)
+        .logout(db, &admin_login.token, &admin_login.csrf)
         .await?;
     app.user
-        .logout(&viewer_login.token, &viewer_login.csrf)
+        .logout(db, &viewer_login.token, &viewer_login.csrf)
         .await?;
     app.user
-        .logout(&other_login.token, &other_login.csrf)
+        .logout(db, &other_login.token, &other_login.csrf)
         .await?;
     println!("Walkthrough complete; temporary grants and sessions removed.");
     Ok(())

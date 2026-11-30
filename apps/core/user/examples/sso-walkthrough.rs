@@ -1,7 +1,6 @@
 //! Install the repository walkthrough fixture into a migrated disposable DB.
 //! Exercise company-scoped SSO configuration through the real facade; run the
 //! local Keycloak and browser steps in ../sso.md.
-use bilibi_database::pool;
 use bilibi_user::{IdentityConfiguration, UserService};
 use serde_json::json;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -30,14 +29,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "set BILIBI_SSO_WALKTHROUGH=disposable with a fresh migrated DATABASE_URL".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN")?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let users = app.services.get::<UserService>("core/user.accounts")?;
     let mut login = if let Ok(token) = std::env::var("BILIBI_SSO_SESSION_TOKEN") {
         bilibi_user::Login {
@@ -48,6 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         users
             .login(
+                db,
                 &std::env::var("BILIBI_SSO_ADMIN_EMAIL").unwrap_or_else(|_| "ai@agent.my".into()),
                 bilibi_walkthrough_fixture::PASSWORD,
             )
@@ -56,6 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if login.pending {
         login = users
             .complete_sign_in(
+                db,
                 &login.token,
                 &login.csrf,
                 "core.user.authenticator",
@@ -67,7 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let scope = app
         .security
-        .guard(&login.token)
+        .guard(db, &login.token)
         .await
         .map_err(|_| "admitted administrator session scope failed")?;
     // The shared fixture has no instance-role seed. Select Dev explicitly for
@@ -76,10 +79,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let settings = app
             .services
             .get::<bilibi_settings::Settings>("base/settings.store")?;
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = users
             .mutations
-            .begin(&mut client, scope.mutation_context("walkthrough.instance"))
+            .begin(client, scope.mutation_context("walkthrough.instance"))
             .await?;
         settings
             .put(
@@ -95,14 +98,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::var("BILIBI_SSO_CASE").unwrap_or_default();
     match mode.as_str() {
         "mapping-off" | "mapping-on" => {
-            let (mut config, _) = users.identity_configuration(&scope, 1, Some(1)).await?;
+            let (mut config, _) = users.identity_configuration(db, &scope, 1, Some(1)).await?;
             config.role_mapping = if mode == "mapping-off" {
                 Default::default()
             } else {
                 serde_json::from_value(json!({"reader":[3],"operator":[2]}))?
             };
             users
-                .save_identity_configuration(&scope, 1, Some(1), config, None)
+                .save_identity_configuration(db, &scope, 1, Some(1), config, None)
                 .await?;
             println!("Role mapping configuration: {mode}");
             return Ok(());
@@ -165,7 +168,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         "negative-provider" => {
-            let mut config = users.identity_configuration(&scope, 1, Some(1)).await?.0;
+            let mut config = users
+                .identity_configuration(db, &scope, 1, Some(1))
+                .await?
+                .0;
             config.label = "Protocol refusal walkthrough".into();
             config.protocol = json!({"issuer":"http://127.0.0.1:48111", "client_id":"bilibi"});
             config.enforce_sso = false;
@@ -176,10 +182,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             config.step_up_acr = None;
             config.provider_logout = false;
             let (_, public) = users
-                .save_identity_configuration(&scope, 1, None, config, None)
+                .save_identity_configuration(db, &scope, 1, None, config, None)
                 .await?;
             users
                 .link_external_identity(
+                    db,
                     &scope,
                     &public,
                     1,
@@ -191,7 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         "inspect" => {
-            let (config, _) = users.identity_configuration(&scope, 1, Some(1)).await?;
+            let (config, _) = users.identity_configuration(db, &scope, 1, Some(1)).await?;
             println!(
                 "provider logout: {}; provider MFA acr: {:?}",
                 config.provider_logout, config.mfa_acr
@@ -207,17 +214,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await?
                 .get(0);
-            drop(client);
-            grants.assign_role(&scope, user, 2, true).await?;
+            db.release();
+            grants.assign_role(db, &scope, user, 2, true).await?;
             println!("manual viewer role assigned to provisioned account");
             return Ok(());
         }
         "enforce" | "relax" => {
-            let (mut config, _) = users.identity_configuration(&scope, 1, Some(1)).await?;
+            let (mut config, _) = users.identity_configuration(db, &scope, 1, Some(1)).await?;
             config.enforce_sso = mode == "enforce";
             config.break_glass_user = Some(1);
             users
-                .save_identity_configuration(&scope, 1, Some(1), config, None)
+                .save_identity_configuration(db, &scope, 1, Some(1), config, None)
                 .await?;
             let client = db.get().await?;
             let user: i64 = client
@@ -227,32 +234,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await?
                 .get(0);
-            drop(client);
+            db.release();
             let fallback = std::env::var("BILIBI_SSO_LOCAL_PASSWORD")?;
-            set_fixture_password(&db, user, &fallback).await?;
+            set_fixture_password(db, user, &fallback).await?;
             println!(
                 "linked password admitted: {}",
                 users
-                    .login("bilibi-a-new@example.test", &fallback)
+                    .login(db, "bilibi-a-new@example.test", &fallback)
                     .await
                     .is_ok()
             );
             println!(
                 "emergency password admitted: {}",
                 users
-                    .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+                    .login(
+                        db,
+                        "manager@example.test",
+                        bilibi_walkthrough_fixture::PASSWORD
+                    )
                     .await
                     .is_ok()
             );
             return Ok(());
         }
         "assurance" => {
-            let (mut config, _) = users.identity_configuration(&scope, 1, Some(1)).await?;
+            let (mut config, _) = users.identity_configuration(db, &scope, 1, Some(1)).await?;
             config.mfa_acr = vec!["gold".into()];
             config.step_up_acr = Some("gold".into());
             config.provider_logout = true;
             users
-                .save_identity_configuration(&scope, 1, Some(1), config, None)
+                .save_identity_configuration(db, &scope, 1, Some(1), config, None)
                 .await?;
             println!("provider assurance and logout configured");
             return Ok(());
@@ -261,13 +272,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let settings = app
                 .services
                 .get::<bilibi_settings::Settings>("base/settings.store")?;
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             let mut tx = users
                 .mutations
-                .begin(
-                    &mut client,
-                    scope.mutation_context("walkthrough.sign_in_policy"),
-                )
+                .begin(client, scope.mutation_context("walkthrough.sign_in_policy"))
                 .await?;
             settings
                 .put(
@@ -293,11 +301,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "unreadable-connection" => {
             // Simulates a lost or changed settings key by damaging the sealed record.
-            let (mut config, _) = users.identity_configuration(&scope, 1, Some(1)).await?;
+            let (mut config, _) = users.identity_configuration(db, &scope, 1, Some(1)).await?;
             config.enforce_sso = true;
             config.break_glass_user = Some(1);
             users
-                .save_identity_configuration(&scope, 1, Some(1), config.clone(), None)
+                .save_identity_configuration(db, &scope, 1, Some(1), config.clone(), None)
                 .await?;
             let client = db.get().await?;
             let member: i64 = client
@@ -308,60 +316,63 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?
                 .get(0);
             let fallback = std::env::var("BILIBI_SSO_LOCAL_PASSWORD")?;
-            set_fixture_password(&db, member, &fallback).await?;
+            set_fixture_password(db, member, &fallback).await?;
             client
                 .execute(
                     "UPDATE user_identity_providers SET sealed_runtime='{\"version\":1}'::jsonb WHERE tenant_id=$1 AND id=1",
                     &[&1_i64],
                 )
                 .await?;
-            drop(client);
+            db.release();
             let password = bilibi_walkthrough_fixture::PASSWORD;
             println!(
                 "emergency password admitted: {}",
-                users.login("manager@example.test", password).await.is_ok()
+                users
+                    .login(db, "manager@example.test", password)
+                    .await
+                    .is_ok()
             );
             println!(
                 "enforced member refused with the company sign-in reason: {}",
                 matches!(
-                    users.login("bilibi-a-new@example.test", &fallback).await,
+                    users
+                        .login(db, "bilibi-a-new@example.test", &fallback)
+                        .await,
                     Err(bilibi_user::CredentialError::CompanySignInRequired)
                 )
             );
             println!(
                 "unenforced member password admitted: {}",
                 users
-                    .login("contractor@example.test", password)
+                    .login(db, "contractor@example.test", password)
                     .await
                     .is_ok()
             );
-            let manager = app
-                .security
-                .guard(&users.login("manager@example.test", password).await?.token)
-                .await?;
+            let manager_login = users.login(db, "manager@example.test", password).await?;
+            let manager = app.security.guard(db, &manager_login.token).await?;
             println!(
                 "unreadable connection left out of the sign-in list: {}",
                 users
-                    .external_identity_connections(&manager)
+                    .external_identity_connections(db, &manager)
                     .await?
                     .is_empty()
             );
             println!(
                 "administrator read reports the connection unreadable: {}",
                 users
-                    .identity_configuration(&scope, 1, Some(1))
+                    .identity_configuration(db, &scope, 1, Some(1))
                     .await
                     .is_err()
             );
             config.enabled = false;
             config.enforce_sso = false;
             users
-                .save_identity_configuration(&scope, 1, Some(1), config, None)
+                .save_identity_configuration(db, &scope, 1, Some(1), config, None)
                 .await?;
             println!(
                 "re-saved and readable again: {}",
                 users
-                    .identity_configuration(&scope, 1, Some(1))
+                    .identity_configuration(db, &scope, 1, Some(1))
                     .await
                     .is_ok()
             );
@@ -370,7 +381,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "offboard-configurer" => {
             // Destructive: retires the administrator who last saved the connection.
-            let (mut config, public) = users.identity_configuration(&scope, 1, Some(1)).await?;
+            let (mut config, public) = users.identity_configuration(db, &scope, 1, Some(1)).await?;
             let mut open = config.clone();
             open.just_in_time = true;
             open.default_role = open.default_role.or(Some(2));
@@ -378,41 +389,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "account creation without allowed domains refused: {}",
                 users
-                    .save_identity_configuration(&scope, 1, Some(1), open, None)
+                    .save_identity_configuration(db, &scope, 1, Some(1), open, None)
                     .await
                     .is_err()
             );
             config.enforce_sso = true;
             config.break_glass_user = Some(1);
             users
-                .save_identity_configuration(&scope, 1, Some(1), config, None)
+                .save_identity_configuration(db, &scope, 1, Some(1), config, None)
                 .await?;
-            let admin = app
-                .security
-                .guard(
-                    &users
-                        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
-                        .await?
-                        .token,
+            let admin_login = users
+                .login(
+                    db,
+                    "admin@example.test",
+                    bilibi_walkthrough_fixture::PASSWORD,
                 )
                 .await?;
-            users.remove_membership(&admin, scope.user()).await?;
+            let admin = app.security.guard(db, &admin_login.token).await?;
+            users.remove_membership(db, &admin, scope.user()).await?;
             let password = bilibi_walkthrough_fixture::PASSWORD;
             println!(
                 "company member password admitted: {}",
                 users
-                    .login("contractor@example.test", password)
+                    .login(db, "contractor@example.test", password)
                     .await
                     .is_ok()
             );
             println!(
                 "emergency password admitted: {}",
-                users.login("manager@example.test", password).await.is_ok()
+                users
+                    .login(db, "manager@example.test", password)
+                    .await
+                    .is_ok()
             );
             println!(
                 "company sign-in starts: {}",
                 users
                     .begin_external_sign_in(
+                        db,
                         &public,
                         bilibi_user::IdentityPurpose::SignIn,
                         None,
@@ -426,7 +440,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "isolation" => {
             let secret = std::env::var("BILIBI_SSO_CLIENT_SECRET")?;
-            let first = users.identity_configuration(&scope, 1, Some(1)).await?.0;
+            let first = users
+                .identity_configuration(db, &scope, 1, Some(1))
+                .await?
+                .0;
             let mut second = first.clone();
             second.label = "Company two".into();
             second.protocol["issuer"] = json!("http://127.0.0.1:48109/realms/bilibi-b");
@@ -435,10 +452,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             second.role_mapping.clear();
             second.default_role = None;
             let (id2, public2) = users
-                .save_identity_configuration(&scope, 2, None, second, Some(secret.clone()))
+                .save_identity_configuration(db, &scope, 2, None, second, Some(secret.clone()))
                 .await?;
             users
                 .link_external_identity(
+                    db,
                     &scope,
                     &public2,
                     7,
@@ -446,18 +464,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "bilibi-b-manager",
                 )
                 .await?;
-            let other = app
-                .security
-                .guard(
-                    &users
-                        .login(
-                            "manager@other.example.test",
-                            bilibi_walkthrough_fixture::PASSWORD,
-                        )
-                        .await?
-                        .token,
+            let other_login = users
+                .login(
+                    db,
+                    "manager@other.example.test",
+                    bilibi_walkthrough_fixture::PASSWORD,
                 )
                 .await?;
+            let other = app.security.guard(db, &other_login.token).await?;
             let persons = app
                 .services
                 .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?;
@@ -466,6 +480,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .get::<bilibi_affiliation::AffiliationService>(bilibi_affiliation::SERVICE)?;
             let person = persons
                 .create(
+                    db,
                     &other,
                     &bilibi_person::PersonInput {
                         name: "Other workspace manager".into(),
@@ -477,6 +492,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
             let _affiliation = affiliations
                 .create(
+                    db,
                     &other,
                     &bilibi_affiliation::AffiliationInput {
                         person_id: person.id,
@@ -488,20 +504,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 )
                 .await?;
-            users.link_person(&other, 5, person.id).await?;
-            users.set_desk(&other, 100, person.id.get(), true).await?;
-            let other = app
-                .security
-                .guard(
-                    &users
-                        .login(
-                            "manager@other.example.test",
-                            bilibi_walkthrough_fixture::PASSWORD,
-                        )
-                        .await?
-                        .token,
+            users.link_person(db, &other, 5, person.id).await?;
+            users
+                .set_desk(db, &other, 100, person.id.get(), true)
+                .await?;
+            let other_login = users
+                .login(
+                    db,
+                    "manager@other.example.test",
+                    bilibi_walkthrough_fixture::PASSWORD,
                 )
                 .await?;
+            let other = app.security.guard(db, &other_login.token).await?;
             let mut third = first;
             third.label = "Other workspace".into();
             third.protocol["issuer"] = json!("http://127.0.0.1:48109/realms/bilibi-c");
@@ -510,10 +524,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             third.default_role = None;
             third.role_mapping.clear();
             let (id3, public3) = users
-                .save_identity_configuration(&other, 100, None, third, Some(secret))
+                .save_identity_configuration(db, &other, 100, None, third, Some(secret))
                 .await?;
             users
                 .link_external_identity(
+                    db,
                     &other,
                     &public3,
                     5,
@@ -526,14 +541,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "cross-company read refused: {}",
                 users
-                    .identity_configuration(&scope, 2, Some(1))
+                    .identity_configuration(db, &scope, 2, Some(1))
                     .await
                     .is_err()
             );
             println!(
                 "cross-tenant read refused: {}",
                 users
-                    .identity_configuration(&scope, 100, Some(id3))
+                    .identity_configuration(db, &scope, 100, Some(id3))
                     .await
                     .is_err()
             );
@@ -573,14 +588,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     let (id, public) = users
-        .save_identity_configuration(&scope, 1, None, config, Some(secret))
+        .save_identity_configuration(db, &scope, 1, None, config, Some(secret))
         .await?;
     users
-        .link_external_identity(&scope, &public, 1, &issuer, "bilibi-a-manager")
+        .link_external_identity(db, &scope, &public, 1, &issuer, "bilibi-a-manager")
         .await?;
     println!("connection {id}: {origin}/login?sso={public}");
     println!("configure: {origin}/companies/1/sso?connection={id}");
-    let foreign = users.identity_configuration(&scope, 2, Some(id)).await;
+    let foreign = users.identity_configuration(db, &scope, 2, Some(id)).await;
     println!(
         "another company cannot read the connection: {}",
         foreign.is_err()

@@ -38,8 +38,8 @@ pub(super) struct LocationDraft {
     options: Options,
 }
 impl LocationDraft {
-    pub async fn new(addresses: &AddressService, location: Location) -> Result<Self> {
-        let options = addresses.options(&location).await?;
+    pub async fn new(db: &Db, addresses: &AddressService, location: Location) -> Result<Self> {
+        let options = addresses.options(db, &location).await?;
         Ok(Self {
             location,
             auto: Auto::default(),
@@ -58,11 +58,16 @@ impl LocationDraft {
         }
     }
     /// Apply one round of the cascade to the posted values.
-    pub async fn change(&mut self, addresses: &AddressService, incoming: &Location) -> Result<()> {
+    pub async fn change(
+        &mut self,
+        db: &Db,
+        addresses: &AddressService,
+        incoming: &Location,
+    ) -> Result<()> {
         let (next, auto) = addresses
-            .suggest(incoming, &self.location, self.auto)
+            .suggest(db, incoming, &self.location, self.auto)
             .await?;
-        self.options = addresses.options(&next).await?;
+        self.options = addresses.options(db, &next).await?;
         self.location = next;
         self.auto = auto;
         Ok(())

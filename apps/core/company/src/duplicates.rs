@@ -1,6 +1,7 @@
 //! Company duplicate candidates.
 use crate::organisation::trimmed;
 use crate::{policy, CompanyService, FieldError, NewCompany};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
 use serde::{Deserialize, Serialize};
@@ -63,18 +64,24 @@ impl CompanyService {
     /// Restricted query fields are refused; matching never exposes their values.
     pub async fn duplicates(
         &self,
+        db: &mut Db,
         scope: &Scope,
         query: &DuplicateQuery,
     ) -> Result<Vec<DuplicateCandidate>> {
-        let mut pooled = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut pooled;
+        let pooled = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = pooled;
         let tx = client.transaction().await?;
         let result = duplicates(&tx, scope, query).await;
         settle(tx, result).await
     }
-    pub async fn create_matches(&self, scope: &Scope, new: &NewCompany) -> Result<CreateMatches> {
-        let mut pooled = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut pooled;
+    pub async fn create_matches(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        new: &NewCompany,
+    ) -> Result<CreateMatches> {
+        let pooled = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = pooled;
         let tx = client.transaction().await?;
         let result = create_matches(&tx, scope, new).await;
         settle(tx, result).await

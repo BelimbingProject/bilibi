@@ -13,6 +13,7 @@
 //! committed, and a refusal stays on its fact.
 use crate::web::{render, Pages, TextCell};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_step_up::{Mode, Rule, Window, CAP_RANGE, POLICY_UPDATE, WINDOW_RANGE};
 use bilibi_tenancy::Scope;
@@ -256,29 +257,29 @@ impl StepUpPolicy {
         query
     }
 
-    async fn owner(&self, scope: &Scope) -> Result<bool> {
-        let client = self.pages.db.get().await?;
+    async fn owner(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         Ok(bilibi_tenancy::prove_owner(&**client, scope).await.is_ok())
     }
 
     /// One confirmed change: capability again inside the transaction, then
     /// step-up for changing the policy itself, then the audited write.
-    async fn apply(&mut self, scope: &Scope, pending: Pending) -> Result<()> {
+    async fn apply(&mut self, db: &mut Db, scope: &Scope, pending: Pending) -> Result<()> {
         let target = match &pending {
             Pending::Mode { key, mode } => {
                 format!("{key} tenant:{}", mode.map_or("default", Mode::as_str))
             }
             Pending::Floor { key, floor } => format!("{key} floor:{floor:?}"),
         };
-        if matches!(pending, Pending::Floor { .. }) && !self.owner(scope).await? {
+        if matches!(pending, Pending::Floor { .. }) && !self.owner(db, scope).await? {
             return Err(Error::Forbidden);
         }
         let step_up = self.pages.step_up.clone();
-        let mut client = self.pages.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .pages
             .mutations
-            .begin(&mut client, scope.mutation_context(POLICY_UPDATE))
+            .begin(&mut *client, scope.mutation_context(POLICY_UPDATE))
             .await?;
         crate::authorize_key(tx.sql(), scope, MANAGE).await?;
         step_up.require(scope, POLICY_UPDATE, &target).await?;
@@ -305,27 +306,33 @@ impl StepUpPolicy {
 
     /// One committed setting. Its outcome lands on its fact; only a lost
     /// session or a step-up still owed leaves as an error.
-    async fn save_setting(&mut self, scope: &Scope, value: &serde_json::Value) -> Result<()> {
+    async fn save_setting(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        value: &serde_json::Value,
+    ) -> Result<()> {
         let setting = value["field"]
             .as_str()
             .and_then(Setting::parse)
             .ok_or(Error::Invalid)?;
         let submitted = value["value"].as_str().ok_or(Error::Invalid)?.trim();
         let version = value["version"].as_str().unwrap_or_default();
-        let status = self.write(scope, setting, submitted, version).await?;
+        let status = self.write(db, scope, setting, submitted, version).await?;
         self.statuses.put(setting.name(), status);
         Ok(())
     }
 
     async fn write(
         &self,
+        db: &mut Db,
         scope: &Scope,
         setting: Setting,
         submitted: &str,
         version: &str,
     ) -> Result<CommitStatus> {
         let refusal = |reason: &str| CommitStatus::refusal(setting.label(), submitted, &[reason]);
-        if setting.limit() && !self.owner(scope).await? {
+        if setting.limit() && !self.owner(db, scope).await? {
             return Ok(CommitStatus::Error(
                 "Only the server owner can change this.".into(),
             ));
@@ -349,11 +356,11 @@ impl StepUpPolicy {
             return Ok(refusal(&problem));
         }
         let (minutes, hours) = setting.pair(&window, value);
-        let mut client = self.pages.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .pages
             .mutations
-            .begin(&mut client, scope.mutation_context(POLICY_UPDATE))
+            .begin(&mut *client, scope.mutation_context(POLICY_UPDATE))
             .await?;
         match crate::authorize_key(tx.sql(), scope, MANAGE).await {
             Err(Error::Forbidden) => {
@@ -644,8 +651,8 @@ impl StepUpPolicy {
         Ok(html)
     }
 
-    async fn body(&mut self, scope: &Scope) -> Result<String> {
-        let owner = self.owner(scope).await?;
+    async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        let owner = self.owner(db, scope).await?;
         let (kind, message) = self
             .flash
             .as_ref()
@@ -750,6 +757,7 @@ impl StepUpPolicy {
 
 impl LiveState<Scope, Error> for StepUpPolicy {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             let scope = request.scope;
             match request.input {
@@ -784,11 +792,11 @@ impl LiveState<Scope, Error> for StepUpPolicy {
                         }
                         Some("confirm") => {
                             if let Some(pending) = self.pending.take() {
-                                self.apply(scope, pending).await?;
+                                self.apply(db, scope, pending).await?;
                             }
                         }
                         Some("cancel") => self.pending = None,
-                        Some("save_field") => self.save_setting(scope, value).await?,
+                        Some("save_field") => self.save_setting(db, scope, value).await?,
                         Some("filters") => {
                             self.state.apply_filters(
                                 &params::form_values_checked(
@@ -821,7 +829,7 @@ impl LiveState<Scope, Error> for StepUpPolicy {
                 }
             }
             Ok(LiveBody {
-                html: self.body(scope).await?,
+                html: self.body(db, scope).await?,
                 query: self.query(),
                 ..LiveBody::default()
             })
@@ -832,9 +840,10 @@ impl LiveState<Scope, Error> for StepUpPolicy {
 impl Pages {
     pub(crate) async fn step_up_view(
         &self,
+        db: &Db,
         scope: &Scope,
         query: &HashMap<String, String>,
     ) -> Result<String> {
-        StepUpPolicy::mount(self, query)?.body(scope).await
+        StepUpPolicy::mount(self, query)?.body(db, scope).await
     }
 }

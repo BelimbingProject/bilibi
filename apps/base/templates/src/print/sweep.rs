@@ -31,20 +31,20 @@ inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, WORKER, cra
 pub(crate) struct Sweep {
     pub(crate) schedule: Arc<bilibi_schedule::Schedule>,
     pub(crate) artifacts: Arc<bilibi_artifacts::Artifacts>,
-    pub(crate) db: Db,
 }
 
 impl Handler for Sweep {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
-            let Ok(mut client) = self.db.get().await else {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
+            let Ok(client) = db.get_mut().await else {
                 return Outcome::Retry("database_unavailable");
             };
-            match self
-                .artifacts
-                .sweep_expired(&mut client, &preview::OWNER)
-                .await
-            {
+            match self.artifacts.sweep_expired(client, &preview::OWNER).await {
                 Ok(report) => {
                     for (_, error) in report.failed {
                         bilibi_module_registry::server_log!(

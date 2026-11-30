@@ -34,7 +34,6 @@ impl Failure {
 /// What recording a failure needs, cheap to clone into the task that sends.
 #[derive(Clone)]
 pub(crate) struct Desk {
-    pub db: Db,
     pub mutations: Arc<MutationBoundary>,
     pub authentication: Arc<Authentication>,
     pub notifications: Arc<NotificationBoundary>,
@@ -54,13 +53,14 @@ impl Desk {
     /// nothing. `Ok(false)`: no such open invitation, or already marked.
     pub(crate) async fn record(
         &self,
+        db: &mut Db,
         id: i64,
         address: Option<&str>,
         failure: Failure,
     ) -> Result<bool> {
         let address = address.map(str::to_lowercase);
         let (tenant, inviter, email, person) = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             let Some(row) = client
                 .query_opt(
                     "SELECT tenant_id,invited_by,email,person_id FROM customer_invitations WHERE id=$1 AND accepted_at IS NULL AND revoked_at IS NULL AND delivery IS NULL AND ($2::text IS NULL OR email=$2)",
@@ -80,17 +80,17 @@ impl Desk {
         // The inviter's own scope names the tenant for the notification; an
         // inviter who is gone is simply not told.
         let scope = {
-            let client = self.db.get().await?;
+            let client = db.get().await?;
             self.authentication
                 .authenticate(&**client, tenant, inviter, String::new())
                 .await
                 .ok()
         };
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, "portal", "portal.invitation.delivery"),
             )
             .await?;
@@ -149,7 +149,11 @@ impl Desk {
 }
 
 /// The observer `base/mail` hands a bounce report to.
-pub(crate) fn observe<'a>(record: &'a str, report: &'a DeliveryReport) -> ObserveFuture<'a> {
+pub(crate) fn observe<'a>(
+    db: &'a mut Db,
+    record: &'a str,
+    report: &'a DeliveryReport,
+) -> ObserveFuture<'a> {
     Box::pin(async move {
         let Ok(id) = record.parse::<i64>() else {
             return Ok(false);
@@ -157,7 +161,7 @@ pub(crate) fn observe<'a>(record: &'a str, report: &'a DeliveryReport) -> Observ
         let Some(desk) = BOUND.get() else {
             return Ok(false);
         };
-        desk.record(id, Some(&report.address), Failure::Bounced)
+        desk.record(db, id, Some(&report.address), Failure::Bounced)
             .await
             .map_err(|error| bilibi_mail::Error::Report(error.to_string()))
     })

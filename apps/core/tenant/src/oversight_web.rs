@@ -3,6 +3,7 @@
 use crate::oversight::{CATALOG, GIVEN, RECEIVED, UPDATE};
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_module_registry::{contributions::*, Contribution, Provenance};
@@ -41,7 +42,6 @@ const COLUMNS: [(&str, &str); 8] = [
 
 #[derive(Clone)]
 struct Pages {
-    db: bilibi_database::Db,
     display: Arc<DisplayPolicy>,
     locales: Arc<bilibi_locale::Locales>,
     contracts: Arc<PageContracts>,
@@ -154,17 +154,17 @@ impl State {
             row_keys: vec![],
         })
     }
-    async fn read(&self, scope: &Scope, key: &str) -> Result<Value> {
+    async fn read(&self, db: &mut Db, scope: &Scope, key: &str) -> Result<Value> {
         Ok(self
             .pages
             .contracts
-            .read(scope, key, &json!({}))
+            .read(db, scope, key, &json!({}))
             .await
             .map_err(field_error)?["result"]
             .clone())
     }
-    async fn body(&mut self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -177,9 +177,9 @@ impl State {
             .display(&**client, scope, scope.current_company(), locale)
             .await?;
         let current = self
-            .read(scope, if self.received { RECEIVED } else { GIVEN })
+            .read(db, scope, if self.received { RECEIVED } else { GIVEN })
             .await?;
-        let can_manage = bilibi_authz::effective_capabilities(&**client, scope)
+        let can_manage = bilibi_authz::effective_capabilities(&**db.get().await?, scope)
             .await?
             .contains(OVERSIGHT_MANAGE);
         let installed = bilibi_grid::installed().map_err(|_| Error::Internal)?;
@@ -291,14 +291,14 @@ impl State {
         let editor = if self.received || current["parent_id"].is_null() || !can_manage {
             Html::EMPTY
         } else {
-            self.editor(scope).await?
+            self.editor(db, scope).await?
         };
         let activity = self.activity(&current, &display)?;
         let dialog = if let Some(input) = &self.pending {
             let banner = self
                 .pages
                 .instances
-                .resolve()
+                .resolve(db)
                 .await?
                 .banner("oversight-review-instance", "")
                 .map_err(|_| Error::Internal)?;
@@ -394,8 +394,8 @@ impl State {
         .render()
         .map_err(|_| Error::Internal)
     }
-    async fn editor(&mut self, scope: &Scope) -> Result<Html> {
-        let catalog = self.read(scope, CATALOG).await?;
+    async fn editor(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
+        let catalog = self.read(db, scope, CATALOG).await?;
         let tables = catalog.as_array().cloned().unwrap_or_default();
         if self.selected.is_empty() {
             self.selected = tables
@@ -516,7 +516,13 @@ impl State {
             items: facts,
         })
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let event = value["type"].as_str().ok_or(Error::Invalid)?;
         if event == "clear-flash" {
             self.flash = None;
@@ -541,8 +547,8 @@ impl State {
             return Err(Error::Invalid);
         }
         // Events reauthorize before parsing or preparing a write.
-        self.current = self.read(scope, GIVEN).await?;
-        bilibi_authz::authorize_key(&**self.pages.db.get().await?, scope, OVERSIGHT_MANAGE).await?;
+        self.current = self.read(db, scope, GIVEN).await?;
+        bilibi_authz::authorize_key(&**db.get().await?, scope, OVERSIGHT_MANAGE).await?;
         let posted = params::form_values_checked(value, "oversight", params::FIELD_LIMIT)
             .map_err(Error::refused)?;
         if event == "select_table" {
@@ -560,7 +566,7 @@ impl State {
             let Some(input) = &self.pending else {
                 return Ok(());
             };
-            match self.pages.contracts.commit(&call, input.clone()).await {
+            match self.pages.contracts.commit(db, &call, input.clone()).await {
                 Ok(_) => {
                     self.pending = None;
                     self.flash = Some((StatusKind::Success, "Parent access updated.".into()));
@@ -620,7 +626,7 @@ impl State {
         let preview = self
             .pages
             .contracts
-            .preview(&call, input.clone())
+            .preview(db, &call, input.clone())
             .await
             .map_err(field_error)?;
         if preview["valid"] == true {
@@ -670,7 +676,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             Ok(PageBody {
                 html: State::new(self, request.operation, request.query)?
-                    .body(request.scope.ok_or(Error::Unauthorized)?)
+                    .body(request.db, request.scope.ok_or(Error::Unauthorized)?)
                     .await?,
                 live: true,
                 title: None,
@@ -691,7 +697,8 @@ impl LiveState<Scope, Error> for State {
         Box::pin(async move {
             match request.input {
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
                 LiveInput::Params(values) => {
                     self.list =
@@ -700,7 +707,7 @@ impl LiveState<Scope, Error> for State {
                 LiveInput::Refresh => {}
             }
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 query: self.list.to_params(),
                 ..LiveBody::default()
             })
@@ -711,10 +718,6 @@ pub(super) fn service(
     s: &bilibi_module_registry::Services,
 ) -> bilibi_module_registry::Result<bilibi_module_registry::Value> {
     Ok(Arc::new(PageService::<Scope, Error>(Arc::new(Pages {
-        db: s
-            .get::<bilibi_database::Db>("base/database.pool")?
-            .as_ref()
-            .clone(),
         display: s.get("base/datetime.display")?,
         locales: s.get("base/locale.locales")?,
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,

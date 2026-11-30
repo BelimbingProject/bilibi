@@ -1,4 +1,5 @@
 //! Scope, private preview and revision proof on a migrated disposable database.
+use bilibi_database::Db;
 mod contract;
 
 use bilibi_agent_api::{
@@ -8,7 +9,7 @@ use bilibi_agent_api::{
 use bilibi_base::party_ids::OrganisationId;
 use bilibi_base::settings::{Settings, Target};
 use bilibi_base::templates::{Origin, Templates};
-use bilibi_database::{pool, Error, MutationBoundary};
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use bilibi_ui::download::{DownloadRequest, DownloadService};
 use serde_json::{json, Value};
@@ -32,10 +33,15 @@ impl PlanAuthority for Held<'_> {
     }
 }
 
-async fn reviewed(contracts: &PageContracts, scope: &Scope, company: Option<i64>) -> Result<Value> {
+async fn reviewed(
+    db: &mut Db,
+    contracts: &PageContracts,
+    scope: &Scope,
+    company: Option<i64>,
+) -> Result<Value> {
     let mut input = json!({"key":contract::KEY,"language":"en","company_id":company});
     let reply = contracts
-        .read(scope, "base.templates.print.get", &input)
+        .read(db, scope, "base.templates.print.get", &input)
         .await?;
     input["review"] = json!(reply["result"]["print"]["review"]
         .as_str()
@@ -51,14 +57,38 @@ fn publish(mut input: Value, title: &str) -> PlannedOperation {
     }
 }
 
-async fn apply(plans: &Plans, scope: &Scope, change: &PlannedOperation) -> Result<i64> {
+async fn apply(
+    db: &mut Db,
+    plans: &Plans,
+    scope: &Scope,
+    change: &PlannedOperation,
+) -> Result<i64> {
     let change = std::slice::from_ref(change);
-    assert_eq!(plans.preview(&Held(scope), change).await?["valid"], true);
-    let done = plans.commit(scope, &Held(scope), change).await?;
+    assert_eq!(
+        plans.preview(db, &Held(scope), change).await?["valid"],
+        true
+    );
+    let done = plans.commit(db, scope, &Held(scope), change).await?;
     let revision = done["results"][0]["result"]["result"]["revision"]
         .as_i64()
         .ok_or("the reviewed operation did not return a revision")?;
     Ok(revision)
+}
+
+/// The preview download's request for `scope`, on the walkthrough's unit.
+fn preview<'a>(
+    db: &'a mut Db,
+    scope: &'a Scope,
+    path: &'a HashMap<String, String>,
+    query: &'a HashMap<String, String>,
+) -> DownloadRequest<'a, Scope> {
+    DownloadRequest {
+        db,
+        operation: "preview",
+        scope,
+        path,
+        query,
+    }
 }
 
 #[tokio::main]
@@ -69,15 +99,17 @@ async fn main() -> Result<()> {
     let root = std::env::var("BILIBI_ARTIFACTS_DEMO_ROOT")?;
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
-    let app = bilibi_web::App::new(db.clone(), "https://business-print.localhost")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let app = bilibi_web::App::new(&pool, "https://business-print.localhost")?;
     let authentication = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let (manager, peer, outsider) = {
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         client
             .batch_execute(
                 "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES
@@ -106,7 +138,7 @@ async fn main() -> Result<()> {
             .get::<MutationBoundary>("base/database.mutations")?;
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 root_actor.mutation_context("print.walkthrough.configure"),
             )
             .await?;
@@ -134,54 +166,53 @@ async fn main() -> Result<()> {
         .get::<Templates>(bilibi_base::templates::SERVICE)?;
     let company = |id| OrganisationId::new(id).map(Some);
     let stale = publish(
-        reviewed(&contracts, &manager, Some(1)).await?,
+        reviewed(db, &contracts, &manager, Some(1)).await?,
         "Stale inherited layout",
     );
     assert_eq!(
         plans
-            .preview(&Held(&manager), std::slice::from_ref(&stale))
+            .preview(db, &Held(&manager), std::slice::from_ref(&stale))
             .await?["valid"],
         true
     );
+    let nested_1_6164 = reviewed(db, &contracts, &manager, None).await?;
     let workspace = apply(
+        db,
         &plans,
         &manager,
-        &publish(
-            reviewed(&contracts, &manager, None).await?,
-            "Workspace production sheet",
-        ),
+        &publish(nested_1_6164, "Workspace production sheet"),
     )
     .await?;
     assert!(plans
-        .commit(&manager, &Held(&manager), &[stale])
+        .commit(db, &manager, &Held(&manager), &[stale])
         .await
         .is_err());
 
+    let nested_2_6487 = reviewed(db, &contracts, &manager, Some(1)).await?;
     let first = apply(
+        db,
         &plans,
         &manager,
-        &publish(
-            reviewed(&contracts, &manager, Some(1)).await?,
-            "Company production sheet",
-        ),
+        &publish(nested_2_6487, "Company production sheet"),
     )
     .await?;
-    let company_review = reviewed(&contracts, &manager, Some(1)).await?;
+    let company_review = reviewed(db, &contracts, &manager, Some(1)).await?;
     let stale = publish(company_review.clone(), "Stale proposed title");
     assert_eq!(
         plans
-            .preview(&Held(&manager), std::slice::from_ref(&stale))
+            .preview(db, &Held(&manager), std::slice::from_ref(&stale))
             .await?["valid"],
         true
     );
     let latest = apply(
+        db,
         &plans,
         &manager,
         &publish(company_review, "New company title"),
     )
     .await?;
     assert!(plans
-        .commit(&manager, &Held(&manager), &[stale])
+        .commit(db, &manager, &Held(&manager), &[stale])
         .await
         .is_err());
 
@@ -258,6 +289,7 @@ async fn main() -> Result<()> {
         let result = files
             .0
             .serve(DownloadRequest {
+                db,
                 operation: "published",
                 scope: &manager,
                 path: &params,
@@ -273,6 +305,7 @@ async fn main() -> Result<()> {
 
     let draft = contracts
         .read(
+            db,
             &manager,
             "base.templates.print.preview",
             &json!({
@@ -286,52 +319,58 @@ async fn main() -> Result<()> {
         .ok_or("no preview path")?;
     let id = path.rsplit('/').next().ok_or("no preview ID")?;
     let params = HashMap::from([("company".into(), "1".into()), ("id".into(), id.into())]);
-    let request = |scope| DownloadRequest {
-        operation: "preview",
-        scope,
-        path: &params,
-        query: &query,
-    };
-    let pdf = files.0.serve(request(&manager)).await?;
+    let pdf = files
+        .0
+        .serve(preview(db, &manager, &params, &query))
+        .await?;
     assert!(pdf.bytes.starts_with(b"%PDF-"));
-    assert!(files.0.serve(request(&peer)).await.is_err());
+    assert!(files
+        .0
+        .serve(preview(db, &peer, &params, &query))
+        .await
+        .is_err());
 
     let get = |company| json!({"key":contract::KEY,"language":"en","company_id":company});
     let before = contracts
-        .read(&manager, "base.templates.print.get", &get(1))
+        .read(db, &manager, "base.templates.print.get", &get(1))
         .await?;
     assert_eq!(before["result"]["print"]["revision"], latest);
     let mut restore = PlannedOperation {
         key: "base.templates.print.restore".into(),
-        input: reviewed(&contracts, &manager, Some(1)).await?,
+        input: reviewed(db, &contracts, &manager, Some(1)).await?,
     };
     assert_eq!(
         plans
-            .preview(&Held(&manager), std::slice::from_ref(&restore))
+            .preview(db, &Held(&manager), std::slice::from_ref(&restore))
             .await?["valid"],
         true
     );
+    let nested_3_10975 = reviewed(db, &contracts, &manager, None).await?;
     let workspace = apply(
+        db,
         &plans,
         &manager,
-        &publish(
-            reviewed(&contracts, &manager, None).await?,
-            "Updated workspace title",
-        ),
+        &publish(nested_3_10975, "Updated workspace title"),
     )
     .await?;
     assert!(plans
-        .commit(&manager, &Held(&manager), std::slice::from_ref(&restore))
+        .commit(
+            db,
+            &manager,
+            &Held(&manager),
+            std::slice::from_ref(&restore)
+        )
         .await
         .is_err());
-    restore.input = reviewed(&contracts, &manager, Some(1)).await?;
+    restore.input = reviewed(db, &contracts, &manager, Some(1)).await?;
     let stale = publish(restore.input.clone(), "Earlier editor");
-    let marker = apply(&plans, &manager, &restore).await?;
+    let marker = apply(db, &plans, &manager, &restore).await?;
     let params = HashMap::from([("revision".into(), latest.to_string())]);
     assert!(matches!(
         files
             .0
             .serve(DownloadRequest {
+                db,
                 operation: "published",
                 scope: &manager,
                 path: &params,
@@ -341,7 +380,7 @@ async fn main() -> Result<()> {
         Err(Error::NotFound)
     ));
     let after = contracts
-        .read(&manager, "base.templates.print.get", &get(1))
+        .read(db, &manager, "base.templates.print.get", &get(1))
         .await?;
     assert_eq!(after["result"]["print"]["revision"], marker);
     assert_eq!(after["result"]["print"]["customised"], false);
@@ -350,7 +389,7 @@ async fn main() -> Result<()> {
         workspace
     );
     assert!(plans
-        .commit(&manager, &Held(&manager), &[stale])
+        .commit(db, &manager, &Held(&manager), &[stale])
         .await
         .is_err());
 

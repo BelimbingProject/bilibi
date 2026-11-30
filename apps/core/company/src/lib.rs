@@ -372,32 +372,32 @@ impl Edit {
 }
 
 pub async fn save(
-    db: &Db,
+    db: &mut Db,
     token: &str,
     edit: &Edit,
     mutations: &MutationBoundary,
     sessions: &Sessions,
 ) -> Result<()> {
     edit.validate()?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let scope = guard(&**client, token, sessions).await?;
     let tx = mutations
-        .begin(&mut client, scope.mutation_context("company.update"))
+        .begin(&mut *client, scope.mutation_context("company.update"))
         .await?;
     let scope = guard(tx.sql(), token, sessions).await?;
     save_in(tx, &scope, edit).await
 }
 
 pub async fn save_as(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     edit: &Edit,
     mutations: &MutationBoundary,
 ) -> Result<()> {
     edit.validate()?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let tx = mutations
-        .begin(&mut client, scope.mutation_context("company.update"))
+        .begin(&mut *client, scope.mutation_context("company.update"))
         .await?;
     save_in(tx, scope, edit).await
 }
@@ -511,7 +511,6 @@ pub(crate) async fn edit_in(
 /// commits only a saved outcome.
 pub struct CompanyService {
     sessions: Arc<Sessions>,
-    db: Db,
     mutations: Arc<MutationBoundary>,
     proofs: Arc<bilibi_tenancy::PartyProofs>,
     directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
@@ -562,41 +561,63 @@ impl CompanyService {
     /// one audited `settings.company.save` transaction.
     pub async fn set_time_zone(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         zone: Option<&str>,
     ) -> std::result::Result<(), WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("settings.company.save"))
+            .begin(
+                &mut *client,
+                scope.mutation_context("settings.company.save"),
+            )
             .await?;
         time_zone::write(&self.settings, &mut tx, scope, company_id, zone).await?;
         tx.commit().await?;
         Ok(())
     }
-    pub async fn save_as(&self, scope: &Scope, edit: &Edit) -> Result<()> {
-        save_as(&self.db, scope, edit, &self.mutations).await
+    pub async fn save_as(&self, db: &mut Db, scope: &Scope, edit: &Edit) -> Result<()> {
+        save_as(db, scope, edit, &self.mutations).await
     }
-    pub async fn save(&self, token: &str, edit: &Edit) -> Result<()> {
-        save(&self.db, token, edit, &self.mutations, &self.sessions).await
+    /// [`CompanyService::save_as`] in the caller's transaction, which it
+    /// commits: a queued job's fenced transaction (`Execution::begin`), so the
+    /// edit commits only while the job still holds its lease (ADR 36).
+    pub async fn save_in(
+        &self,
+        tx: bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        edit: &Edit,
+    ) -> Result<()> {
+        edit.validate()?;
+        save_in(tx, scope, edit).await
+    }
+    pub async fn save(&self, db: &mut Db, token: &str, edit: &Edit) -> Result<()> {
+        save(db, token, edit, &self.mutations, &self.sessions).await
     }
     /// `create_company/3`: a refused create rolls back and reports its fields.
-    pub async fn create_company(&self, scope: &Scope, new: &NewCompany) -> Result<CreateOutcome> {
-        self.create_company_with_fields(scope, new, &CompanyFieldValues::new())
+    pub async fn create_company(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        new: &NewCompany,
+    ) -> Result<CreateOutcome> {
+        self.create_company_with_fields(db, scope, new, &CompanyFieldValues::new())
             .await
     }
     /// Creates a Company with Extension-owned fields in the same audited transaction.
     pub async fn create_company_with_fields(
         &self,
+        db: &mut Db,
         scope: &Scope,
         new: &NewCompany,
         fields: &CompanyFieldValues,
     ) -> Result<CreateOutcome> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("company.create"))
+            .begin(&mut *client, scope.mutation_context("company.create"))
             .await?;
         let outcome = organisation::create_with_fields(&mut tx, scope, new, fields).await?;
         match &outcome {
@@ -607,14 +628,15 @@ impl CompanyService {
     }
     pub async fn create_legal_entity_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         new: &reference_types::NewType,
     ) -> Result<reference_types::Outcome<reference_types::LegalEntityType>> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.legal_entity_type.create"),
             )
             .await?;
@@ -624,16 +646,17 @@ impl CompanyService {
     }
     pub async fn update_legal_entity_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         update: &reference_types::TypeUpdate,
     ) -> std::result::Result<reference_types::Outcome<reference_types::LegalEntityType>, WriteError>
     {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.legal_entity_type.update"),
             )
             .await?;
@@ -643,14 +666,15 @@ impl CompanyService {
     }
     pub async fn toggle_legal_entity_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
     ) -> std::result::Result<reference_types::LegalEntityType, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.legal_entity_type.update"),
             )
             .await?;
@@ -660,14 +684,15 @@ impl CompanyService {
     }
     pub async fn delete_legal_entity_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
     ) -> std::result::Result<(), WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.legal_entity_type.delete"),
             )
             .await?;
@@ -677,14 +702,15 @@ impl CompanyService {
     }
     pub async fn create_department_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         new: &reference_types::NewType,
     ) -> Result<reference_types::Outcome<reference_types::DepartmentType>> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.department_type.create"),
             )
             .await?;
@@ -694,16 +720,17 @@ impl CompanyService {
     }
     pub async fn update_department_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         update: &reference_types::TypeUpdate,
     ) -> std::result::Result<reference_types::Outcome<reference_types::DepartmentType>, WriteError>
     {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.department_type.update"),
             )
             .await?;
@@ -713,14 +740,15 @@ impl CompanyService {
     }
     pub async fn toggle_department_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
     ) -> std::result::Result<reference_types::DepartmentType, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.department_type.update"),
             )
             .await?;
@@ -730,14 +758,15 @@ impl CompanyService {
     }
     pub async fn delete_department_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
     ) -> std::result::Result<(), WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.department_type.delete"),
             )
             .await?;
@@ -747,16 +776,17 @@ impl CompanyService {
     }
     pub async fn create_department(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         department_type_id: i64,
         status: &str,
     ) -> std::result::Result<departments::Outcome, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.department.create"),
             )
             .await?;
@@ -767,17 +797,18 @@ impl CompanyService {
     }
     pub async fn update_department_status(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         department_id: i64,
         status: &str,
         version: i64,
     ) -> std::result::Result<departments::Outcome, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.department.update"),
             )
             .await?;
@@ -791,17 +822,18 @@ impl CompanyService {
     /// `departments::HeadDirectory`, with the version the dialog loaded.
     pub async fn update_department_head(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         department_id: i64,
         head_affiliation_id: Option<i64>,
         version: i64,
     ) -> std::result::Result<departments::Outcome, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.department.update"),
             )
             .await?;
@@ -819,15 +851,16 @@ impl CompanyService {
     }
     pub async fn delete_department(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         department_id: i64,
     ) -> std::result::Result<(), WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.department.delete"),
             )
             .await?;
@@ -839,15 +872,16 @@ impl CompanyService {
     /// `admin.company.update` on the target as `authorize_target` decides.
     pub async fn assign_primary_company(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         transfer: bool,
     ) -> std::result::Result<AssignmentStatus, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.primary.assign"),
             )
             .await?;
@@ -872,7 +906,6 @@ inventory::submit! {
         migrations:&[MIGRATION, MIGRATION_ORGANISATION, MIGRATION_RELATIONSHIPS, MIGRATION_ROLE_OWNER, MIGRATION_SEARCH, ("core-company-008-match-keys", include_str!("../migrations/008-match-keys.sql")), MIGRATION_SESSION_COMPANY, ("core-company-010-assignment-scope",include_str!("../migrations/010-assignment-scope.sql")), ("core-company-011-custom-fields",include_str!("../migrations/011-custom-fields.sql")), ("core-company-012-personal-data",include_str!("../migrations/012-personal-data.sql")), ("core-company-013-search-trigram",include_str!("../migrations/013-search-trigram.sql")), ("core-company-014-custom-search",include_str!("../migrations/014-custom-search.sql"))],
         services: &[
             bilibi_module_registry::Service { id: SERVICE, factory: |services| {
-                let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
                 field_contributions::bind_picklists(services.get(bilibi_picklists::SERVICE)?)?;
                 field_contributions::bind_custom_fields(services.get(bilibi_custom_fields::SERVICE)?)?;
                 // Company is the Organisation owner: it proves targets for
@@ -884,19 +917,18 @@ inventory::submit! {
                 let directory = services.get::<bilibi_principal_directory::PrincipalDirectory>("base/principal_directory.directory")?;
                 let settings: Arc<bilibi_settings::Settings> = services.get("base/settings.store")?;
                 policy::bind(settings.clone())?;
-                agent_operations::bind(db.clone())?;
-                relationship_operations::bind(db.clone(), proofs.clone(), directory.clone())?;
+                relationship_operations::bind(proofs.clone(), directory.clone())?;
                 Ok(Arc::new(CompanyService {
                     sessions: services.get("base/session.sessions")?, mutations: services.get("base/database.mutations")?,
-                    db, proofs, directory,
+                    proofs, directory,
                     settings, media: services.get(bilibi_media::SERVICE)?,
                 }))
             } },
             bilibi_module_registry::Service { id: "core/company.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(web::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(), company: services.get(SERVICE)?, views: services.get(bilibi_grid::PAGE_VIEWS)?, datetime: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?, picklists: services.get(bilibi_picklists::SERVICE)?, records: services.get(bilibi_records::SERVICE)?, contracts: services.get(bilibi_agent_api::page::SERVICE)?, facts: services.get(bilibi_ports::SERVICE)?, record_panels: web::record_panels()?,
+                company: services.get(SERVICE)?, views: services.get(bilibi_grid::PAGE_VIEWS)?, datetime: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?, picklists: services.get(bilibi_picklists::SERVICE)?, records: services.get(bilibi_records::SERVICE)?, contracts: services.get(bilibi_agent_api::page::SERVICE)?, facts: services.get(bilibi_ports::SERVICE)?, record_panels: web::record_panels()?,
             })))) },
             bilibi_module_registry::Service { id: web::relationships::SERVICE, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(web::relationships::RelationshipPages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(), company: services.get(SERVICE)?, records: services.get(bilibi_records::SERVICE)?,
+                company: services.get(SERVICE)?, records: services.get(bilibi_records::SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             })))) },
         ],
@@ -910,30 +942,33 @@ impl CompanyService {
     /// The tenant's roles, as administered; a read writes nothing.
     pub async fn relationship_roles(
         &self,
+        db: &Db,
         scope: &Scope,
         include_retired: bool,
     ) -> Result<Vec<relationship_roles::RelationshipRole>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         relationship_roles::list(&**client, scope, include_retired).await
     }
     pub async fn relationship_role(
         &self,
+        db: &Db,
         scope: &Scope,
         id: bilibi_party::RelationshipRoleId,
     ) -> Result<relationship_roles::RelationshipRole> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         relationship_roles::get(&**client, scope, id).await
     }
     pub async fn create_relationship_role(
         &self,
+        db: &mut Db,
         scope: &Scope,
         input: &bilibi_party::RelationshipRoleInput,
     ) -> Result<reference_types::Outcome<relationship_roles::RelationshipRole>> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.relationship_role.create"),
             )
             .await?;
@@ -943,6 +978,7 @@ impl CompanyService {
     }
     pub async fn update_relationship_role(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: bilibi_party::RelationshipRoleId,
         update: &relationship_roles::RoleUpdate,
@@ -950,11 +986,11 @@ impl CompanyService {
         reference_types::Outcome<relationship_roles::RelationshipRole>,
         WriteError,
     > {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.relationship_role.update"),
             )
             .await?;
@@ -964,16 +1000,17 @@ impl CompanyService {
     }
     pub async fn retire_relationship_role(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: bilibi_party::RelationshipRoleId,
         version: i64,
         retired_on: Option<&bilibi_party::CalendarDate>,
     ) -> std::result::Result<relationship_roles::RelationshipRole, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.relationship_role.retire"),
             )
             .await?;
@@ -983,13 +1020,14 @@ impl CompanyService {
     }
     pub async fn company_relationships(
         &self,
+        db: &Db,
         scope: &Scope,
         company: bilibi_party::OrganisationId,
         history: bool,
         search: &str,
         window: relationships::Window,
     ) -> Result<relationships::Links> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         relationships::list_for_company(
             &**client,
             scope,
@@ -1003,13 +1041,14 @@ impl CompanyService {
     }
     pub async fn person_relationships(
         &self,
+        db: &Db,
         scope: &Scope,
         person: bilibi_party::PersonId,
         history: bool,
         search: &str,
         window: relationships::Window,
     ) -> Result<relationships::Links> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         relationships::list_for_person(
             &**client,
             scope,
@@ -1024,32 +1063,35 @@ impl CompanyService {
     /// One link on `company`'s page, from its perspective.
     pub async fn company_relationship(
         &self,
+        db: &Db,
         scope: &Scope,
         company: bilibi_party::OrganisationId,
         id: bilibi_party::RelationshipId,
     ) -> Result<relationships::Entry> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         relationships::read_for_company(&**client, scope, &self.directory, company, id).await
     }
     pub async fn relationship(
         &self,
+        db: &Db,
         scope: &Scope,
         id: bilibi_party::RelationshipId,
     ) -> Result<relationships::Entry> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         relationships::read(&**client, scope, &self.directory, id).await
     }
     pub async fn assign_relationship(
         &self,
+        db: &mut Db,
         scope: &Scope,
         input: &bilibi_party::RelationshipInput,
     ) -> std::result::Result<reference_types::Outcome<relationships::Relationship>, WriteError>
     {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.relationship.assign"),
             )
             .await?;
@@ -1059,15 +1101,16 @@ impl CompanyService {
     }
     pub async fn update_relationship(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: bilibi_party::RelationshipId,
         update: &relationships::RelationshipUpdate,
     ) -> std::result::Result<relationships::Relationship, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.relationship.update"),
             )
             .await?;
@@ -1077,16 +1120,17 @@ impl CompanyService {
     }
     pub async fn end_relationship(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: bilibi_party::RelationshipId,
         version: i64,
         effective_to: &bilibi_party::CalendarDate,
     ) -> std::result::Result<relationships::Relationship, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.relationship.end"),
             )
             .await?;
@@ -1096,15 +1140,16 @@ impl CompanyService {
     }
     pub async fn unlink_relationship(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: bilibi_party::RelationshipId,
         version: i64,
     ) -> std::result::Result<relationships::Relationship, WriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("company.relationship.unlink"),
             )
             .await?;

@@ -68,8 +68,8 @@ inventory::submit! {
                     templates: services.get(SERVICE)?,
                     artifacts: services.get("base/artifacts.store")?,
                     branding: services.get(bilibi_branding::SERVICE)?,
-                    db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
-                });
+                    independent: services.get(bilibi_database::INDEPENDENT)?,
+                    });
                 print::preview::bind(preview.clone())?;
                 Ok(Arc::new(bilibi_ui::download::DownloadService(preview)))
             }},
@@ -80,8 +80,7 @@ inventory::submit! {
                 let handler = print::sweep::Sweep {
                     schedule: services.get("base/schedule.store")?,
                     artifacts: services.get("base/artifacts.store")?,
-                    db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
-                };
+                    };
                 Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(handler))))
             }},
 

@@ -14,7 +14,6 @@ pub(crate) const VIEW: &str = "workflow.approvals.view";
 pub(crate) struct Pages {
     pub engine: Arc<Engine>,
     pub contracts: Arc<PageContracts>,
-    pub db: Db,
     pub settings: Arc<bilibi_settings::Settings>,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
@@ -261,13 +260,13 @@ impl State {
             .copied()
             .ok_or(Error::NotFound)
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.error.clear();
         self.items.clear();
         self.exceptions.clear();
         self.detail = None;
         self.history = None;
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         bilibi_authz::authorize_key(&**client, scope, VIEW).await?;
         let company = scope.current_company().map(|c| c.get());
         self.cases.clear();
@@ -298,7 +297,7 @@ impl State {
                 self.cases.push(*case);
             }
         }
-        drop(client);
+        db.release();
         if self.selected.is_empty() {
             self.selected = self
                 .list
@@ -312,7 +311,7 @@ impl State {
         self.routes = choices(&[("Anyone with approval permission", "capability")]);
         if matches!(self.mode, "rules" | "cover") {
             if let Ok(case) = self.selected_case() {
-                let client = self.pages.db.get().await?;
+                let client = db.get().await?;
                 let mut accounts = Vec::new();
                 for action in case.decisions {
                     let mut after = 0_i64;
@@ -404,7 +403,7 @@ impl State {
                     match self
                         .pages
                         .engine
-                        .approval_policy(scope, case.key, company)
+                        .approval_policy(db, scope, case.key, company)
                         .await
                     {
                         Ok((id, policy)) => {
@@ -433,6 +432,7 @@ impl State {
                     .pages
                     .engine
                     .approval_history(
+                        db,
                         scope,
                         id,
                         self.list
@@ -446,7 +446,7 @@ impl State {
                 {
                     Ok(history) => {
                         self.history = Some(history);
-                        self.detail = self.pages.engine.approval_detail(scope, id).await.ok();
+                        self.detail = self.pages.engine.approval_detail(db, scope, id).await.ok();
                         Ok(())
                     }
                     Err(e) => Err(e),
@@ -462,6 +462,7 @@ impl State {
                 self.pages
                     .engine
                     .approval_exceptions(
+                        db,
                         scope,
                         after,
                         self.list.page_size as i64,
@@ -480,7 +481,7 @@ impl State {
                     self.cover = self
                         .pages
                         .engine
-                        .approval_delegations(scope, case.key, company, 0, 100)
+                        .approval_delegations(db, scope, case.key, company, 0, 100)
                         .await?;
                 }
                 Ok(())
@@ -494,6 +495,7 @@ impl State {
                 self.pages
                     .engine
                     .my_approvals(
+                        db,
                         scope,
                         &ApprovalQuery {
                             limit: self.list.page_size as i64,
@@ -545,7 +547,7 @@ impl State {
         )
     }
 
-    async fn body(&mut self, scope: &Scope) -> Result<String> {
+    async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let navigation = render(Tabs {
             id: "approval-tabs",
             label: "Approval pages",
@@ -576,7 +578,7 @@ impl State {
         match self.mode {
             "rules" => parts.extend(self.policy_parts()?),
             "cover" => {
-                let client = self.pages.db.get().await?;
+                let client = db.get().await?;
                 let locale = self
                     .pages
                     .locales
@@ -656,7 +658,6 @@ impl State {
                     )
                     .await
                     .map_err(|_| Error::Internal)?;
-                drop(client);
                 let mut rows = Vec::new();
                 for cover in &self.cover {
                     let id = cover["id"].as_i64().ok_or(Error::Invalid)?;
@@ -769,14 +770,14 @@ impl State {
                         history.policy_version,
                         history.policy.explanation()
                     )));
-                    parts.push(self.history_table(scope, history).await?);
+                    parts.push(self.history_table(db, scope, history).await?);
                     if history.next_cursor.is_some() {
                         parts.push(button("More history", "more", "", "")?);
                     }
                 }
             }
             "exceptions" => {
-                let client = self.pages.db.get().await?;
+                let client = db.get().await?;
                 let principals = self
                     .exceptions
                     .iter()
@@ -813,7 +814,6 @@ impl State {
                     .display
                     .display(&**client, scope, None, locale)
                     .await?;
-                drop(client);
                 let name = |id| -> Result<String> {
                     Ok(names.label(
                         bilibi_principal_directory::PrincipalRef::new(
@@ -935,7 +935,7 @@ impl State {
                         ),
                     ],
                 ))?);
-                let client = self.pages.db.get().await?;
+                let client = db.get().await?;
                 let mut principals = Vec::new();
                 for item in &self.items {
                     principals.push(
@@ -977,7 +977,6 @@ impl State {
                     .display
                     .display(&**client, scope, None, locale)
                     .await?;
-                drop(client);
                 let label = |id| {
                     names.label(
                         bilibi_principal_directory::PrincipalRef::new(
@@ -1045,10 +1044,9 @@ impl State {
             }
         }
         let dialog = if let Some(dialog) = &self.dialog {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             let instance =
                 bilibi_system::Instance::resolve(&self.pages.settings, &**client).await?;
-            drop(client);
             let mut body = vec![
                 instance
                     .banner("approval-instance", "")
@@ -1110,8 +1108,13 @@ impl State {
         .render()
         .map_err(|_| Error::Internal)
     }
-    async fn history_table(&self, scope: &Scope, history: &ApprovalHistory) -> Result<Html> {
-        let client = self.pages.db.get().await?;
+    async fn history_table(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        history: &ApprovalHistory,
+    ) -> Result<Html> {
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -1162,7 +1165,6 @@ impl State {
             )
             .await
             .map_err(|_| Error::Internal)?;
-        drop(client);
         let account_label = |id: i64| -> Result<String> {
             if id <= 0 {
                 Ok("System".into())
@@ -1527,7 +1529,7 @@ impl State {
             verb: verb.into(),
         });
     }
-    async fn event(&mut self, request: &LiveRequest<'_, Scope>, event: &Value) -> Result<()> {
+    async fn event(&mut self, request: &mut LiveRequest<'_, Scope>, event: &Value) -> Result<()> {
         let kind = value(event, "type");
         let input = fields(event);
         if kind == "browser_timezone" && self.mode == "cover" && !self.cases.is_empty() {
@@ -1574,7 +1576,7 @@ impl State {
                 event: &kind,
                 contract: dialog.contract,
             };
-            match self.pages.contracts.submit(&call, input).await {
+            match self.pages.contracts.submit(request.db, &call, input).await {
                 Ok(_) => {
                     self.dialog = None;
                     self.policy = None;
@@ -1592,7 +1594,7 @@ impl State {
                         "Your decision was saved."
                     };
                     self.flash = Some((StatusKind::Success, message.into()));
-                    self.load(request.scope).await?;
+                    self.load(request.db, request.scope).await?;
                 }
                 Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
                     return Err(Error::Unauthorized)
@@ -1616,7 +1618,7 @@ impl State {
                 .map_err(|_| Error::Invalid)?;
                 self.list.apply_filters(&posted);
                 self.list.filters.insert("cursor".into(), String::new());
-                self.load(request.scope).await?;
+                self.load(request.db, request.scope).await?;
             }
             "more" => {
                 let cursor = if self.mode == "detail" {
@@ -1631,7 +1633,7 @@ impl State {
                 };
                 if let Some(cursor) = cursor {
                     self.list.filters.insert("cursor".into(), cursor);
-                    self.load(request.scope).await?;
+                    self.load(request.db, request.scope).await?;
                 }
             }
             "grid" => {
@@ -1651,10 +1653,10 @@ impl State {
                     .filters
                     .insert("case".into(), self.selected.clone());
                 self.policy = None;
-                self.load(request.scope).await?;
+                self.load(request.db, request.scope).await?;
             }
             "policy_draft" => {
-                self.check_policy_access(request.scope).await?;
+                self.check_policy_access(request.db, request.scope).await?;
                 if let Some(policy) = &mut self.policy {
                     for (i, stage) in policy.stages.iter_mut().enumerate() {
                         update_stage(stage, &format!("s{i}"), &input)?;
@@ -1681,7 +1683,7 @@ impl State {
                 }
             }
             "move_stage" | "remove_stage" | "remove_seat" | "remove_rule" => {
-                self.check_policy_access(request.scope).await?;
+                self.check_policy_access(request.db, request.scope).await?;
                 if let Some(policy) = &mut self.policy {
                     if kind == "remove_seat" {
                         if let Some((stage, seat)) =
@@ -1716,7 +1718,7 @@ impl State {
                 }
             }
             "add_rule" | "add_condition" | "add_rule_seat" => {
-                self.check_policy_access(request.scope).await?;
+                self.check_policy_access(request.db, request.scope).await?;
                 let case = self.selected_case()?;
                 if let Some(policy) = &mut self.policy {
                     if kind == "add_rule" && policy.rules.len() < 64 {
@@ -1746,7 +1748,7 @@ impl State {
                 }
             }
             "add_stage" | "add_seat" => {
-                self.check_policy_access(request.scope).await?;
+                self.check_policy_access(request.db, request.scope).await?;
                 let case = self.selected_case()?;
                 if let Some(policy) = &mut self.policy {
                     if kind == "add_stage" && policy.stages.len() < 32 {
@@ -1769,7 +1771,7 @@ impl State {
                 }
             }
             "policy_review" => {
-                self.check_policy_access(request.scope).await?;
+                self.check_policy_access(request.db, request.scope).await?;
                 let case = self.selected_case()?;
                 let company = request
                     .scope
@@ -1787,7 +1789,7 @@ impl State {
                 let live = self
                     .pages
                     .engine
-                    .approval_detail(request.scope, item.request.id)
+                    .approval_detail(request.db, request.scope, item.request.id)
                     .await?;
                 if live.request.version != item.request.version
                     || live.subject_version != item.subject_version
@@ -1904,9 +1906,9 @@ impl State {
         }
         Ok(())
     }
-    async fn check_policy_access(&self, scope: &Scope) -> Result<()> {
+    async fn check_policy_access(&self, db: &Db, scope: &Scope) -> Result<()> {
         let case = self.selected_case()?;
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         bilibi_authz::authorize_key(&**client, scope, case.policy_capability).await
     }
 }
@@ -2209,9 +2211,9 @@ impl bilibi_ui::page::Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = req.scope.ok_or(Error::Unauthorized)?;
             let mut state = State::new(self, &req)?;
-            state.load(scope).await?;
+            state.load(req.db, scope).await?;
             Ok(PageBody {
-                html: state.body(scope).await?,
+                html: state.body(req.db, scope).await?,
                 live: true,
                 title: None,
             })
@@ -2221,16 +2223,16 @@ impl bilibi_ui::page::Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = req.scope.ok_or(Error::Unauthorized)?;
             let mut state = State::new(self, &req)?;
-            state.load(scope).await?;
+            state.load(req.db, scope).await?;
             Ok(Some(Box::new(state) as Box<dyn LiveState<Scope, Error>>))
         })
     }
 }
 impl LiveState<Scope, Error> for State {
-    fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match req.input {
-                LiveInput::Refresh => self.load(req.scope).await?,
+                LiveInput::Refresh => self.load(req.db, req.scope).await?,
                 LiveInput::Params(params) => {
                     self.list = ListState::parse(
                         params,
@@ -2241,10 +2243,10 @@ impl LiveState<Scope, Error> for State {
                             .map_err(|_| Error::Internal)?,
                     )
                     .map_err(|_| Error::Invalid)?;
-                    self.load(req.scope).await?;
+                    self.load(req.db, req.scope).await?;
                 }
                 LiveInput::Event(event) => {
-                    if let Err(error) = self.event(&req, event).await {
+                    if let Err(error) = self.event(&mut req, event).await {
                         if matches!(error, Error::Unauthorized | Error::StepUpRequired { .. }) {
                             return Err(error);
                         }
@@ -2253,7 +2255,7 @@ impl LiveState<Scope, Error> for State {
                 }
             }
             Ok(LiveBody {
-                html: self.body(req.scope).await?,
+                html: self.body(req.db, req.scope).await?,
                 query: self.list.to_params(),
                 ..LiveBody::default()
             })

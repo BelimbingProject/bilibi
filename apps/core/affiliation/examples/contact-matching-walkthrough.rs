@@ -5,7 +5,8 @@ use bilibi_authz::{
     grants::Grants,
     restrictions::{FieldRestrictions, Mode},
 };
-use bilibi_database::{pool, Error, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_person::{ContactAddress, PersonInput, PersonKind, PersonService};
 use bilibi_tenancy::{Authentication, Scope};
 
@@ -33,19 +34,23 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_CONTACT_MATCHING").as_deref() != Ok("disposable") {
         return Err("set BILIBI_CONTACT_MATCHING=disposable for an empty disposable DB".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if std::env::args().nth(1).as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
     let origin = std::env::var("APP_ORIGIN")?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
@@ -59,9 +64,7 @@ async fn main() -> Result<()> {
     let fields = app
         .services
         .get::<FieldRestrictions>("base/authz.field_restrictions")?;
-    let mut connection = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let connection = db.get_mut().await?;
     let manager = auth
         .authenticate(&**connection, 1, 1, String::new())
         .await?;
@@ -74,7 +77,7 @@ async fn main() -> Result<()> {
     let viewer = auth
         .authenticate(&**connection, 1, 2, String::new())
         .await?;
-    let person = people.create(&manager, &personal()).await?;
+    let person = people.create(db, &manager, &personal()).await?;
     let today = jiff::Timestamp::now()
         .to_zoned(jiff::tz::TimeZone::UTC)
         .date();
@@ -87,18 +90,18 @@ async fn main() -> Result<()> {
         work_phone: Some("00 60 (12)-345.6791".into()),
         dates: EffectiveDates::new(Some(date(today)), Some(date(today)))?,
     };
-    let affiliation = work.create(&manager, &input).await?;
-    let sql: &tokio_postgres::Client = &connection;
+    let affiliation = work.create(db, &manager, &input).await?;
+    let _sql: &tokio_postgres::Client = &**db.get_mut().await?;
     assert_eq!(
-        people.read(&manager, person.id).await?.phone.as_deref(),
+        people.read(db, &manager, person.id).await?.phone.as_deref(),
         Some("+60 (12)-345.6790")
     );
     assert_eq!(
-        people.read(&manager, person.id).await?.email.as_deref(),
+        people.read(db, &manager, person.id).await?.email.as_deref(),
         Some("Personal.Lookup@Example.TEST")
     );
     assert_eq!(
-        work.read(&manager, affiliation.id)
+        work.read(db, &manager, affiliation.id)
             .await?
             .affiliation
             .work_phone
@@ -106,7 +109,7 @@ async fn main() -> Result<()> {
         Some("00 60 (12)-345.6791")
     );
     assert_eq!(
-        work.read(&manager, affiliation.id)
+        work.read(db, &manager, affiliation.id)
             .await?
             .affiliation
             .work_email
@@ -120,14 +123,14 @@ async fn main() -> Result<()> {
         "00 60 (12)-345.6790",
     ] {
         let found = people
-            .match_contact_in(sql, &manager, &phone(spelling), 100)
+            .match_contact_in(&**db.get().await?, &manager, &phone(spelling), 100)
             .await?;
         assert_eq!(found.entries, [person.id]);
         assert!(found.complete());
     }
     for spelling in ["+60123456791", "0060123456791", "+60 (12)-345.6791"] {
         let found = work
-            .match_contact_in(sql, &manager, &phone(spelling), 100)
+            .match_contact_in(&**db.get().await?, &manager, &phone(spelling), 100)
             .await?;
         assert!(found.complete());
         assert_eq!(found.entries.len(), 1);
@@ -135,21 +138,31 @@ async fn main() -> Result<()> {
         assert_eq!(found.entries[0].affiliation, affiliation.id);
     }
     let found = people
-        .match_contact_in(sql, &manager, &email(" personal.lookup@example.test "), 1)
+        .match_contact_in(
+            &**db.get().await?,
+            &manager,
+            &email(" personal.lookup@example.test "),
+            1,
+        )
         .await?;
     assert_eq!(found.entries, [person.id]);
     assert!(found.complete());
     let found = work
-        .match_contact_in(sql, &manager, &email(" WORK.LOOKUP@EXAMPLE.TEST "), 1)
+        .match_contact_in(
+            &**db.get().await?,
+            &manager,
+            &email(" WORK.LOOKUP@EXAMPLE.TEST "),
+            1,
+        )
         .await?;
     assert_eq!(found.entries[0].person, person.id);
     assert!(found.complete());
     for criterion in [phone("+60129999999"), email("nonmatch@example.test")] {
         let personal = people
-            .match_contact_in(sql, &manager, &criterion, 100)
+            .match_contact_in(&**db.get().await?, &manager, &criterion, 100)
             .await?;
         let current = work
-            .match_contact_in(sql, &manager, &criterion, 100)
+            .match_contact_in(&**db.get().await?, &manager, &criterion, 100)
             .await?;
         assert!(personal.entries.is_empty() && personal.complete());
         assert!(current.entries.is_empty() && current.complete());
@@ -161,12 +174,12 @@ async fn main() -> Result<()> {
         email("work.lookup@example.test"),
     ] {
         assert!(people
-            .match_contact_in(sql, &other, &criterion, 100)
+            .match_contact_in(&**db.get().await?, &other, &criterion, 100)
             .await?
             .entries
             .is_empty());
         assert!(work
-            .match_contact_in(sql, &other, &criterion, 100)
+            .match_contact_in(&**db.get().await?, &other, &criterion, 100)
             .await?
             .entries
             .is_empty());
@@ -181,17 +194,28 @@ async fn main() -> Result<()> {
         "admin.affiliation.view",
     ] {
         let visible = work
-            .match_contact_in(sql, &viewer, &email("work.lookup@example.test"), 100)
+            .match_contact_in(
+                &**db.get().await?,
+                &viewer,
+                &email("work.lookup@example.test"),
+                100,
+            )
             .await?;
         assert!(visible.complete());
         assert_eq!(visible.entries[0].affiliation, affiliation.id);
         let visible = people
-            .match_contact_in(sql, &viewer, &email("personal.lookup@example.test"), 100)
+            .match_contact_in(
+                &**db.get().await?,
+                &viewer,
+                &email("personal.lookup@example.test"),
+                100,
+            )
             .await?;
         assert!(visible.complete());
         assert_eq!(visible.entries, [person.id]);
         grants
             .set_direct(
+                db,
                 &admin,
                 viewer.user(),
                 capability,
@@ -203,31 +227,44 @@ async fn main() -> Result<()> {
             email("nonmatch@example.test"),
         ] {
             assert!(matches!(
-                work.match_contact_in(sql, &viewer, &criterion, 100).await,
+                work.match_contact_in(&**db.get().await?, &viewer, &criterion, 100)
+                    .await,
                 Err(Error::Forbidden)
             ));
         }
         if capability.starts_with("admin.person.") {
             assert!(matches!(
                 people
-                    .match_contact_in(sql, &viewer, &email("nonmatch@example.test"), 100)
+                    .match_contact_in(
+                        &**db.get().await?,
+                        &viewer,
+                        &email("nonmatch@example.test"),
+                        100
+                    )
                     .await,
                 Err(Error::Forbidden)
             ));
         } else {
             let personal = people
-                .match_contact_in(sql, &viewer, &email("personal.lookup@example.test"), 100)
+                .match_contact_in(
+                    &**db.get().await?,
+                    &viewer,
+                    &email("personal.lookup@example.test"),
+                    100,
+                )
                 .await?;
             assert_eq!(personal.entries, [person.id]);
             assert!(personal.complete());
         }
         grants
-            .set_direct(&admin, viewer.user(), capability, None)
+            .set_direct(db, &admin, viewer.user(), capability, None)
             .await?;
     }
     println!("PASS live source/list/detail denials with independent personal access");
     // Both restriction modes refuse both present and absent criteria.
-    let viewer_role: i64 = sql
+    let viewer_role: i64 = db
+        .get()
+        .await?
         .query_one(
             "SELECT id FROM roles WHERE tenant_id=$1 AND code='viewer'",
             &[&viewer.tenant()],
@@ -247,21 +284,25 @@ async fn main() -> Result<()> {
         ] {
             if table == "persons" {
                 let visible = people
-                    .match_contact_in(sql, &viewer, &criterion, 100)
+                    .match_contact_in(&**db.get().await?, &viewer, &criterion, 100)
                     .await?;
                 assert_eq!(visible.entries, [person.id]);
                 assert!(visible.complete());
             } else {
-                let visible = work.match_contact_in(sql, &viewer, &criterion, 100).await?;
+                let visible = work
+                    .match_contact_in(&**db.get().await?, &viewer, &criterion, 100)
+                    .await?;
                 assert_eq!(visible.entries[0].affiliation, affiliation.id);
                 assert!(visible.complete());
             }
             fields
-                .put_mode(&admin, table, field, &[viewer_role], mode)
+                .put_mode(db, &admin, table, field, &[viewer_role], mode)
                 .await?;
             if table == "persons" {
                 assert!(matches!(
-                    people.match_contact_in(sql, &viewer, &criterion, 100).await,
+                    people
+                        .match_contact_in(&**db.get().await?, &viewer, &criterion, 100)
+                        .await,
                     Err(Error::Forbidden)
                 ));
                 let absent = if field == "email" {
@@ -270,12 +311,15 @@ async fn main() -> Result<()> {
                     phone("+60129999999")
                 };
                 assert!(matches!(
-                    people.match_contact_in(sql, &viewer, &absent, 100).await,
+                    people
+                        .match_contact_in(&**db.get().await?, &viewer, &absent, 100)
+                        .await,
                     Err(Error::Forbidden)
                 ));
             } else {
                 assert!(matches!(
-                    work.match_contact_in(sql, &viewer, &criterion, 100).await,
+                    work.match_contact_in(&**db.get().await?, &viewer, &criterion, 100)
+                        .await,
                     Err(Error::Forbidden)
                 ));
                 let absent = if field == "work_email" {
@@ -284,19 +328,22 @@ async fn main() -> Result<()> {
                     phone("+60129999999")
                 };
                 assert!(matches!(
-                    work.match_contact_in(sql, &viewer, &absent, 100).await,
+                    work.match_contact_in(&**db.get().await?, &viewer, &absent, 100)
+                        .await,
                     Err(Error::Forbidden)
                 ));
             }
-            fields.remove(&admin, table, field).await?;
+            fields.remove(db, &admin, table, field).await?;
             if table == "persons" {
                 let visible = people
-                    .match_contact_in(sql, &viewer, &criterion, 100)
+                    .match_contact_in(&**db.get().await?, &viewer, &criterion, 100)
                     .await?;
                 assert_eq!(visible.entries, [person.id]);
                 assert!(visible.complete());
             } else {
-                let visible = work.match_contact_in(sql, &viewer, &criterion, 100).await?;
+                let visible = work
+                    .match_contact_in(&**db.get().await?, &viewer, &criterion, 100)
+                    .await?;
                 assert_eq!(visible.entries[0].affiliation, affiliation.id);
                 assert!(visible.complete());
             }
@@ -308,7 +355,7 @@ async fn main() -> Result<()> {
     let mut work_changes = work.subscribe();
     let mut tx = boundary
         .begin(
-            &mut connection,
+            db.get_mut().await?,
             manager.mutation_context("contact.lookup.reference"),
         )
         .await?;
@@ -343,20 +390,30 @@ async fn main() -> Result<()> {
     tx.rollback().await?;
     assert!(person_changes.try_recv().is_err() && work_changes.try_recv().is_err());
     assert!(matches!(
-        people.read(&manager, pending_person.id).await,
+        people.read(db, &manager, pending_person.id).await,
         Err(Error::NotFound)
     ));
     assert!(matches!(
-        work.read(&manager, pending_affiliation.id).await,
+        work.read(db, &manager, pending_affiliation.id).await,
         Err(Error::NotFound)
     ));
     assert!(people
-        .match_contact_in(&**connection, &manager, &email("pending@example.test"), 100)
+        .match_contact_in(
+            &**db.get_mut().await?,
+            &manager,
+            &email("pending@example.test"),
+            100
+        )
         .await?
         .entries
         .is_empty());
     assert!(work
-        .match_contact_in(&**connection, &manager, &phone("+60123456793"), 100)
+        .match_contact_in(
+            &**db.get_mut().await?,
+            &manager,
+            &phone("+60123456793"),
+            100
+        )
         .await?
         .entries
         .is_empty());
@@ -366,7 +423,7 @@ async fn main() -> Result<()> {
     // result bound. Different positions legitimately share a work contact.
     let mut tx = boundary
         .begin(
-            &mut connection,
+            db.get_mut().await?,
             manager.mutation_context("contact.lookup.overflow"),
         )
         .await?;
@@ -438,7 +495,7 @@ async fn main() -> Result<()> {
     tx.rollback().await?;
     let mut tx = boundary
         .begin(
-            &mut connection,
+            db.get_mut().await?,
             manager.mutation_context("contact.lookup.no_trunk_zero"),
         )
         .await?;
@@ -480,11 +537,11 @@ async fn main() -> Result<()> {
         dated.dates = dates;
         dated.work_email = Some("outside-date@example.test".into());
         dated.work_phone = Some("0123".into());
-        work.create(&manager, &dated).await?;
+        work.create(db, &manager, &dated).await?;
     }
     let found = work
         .match_contact_in(
-            &**connection,
+            &**db.get_mut().await?,
             &manager,
             &email("outside-date@example.test"),
             100,
@@ -492,47 +549,73 @@ async fn main() -> Result<()> {
         .await?;
     assert!(found.entries.is_empty() && found.complete());
     assert!(work
-        .match_contact_in(&**connection, &manager, &phone("+60129999999"), 100)
+        .match_contact_in(
+            &**db.get_mut().await?,
+            &manager,
+            &phone("+60129999999"),
+            100
+        )
         .await?
         .complete());
     let unlinked = work
-        .unlink(&manager, affiliation.id, affiliation.version)
+        .unlink(db, &manager, affiliation.id, affiliation.version)
         .await?;
     assert!(unlinked.unlinked_at.is_some());
     let found = work
-        .match_contact_in(&**connection, &manager, &phone("+60123456791"), 100)
+        .match_contact_in(
+            &**db.get_mut().await?,
+            &manager,
+            &phone("+60123456791"),
+            100,
+        )
         .await?;
     assert!(found.entries.is_empty() && found.complete());
     // Retained retired contacts still match; a lookup issues no live proof.
-    let retained = work.create(&manager, &input).await?;
-    people.retire(&manager, person.id, person.version).await?;
+    let retained = work.create(db, &manager, &input).await?;
+    people
+        .retire(db, &manager, person.id, person.version)
+        .await?;
     assert_eq!(
         people
-            .match_contact_in(&**connection, &manager, &phone("+60123456790"), 100)
+            .match_contact_in(
+                &**db.get_mut().await?,
+                &manager,
+                &phone("+60123456790"),
+                100
+            )
             .await?
             .entries,
         [person.id]
     );
     assert_eq!(
-        work.match_contact_in(&**connection, &manager, &phone("+60123456791"), 100)
-            .await?
-            .entries[0]
+        work.match_contact_in(
+            &**db.get_mut().await?,
+            &manager,
+            &phone("+60123456791"),
+            100
+        )
+        .await?
+        .entries[0]
             .affiliation,
         retained.id
     );
     println!("PASS inclusive today, future/ended/unlinked exclusion, retired historical matches");
 
-    erase_reference(&app, &mut connection, &manager, &admin).await?;
+    erase_reference(&pool, db, &app, &manager, &admin).await?;
 
     // A held Scope cannot retain authority after its actor is withdrawn.
     let login = app
         .user
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let stale: Scope = app.security.guard(&login.token).await?;
+    let stale: Scope = app.security.guard(db, &login.token).await?;
     let visible = people
         .match_contact_in(
-            &**connection,
+            &**db.get_mut().await?,
             &stale,
             &email("personal.lookup@example.test"),
             100,
@@ -542,7 +625,7 @@ async fn main() -> Result<()> {
     assert!(visible.complete());
     let visible = work
         .match_contact_in(
-            &**connection,
+            &**db.get_mut().await?,
             &stale,
             &email("work.lookup@example.test"),
             100,
@@ -551,17 +634,29 @@ async fn main() -> Result<()> {
     assert_eq!(visible.entries[0].affiliation, retained.id);
     assert!(visible.complete());
     let actor = stale.actor().person().ok_or("Manager has no Person")?;
-    let actor_record = people.read(&admin, actor).await?;
-    people.retire(&admin, actor, actor_record.version).await?;
+    let actor_record = people.read(db, &admin, actor).await?;
+    people
+        .retire(db, &admin, actor, actor_record.version)
+        .await?;
     assert!(matches!(
         people
-            .match_contact_in(&**connection, &stale, &email("nonmatch@example.test"), 100)
+            .match_contact_in(
+                &**db.get_mut().await?,
+                &stale,
+                &email("nonmatch@example.test"),
+                100
+            )
             .await,
         Err(Error::Unauthorized)
     ));
     assert!(matches!(
-        work.match_contact_in(&**connection, &stale, &email("nonmatch@example.test"), 100)
-            .await,
+        work.match_contact_in(
+            &**db.get_mut().await?,
+            &stale,
+            &email("nonmatch@example.test"),
+            100
+        )
+        .await,
         Err(Error::Unauthorized)
     ));
     println!("PASS supplied-client Scope reproof refuses a withdrawn actor");
@@ -571,8 +666,9 @@ async fn main() -> Result<()> {
 /// Use the native approved erasure flow and actual queue/store handlers. No
 /// fabricated grant or direct contact clearing stands in for owner behavior.
 async fn erase_reference(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
     app: &bilibi_web::App,
-    client: &mut tokio_postgres::Client,
     receiver: &Scope,
     admin: &Scope,
 ) -> Result<()> {
@@ -588,29 +684,30 @@ async fn erase_reference(
         .get::<MutationBoundary>("base/database.mutations")?;
     let login = app
         .user
-        .login("ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    let initial = app.security.guard(&login.token).await?;
+    let initial = app.security.guard(db, &login.token).await?;
     let company = bilibi_affiliation::OrganisationId::new(1)?;
     let approver_person = initial.actor().person().ok_or("Approver has no Person")?;
     app.user
-        .set_desk(receiver, company.get(), approver_person.get(), true)
+        .set_desk(db, receiver, company.get(), approver_person.get(), true)
         .await?;
-    let approver = app.security.guard(&login.token).await?;
+    let approver = app.security.guard(db, &login.token).await?;
     assert_eq!(approver.current_company(), Some(company));
     let enrollment = app
         .user
-        .begin_two_factor(&approver, bilibi_walkthrough_fixture::PASSWORD)
+        .begin_two_factor(db, &approver, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|_| "Approver authenticator enrollment refused")?;
     app.user
-        .confirm_two_factor(&approver, &authenticator_code(&enrollment.key, -1))
+        .confirm_two_factor(db, &approver, &authenticator_code(&enrollment.key, -1))
         .await
         .map_err(|_| "Approver authenticator confirmation refused")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     for capability in [REQUEST_RECEIVE, REQUEST_VIEW] {
         grants
             .set_direct(
+                db,
                 admin,
                 receiver.user(),
                 capability,
@@ -623,8 +720,9 @@ async fn erase_reference(
     let mut identity = personal();
     identity.email = Some("erase.lookup@example.test".into());
     identity.phone = Some("+60 12-345 6794".into());
-    let person = people.create(receiver, &identity).await?;
+    let person = people.create(db, receiver, &identity).await?;
     work.create(
+        db,
         receiver,
         &AffiliationInput {
             person_id: person.id,
@@ -638,7 +736,7 @@ async fn erase_reference(
     .await?;
     let mut tx = boundary
         .begin(
-            client,
+            &mut **db.get_mut().await?,
             approver.mutation_context("contact.lookup.erasure.rules"),
         )
         .await?;
@@ -658,7 +756,7 @@ async fn erase_reference(
     tx.commit().await?;
     let received = privacy
         .receive(
-            client,
+            &mut **db.get_mut().await?,
             receiver,
             NewRequest {
                 kind: RequestKind::Erasure,
@@ -670,7 +768,7 @@ async fn erase_reference(
         .await?;
     let verified = privacy
         .verify(
-            client,
+            &mut **db.get_mut().await?,
             receiver,
             received.id,
             received.version,
@@ -679,10 +777,15 @@ async fn erase_reference(
         )
         .await?;
     let sent = privacy
-        .submit_erasure(client, receiver, verified.id, verified.version)
+        .submit_erasure(
+            &mut **db.get_mut().await?,
+            receiver,
+            verified.id,
+            verified.version,
+        )
         .await?;
     let round = sent.approval_request.ok_or("No erasure approval round")?;
-    let detail = engine.approval_detail(&approver, round).await?;
+    let detail = engine.approval_detail(db, &approver, round).await?;
     let stage = &detail.request.stages[detail.request.stage_index];
     let mut action = ActionRequest::new(
         ERASURE_DECIDE,
@@ -696,6 +799,7 @@ async fn erase_reference(
     });
     engine
         .execute_action(
+            db,
             &approver
                 .clone()
                 .presenting_step_up(&authenticator_code(&enrollment.key, 0)),
@@ -706,6 +810,7 @@ async fn erase_reference(
         .await?;
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        pool,
         bilibi_base::queue::Config {
             concurrency: 1,
             ..Default::default()
@@ -716,7 +821,7 @@ async fn erase_reference(
     let result = async {
         let mut complete = false;
         for _ in 0..120 {
-            let request = privacy.request(client, receiver, sent.id).await?;
+            let request = privacy.request(&**db.get_mut().await?, receiver, sent.id).await?;
             if request.status == "completed" {
                 complete = true;
                 break;
@@ -724,13 +829,13 @@ async fn erase_reference(
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         if !complete {
-            let pending = privacy.request(client, receiver, sent.id).await?;
+            let pending = privacy.request(&**db.get_mut().await?, receiver, sent.id).await?;
             return Err(format!("Approved erasure did not complete within 60 seconds (status={}, finish_error={:?})", pending.status, pending.finish_error).into());
         }
-        assert!(people.read(receiver, person.id).await?.erased_at.is_some());
+        assert!(people.read(db, receiver, person.id).await?.erased_at.is_some());
         for criterion in [email("erase.lookup@example.test"), phone("+60123456794")] {
             let found = people
-                .match_contact_in(client, receiver, &criterion, 100)
+                .match_contact_in(&**db.get_mut().await?, receiver, &criterion, 100)
                 .await?;
             assert!(found.entries.is_empty() && found.complete());
         }
@@ -739,7 +844,7 @@ async fn erase_reference(
             phone("+60123456795"),
         ] {
             let found = work
-                .match_contact_in(client, receiver, &criterion, 100)
+                .match_contact_in(&**db.get_mut().await?, receiver, &criterion, 100)
                 .await?;
             assert!(found.entries.is_empty() && found.complete());
         }

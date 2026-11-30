@@ -10,10 +10,9 @@
 //!
 //! `BILIBI_DISPOSABLE_DELIVERY_DEMO=yes DATABASE_URL=... cargo run -p bilibi-web
 //! --example delivery-walkthrough -- <invitation id> <address>`
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_mail::{reference, DeliveryReport, DeliveryReports, Outcome};
 use bilibi_module_registry::Services;
-use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -25,10 +24,20 @@ async fn main() -> Result<()> {
     let address = args.next().ok_or(Error::Invalid)?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -49,7 +58,7 @@ async fn main() -> Result<()> {
         ),
         (
             "unknown kind",
-            bounce(reference("no.such.kind", &id), &address),
+            bounce(reference("portal.invitation", &id), &address),
         ),
         (
             "the invitation's address",
@@ -58,7 +67,7 @@ async fn main() -> Result<()> {
         ("the same report again", bounce(invitation, &address)),
     ];
     for (label, report) in cases {
-        println!("{label}: {:?}", reports.report(&report).await);
+        println!("{label}: {:?}", reports.report(db, &report).await);
     }
     Ok(())
 }

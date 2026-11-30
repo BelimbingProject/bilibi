@@ -9,6 +9,8 @@ license.workspace = true
 askama.workspace = true
 bilibi-authz = { path = "../authz" }
 bilibi-database.workspace = true
+# The supervisor opens one unit of work per claim, beat and reading (ADR 36).
+bilibi-database-pool.workspace = true
 bilibi-datetime.workspace = true
 bilibi-locale.workspace = true
 bilibi-menu.workspace = true

@@ -66,7 +66,6 @@ pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>
 }
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub products: Arc<Products>,
     pub contracts: Arc<PageContracts>,
     pub panels: Vec<RecordPanel>,
@@ -135,6 +134,7 @@ impl bilibi_ui::page::Page<Scope, Error> for Pages {
             let mut state = self.state(&r)?;
             let body = state
                 .update(LiveRequest {
+                    db: r.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -231,18 +231,18 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 impl State {
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         if let Some(query) = self.initial_query.take() {
             let columns = if self.id.is_some() {
                 &mut self.price_columns
             } else {
                 &mut self.columns
             };
-            columns.from_params(scope, &query).await?;
+            columns.from_params(db, scope, &query).await?;
         }
-        self.columns.refresh_views(scope).await?;
-        self.price_columns.refresh_views(scope).await?;
-        let connection = self.pages.db.get().await?;
+        self.columns.refresh_views(db, scope).await?;
+        self.price_columns.refresh_views(db, scope).await?;
+        let connection = db.get().await?;
         let client = &**connection;
         let locale = self
             .pages
@@ -396,7 +396,7 @@ impl State {
             self.products = rows;
             self.total = total as u64;
         }
-        drop(connection);
+        db.release();
         if self.reload {
             let (columns, keys) = if self.id.is_some() {
                 (
@@ -412,13 +412,14 @@ impl State {
                         .collect::<Vec<_>>(),
                 )
             };
-            columns.load(scope, &keys, &display).await?;
+            columns.load(db, scope, &keys, &display).await?;
             self.reload = false;
         }
         Ok(())
     }
     async fn submit(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -429,6 +430,7 @@ impl State {
             .pages
             .contracts
             .submit(
+                db,
                 &Call {
                     scope,
                     credential,
@@ -478,7 +480,13 @@ impl State {
             }
         }
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         match text(v, "type") {
             "filters" => {
                 self.list.apply_filters(&form_values(v, "filters")?);
@@ -499,6 +507,7 @@ impl State {
                 if matches!(
                     columns
                         .handle(
+                            db,
                             scope,
                             &params,
                             bilibi_grid::ViewCaller {
@@ -538,7 +547,14 @@ impl State {
                     errors: BTreeMap::new(),
                 });
                 if let Some(result) = self
-                    .submit(scope, credential, "create", "core.product.create", input)
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "create",
+                        "core.product.create",
+                        input,
+                    )
                     .await?
                 {
                     self.redirect = result["result"]["id"]
@@ -557,6 +573,7 @@ impl State {
                 let id = self.id.ok_or(Error::Invalid)?;
                 let saved = self
                     .submit(
+                        db,
                         scope,
                         credential,
                         "save_field",
@@ -584,7 +601,7 @@ impl State {
                     values: values.clone(),
                     errors: BTreeMap::new(),
                 });
-                if self.submit(scope,credential,"add_price","core.product.price.add",json!({"product":id,"company_id":company,"currency":get("currency"),"amount":get("amount"),"effective_on":get("effective_on")})).await?.is_some(){self.draft=None;self.flash="Selling price added.".into();}
+                if self.submit(db, scope,credential,"add_price","core.product.price.add",json!({"product":id,"company_id":company,"currency":get("currency"),"amount":get("amount"),"effective_on":get("effective_on")})).await?.is_some(){self.draft=None;self.flash="Selling price added.".into();}
             }
             _ => return Err(Error::Invalid),
         };
@@ -861,10 +878,9 @@ impl State {
             ..Card::default()
         })
     }
-    async fn view(&self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "products").await?;
-        drop(client);
 
         let mut sections = Vec::new();
         let mut dialog = Html::EMPTY;
@@ -998,7 +1014,7 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             // Refresh permissions before processing a stale page's events.
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             match r.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(v) => {
@@ -1006,7 +1022,7 @@ impl LiveState<Scope, Error> for State {
                     self.initial_query = Some(v.clone());
                     self.reload = true;
                 }
-                LiveInput::Event(v) => self.event(r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
             };
             if let Some(path) = self.redirect.take() {
                 return Ok(LiveBody {
@@ -1015,9 +1031,9 @@ impl LiveState<Scope, Error> for State {
                     ..LiveBody::default()
                 });
             }
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             Ok(LiveBody {
-                html: self.view(r.scope).await?,
+                html: self.view(r.db, r.scope).await?,
                 query: {
                     let mut q = self.list.to_params();
                     q.extend(if self.id.is_some() {

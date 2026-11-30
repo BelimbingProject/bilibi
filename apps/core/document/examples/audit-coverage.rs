@@ -18,7 +18,7 @@
 //!
 //! `BILIBI_DOCUMENT_AUDIT=disposable BILIBI_DOCUMENT_AUDIT_ROOT=/an/empty/folder
 //! DATABASE_URL=… cargo run -p bilibi-document --example audit-coverage --locked`
-use bilibi_database::{pool, Db};
+use bilibi_database::Db;
 use bilibi_document::{
     CustomerShareInput, Documents, Draft, MarkPatch, MergeSource, Patch, Recipient, Reference,
     RevisionInput, ShareInput, Source, Upload, WriteError, SERVICE,
@@ -56,16 +56,15 @@ const FOR_DOCUMENT: &str = "SELECT id FROM base_audit_mutations
         OR new_values ->> 'document_id' = $2::text OR old_values ->> 'document_id' = $2::text)";
 
 /// What one action left behind, read from the audit tables.
-struct Trail<'a> {
-    db: &'a Db,
+struct Trail {
     tenant: i64,
     /// The highest audit ids before the action: `(mutation, action)`.
     mark: (i64, i64),
     gaps: Vec<String>,
 }
-impl Trail<'_> {
-    async fn start(&mut self) -> Result<()> {
-        let client = self.db.get().await?;
+impl Trail {
+    async fn start(&mut self, db: &Db) -> Result<()> {
+        let client = db.get().await?;
         let row = client
             .query_one(
                 "SELECT coalesce((SELECT max(id) FROM base_audit_mutations), 0), coalesce((SELECT max(id) FROM base_audit_actions), 0)",
@@ -79,8 +78,8 @@ impl Trail<'_> {
     /// Reports one action. `documents` are the documents it touched; a
     /// `core.document.file` row (a ledger entry for bytes not yet attached)
     /// names no document and is not held to the query.
-    async fn finish(&mut self, action: &str, documents: &[i64]) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn finish(&mut self, db: &Db, action: &str, documents: &[i64]) -> Result<()> {
+        let client = db.get().await?;
         let mutations = client
             .query(
                 "SELECT id, auditable_type, event FROM base_audit_mutations WHERE tenant_id = $1 AND id > $2 AND auditable_type LIKE 'core.document.%' ORDER BY id",
@@ -138,11 +137,11 @@ impl Trail<'_> {
 
 /// The transaction every action runs in, as a page or an agent would.
 macro_rules! write {
-    ($app:expr, $scope:expr, $event:expr, |$tx:ident| $body:expr) => {{
-        let mut client = $app.db.get().await?;
+    ($db:expr, $app:expr, $scope:expr, $event:expr, |$tx:ident| $body:expr) => {{
+        let client = $db.get_mut().await?;
         let mut $tx = $app
             .mutations
-            .begin(&mut client, $scope.mutation_context($event))
+            .begin(client, $scope.mutation_context($event))
             .await?;
         let out = $body;
         $tx.commit().await?;
@@ -158,9 +157,11 @@ async fn main() -> Result<()> {
                 .into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let root = std::path::PathBuf::from(std::env::var("BILIBI_DOCUMENT_AUDIT_ROOT")?);
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     // A workplace for the administrator: files can only be kept by someone
     // signed in to a company.
     db.get().await?.batch_execute(
@@ -168,7 +169,7 @@ async fn main() -> Result<()> {
               u AS (UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING",
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35563")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35563")?;
     for (key, folder) in [
         ("artifacts.storage_root", "artifacts"),
         ("media.disks", "media"),
@@ -193,6 +194,7 @@ async fn main() -> Result<()> {
     let worker = tokio::spawn(
         Executor::from_services(
             &app.services,
+            &pool,
             Config {
                 concurrency: 2,
                 poll_interval: std::time::Duration::from_millis(200),
@@ -204,9 +206,13 @@ async fn main() -> Result<()> {
     let documents = app.services.get::<Documents>(SERVICE)?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let scope: Scope = app.security.guard(&login.token).await?;
+    let scope: Scope = app.security.guard(db, &login.token).await?;
     let viewer = db
         .get()
         .await?
@@ -217,7 +223,6 @@ async fn main() -> Result<()> {
         .await?
         .get::<_, i64>(0);
     let mut trail = Trail {
-        db: &db,
         tenant: scope.tenant(),
         mark: (0, 0),
         gaps: Vec::new(),
@@ -231,18 +236,18 @@ async fn main() -> Result<()> {
     };
 
     // Create, which Quick add and Copy also call.
-    trail.start().await?;
-    let a = write!(app, scope, "core.document.create", |tx| documents
+    trail.start(db).await?;
+    let a = write!(db, app, scope, "core.document.create", |tx| documents
         .create(
             &mut tx,
             &scope,
             &link("Audit coverage A", "https://example.test/a")
         )
         .await?);
-    trail.finish("create / quick add", &[a.id]).await?;
+    trail.finish(db, "create / quick add", &[a.id]).await?;
 
-    trail.start().await?;
-    let a = write!(app, scope, "core.document.update", |tx| documents
+    trail.start(db).await?;
+    let a = write!(db, app, scope, "core.document.update", |tx| documents
         .update(
             &mut tx,
             &scope,
@@ -254,10 +259,10 @@ async fn main() -> Result<()> {
             },
         )
         .await?);
-    trail.finish("update", &[a.id]).await?;
+    trail.finish(db, "update", &[a.id]).await?;
 
-    trail.start().await?;
-    write!(app, scope, "core.document.add_revision", |tx| documents
+    trail.start(db).await?;
+    write!(db, app, scope, "core.document.add_revision", |tx| documents
         .add_revision(
             &mut tx,
             &scope,
@@ -270,42 +275,44 @@ async fn main() -> Result<()> {
             },
         )
         .await?);
-    trail.finish("add revision", &[a.id]).await?;
-    let a = documents.get(&scope, a.id).await?;
+    trail.finish(db, "add revision", &[a.id]).await?;
+    let a = documents.get(db, &scope, a.id).await?;
 
     let other = Reference::new("company", "2");
-    trail.start().await?;
-    write!(app, scope, "core.document.link", |tx| documents
+    trail.start(db).await?;
+    write!(db, app, scope, "core.document.link", |tx| documents
         .link(&mut tx, &scope, a.id, &other)
         .await?);
-    trail.finish("link", &[a.id]).await?;
-    trail.start().await?;
-    write!(app, scope, "core.document.unlink", |tx| documents
+    trail.finish(db, "link", &[a.id]).await?;
+    trail.start(db).await?;
+    write!(db, app, scope, "core.document.unlink", |tx| documents
         .unlink(&mut tx, &scope, a.id, &other)
         .await?);
-    trail.finish("unlink", &[a.id]).await?;
+    trail.finish(db, "unlink", &[a.id]).await?;
 
     // A record's signed evidence pins the exact linked revision. Delete and
     // source merge refuse; a survivor merge leaves the pin at its same number.
     let owner = documents
-        .links(&scope, a.id)
+        .links(db, &scope, a.id)
         .await?
         .into_iter()
         .find(|link| link.record.id == "1")
         .map(|link| link.record)
         .ok_or("the document lost its company link")?;
-    trail.start().await?;
-    write!(app, scope, "core.document.protect_revision", |tx| documents
-        .protect_revision(
-            &mut tx,
-            &scope,
-            a.id,
-            1,
-            &owner,
-            "Audit coverage protected revision",
-        )
-        .await?);
-    trail.finish("protect revision", &[a.id]).await?;
+    trail.start(db).await?;
+    write!(db, app, scope, "core.document.protect_revision", |tx| {
+        documents
+            .protect_revision(
+                &mut tx,
+                &scope,
+                a.id,
+                1,
+                &owner,
+                "Audit coverage protected revision",
+            )
+            .await?
+    });
+    trail.finish(db, "protect revision", &[a.id]).await?;
     let pinned = MergeSource {
         id: a.id,
         version: a.version,
@@ -314,25 +321,25 @@ async fn main() -> Result<()> {
     let delete_preview = documents
         .preview_delete(&**read, &scope, a.id, a.version)
         .await;
-    drop(read);
+    db.release();
     if !matches!(delete_preview, Err(WriteError::Protected)) {
         return Err("delete preview did not refuse the protected document".into());
     }
-    let unlink_attempt = write!(app, scope, "core.document.unlink", |tx| documents
+    let unlink_attempt = write!(db, app, scope, "core.document.unlink", |tx| documents
         .unlink(&mut tx, &scope, a.id, &owner)
         .await);
     if !matches!(unlink_attempt, Err(WriteError::Protected)) {
         return Err("unlink removed the protected evidence reference".into());
     }
-    let delete_attempt = write!(app, scope, "core.document.delete", |tx| documents
+    let delete_attempt = write!(db, app, scope, "core.document.delete", |tx| documents
         .delete(&mut tx, &scope, a.id, a.version)
         .await);
     if !matches!(delete_attempt, Err(WriteError::Protected))
-        || documents.get(&scope, a.id).await.is_err()
+        || documents.get(db, &scope, a.id).await.is_err()
     {
         return Err("delete removed a protected revision".into());
     }
-    let merge_target = write!(app, scope, "core.document.create", |tx| documents
+    let merge_target = write!(db, app, scope, "core.document.create", |tx| documents
         .create(
             &mut tx,
             &scope,
@@ -350,17 +357,17 @@ async fn main() -> Result<()> {
     let merge_preview = documents
         .preview_merge(&**read, &scope, merge_target, &[pinned])
         .await;
-    drop(read);
+    db.release();
     if !matches!(merge_preview, Err(WriteError::MergeRefused(_))) {
         return Err("source merge preview did not refuse the protected document".into());
     }
-    let merge_attempt = write!(app, scope, "core.document.merge", |tx| documents
+    let merge_attempt = write!(db, app, scope, "core.document.merge", |tx| documents
         .merge(&mut tx, &scope, merge_target, &[pinned])
         .await);
     if !matches!(merge_attempt, Err(WriteError::MergeRefused(_))) {
         return Err("source merge committed a protected document".into());
     }
-    let survivor_source = write!(app, scope, "core.document.create", |tx| documents
+    let survivor_source = write!(db, app, scope, "core.document.create", |tx| documents
         .create(
             &mut tx,
             &scope,
@@ -374,9 +381,9 @@ async fn main() -> Result<()> {
         id: survivor_source.id,
         version: survivor_source.version,
     };
-    let current = documents.get(&scope, a.id).await?;
-    trail.start().await?;
-    write!(app, scope, "core.document.merge", |tx| documents
+    let current = documents.get(db, &scope, a.id).await?;
+    trail.start(db).await?;
+    write!(db, app, scope, "core.document.merge", |tx| documents
         .merge(
             &mut tx,
             &scope,
@@ -388,10 +395,14 @@ async fn main() -> Result<()> {
         )
         .await?);
     trail
-        .finish("merge into protected survivor", &[a.id, survivor_source.id])
+        .finish(
+            db,
+            "merge into protected survivor",
+            &[a.id, survivor_source.id],
+        )
         .await?;
     let retained_revision = documents
-        .revisions(&scope, a.id)
+        .revisions(db, &scope, a.id)
         .await?
         .into_iter()
         .find(|revision| revision.revision == 1)
@@ -400,8 +411,8 @@ async fn main() -> Result<()> {
         return Err("the survivor merge changed the protected revision URL".into());
     }
 
-    trail.start().await?;
-    write!(app, scope, "core.document.share", |tx| documents
+    trail.start(db).await?;
+    write!(db, app, scope, "core.document.share", |tx| documents
         .share(
             &mut tx,
             &scope,
@@ -416,10 +427,10 @@ async fn main() -> Result<()> {
             },
         )
         .await?);
-    trail.finish("share, email a link", &[a.id]).await?;
+    trail.finish(db, "share, email a link", &[a.id]).await?;
     // The queued delivery settles in the background (sent, failed or
     // suppressed) and is audited on its own.
-    trail.start().await?;
+    trail.start(db).await?;
     for _ in 0..100 {
         let queued: i64 = db
             .get()
@@ -435,18 +446,18 @@ async fn main() -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    trail.finish("email delivery", &[a.id]).await?;
+    trail.finish(db, "email delivery", &[a.id]).await?;
     let grant = documents
-        .access(&scope, a.id)
+        .access(db, &scope, a.id)
         .await?
         .into_iter()
         .find(|grant| grant.user_id == viewer)
         .ok_or("the grant was not saved")?;
-    trail.start().await?;
-    write!(app, scope, "core.document.unshare", |tx| documents
+    trail.start(db).await?;
+    write!(db, app, scope, "core.document.unshare", |tx| documents
         .unshare(&mut tx, &scope, a.id, grant.id)
         .await?);
-    trail.finish("unshare", &[a.id]).await?;
+    trail.finish(db, "unshare", &[a.id]).await?;
 
     // #584: a delegated sharer gives at most what their own grant holds,
     // never changes their own grant, and leaves the creator's grant alone.
@@ -482,7 +493,7 @@ async fn main() -> Result<()> {
         until,
         email: false,
     };
-    write!(app, scope, "core.document.share", |tx| documents
+    write!(db, app, scope, "core.document.share", |tx| documents
         .share(
             &mut tx,
             &scope,
@@ -495,9 +506,13 @@ async fn main() -> Result<()> {
         .await?);
     let delegate = app
         .user
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let delegate: Scope = app.security.guard(&delegate.token).await?;
+    let delegate: Scope = app.security.guard(db, &delegate.token).await?;
     let refusals = [
         (
             "their own grant, made permanent with download",
@@ -529,9 +544,7 @@ async fn main() -> Result<()> {
         ),
     ];
     for (label, input) in &refusals {
-        let client = db
-            .get_detached("the walkthrough's own checking connection")
-            .await?;
+        let client = bilibi_walkthrough_fixture::checking().await?;
         if let Ok(grant) = documents
             .preview_share(&**client, &delegate, a.id, input)
             .await
@@ -539,13 +552,10 @@ async fn main() -> Result<()> {
             return Err(format!("a delegated sharer could give {label}: {grant:?}").into());
         }
         // The commit path checks the same rules under its locks.
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(
-                &mut client,
-                delegate.mutation_context("core.document.share"),
-            )
+            .begin(client, delegate.mutation_context("core.document.share"))
             .await?;
         let committed = documents.share(&mut tx, &delegate, a.id, input).await;
         tx.rollback().await?;
@@ -554,7 +564,7 @@ async fn main() -> Result<()> {
             Err(error) => println!("delegated share refused, {label}: {error}"),
         }
     }
-    write!(app, delegate, "core.document.share", |tx| documents
+    write!(db, app, delegate, "core.document.share", |tx| documents
         .share(
             &mut tx,
             &delegate,
@@ -562,14 +572,12 @@ async fn main() -> Result<()> {
             &bounded(viewer, false, Some(last_day))
         )
         .await?);
-    let grants = documents.access(&delegate, a.id).await?;
+    let grants = documents.access(db, &delegate, a.id).await?;
     let creator = grants
         .iter()
         .find(|grant| grant.user_id == scope.user())
         .ok_or("the creator's grant is gone")?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     if documents
         .preview_unshare(&**client, &delegate, a.id, creator.id)
         .await
@@ -577,9 +585,7 @@ async fn main() -> Result<()> {
     {
         return Err("a delegated sharer could remove the creator's grant".into());
     }
-    let mut owned = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut owned = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = app
         .mutations
         .begin(
@@ -620,14 +626,14 @@ async fn main() -> Result<()> {
             &[&scope.tenant(), &manager],
         )
         .await?;
-    let own = write!(app, delegate, "core.document.create", |tx| documents
+    let own = write!(db, app, delegate, "core.document.create", |tx| documents
         .create(
             &mut tx,
             &delegate,
             &link("Audit coverage delegate's own", "https://example.test/own")
         )
         .await?);
-    let shared = documents.get(&delegate, a.id).await?;
+    let shared = documents.get(db, &delegate, a.id).await?;
     let (survivor, source) = (
         MergeSource {
             id: own.id,
@@ -638,20 +644,16 @@ async fn main() -> Result<()> {
             version: shared.version,
         }],
     );
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     if documents
         .preview_merge(&**client, &delegate, survivor, &source)
         .await
         .is_ok()
-        || documents.may_merge(&delegate, &shared).await?
+        || documents.may_merge(db, &delegate, &shared).await?
     {
         return Err("a delegate could merge a document they hold less on into their own".into());
     }
-    let mut owned = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut owned = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = app
         .mutations
         .begin(&mut owned, delegate.mutation_context("core.document.merge"))
@@ -662,7 +664,7 @@ async fn main() -> Result<()> {
         Ok(_) => return Err("a delegate committed a merge past their own bounds".into()),
         Err(error) => println!("delegated merge refused: {error}"),
     }
-    if !documents.may_merge(&delegate, &own).await? {
+    if !documents.may_merge(db, &delegate, &own).await? {
         return Err("the creator of a document could not merge it".into());
     }
     let still_there: bool = client
@@ -676,8 +678,8 @@ async fn main() -> Result<()> {
         return Err("the refused merge still removed the source".into());
     }
 
-    trail.start().await?;
-    write!(app, scope, "core.document.mark", |tx| documents
+    trail.start(db).await?;
+    write!(db, app, scope, "core.document.mark", |tx| documents
         .mark(
             &mut tx,
             &scope,
@@ -688,24 +690,24 @@ async fn main() -> Result<()> {
             },
         )
         .await?);
-    trail.finish("favourite, follow", &[a.id]).await?;
+    trail.finish(db, "favourite, follow", &[a.id]).await?;
 
-    trail.start().await?;
-    let copy = write!(app, scope, "core.document.copy", |tx| documents
+    trail.start(db).await?;
+    let copy = write!(db, app, scope, "core.document.copy", |tx| documents
         .copy(&mut tx, &scope, a.id, None)
         .await?);
-    trail.finish("copy", &[copy.id]).await?;
+    trail.finish(db, "copy", &[copy.id]).await?;
 
-    let b = write!(app, scope, "core.document.create", |tx| documents
+    let b = write!(db, app, scope, "core.document.create", |tx| documents
         .create(
             &mut tx,
             &scope,
             &link("Audit coverage B", "https://example.test/b")
         )
         .await?);
-    let a = documents.get(&scope, a.id).await?;
-    trail.start().await?;
-    write!(app, scope, "core.document.merge", |tx| documents
+    let a = documents.get(db, &scope, a.id).await?;
+    trail.start(db).await?;
+    write!(db, app, scope, "core.document.merge", |tx| documents
         .merge(
             &mut tx,
             &scope,
@@ -719,12 +721,13 @@ async fn main() -> Result<()> {
             }],
         )
         .await?);
-    trail.finish("merge", &[a.id, b.id]).await?;
+    trail.finish(db, "merge", &[a.id, b.id]).await?;
 
     // A file: store, create, download (which Preview also is), then delete.
-    trail.start().await?;
+    trail.start(db).await?;
     let stored = documents
         .store_file(
+            db,
             &scope,
             Upload {
                 bytes: b"Audit coverage file\n",
@@ -732,9 +735,9 @@ async fn main() -> Result<()> {
             },
         )
         .await?;
-    trail.finish("upload", &[]).await?;
-    trail.start().await?;
-    let filed = write!(app, scope, "core.document.create", |tx| documents
+    trail.finish(db, "upload", &[]).await?;
+    trail.start(db).await?;
+    let filed = write!(db, app, scope, "core.document.create", |tx| documents
         .create(
             &mut tx,
             &scope,
@@ -744,10 +747,10 @@ async fn main() -> Result<()> {
             },
         )
         .await?);
-    trail.finish("create with a file", &[filed.id]).await?;
-    trail.start().await?;
-    documents.read_file(&scope, filed.id, 1).await?;
-    trail.finish("download / preview", &[filed.id]).await?;
+    trail.finish(db, "create with a file", &[filed.id]).await?;
+    trail.start(db).await?;
+    documents.read_file(db, &scope, filed.id, 1).await?;
+    trail.finish(db, "download / preview", &[filed.id]).await?;
     // Isolate the document-grant check from capabilities and desks.
     db.get()
         .await?
@@ -760,14 +763,22 @@ async fn main() -> Result<()> {
         .await?;
     let outsider = app
         .user
-        .login("viewer@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "viewer@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let outsider: Scope = app.security.guard(&outsider.token).await?;
-    trail.start().await?;
-    if documents.read_file(&outsider, filed.id, 1).await.is_ok() {
+    let outsider: Scope = app.security.guard(db, &outsider.token).await?;
+    trail.start(db).await?;
+    if documents
+        .read_file(db, &outsider, filed.id, 1)
+        .await
+        .is_ok()
+    {
         return Err("a reader with no grant got the file".into());
     }
-    trail.finish("refused download", &[filed.id]).await?;
+    trail.finish(db, "refused download", &[filed.id]).await?;
 
     if outsider.current_company().is_some() || outsider.actor().person().is_some() {
         return Err("the cross-desk reader unexpectedly holds a workplace".into());
@@ -777,7 +788,7 @@ async fn main() -> Result<()> {
         ("granted download without a desk", true, false),
         ("ended download", true, true),
     ] {
-        write!(app, scope, "core.document.share", |tx| documents
+        write!(db, app, scope, "core.document.share", |tx| documents
             .share(
                 &mut tx,
                 &scope,
@@ -800,11 +811,11 @@ async fn main() -> Result<()> {
                 )
                 .await?;
         }
-        if documents.get(&outsider, filed.id).await.is_ok() == ended {
+        if documents.get(db, &outsider, filed.id).await.is_ok() == ended {
             return Err(format!("wrong metadata visibility: {label}").into());
         }
-        trail.start().await?;
-        let downloaded = documents.read_file(&outsider, filed.id, 1).await;
+        trail.start(db).await?;
+        let downloaded = documents.read_file(db, &outsider, filed.id, 1).await;
         if can_download && !ended {
             if downloaded?.bytes != b"Audit coverage file\n" {
                 return Err("a granted cross-desk download returned the wrong bytes".into());
@@ -834,7 +845,7 @@ async fn main() -> Result<()> {
                 return Err(format!("wrong refusal audit: {label}: {reason}").into());
             }
         }
-        trail.finish(label, &[filed.id]).await?;
+        trail.finish(db, label, &[filed.id]).await?;
     }
 
     // Sharing with a portal customer (a company's business customers). The
@@ -844,24 +855,32 @@ async fn main() -> Result<()> {
         recipient: Recipient::Company(2),
         until: None,
     };
-    trail.start().await?;
-    let shared = write!(app, scope, "core.document.customer_share", |tx| documents
-        .share_customer(&mut tx, &scope, filed.id, &company)
-        .await?);
-    trail.finish("share with a customer", &[filed.id]).await?;
-    trail.start().await?;
-    write!(app, scope, "core.document.customer_unshare", |tx| documents
-        .unshare_customer(&mut tx, &scope, filed.id, shared.id)
-        .await?);
-    trail.finish("stop sharing", &[filed.id]).await?;
-    write!(app, scope, "core.document.customer_share", |tx| documents
-        .share_customer(&mut tx, &scope, filed.id, &company)
-        .await?);
+    trail.start(db).await?;
+    let shared = write!(db, app, scope, "core.document.customer_share", |tx| {
+        documents
+            .share_customer(&mut tx, &scope, filed.id, &company)
+            .await?
+    });
+    trail
+        .finish(db, "share with a customer", &[filed.id])
+        .await?;
+    trail.start(db).await?;
+    write!(db, app, scope, "core.document.customer_unshare", |tx| {
+        documents
+            .unshare_customer(&mut tx, &scope, filed.id, shared.id)
+            .await?
+    });
+    trail.finish(db, "stop sharing", &[filed.id]).await?;
+    write!(db, app, scope, "core.document.customer_share", |tx| {
+        documents
+            .share_customer(&mut tx, &scope, filed.id, &company)
+            .await?
+    });
 
     for (action, id) in [("delete (link)", copy.id), ("delete (file)", filed.id)] {
-        let document = documents.get(&scope, id).await?;
-        trail.start().await?;
-        write!(app, scope, "core.document.delete", |tx| documents
+        let document = documents.get(db, &scope, id).await?;
+        trail.start(db).await?;
+        write!(db, app, scope, "core.document.delete", |tx| documents
             .delete(&mut tx, &scope, id, document.version)
             .await?);
         // A deleting document is already unreadable; its metadata goes once
@@ -881,7 +900,7 @@ async fn main() -> Result<()> {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        trail.finish(action, &[id]).await?;
+        trail.finish(db, action, &[id]).await?;
     }
 
     let _ = stop.send(true);

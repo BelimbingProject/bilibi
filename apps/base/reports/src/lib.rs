@@ -248,7 +248,6 @@ pub enum RunResult {
 }
 
 pub struct Reports {
-    db: Db,
     oversight: Arc<bilibi_grid::OversightQueries>,
     settings: Arc<Settings>,
     display: Arc<DisplayPolicy>,
@@ -474,8 +473,13 @@ impl Reports {
 
     /// The read bounds for the reader's company: interactive, or the larger
     /// background pair.
-    async fn bounds(&self, scope: &Scope, background: bool) -> Result<bilibi_grid::Bounds, Error> {
-        let client = self.db.get().await?;
+    async fn bounds(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        background: bool,
+    ) -> Result<bilibi_grid::Bounds, Error> {
+        let client = db.get().await?;
         self.bounds_on(&**client, scope, background).await
     }
     async fn bounds_on(
@@ -504,13 +508,14 @@ impl Reports {
     /// reports over those record types (`None` keeps all). Needs `reports.view`.
     pub async fn page(
         &self,
+        db: &Db,
         scope: &Scope,
         search: &str,
         record_types: Option<&[String]>,
         offset: u64,
         limit: u64,
     ) -> Outcome<(Vec<Report>, u64)> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, VIEW).await?;
         let clamp = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let (reports, total) = store::page(
@@ -527,8 +532,8 @@ impl Reports {
     }
 
     /// One report the reader may run, with its definition.
-    pub async fn get(&self, scope: &Scope, id: i64) -> Outcome<Report> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get(&self, db: &Db, scope: &Scope, id: i64) -> Outcome<Report> {
+        let client = db.get().await.map_err(Error::from)?;
         self.get_on(&**client, scope, id).await
     }
     async fn get_on(
@@ -547,9 +552,9 @@ impl Reports {
     /// Checks the draft's shape, catalog and query for its author.
     /// A same-tenant probe may hit a size or cost bound without blocking
     /// the save. Oversight checks follow Grid's audited probe rules.
-    pub async fn check(&self, scope: &Scope, draft: &Draft) -> Outcome<()> {
+    pub async fn check(&self, db: &mut Db, scope: &Scope, draft: &Draft) -> Outcome<()> {
         Self::check_draft_shape(draft)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let transaction_timeout = std::time::Duration::from_secs(60);
         let result = async {
             let tx = tokio::time::timeout(transaction_timeout, client.transaction())
@@ -565,7 +570,8 @@ impl Reports {
         }
         .await;
         if matches!(result, Err(ReportError::Database(_))) {
-            drop(bilibi_database::Connection::take(client));
+            // A timed-out statement may still be running on it.
+            db.discard();
         }
         result
     }
@@ -784,14 +790,15 @@ impl Reports {
     /// Needs `reports.view`.
     pub async fn record_types(
         &self,
+        db: &mut Db,
         scope: &Scope,
         oversight: bool,
     ) -> Outcome<Vec<(String, String)>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, VIEW).await?;
         let words = self.labels.labels(&**client, scope).await?;
-        drop(client);
-        let catalog = self.catalog(scope, oversight, false).await?;
+        db.release();
+        let catalog = self.catalog(db, scope, oversight, false).await?;
         let mut types: Vec<_> = catalog
             .tables()
             .map(|table| {
@@ -807,12 +814,12 @@ impl Reports {
 
     /// The record types the reader can report on with the Domain or Core
     /// area that owns each, by label. Needs `reports.view`.
-    pub async fn record_sources(&self, scope: &Scope) -> Outcome<Vec<RecordSource>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn record_sources(&self, db: &mut Db, scope: &Scope) -> Outcome<Vec<RecordSource>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, VIEW).await?;
         let words = self.labels.labels(&**client, scope).await?;
-        drop(client);
-        let catalog = self.catalog(scope, false, false).await?;
+        db.release();
+        let catalog = self.catalog(db, scope, false, false).await?;
         let mut sources: Vec<_> = catalog
             .tables()
             .map(|table| {
@@ -834,14 +841,15 @@ impl Reports {
     /// the reader cannot see are not offered. Needs `reports.view`.
     pub async fn columns(
         &self,
+        db: &mut Db,
         scope: &Scope,
         record_type: &str,
         oversight: bool,
     ) -> Outcome<Vec<ColumnInfo>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, VIEW).await?;
-        drop(client);
-        let catalog = self.catalog(scope, oversight, false).await?;
+        db.release();
+        let catalog = self.catalog(db, scope, oversight, false).await?;
         let root = catalog.table(record_type).ok_or(ReportError::Unreadable)?;
         let mut specs: Vec<String> = root.visible_fields().map(|f| f.id.to_owned()).collect();
         for link in root.links() {
@@ -865,8 +873,8 @@ impl Reports {
     }
 
     /// The most rows an export holds, for the reader's tenant.
-    pub async fn export_rows(&self, scope: &Scope) -> Outcome<usize> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn export_rows(&self, db: &Db, scope: &Scope) -> Outcome<usize> {
+        let client = db.get().await.map_err(Error::from)?;
         Ok(self
             .setting(&**client, scope, contributions::EXPORT_ROWS_KEY)
             .await?)
@@ -874,8 +882,8 @@ impl Reports {
 
     /// The tenant's roles an author may share with, as `(id, name)`. Needs
     /// `reports.share`: a role's name is all the sharer sees.
-    pub async fn share_roles(&self, scope: &Scope) -> Outcome<Vec<(i64, String)>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn share_roles(&self, db: &Db, scope: &Scope) -> Outcome<Vec<(i64, String)>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, SHARE).await?;
         Ok(store::roles(&**client, scope.tenant()).await?)
     }
@@ -884,8 +892,8 @@ impl Reports {
     /// schedule also goes to. Needs `reports.share`; at most
     /// [`OFFERED_PEOPLE`] are offered. Each page of holders is proved staff in
     /// one read, over at most [`PEOPLE_PAGES`] pages.
-    pub async fn share_people(&self, scope: &Scope) -> Outcome<Vec<(i64, String)>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn share_people(&self, db: &Db, scope: &Scope) -> Outcome<Vec<(i64, String)>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, SHARE).await?;
         let mut accounts = Vec::new();
         let mut after = 0_i64;
@@ -943,22 +951,21 @@ impl Reports {
     /// restriction, a narrowed reach or a lost share shows at the next
     /// refresh, not the next run. Cheaper than a run: no Grid read. Needs
     /// `reports.view`.
-    pub async fn access(&self, scope: &Scope, id: i64) -> Outcome<String> {
-        self.access_report(scope, id)
+    pub async fn access(&self, db: &Db, scope: &Scope, id: i64) -> Outcome<String> {
+        self.access_report(db, scope, id)
             .await
             .map(|(_, access)| access)
     }
 
-    async fn access_report(&self, scope: &Scope, id: i64) -> Outcome<(Report, String)> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    async fn access_report(&self, db: &Db, scope: &Scope, id: i64) -> Outcome<(Report, String)> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, VIEW).await?;
         let report = match store::read(&**client, scope.tenant(), scope.user(), id, false).await {
             Err(Error::NotFound) => return Err(ReportError::NotFound),
             other => other?,
         };
         let access = if report.definition.oversight {
-            drop(client);
-            self.oversight.prove(scope).await.map_err(grid)?;
+            self.oversight.prove(db, scope).await.map_err(grid)?;
             format!("{}:oversight:{}", report.version, jiff::Timestamp::now())
         } else {
             let catalog = Catalog::for_report(&**client, scope)
@@ -999,6 +1006,7 @@ impl Reports {
 
     async fn name_references<'a>(
         &self,
+        db: &mut Db,
         scope: &Scope,
         columns: &[Column],
         rows: impl Iterator<Item = &'a mut Vec<Value>>,
@@ -1021,7 +1029,7 @@ impl Reports {
                 .collect();
             let mut labels = std::collections::BTreeMap::new();
             for chunk in references.chunks(100) {
-                for resolved in self.records.resolve(scope, chunk).await? {
+                for resolved in self.records.resolve(db, scope, chunk).await? {
                     names.push(ReferenceName {
                         kind: kind.to_owned(),
                         id: resolved.reference.id.clone(),
@@ -1048,6 +1056,7 @@ impl Reports {
 
     async fn reference_names_current(
         &self,
+        db: &mut Db,
         scope: &Scope,
         names: &[ReferenceName],
     ) -> Outcome<bool> {
@@ -1061,7 +1070,7 @@ impl Reports {
                     .iter()
                     .map(|name| bilibi_records::Reference::new(kind, &name.id))
                     .collect();
-                let current = self.records.resolve(scope, &references).await?;
+                let current = self.records.resolve(db, scope, &references).await?;
                 if current.len() != chunk.len()
                     || current
                         .iter()
@@ -1079,6 +1088,7 @@ impl Reports {
     /// for this table names the record only when the reader may open it.
     async fn record_pages(
         &self,
+        db: &mut Db,
         scope: &Scope,
         table: &bilibi_grid::Table,
         rows: &[(Value, Vec<Value>)],
@@ -1092,7 +1102,7 @@ impl Reports {
             .collect();
         let mut pages = Vec::new();
         for chunk in references.chunks(100) {
-            pages.extend(self.records.resolve(scope, chunk).await?);
+            pages.extend(self.records.resolve(db, scope, chunk).await?);
         }
         Ok(pages)
     }
@@ -1101,21 +1111,27 @@ impl Reports {
     /// Columns, groupings, measures and sorts the reader cannot see are left
     /// out and listed; a filter on one refuses the run, so it cannot be used
     /// to infer a hidden value. Needs `reports.view`.
-    pub async fn run(&self, scope: &Scope, id: i64, input: &RunInput) -> Outcome<Run> {
-        let report = self.get(scope, id).await?;
-        self.run_report(scope, report, input).await
+    pub async fn run(&self, db: &mut Db, scope: &Scope, id: i64, input: &RunInput) -> Outcome<Run> {
+        let report = self.get(db, scope, id).await?;
+        self.run_report(db, scope, report, input).await
     }
 
     /// Runs a built-in report as the reader, like a stored one.
-    pub async fn run_builtin(&self, scope: &Scope, key: &str, input: &RunInput) -> Outcome<Run> {
-        let report = self.builtin(scope, key).await?;
-        self.run_report(scope, report, input).await
+    pub async fn run_builtin(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        key: &str,
+        input: &RunInput,
+    ) -> Outcome<Run> {
+        let report = self.builtin(db, scope, key).await?;
+        self.run_report(db, scope, report, input).await
     }
 
     /// The built-in reports the reader can run: those over a record type
     /// their catalog includes. Needs `reports.view`.
-    pub async fn builtins(&self, scope: &Scope) -> Outcome<Vec<Report>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn builtins(&self, db: &Db, scope: &Scope) -> Outcome<Vec<Report>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.builtins_on(&**client, scope).await
     }
     async fn builtins_on(
@@ -1136,8 +1152,8 @@ impl Reports {
     }
 
     /// One built-in report the reader can run.
-    pub async fn builtin(&self, scope: &Scope, key: &str) -> Outcome<Report> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn builtin(&self, db: &Db, scope: &Scope, key: &str) -> Outcome<Report> {
+        let client = db.get().await.map_err(Error::from)?;
         self.builtin_on(&**client, scope, key).await
     }
 
@@ -1165,22 +1181,29 @@ impl Reports {
         self.create(tx, scope, &copy_of(&original, name)).await
     }
 
-    async fn run_report(&self, scope: &Scope, report: Report, input: &RunInput) -> Outcome<Run> {
-        self.run_report_for(scope, report, input, None).await
+    async fn run_report(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        report: Report,
+        input: &RunInput,
+    ) -> Outcome<Run> {
+        self.run_report_for(db, scope, report, input, None).await
     }
 
     async fn run_report_for(
         &self,
+        db: &mut Db,
         scope: &Scope,
         report: Report,
         input: &RunInput,
         file_cap: Option<usize>,
     ) -> Outcome<Run> {
         if report.definition.oversight {
-            return self.run_oversight(scope, report, input).await;
+            return self.run_oversight(db, scope, report, input).await;
         }
-        let bounds = self.bounds(scope, input.background).await?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        let bounds = self.bounds(db, scope, input.background).await?;
+        let client = db.get().await.map_err(Error::from)?;
         let timezone = self
             .display
             .display(&**client, scope, None, "en")
@@ -1265,7 +1288,7 @@ impl Reports {
                     .setting(&**client, scope, contributions::PAGE_SIZE_KEY)
                     .await?
                     .clamp(1, 100);
-                drop(client);
+                db.release();
                 let listing = listing::Listing {
                     record_type: report.record_type.clone(),
                     filters,
@@ -1276,6 +1299,7 @@ impl Reports {
                 };
                 let page = listing
                     .page(
+                        db,
                         self,
                         scope,
                         input.page.saturating_mul(page_size),
@@ -1290,7 +1314,7 @@ impl Reports {
                 let pages = if file_cap.is_some() {
                     Vec::new()
                 } else {
-                    self.record_pages(scope, root, &rows).await?
+                    self.record_pages(db, scope, root, &rows).await?
                 };
                 let totals = if !measures.is_empty() {
                     let mut sums = page.totals.into_iter();
@@ -1333,9 +1357,9 @@ impl Reports {
                 let max_groups = self
                     .setting(&**client, scope, contributions::MAX_GROUPS_KEY)
                     .await?;
-                drop(client);
+                db.release();
                 let mut summary = bilibi_grid::report_summary(
-                    &self.db,
+                    db,
                     scope,
                     &report.record_type,
                     &SummarySpec {
@@ -1353,6 +1377,7 @@ impl Reports {
                     summary.groupings.iter().map(|(c, _)| c.clone()).collect();
                 reference_names = self
                     .name_references(
+                        db,
                         scope,
                         &group_columns,
                         summary.lines.iter_mut().map(|l| &mut l.keys),
@@ -1685,7 +1710,6 @@ inventory::submit! {
         migrations: &MIGRATIONS,
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             let reports = Arc::new(Reports {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 oversight: services.get(bilibi_grid::OVERSIGHT_QUERIES)?,
                 settings: services.get("base/settings.store")?,
                 display: services.get("base/datetime.display")?,
@@ -1707,7 +1731,6 @@ inventory::submit! {
             Ok(reports)
         }}, bilibi_module_registry::Service { id: web::SERVICE, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 reports: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 display: services.get("base/datetime.display")?,

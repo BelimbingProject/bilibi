@@ -11,7 +11,7 @@ async fn unread(db: &Db, scope: &Scope) -> Result<i64> {
     bilibi_user::unread(&**client, scope).await
 }
 
-pub(super) async fn prove(app: &bilibi_web::App, db: &Db, admin: &Scope) -> Result<()> {
+pub(super) async fn prove(app: &bilibi_web::App, db: &mut Db, admin: &Scope) -> Result<()> {
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
@@ -29,10 +29,10 @@ pub(super) async fn prove(app: &bilibi_web::App, db: &Db, admin: &Scope) -> Resu
     assert_eq!(principal.user(), 0);
     assert_eq!(principal.principal(), Some(PRINCIPAL));
     let initial = unread(db, admin).await?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             principal.mutation_context("scheduled-reference.principal-self-notice"),
         )
         .await?;
@@ -47,7 +47,7 @@ pub(super) async fn prove(app: &bilibi_web::App, db: &Db, admin: &Scope) -> Resu
 
     let mut tx = boundary
         .begin(
-            &mut client,
+            db.get_mut().await?,
             principal.mutation_context("scheduled-reference.invalid-notice"),
         )
         .await?;
@@ -83,7 +83,7 @@ pub(super) async fn prove(app: &bilibi_web::App, db: &Db, admin: &Scope) -> Resu
 
     let mut tx = boundary
         .begin(
-            &mut client,
+            db.get_mut().await?,
             admin.mutation_context("scheduled-reference.account-self-notice"),
         )
         .await?;
@@ -96,7 +96,7 @@ pub(super) async fn prove(app: &bilibi_web::App, db: &Db, admin: &Scope) -> Resu
 
     let mut tx = boundary
         .begin(
-            &mut client,
+            db.get_mut().await?,
             admin.mutation_context("scheduled-reference.rolled-back-notice"),
         )
         .await?;
@@ -109,7 +109,7 @@ pub(super) async fn prove(app: &bilibi_web::App, db: &Db, admin: &Scope) -> Resu
 
     let mut tx = boundary
         .begin(
-            &mut client,
+            db.get_mut().await?,
             principal.mutation_context("scheduled-reference.explicit-notice"),
         )
         .await?;

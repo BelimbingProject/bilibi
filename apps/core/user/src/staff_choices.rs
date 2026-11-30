@@ -4,6 +4,7 @@
 //! `admin.user.*` grant is required and no id is typed.
 use crate::UserService;
 use bilibi_authz::authorize_key;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::{Catalog, Consumer, Entry, Module, RegistryError};
 use bilibi_security::{ProofClient, Scope};
@@ -213,11 +214,12 @@ impl UserService {
     /// an undeclared key, or one the actor does not hold now, is `Forbidden`. A choice is still re-proved by the caller's write.
     pub async fn search_staff(
         &self,
+        db: &Db,
         scope: &Scope,
         capability: &str,
         text: &str,
     ) -> Result<Vec<StaffChoice>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         self.search_staff_on(&**client, &scope, capability, text)
             .await

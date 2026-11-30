@@ -1104,8 +1104,11 @@ pub trait OperatorAuthorizer: Send + Sync {
         key: &'a str,
     ) -> ProofFuture<'a, OperatorProof>;
 
+    /// [`OperatorAuthorizer::authorize_operator_in`] on the caller's
+    /// connection, outside a transaction.
     fn authorize_operator<'a>(
         &'a self,
+        client: &'a tokio_postgres::Client,
         scope: &'a Scope,
         key: &'a str,
     ) -> ProofFuture<'a, OperatorProof>;
@@ -1153,11 +1156,16 @@ impl Authorization {
             .authorize_operator_in(tx, scope, key)
             .await
     }
-    pub async fn authorize_operator(&self, scope: &Scope, key: &str) -> Result<OperatorProof> {
+    pub async fn authorize_operator(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        key: &str,
+    ) -> Result<OperatorProof> {
         self.authorizer
             .get()
             .ok_or(Error::Forbidden)?
-            .authorize_operator(scope, key)
+            .authorize_operator(client, scope, key)
             .await
     }
     /// Enforces `key` for `scope` on the caller's connection through the
@@ -1448,7 +1456,6 @@ inventory::submit! {
             bilibi_module_registry::Service { id: "base/tenancy.authorization", factory: |_| Ok(Arc::new(Authorization::default())) },
             bilibi_module_registry::Service { id: OVERSIGHT, factory: |services| Ok(Arc::new(Oversight::new(services.get("base/tenancy.authorization")?))) },
             bilibi_module_registry::Service { id: "base/tenancy.tenants", factory: |services| Ok(Arc::new(admin::Tenants::new(
-                services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                 services.get("base/tenancy.authorization")?,
             ))) },
         ],

@@ -1,6 +1,7 @@
 //! Notification boundary only: Core User owns persistence and delivery. A
 //! business owner records in its own transaction; the boundary publishes to
 //! each recipient only after that transaction commits.
+use bilibi_database::Db;
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_security::Scope;
 use std::{
@@ -133,7 +134,8 @@ pub struct TodoList {
 }
 pub type TodoFuture<'a> = Pin<Box<dyn Future<Output = Result<TodoList>> + Send + 'a>>;
 pub trait TodoSource: Send + Sync {
-    fn read<'a>(&'a self, scope: &'a Scope) -> TodoFuture<'a>;
+    /// The reader's open items, read on the bell's unit of work (ADR 36).
+    fn read<'a>(&'a self, db: &'a mut bilibi_database::Db, scope: &'a Scope) -> TodoFuture<'a>;
 }
 impl NotificationBoundary {
     /// Re-read the acting person's bell after this transaction commits, without
@@ -177,7 +179,7 @@ impl NotificationBoundary {
             .push(source);
         Ok(())
     }
-    pub async fn todos(&self, scope: &Scope) -> Result<Vec<TodoList>> {
+    pub async fn todos(&self, db: &mut Db, scope: &Scope) -> Result<Vec<TodoList>> {
         let sources = self
             .todo_sources
             .read()
@@ -185,7 +187,7 @@ impl NotificationBoundary {
             .clone();
         let mut lists = Vec::new();
         for source in sources {
-            let list = match source.read(scope).await {
+            let list = match source.read(db, scope).await {
                 Ok(list) => list,
                 Err(error) => {
                     bilibi_module_registry::server_log!(Warning, "To-do source failed: {error}");

@@ -1,5 +1,6 @@
 //! A published update is a discovery result. Admission and owner approval belong to install.
 use crate::{transport::Paths, Software, Version};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -30,10 +31,11 @@ impl Software {
     /// Select the terminal's exact stable release asset before install review.
     pub async fn terminal_update(
         &self,
+        db: &Db,
         scope: &Scope,
         wanted: Option<&str>,
     ) -> Result<(Value, Value)> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         crate::authorize_operator(&**client, scope, crate::VIEW).await?;
         let paths = self.paths().map_err(Error::refused)?;
         let policy = crate::release_proof::Policy::load(paths).map_err(Error::refused)?;

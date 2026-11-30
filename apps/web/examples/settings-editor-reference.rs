@@ -69,8 +69,11 @@ inventory::submit! { Contribution::new(DEFINITIONS, "reference.settings.restrict
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
     let bind = std::env::var("BIND_ADDR").map_err(|_| Error::Invalid)?;
     let listener = tokio::net::TcpListener::bind(bind)
@@ -79,7 +82,7 @@ async fn main() -> Result<()> {
     println!("Settings editor reference listening at {origin}");
     axum::serve(
         listener,
-        bilibi_web::staff_router(bilibi_web::App::new(db, &origin)?),
+        bilibi_web::staff_router(bilibi_web::App::new(&pool, &origin)?),
     )
     .with_graceful_shutdown(async {
         let _ = tokio::signal::ctrl_c().await;

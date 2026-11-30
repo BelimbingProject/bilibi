@@ -184,6 +184,7 @@ impl Index {
     }
     async fn request_delete(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         id: Option<&str>,
@@ -196,6 +197,7 @@ impl Index {
                 match self
                     .pages
                     .preview(
+                        db,
                         scope,
                         credential,
                         "request_delete",
@@ -230,14 +232,14 @@ impl Index {
         }
         Ok(())
     }
-    async fn delete(&mut self, scope: &Scope, credential: &str) -> Result<()> {
+    async fn delete(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         let Some(pending) = self.pending.take() else {
             return Ok(());
         };
         let name = address_name(pending.label.as_deref());
         match self
             .pages
-            .commit(scope,credential,"delete","core.address.delete",serde_json::json!({"address_id":pending.id,"version":pending.version}))
+            .commit(db, scope,credential,"delete","core.address.delete",serde_json::json!({"address_id":pending.id,"version":pending.version}))
             .await?
         {
             Ok(()) => self.flash.put(StatusKind::Success, "Address deleted."),
@@ -448,7 +450,7 @@ impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope;
-            let client = self.pages.db.get().await?;
+            let client = request.db.get().await?;
             // A masked field keeps its column and shows its partial value.
             let masks = bilibi_authz::fields::masks_for(&**client, scope, "addresses").await?;
             let masked = bilibi_authz::restrictions_for(&**client, scope, "addresses").await?;
@@ -504,6 +506,7 @@ impl LiveState<Scope, Error> for Index {
                         requery = false;
                         if self.pages.allowed_on(&**client, scope, DELETE).await? {
                             self.request_delete(
+                                request.db,
                                 scope,
                                 request.credential,
                                 value.get("id").and_then(Value::as_str),
@@ -520,7 +523,7 @@ impl LiveState<Scope, Error> for Index {
                         requery = false;
                         self.pending = None;
                     }
-                    "delete" => self.delete(scope, request.credential).await?,
+                    "delete" => self.delete(request.db, scope, request.credential).await?,
                     "clear-flash" => {
                         requery = false;
                         self.flash.dismiss(value.get("key").and_then(Value::as_str));
@@ -529,10 +532,10 @@ impl LiveState<Scope, Error> for Index {
                 },
             }
             if requery {
-                self.load(&**client, scope).await?;
+                self.load(&**request.db.get().await?, scope).await?;
             }
             Ok(LiveBody {
-                html: self.view(&**client, scope).await?,
+                html: self.view(&**request.db.get().await?, scope).await?,
                 query: self.list.to_params(),
                 rows: self.entries.len(),
                 ..LiveBody::default()

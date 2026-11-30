@@ -9,7 +9,7 @@
 //! sent and what answered; a line starting `FAIL` makes the run exit non-zero.
 //!
 //! Environment: BILIBI_DISPOSABLE_MAIL_DEMO=yes, DATABASE_URL, BILIBI_MAIL_DIR.
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_mail::{Address, Mailbox, Mailer, Message};
 use bilibi_module_registry::Services;
 use std::sync::Arc;
@@ -30,11 +30,21 @@ async fn main() -> Result<()> {
     })?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     let mailer = services.get::<Mailer>(bilibi_mail::SERVICE)?;
@@ -56,13 +66,13 @@ async fn main() -> Result<()> {
         (Some("production"), false),
     ] {
         if let Some(role) = role {
-            bilibi_walkthrough_fixture::set_instance_role(&db, role).await?;
+            bilibi_walkthrough_fixture::set_instance_role(db, role).await?;
         }
         let label = role.unwrap_or("production (not stored)");
         let before = files();
-        let result = mailer.deliver(&message).await;
+        let result = mailer.deliver(db, &message).await;
         let stored = files() - before;
-        let ready = mailer.ready().await;
+        let ready = mailer.ready(db).await;
         let ok = if sends {
             result.is_ok() && ready.is_ok() && stored == 1
         } else {

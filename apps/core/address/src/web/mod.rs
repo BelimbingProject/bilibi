@@ -26,7 +26,6 @@ const AUDIT_LIST: &str = "admin.audit.log.list";
 
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub addresses: Arc<AddressService>,
     pub contracts: Arc<PageContracts>,
 }
@@ -48,6 +47,7 @@ impl Pages {
     }
     async fn submit(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -57,13 +57,14 @@ impl Pages {
         omit_nulls(&mut input);
         outcome(
             self.contracts
-                .submit(&self.call(scope, credential, event, contract), input)
+                .submit(db, &self.call(scope, credential, event, contract), input)
                 .await,
         )
         .map(|result| result.map(|_| ()))
     }
     async fn preview(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -72,7 +73,7 @@ impl Pages {
     ) -> Result<crate::WriteResult<()>> {
         let value = outcome(
             self.contracts
-                .preview(&self.call(scope, credential, event, contract), input)
+                .preview(db, &self.call(scope, credential, event, contract), input)
                 .await,
         )?;
         let value = match value {
@@ -96,6 +97,7 @@ impl Pages {
     }
     async fn commit(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -104,13 +106,13 @@ impl Pages {
     ) -> Result<crate::WriteResult<()>> {
         outcome(
             self.contracts
-                .commit(&self.call(scope, credential, event, contract), input)
+                .commit(db, &self.call(scope, credential, event, contract), input)
                 .await,
         )
         .map(|result| result.map(|_| ()))
     }
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         self.allowed_on(&**client, scope, capability).await
     }
     /// `allowed` on the caller's held connection.
@@ -125,11 +127,11 @@ impl Pages {
             .contains(capability))
     }
     /// Country choices for the location fields (`"Name (ISO)"`, iso).
-    async fn countries(&self) -> Result<Vec<bilibi_ui::Choice>> {
+    async fn countries(&self, db: &Db) -> Result<Vec<bilibi_ui::Choice>> {
         Ok(self
             .addresses
             .geonames()
-            .country_options()
+            .country_options(db)
             .await?
             .into_iter()
             .map(|(label, iso)| bilibi_ui::Choice::new(label, iso))
@@ -137,6 +139,7 @@ impl Pages {
     }
     async fn state(
         &self,
+        db: &Db,
         request: &PageRequest<'_, Scope>,
     ) -> Result<Box<dyn LiveState<Scope, Error>>> {
         let scope = request.scope.ok_or(Error::Unauthorized)?;
@@ -150,7 +153,7 @@ impl Pages {
                 Watch::Tenant,
             ),
             "create" => (
-                Box::new(create::Create::new(self.clone()).await?),
+                Box::new(create::Create::new(db, self.clone()).await?),
                 Watch::Nothing,
             ),
             "detail" => {
@@ -172,7 +175,9 @@ impl Pages {
                     return Err(Error::Invalid);
                 }
                 (
-                    Box::new(panel::Panel::new(self.clone(), scope, owner, anchor.clone()).await?),
+                    Box::new(
+                        panel::Panel::new(db, self.clone(), scope, owner, anchor.clone()).await?,
+                    ),
                     Watch::Owner(owner),
                 )
             }
@@ -197,9 +202,10 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let mut state = self.state(&request).await?;
+            let mut state = self.state(request.db, &request).await?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -211,7 +217,7 @@ impl Page<Scope, Error> for Pages {
                     match path_id(request.path, "id").and_then(|id| AddressId::new(id).ok()) {
                         Some(id) => Some(
                             self.addresses
-                                .read(scope, id)
+                                .read(request.db, scope, id)
                                 .await?
                                 .address
                                 .label
@@ -230,7 +236,7 @@ impl Page<Scope, Error> for Pages {
         })
     }
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
-        Box::pin(async move { Ok(Some(self.state(&request).await?)) })
+        Box::pin(async move { Ok(Some(self.state(request.db, &request).await?)) })
     }
 }
 

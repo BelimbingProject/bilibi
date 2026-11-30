@@ -215,10 +215,6 @@ fn build(services: &bilibi_module_registry::Services) -> bilibi_module_registry:
         .map(|entry| entry.get::<PortalStepUp>().map(|rule| (rule.kind, rule)))
         .collect::<bilibi_module_registry::Result<_>>()?;
     Ok(Records {
-        db: services
-            .get::<bilibi_database::Db>("base/database.pool")?
-            .as_ref()
-            .clone(),
         settings: services.get("base/settings.store")?,
         kinds,
         holders,

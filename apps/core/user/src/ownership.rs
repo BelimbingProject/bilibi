@@ -1,5 +1,6 @@
 //! Reviewed transfer of the installation's one owner receipt.
 use crate::{privacy::OWNERSHIP_TRANSFER_KIND, staff_choices::StaffChoice, UserService};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
 use bilibi_notifications::Notice;
 use bilibi_security::Scope;
@@ -122,8 +123,8 @@ pub(crate) async fn expire_offers(
 }
 
 impl UserService {
-    pub async fn ownership_state(&self, scope: &Scope) -> Result<OwnershipState> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn ownership_state(&self, db: &Db, scope: &Scope) -> Result<OwnershipState> {
+        let client = db.get().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         if direct_browser(&scope).is_err() {
             return Ok(OwnershipState {
@@ -162,6 +163,7 @@ impl UserService {
 
     pub(crate) async fn ownership_candidates(
         &self,
+        db: &Db,
         scope: &Scope,
         text: &str,
     ) -> std::result::Result<Vec<StaffChoice>, OwnershipError> {
@@ -170,7 +172,7 @@ impl UserService {
         if text.len() > crate::staff_choices::STAFF_SEARCH_MAX {
             return Err(Error::Invalid.into());
         }
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
         bilibi_tenancy::prove_owner(&**client, &scope).await?;
         Ok(crate::staff_choices::search_live_staff(
@@ -184,6 +186,7 @@ impl UserService {
 
     pub async fn offer_ownership(
         &self,
+        db: &mut Db,
         scope: &Scope,
         target: i64,
     ) -> std::result::Result<i64, OwnershipError> {
@@ -191,11 +194,11 @@ impl UserService {
         self.step_up
             .require_code(scope, START, &target.to_string())
             .await?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.ownership_transfer.offer"),
             )
             .await?;
@@ -266,6 +269,7 @@ impl UserService {
 
     pub async fn accept_ownership(
         &self,
+        db: &mut Db,
         scope: &Scope,
         offer: i64,
     ) -> std::result::Result<(), OwnershipError> {
@@ -273,11 +277,11 @@ impl UserService {
         self.step_up
             .require_code(scope, ACCEPT, &offer.to_string())
             .await?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.ownership_transfer.accept"),
             )
             .await?;

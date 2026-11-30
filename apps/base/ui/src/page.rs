@@ -12,6 +12,9 @@ pub struct PageRequest<'a, Context> {
     pub query: &'a HashMap<String, String>,
     pub body: &'a [u8],
     pub framed: bool,
+    /// This request's unit of work (ADR 36): the one connection everything
+    /// the page calls shares. Pass it down; never keep it in mounted state.
+    pub db: &'a mut bilibi_database::Db,
 }
 
 /// The host chrome around a signed-in page. Most pages use the workspace;
@@ -101,6 +104,9 @@ pub struct LiveRequest<'a, Context> {
     pub scope: &'a Context,
     pub credential: &'a str,
     pub input: LiveInput<'a>,
+    /// This event's unit of work (ADR 36), opened by the host for the event
+    /// and dropped after it. Pass it down; never keep it in the state.
+    pub db: &'a mut bilibi_database::Db,
 }
 #[derive(Default)]
 pub struct LiveBody {

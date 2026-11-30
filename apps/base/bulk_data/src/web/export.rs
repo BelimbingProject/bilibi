@@ -3,6 +3,7 @@
 //! download once ready. Live, so it turns ready when the job finishes. It reads like an import run.
 use super::{render, view, when, Pages, INDEX};
 use crate::{ExportRun, ExportState};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -40,10 +41,10 @@ impl ExportPage {
         Ok(Self { pages, id })
     }
 
-    pub(super) async fn render(&mut self, scope: &Scope) -> Result<String> {
-        let mut client = self.pages.db.get().await?;
-        let run = self.pages.bulk.export(&mut client, scope, self.id).await?;
-        let display = self.pages.display(&client, scope).await?;
+    pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let client = db.get_mut().await?;
+        let run = self.pages.bulk.export(&mut *client, scope, self.id).await?;
+        let display = self.pages.display(client, scope).await?;
         let label = self.pages.bulk.label(&run.record_type).to_owned();
         let mut parts = vec![render(Header {
             title: Html::text(&format!("Export of {label}")),
@@ -165,7 +166,7 @@ impl LiveState<Scope, Error> for ExportPage {
         // Nothing to act on: every update re-reads the export.
         Box::pin(async move {
             Ok(LiveBody {
-                html: self.render(request.scope).await?,
+                html: self.render(request.db, request.scope).await?,
                 ..LiveBody::default()
             })
         })

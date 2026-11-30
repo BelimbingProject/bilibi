@@ -6,7 +6,7 @@
 //! exactly the asset with no file and the old unnamed file, skips a file
 //! still settling and a staging file, and changes nothing. Exits non-zero
 //! when a check fails.
-use bilibi_database::{pool, MutationBoundary, Result as DbResult};
+use bilibi_database::{MutationBoundary, Result as DbResult};
 use bilibi_media::{Media, MissingFile, Upload};
 use bilibi_module_registry::Services;
 use bilibi_settings::{Settings, Target};
@@ -55,18 +55,29 @@ async fn main() -> DbResult<()> {
     bilibi_core::link();
     let root =
         std::env::var("BILIBI_MEDIA_DEMO_ROOT").map_err(|_| bilibi_database::Error::Invalid)?;
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?)?;
+    let pool = bilibi_database_pool::pool(
+        &std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?,
+    )?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     let media = services.get::<Media>("base/media.store")?;
     let settings = services.get::<Settings>("base/settings.store")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let actor = services
         .get::<Authentication>("base/tenancy.authentication")?
         .authenticate(&**client, 1, 1, "walkthrough".into())
@@ -75,7 +86,7 @@ async fn main() -> DbResult<()> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).map_err(internal)?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             actor.mutation_context("media.walkthrough.configure"),
         )
         .await?;
@@ -98,7 +109,7 @@ async fn main() -> DbResult<()> {
             bytes: format!("{name}\n").into_bytes(),
         };
         let asset = media
-            .put_upload(&mut client, &actor, "local", "walkthrough", upload, None)
+            .put_upload(client, &actor, "local", "walkthrough", upload, None)
             .await
             .map_err(internal)?;
         let key: String = client

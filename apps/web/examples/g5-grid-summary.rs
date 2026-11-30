@@ -12,7 +12,6 @@ use bilibi_base::{
     },
     tenancy::Authentication,
 };
-use bilibi_database::pool;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -132,19 +131,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_GRID_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_GRID_DEMO=disposable on a disposable migrated database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35567")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35567")?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let client: &tokio_postgres::Client = &client;
     let manager = auth.authenticate(client, 1, 1, String::new()).await?;
     let viewer = auth.authenticate(client, 1, 2, String::new()).await?;
@@ -169,7 +168,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("== One grouping, three measures, and the total");
     let by_category = summarize(
-        &db,
+        db,
         &manager,
         "reference_items",
         &spec(
@@ -197,7 +196,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("== Two groupings through a one-link, with subtotals");
     let by_region = summarize(
-        &db,
+        db,
         &manager,
         "reference_items",
         &spec(
@@ -223,7 +222,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("== A date grouped by month and an instant by day, in {ZONE}");
     let by_month = summarize(
-        &db,
+        db,
         &manager,
         "reference_movements",
         &spec(
@@ -243,7 +242,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         expected.len(),
     );
     let by_day = summarize(
-        &db,
+        db,
         &manager,
         "reference_movements",
         &spec(
@@ -265,7 +264,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("== Every filter, including on a linked column");
     let filtered = summarize(
-        &db,
+        db,
         &manager,
         "reference_items",
         &spec(
@@ -297,7 +296,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{:?}", lines(&filtered)),
     );
     let this_month = summarize(
-        &db,
+        db,
         &manager,
         "reference_movements",
         &spec(
@@ -317,7 +316,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         this_month.total.rows,
     );
     let ranged = summarize(
-        &db,
+        db,
         &manager,
         "reference_movements",
         &spec(
@@ -341,7 +340,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("== A filtered, sorted page of keys, then project fills the cells");
     let page = page_keys(
-        &db,
+        db,
         &manager,
         "reference_items",
         &PageSpec {
@@ -375,7 +374,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{:?} of {}", page.keys, page.total),
     );
     let cells = grid::project(
-        &db,
+        db,
         &manager,
         "reference_items",
         &page.keys,
@@ -391,7 +390,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("== The reader's view: a field restriction and another tenant");
     client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) VALUES(1,2,'reference_items','unit_cost') ON CONFLICT DO NOTHING", &[]).await?;
     let hidden = summarize(
-        &db,
+        db,
         &viewer,
         "reference_items",
         &spec(vec![], vec![], vec![measure("unit_cost", Agg::Sum)]),
@@ -403,7 +402,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{hidden:?}").chars().take(90).collect::<String>(),
     );
     let inferred = summarize(
-        &db,
+        db,
         &viewer,
         "reference_items",
         &spec(
@@ -425,7 +424,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "refused",
     );
     let manager_sum = summarize(
-        &db,
+        db,
         &manager,
         "reference_items",
         &spec(vec![], vec![], vec![measure("unit_cost", Agg::Sum)]),
@@ -443,7 +442,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let viewer_after = summarize(
-        &db,
+        db,
         &viewer,
         "reference_items",
         &spec(vec![], vec![], vec![measure("unit_cost", Agg::Sum)]),
@@ -455,7 +454,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "allowed",
     );
     let elsewhere = summarize(
-        &db,
+        db,
         &other,
         "reference_items",
         &spec(vec![], vec![group("category")], vec![]),
@@ -531,7 +530,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     ];
     for (label, case, kind) in cases {
-        let result = summarize(&db, &manager, "reference_items", &case).await;
+        let result = summarize(db, &manager, "reference_items", &case).await;
         let ok = matches!(
             (kind, &result),
             ("column", Err(grid::QueryError::Column(_, _)))
@@ -546,7 +545,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut tight = spec(vec![], vec![group("name")], vec![]);
     tight.max_groups = 5;
-    let overflow = summarize(&db, &manager, "reference_items", &tight).await;
+    let overflow = summarize(db, &manager, "reference_items", &tight).await;
     report.check(
         "more groups than allowed is refused, never truncated",
         matches!(overflow, Err(grid::QueryError::Limit(_))),
@@ -554,25 +553,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let mut zone = spec(vec![], vec![], vec![]);
     zone.timezone = "Mars/Olympus".into();
-    let bad_zone = summarize(&db, &manager, "reference_items", &zone).await;
+    let bad_zone = summarize(db, &manager, "reference_items", &zone).await;
     report.check(
         "an unknown time zone is refused",
         matches!(bad_zone, Err(grid::QueryError::Limit(_))),
         "refused",
     );
-    let cost = summarize(&db, &manager, "g5_expensive", &spec(vec![], vec![], vec![])).await;
+    let cost = summarize(db, &manager, "g5_expensive", &spec(vec![], vec![], vec![])).await;
     report.check(
         "a read above the cost bound is refused before it runs",
         matches!(cost, Err(grid::QueryError::TooHeavy(_))),
         "refused",
     );
-    let forbidden = summarize(
-        &db,
-        &manager,
-        "no_such_table",
-        &spec(vec![], vec![], vec![]),
-    )
-    .await;
+    let forbidden = summarize(db, &manager, "no_such_table", &spec(vec![], vec![], vec![])).await;
     report.check(
         "an unreadable or unknown table is refused",
         matches!(forbidden, Err(grid::QueryError::ForbiddenRoot)),
@@ -581,7 +574,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("== Owner SQL and typed values (review of #157)");
     let braces = page_keys(
-        &db,
+        db,
         &manager,
         "g5_braces",
         &PageSpec {
@@ -603,14 +596,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         keys == vec![json!("{}")],
         format!("{:?}", braces.as_ref().map(|p| &p.keys)),
     );
-    let projected = grid::project(&db, &manager, "g5_braces", &keys, &["id"]).await;
+    let projected = grid::project(db, &manager, "g5_braces", &keys, &["id"]).await;
     report.check(
         "and that key projects its row",
         projected.as_ref().is_ok_and(|p| p.rows.len() == 1),
         format!("{:?}", projected.as_ref().map(|p| p.rows.len())),
     );
     let text_on_number = summarize(
-        &db,
+        db,
         &manager,
         "reference_items",
         &spec(
@@ -626,7 +619,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{:?}", text_on_number.err()),
     );
     let mixed = summarize(
-        &db,
+        db,
         &manager,
         "reference_items",
         &spec(
@@ -642,7 +635,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{:?}", mixed.err()),
     );
     let six = summarize(
-        &db,
+        db,
         &manager,
         "reference_items",
         &spec(
@@ -680,7 +673,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get(0);
     for spelled in [format!("{at}+00:00"), format!("{at}Z")] {
         let page = page_keys(
-            &db,
+            db,
             &manager,
             "reference_movements",
             &PageSpec {
@@ -825,13 +818,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (column, label, test, want) in float_cases {
         let filters = vec![filter(column, test)];
         let summary = summarize(
-            &db,
+            db,
             &manager,
             "g5_floats",
             &spec(filters.clone(), vec![], vec![]),
         )
         .await;
-        let keys = page_keys(&db, &manager, "g5_floats", &page(filters)).await;
+        let keys = page_keys(db, &manager, "g5_floats", &page(filters)).await;
         let rows = summary.as_ref().map(|s| s.total.rows);
         let found = keys.as_ref().map(|p| p.keys.clone());
         report.check(
@@ -857,13 +850,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             for column in ["small", "amount"] {
                 let filters = vec![filter(column, test.clone())];
                 let summary = summarize(
-                    &db,
+                    db,
                     &manager,
                     "g5_floats",
                     &spec(filters.clone(), vec![], vec![]),
                 )
                 .await;
-                let keys = page_keys(&db, &manager, "g5_floats", &page(filters)).await;
+                let keys = page_keys(db, &manager, "g5_floats", &page(filters)).await;
                 let want = if column == "amount" {
                     vec![json!(key)]
                 } else if matches!(test, Test::OneOf(_)) {
@@ -917,8 +910,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "reference_movements"
         };
         let filters = vec![filter(column, test)];
-        let summary = summarize(&db, &manager, root, &spec(filters.clone(), vec![], vec![])).await;
-        let keys = page_keys(&db, &manager, root, &page(filters)).await;
+        let summary = summarize(db, &manager, root, &spec(filters.clone(), vec![], vec![])).await;
+        let keys = page_keys(db, &manager, root, &page(filters)).await;
         report.check(
             &format!("{label} is refused before SQL, in summary and page"),
             matches!(summary, Err(grid::QueryError::Unsupported(..)))

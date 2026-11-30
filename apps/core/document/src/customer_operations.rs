@@ -63,21 +63,24 @@ impl ReadHandler for Shares {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner()?;
             let shares = owner
-                .customer_shares(scope, id(input)?)
+                .customer_shares(db, scope, id(input)?)
                 .await
                 .map_err(|e| invalid(e, "", "id"))?;
             let references: Vec<Reference> =
                 shares.iter().map(|s| s.recipient.reference()).collect();
-            let named = owner.records().resolve(scope, &references).await?;
+            let named = owner.records().resolve(db, scope, &references).await?;
             Ok(json!({"shares": shares
                 .iter()
                 .zip(&named)

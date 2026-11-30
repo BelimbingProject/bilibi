@@ -5,7 +5,6 @@ use bilibi_base::{
     grid::{self, Field, FieldType::*, GridContribution, LinkDecl, LinkKind::*, Source, TableDecl},
     tenancy::Authentication,
 };
-use bilibi_database::pool;
 use serde_json::json;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -47,17 +46,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_GRID_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_GRID_DEMO=disposable on a disposable migrated database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35567")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35567")?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    grants.reconcile(db).await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let client: &tokio_postgres::Client = &client;
     let manager = auth
         .authenticate(client, 1, 1, std::string::String::new())
@@ -76,7 +75,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     println!(
         "{:#?}",
         grid::project(
-            &db,
+            db,
             &manager,
             "reference_items",
             &[
@@ -107,7 +106,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     println!(
         "{:#?}",
         grid::project(
-            &db,
+            db,
             &manager,
             "reference_groups",
             &[json!(9001), json!(9002)],
@@ -127,7 +126,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
             "actor {}: {:#?}",
             scope.user(),
             grid::project(
-                &db,
+                db,
                 scope,
                 "reference_items",
                 &[json!(9101)],
@@ -145,7 +144,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
             "edge-only actor {}: {:#?}",
             scope.user(),
             grid::project(
-                &db,
+                db,
                 scope,
                 "reference_groups",
                 &[json!(9001)],
@@ -159,7 +158,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     println!(
         "restricted direct: {:?}",
         grid::project(
-            &db,
+            db,
             &viewer,
             "reference_items",
             &[json!(9101)],
@@ -170,7 +169,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     println!(
         "restricted walked: {:?}",
         grid::project(
-            &db,
+            db,
             &viewer,
             "reference_groups",
             &[json!(9001)],
@@ -186,6 +185,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
         .await?;
     grants
         .set_direct(
+            db,
             &admin,
             viewer.user(),
             "grid.reference.view",
@@ -194,16 +194,16 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
         .await?;
     println!(
         "revoked: {:?}",
-        grid::project(&db, &viewer, "reference_items", &[json!(9101)], &["name"]).await
+        grid::project(db, &viewer, "reference_items", &[json!(9101)], &["name"]).await
     );
     grants
-        .set_direct(&admin, viewer.user(), "grid.reference.view", None)
+        .set_direct(db, &admin, viewer.user(), "grid.reference.view", None)
         .await?;
     println!("== Global string keys, hostile values stay data");
     println!(
         "{:#?}",
         grid::project(
-            &db,
+            db,
             &manager,
             "g2_global",
             &[json!("hello"), json!("'; DROP TABLE users; --")],
@@ -214,12 +214,12 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     println!("== Empty page and bounded input");
     println!(
         "{:?}",
-        grid::project(&db, &manager, "reference_items", &[], &["name"]).await?
+        grid::project(db, &manager, "reference_items", &[], &["name"]).await?
     );
     println!(
         "oversized page: {:?}",
         grid::project(
-            &db,
+            db,
             &manager,
             "reference_items",
             &vec![json!(1); 101],
@@ -230,7 +230,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     println!(
         "oversized columns: {:?}",
         grid::project(
-            &db,
+            db,
             &manager,
             "reference_items",
             &[json!(9101)],
@@ -241,7 +241,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     println!(
         "invalid path: {:?}",
         grid::project(
-            &db,
+            db,
             &manager,
             "reference_items",
             &[json!(9101)],
@@ -253,7 +253,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     println!(
         "{:?}",
         grid::project(
-            &db,
+            db,
             &manager,
             "g2_private",
             &[json!(9001)],
@@ -264,7 +264,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     println!(
         "{:?}",
         grid::project(
-            &db,
+            db,
             &manager,
             "reference_groups",
             &[json!(9001)],
@@ -275,11 +275,11 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     println!("== Estimated-cost refusal and runtime timeout");
     println!(
         "cost: {:?}",
-        grid::project(&db, &manager, "g2_expensive", &[json!(1)], &["id"]).await
+        grid::project(db, &manager, "g2_expensive", &[json!(1)], &["id"]).await
     );
     println!(
         "timeout: {:?}",
-        grid::project(&db, &manager, "g2_slow", &[json!(1)], &["name"]).await
+        grid::project(db, &manager, "g2_slow", &[json!(1)], &["name"]).await
     );
     println!(
         "connection settings after timeout: {:?}",
@@ -290,7 +290,7 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     );
     println!(
         "normal projection after failure: {:#?}",
-        grid::project(&db, &manager, "reference_items", &[json!(9101)], &["name"]).await?
+        grid::project(db, &manager, "reference_items", &[json!(9101)], &["name"]).await?
     );
     client.batch_execute("DELETE FROM base_grid_ref_movements; DELETE FROM base_grid_ref_items; DELETE FROM base_grid_ref_groups;").await?;
     println!("Walkthrough complete; reference data removed.");

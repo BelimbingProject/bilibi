@@ -1,0 +1,17 @@
+# The process pool (ADR 36). Only hosts depend on it: Web, the Base runtimes
+# that open a unit per job, tick or reading, and walkthroughs (as a
+# dev-dependency). `scripts/db-hosts.py` refuses any other dependent.
+[package]
+name = "bilibi-database-pool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bilibi-database.workspace = true
+deadpool-postgres.workspace = true
+tokio-postgres.workspace = true
+
+[lints]
+workspace = true

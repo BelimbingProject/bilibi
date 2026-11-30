@@ -3,7 +3,6 @@
 //! No assertions or test harness. Run once, then again with `report` from a
 //! fresh process. It also races two placements of one hold and places a hold
 //! while an erasure's hold guard is open.
-use bilibi_database::pool;
 use bilibi_database::Db;
 use bilibi_module_registry::Services;
 use bilibi_party_ids::PersonId;
@@ -23,16 +22,16 @@ fn show<T: std::fmt::Debug, E: std::fmt::Display>(label: &str, result: std::resu
 /// Places a hold on its own connection, so two can run at once.
 async fn place(
     privacy: &Privacy,
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     target: HoldTarget,
     reason: &str,
 ) -> String {
-    let mut client = match db.get().await {
+    let client = match db.get_mut().await {
         Ok(client) => client,
         Err(error) => return format!("no connection — {error}"),
     };
-    match privacy.place_hold(&mut client, scope, target, reason).await {
+    match privacy.place_hold(client, scope, target, reason).await {
         Ok(hold) => format!("placed hold {}", hold.id),
         Err(error) => format!("refused — {error}"),
     }
@@ -103,19 +102,26 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     let privacy = services.get::<Privacy>(SERVICE)?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     if std::env::args().nth(1).as_deref() == Some("report") {
         println!("== separate-process report: holds, events and audit");
         return report(&client).await;
@@ -163,8 +169,8 @@ async fn main() -> Result<()> {
         )
         .await?;
     println!("placed {on_record:?}");
-    let pool_size = db.status().max_size;
-    db.resize(1);
+    let pool_size = pool.status().max_size;
+    pool.resize(1);
     let (holds, mut guard) = bilibi_personal_data::RecordHolds::acquire(&mut client, 1).await?;
     let tx = guard.client().transaction().await?;
     assert_eq!(
@@ -176,7 +182,7 @@ async fn main() -> Result<()> {
     assert!(guard.client().query_one(held, &[]).await?.get::<_, bool>(0));
     guard.release().await?;
     assert!(!client.query_one(held, &[]).await?.get::<_, bool>(0));
-    db.resize(pool_size);
+    pool.resize(pool_size);
     println!("PASS a one-slot pool serves hold reads and keeps the guard through commit");
     show(
         "second hold on the same person",
@@ -218,10 +224,13 @@ async fn main() -> Result<()> {
         kind: "person".into(),
         id: 4,
     };
-    let (first, second) = tokio::join!(
-        place(&privacy, &db, &admin, target.clone(), "Race A"),
-        place(&privacy, &db, &admin, target.clone(), "Race B")
-    );
+    // Two people placing at once, each its own unit in its own task.
+    let racer = |reason: &'static str| {
+        let (privacy, admin, target) = (privacy.clone(), admin.clone(), target.clone());
+        move |mut db: Db| async move { place(&privacy, &mut db, &admin, target, reason).await }
+    };
+    let (first, second) =
+        bilibi_walkthrough_fixture::race(&pool, racer("Race A"), racer("Race B")).await?;
     println!("first: {first}; second: {second}");
 
     // An erasure's or sweep's hold session can be opened only by Privacy,
@@ -237,11 +246,12 @@ async fn main() -> Result<()> {
     println!("erasure guard open on tenant 1");
     let started = std::time::Instant::now();
     let placing = {
-        let (privacy, db, admin) = (privacy.clone(), db.clone(), admin.clone());
+        // The placement is another request: its own unit in its own task.
+        let (privacy, mut db, admin) = (privacy.clone(), pool.open(), admin.clone());
         tokio::spawn(async move {
             let outcome = place(
                 &privacy,
-                &db,
+                &mut db,
                 &admin,
                 HoldTarget::Person {
                     person: PersonId::new(3).expect("person"),

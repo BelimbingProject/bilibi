@@ -65,7 +65,6 @@ pub struct Pages {
     pub directory: Arc<PrincipalDirectory>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
-    pub db: Db,
 }
 impl Pages {
     pub fn new(s: &Services) -> bilibi_module_registry::Result<Self> {
@@ -77,7 +76,6 @@ impl Pages {
             directory: s.get("base/principal_directory.directory")?,
             display: s.get("base/datetime.display")?,
             locales: s.get("base/locale.locales")?,
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
         })
     }
     fn shared(&self) -> Self {
@@ -89,7 +87,6 @@ impl Pages {
             directory: self.directory.clone(),
             display: self.display.clone(),
             locales: self.locales.clone(),
-            db: self.db.clone(),
         }
     }
     fn call<'a>(
@@ -110,6 +107,7 @@ impl Pages {
     /// Submits a contract for a page event; a refusal is what the page says.
     async fn submit(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -118,21 +116,21 @@ impl Pages {
         failed: &str,
     ) -> Result<std::result::Result<Value, Refusal>> {
         let call = self.call(scope, credential, event, contract);
-        match self.contracts.submit(&call, input).await {
+        match self.contracts.submit(db, &call, input).await {
             Ok(value) => Ok(Ok(value)),
             Err(error) => Ok(Err(refusal(error, failed)?)),
         }
     }
     /// The reader's display context: their clock mode, zone and language.
-    async fn clock(&self, scope: &Scope) -> Result<Clock> {
-        let client = self.db.get().await?;
+    async fn clock(&self, db: &Db, scope: &Scope) -> Result<Clock> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         Ok(Clock(
             self.display.display(&**client, scope, None, locale).await?,
         ))
     }
     /// Account names for the ids given, in one directory read.
-    async fn names(&self, scope: &Scope, users: &[i64]) -> Result<HashMap<i64, String>> {
+    async fn names(&self, db: &Db, scope: &Scope, users: &[i64]) -> Result<HashMap<i64, String>> {
         let principals: Vec<PrincipalRef> = users
             .iter()
             .filter_map(|id| PrincipalRef::new(PrincipalKind::User, *id).ok())
@@ -140,7 +138,7 @@ impl Pages {
         if principals.is_empty() {
             return Ok(HashMap::new());
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let ranked = self
             .directory
             .rank(&**client, scope, &principals, &Query::default())
@@ -154,19 +152,26 @@ impl Pages {
     /// A pick-list's choices in the reader's language.
     async fn choices(
         &self,
+        db: &Db,
         scope: &Scope,
         list: &str,
         parent: Option<&str>,
     ) -> Result<Vec<bilibi_ui::Choice>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         self.picklists.choices(&**client, scope, list, parent).await
     }
     /// How a stored code shows: its label, marked when retired.
-    async fn label(&self, scope: &Scope, list: &str, code: Option<&str>) -> Result<String> {
+    async fn label(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        list: &str,
+        code: Option<&str>,
+    ) -> Result<String> {
         let Some(code) = code else {
             return Ok(String::new());
         };
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(
             match self.picklists.label(&**client, scope, list, code).await? {
                 Some(label) if label.retired => format!("{} (retired)", label.text),
@@ -308,12 +313,13 @@ impl Page<Scope, Error> for Pages {
             _ => None,
         }
     }
-    fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+    fn render<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let mut state = self.state(&request, scope).await?;
+            let mut state = self.state(&mut request, scope).await?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -326,29 +332,42 @@ impl Page<Scope, Error> for Pages {
             })
         })
     }
-    fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
+    fn mount<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            Ok(Some(self.state(&request, scope).await?))
+            Ok(Some(self.state(&mut request, scope).await?))
         })
     }
 }
 impl Pages {
     async fn state(
         &self,
-        request: &PageRequest<'_, Scope>,
+        request: &mut PageRequest<'_, Scope>,
         scope: &Scope,
     ) -> Result<Box<dyn LiveState<Scope, Error>>> {
         Ok(match request.operation {
             "list" => Box::new(
-                list::Index::new(self.shared(), scope, request.query, request.framed).await?,
+                list::Index::new(
+                    request.db,
+                    self.shared(),
+                    scope,
+                    request.query,
+                    request.framed,
+                )
+                .await?,
             ),
             "detail" => Box::new(
-                record::Detail::new(self.shared(), scope, record_id(request)?, request.framed)
-                    .await?,
+                record::Detail::new(
+                    request.db,
+                    self.shared(),
+                    scope,
+                    record_id(request)?,
+                    request.framed,
+                )
+                .await?,
             ),
             "company_panel" | "person_panel" | "record_panel" => {
-                Box::new(panel::Panel::new(self.shared(), scope, request).await?)
+                Box::new(panel::Panel::new(request.db, self.shared(), scope, request).await?)
             }
             _ => return Err(Error::NotFound),
         })
@@ -423,7 +442,12 @@ fn csv_row(cells: &[String]) -> String {
 /// metadata as CSV (`/documents/export.csv`), never a file's content.
 pub struct Files(pub Arc<Documents>);
 impl Files {
-    async fn export(&self, scope: &Scope, query: &HashMap<String, String>) -> Result<FileBody> {
+    async fn export(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<FileBody> {
         // `list` returns one bounded page, so the export reads page after
         // page until it holds every match or `EXPORT_ROWS` of them.
         let mut entries: Vec<Document> = Vec::new();
@@ -439,7 +463,7 @@ impl Files {
                 page_size: EXPORT_PAGE,
                 ..filter_of(query)
             };
-            let mut page = self.0.list(scope, &filter).await?;
+            let mut page = self.0.list(db, scope, &filter).await?;
             total = usize::try_from(page.total).unwrap_or(0);
             if page.entries.is_empty() {
                 break;
@@ -449,7 +473,7 @@ impl Files {
             page.entries.retain(|d| seen.insert(d.id));
             page.entries
                 .truncate(EXPORT_ROWS.saturating_sub(entries.len()));
-            latest.extend(self.0.latest_revisions(scope, &page.entries).await?);
+            latest.extend(self.0.latest_revisions(db, scope, &page.entries).await?);
             due.extend(page.retention_due_at);
             entries.extend(page.entries);
             if entries.len() >= EXPORT_ROWS.min(total) {
@@ -485,7 +509,7 @@ impl Files {
         }
         let partial = total > entries.len();
         self.0
-            .exported(scope, &filter_of(query), entries.len(), total)
+            .exported(db, scope, &filter_of(query), entries.len(), total)
             .await?;
         if partial {
             csv.push_str(&csv_row(&[format!(
@@ -541,7 +565,7 @@ impl Download<Scope, Error> for Files {
     fn serve<'a>(&'a self, request: DownloadRequest<'a, Scope>) -> DownloadFuture<'a, Error> {
         Box::pin(async move {
             if request.operation == "export" {
-                return self.export(request.scope, request.query).await;
+                return self.export(request.db, request.scope, request.query).await;
             }
             let number = |key: &str| {
                 request
@@ -553,7 +577,11 @@ impl Download<Scope, Error> for Files {
             };
             let id = number("id")?;
             let revision = i32::try_from(number("revision")?).map_err(|_| Error::NotFound)?;
-            match self.0.read_file(request.scope, id, revision).await {
+            match self
+                .0
+                .read_file(request.db, request.scope, id, revision)
+                .await
+            {
                 Ok(file) if request.operation == "preview" => {
                     FileBody::preview(file.bytes, &file.content_type, &file.file_name)
                         .ok_or(Error::NotFound)

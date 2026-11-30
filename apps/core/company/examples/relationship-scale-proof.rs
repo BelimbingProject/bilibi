@@ -10,6 +10,7 @@
 //! ```
 use bilibi_agent_api::Registry;
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany, SERVICE};
+use bilibi_database::Db;
 use bilibi_party::OrganisationId;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
@@ -50,6 +51,7 @@ fn rows(html: &str) -> Vec<i64> {
     ids
 }
 async fn company(
+    db: &mut Db,
     companies: &CompanyService,
     scope: &Scope,
     name: &str,
@@ -57,6 +59,7 @@ async fn company(
 ) -> Result<OrganisationId, Error> {
     match companies
         .create_company(
+            db,
             scope,
             &NewCompany {
                 name: name.into(),
@@ -71,6 +74,7 @@ async fn company(
     }
 }
 async fn mount(
+    db: &mut Db,
     pages: &Pages,
     scope: &Scope,
     operation: &'static str,
@@ -79,6 +83,7 @@ async fn mount(
     pages
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path,
@@ -90,12 +95,14 @@ async fn mount(
         .ok_or(bilibi_database::Error::Internal)
 }
 async fn send(
+    db: &mut Db,
     state: &mut Box<dyn LiveState<Scope, bilibi_database::Error>>,
     scope: &Scope,
     input: LiveInput<'_>,
 ) -> Result<(String, HashMap<String, String>), bilibi_database::Error> {
     let body = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input,
@@ -109,12 +116,14 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_COMPANY_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_COMPANY_DEMO=disposable for this walkthrough".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35575")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35575")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let companies = app.services.get::<CompanyService>(SERVICE)?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
@@ -123,13 +132,15 @@ async fn main() -> Result<(), Error> {
         .get::<Pages>("core/company.relationship_pages")?;
     let login = app
         .user
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let manager = app.security.guard(&login.token).await?;
+    let manager = app.security.guard(db, &login.token).await?;
     let tenant = manager.tenant();
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let client: &mut tokio_postgres::Client = &mut client;
     client.batch_execute("DELETE FROM company_relationships WHERE source_organisation_id IN (SELECT id FROM companies WHERE code LIKE 'scale\\_%') OR target_organisation_id IN (SELECT id FROM companies WHERE code LIKE 'scale\\_%'); DELETE FROM companies WHERE code LIKE 'scale\\_%'; DELETE FROM persons WHERE code LIKE 'scale-person-%'").await?;
     let sql = &*client;
@@ -144,10 +155,10 @@ async fn main() -> Result<(), Error> {
     let (vendor, customer) = (role("vendor").await?, role("customer").await?);
 
     println!("== a company with {PEOPLE} linked people and three linked companies");
-    let source = company(&companies, &manager, "Scale Source", "scale_source").await?;
-    let zulu = company(&companies, &manager, "Zulu Partner", "scale_zulu").await?;
-    let alpha = company(&companies, &manager, "Alpha Supplier", "scale_alpha").await?;
-    let beta = company(&companies, &manager, "Beta Buyer", "scale_beta").await?;
+    let source = company(db, &companies, &manager, "Scale Source", "scale_source").await?;
+    let zulu = company(db, &companies, &manager, "Zulu Partner", "scale_zulu").await?;
+    let alpha = company(db, &companies, &manager, "Alpha Supplier", "scale_alpha").await?;
+    let beta = company(db, &companies, &manager, "Beta Buyer", "scale_beta").await?;
     let link = |from: OrganisationId, to: OrganisationId, role: i64| async move {
         sql
             .query_one(
@@ -187,9 +198,9 @@ async fn main() -> Result<(), Error> {
 
     println!("== the relationships page");
     let page_path = HashMap::from([("id".to_owned(), source.get().to_string())]);
-    match mount(&pages, &manager, "company", &page_path).await {
+    match mount(db, &pages, &manager, "company", &page_path).await {
         Err(error) => checks.check("the relationships page opens", false, error),
-        Ok(mut state) => match send(&mut state, &manager, LiveInput::Refresh).await {
+        Ok(mut state) => match send(db, &mut state, &manager, LiveInput::Refresh).await {
             Err(error) => checks.check("the relationships page opens", false, error),
             Ok((html, _)) => {
                 checks.check("the relationships page opens", true, ());
@@ -216,6 +227,7 @@ async fn main() -> Result<(), Error> {
                     (),
                 );
                 match send(
+                    db,
                     &mut state,
                     &manager,
                     LiveInput::Event(&json!({"type":"page","page":"2"})),
@@ -240,6 +252,7 @@ async fn main() -> Result<(), Error> {
                 // The last link, far past the page shown, opens for editing.
                 let last = person_links.last().map_or(0, |link| link.0);
                 match send(
+                    db,
                     &mut state,
                     &manager,
                     LiveInput::Event(&json!({"type":"edit","id":last.to_string()})),
@@ -267,9 +280,9 @@ async fn main() -> Result<(), Error> {
         ("kind".to_owned(), "organisation".to_owned()),
         ("id".to_owned(), source.get().to_string()),
     ]);
-    match mount(&pages, &manager, "panel", &panel_path).await {
+    match mount(db, &pages, &manager, "panel", &panel_path).await {
         Err(error) => checks.check("the company panel opens", false, error),
-        Ok(mut state) => match send(&mut state, &manager, LiveInput::Refresh).await {
+        Ok(mut state) => match send(db, &mut state, &manager, LiveInput::Refresh).await {
             Err(error) => checks.check("the company panel opens", false, error),
             Ok((html, _)) => {
                 checks.check("the company panel opens", true, ());
@@ -282,6 +295,7 @@ async fn main() -> Result<(), Error> {
                 );
                 let last_page = (total + 24) / 25;
                 match send(
+                    db,
                     &mut state,
                     &manager,
                     LiveInput::Event(&json!({"type":"page","page":last_page.to_string()})),
@@ -309,9 +323,9 @@ async fn main() -> Result<(), Error> {
         ("kinds".to_owned(), "person".to_owned()),
         ("person_id".to_owned(), person.to_string()),
     ]);
-    match mount(&pages, &manager, "panel", &person_path).await {
+    match mount(db, &pages, &manager, "panel", &person_path).await {
         Err(error) => checks.check("the person panel opens", false, error),
-        Ok(mut state) => match send(&mut state, &manager, LiveInput::Refresh).await {
+        Ok(mut state) => match send(db, &mut state, &manager, LiveInput::Refresh).await {
             Err(error) => checks.check("the person panel opens", false, error),
             Ok((html, _)) => checks.check(
                 "the person panel shows its one link to Scale Source",
@@ -323,8 +337,8 @@ async fn main() -> Result<(), Error> {
 
     println!("== the agent list operation");
     let listed = registry
-        .call(
-            client,
+        .read(
+            db,
             &manager,
             "core.company.relationship.list",
             &json!({"company_id":source.get()}),
@@ -343,8 +357,8 @@ async fn main() -> Result<(), Error> {
     }
     let last_page = (total + 99) / 100;
     let listed = registry
-        .call(
-            client,
+        .read(
+            db,
             &manager,
             "core.company.relationship.list",
             &json!({"company_id":source.get(),"page":last_page,"page_size":100}),

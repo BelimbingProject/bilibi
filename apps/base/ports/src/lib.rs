@@ -43,7 +43,6 @@ pub struct RecordFactValue {
 }
 
 const MAX_FACTS_PER_KIND: usize = 8;
-const MAX_CONCURRENT_FACTS: usize = 4;
 
 fn validate_facts(entries: &[Entry]) -> RegistryResult<()> {
     let mut per_kind = BTreeMap::<&str, usize>::new();
@@ -84,18 +83,13 @@ impl<'a> From<&'a Client> for PortClient<'a> {
         Self::Client(client)
     }
 }
-impl<'a> From<&'a bilibi_database::Connection> for PortClient<'a> {
-    fn from(client: &'a bilibi_database::Connection) -> Self {
-        Self::Client(client)
-    }
-}
 impl<'a, 't: 'a> From<&'a Transaction<'t>> for PortClient<'a> {
     fn from(transaction: &'a Transaction<'t>) -> Self {
         Self::Transaction(transaction)
     }
 }
-impl<'a, 't: 'a> From<&'a deadpool_postgres::Transaction<'t>> for PortClient<'a> {
-    fn from(transaction: &'a deadpool_postgres::Transaction<'t>) -> Self {
+impl<'a, 't: 'a> From<&'a bilibi_database::UnitTransaction<'t>> for PortClient<'a> {
+    fn from(transaction: &'a bilibi_database::UnitTransaction<'t>) -> Self {
         Self::Transaction(transaction)
     }
 }
@@ -222,57 +216,51 @@ impl Ports {
         }
         Ok(Self { providers, facts })
     }
-    /// Read facts with at most four concurrent providers (boot allows eight per
-    /// kind), omitting failures and timeouts.
-    /// Each provider receives a separate read-only transaction with a database
-    /// statement timeout; pool acquisition and all calls share the deadline.
+    /// Read facts one provider after another on the caller's unit of work
+    /// (ADR 36), omitting failures and timeouts. Each provider receives its
+    /// own read-only transaction with a database statement timeout and a
+    /// 100 ms deadline; one that runs out leaves its connection closed.
     pub async fn record_facts(
         &self,
-        db: &bilibi_database::Db,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         kind: &str,
         id: &str,
     ) -> Vec<RecordFactValue> {
-        use futures_util::future::join_all;
         use std::time::Duration;
-        let slots = tokio::sync::Semaphore::new(MAX_CONCURRENT_FACTS);
-        let reads = self
-            .facts
-            .iter()
-            .filter(|fact| fact.record_kind == kind)
-            .map(|fact| {
-                let slots = &slots;
-                async move {
-                    tokio::time::timeout(Duration::from_millis(100), async {
-                        let _slot = slots.acquire().await.ok()?;
-                        let mut client = db.get_detached("record fact provider").await.ok()?;
-                        let tx = client
-                            .build_transaction()
-                            .read_only(true)
-                            .start()
-                            .await
-                            .ok()?;
-                        tx.batch_execute("SET LOCAL statement_timeout = '75ms'")
-                            .await
-                            .ok()?;
-                        let value: RecordFactValue = self
-                            .call(&tx, scope, fact.port, &serde_json::json!({"id": id}))
-                            .await
-                            .ok()?;
-                        if value.label.is_empty()
-                            || value.label.chars().count() > 80
-                            || value.value.chars().count() > 160
-                        {
-                            return None;
-                        }
-                        Some(value)
-                    })
+        let mut values = Vec::new();
+        for fact in self.facts.iter().filter(|fact| fact.record_kind == kind) {
+            let read = async {
+                let client = db.get_mut().await.ok()?;
+                let tx = client
+                    .build_transaction()
+                    .read_only(true)
+                    .start()
                     .await
-                    .ok()
-                    .flatten()
+                    .ok()?;
+                tx.batch_execute("SET LOCAL statement_timeout = '75ms'")
+                    .await
+                    .ok()?;
+                let value: RecordFactValue = self
+                    .call(&*tx, scope, fact.port, &serde_json::json!({"id": id}))
+                    .await
+                    .ok()?;
+                if value.label.is_empty()
+                    || value.label.chars().count() > 80
+                    || value.value.chars().count() > 160
+                {
+                    return None;
                 }
-            });
-        join_all(reads).await.into_iter().flatten().collect()
+                Some(value)
+            };
+            match tokio::time::timeout(Duration::from_millis(100), read).await {
+                Ok(Some(value)) => values.push(value),
+                Ok(None) => {}
+                // The abandoned read may still be running on the connection.
+                Err(_) => db.discard(),
+            }
+        }
+        values
     }
     /// Whether a mounted module provides `id`, for a page that withholds a
     /// control rather than offering one that would answer `Unavailable`.

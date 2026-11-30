@@ -20,7 +20,9 @@ pub(crate) struct Previews {
     pub(crate) templates: Arc<Templates>,
     pub(crate) artifacts: Arc<Artifacts>,
     pub(crate) branding: Arc<Branding>,
-    pub(crate) db: Db,
+    /// A staged preview is kept although an agent's read stages it, and that
+    /// read's door transaction never commits (ADR 36).
+    pub(crate) independent: Arc<bilibi_database::Independent>,
 }
 
 pub(crate) fn bind(previews: Arc<Previews>) -> bilibi_module_registry::Result<()> {
@@ -94,7 +96,10 @@ impl Previews {
         language: &str,
         layout: &str,
     ) -> Result<StagedPreview> {
-        let mut client = self.db.try_get_detached("an agent preview may hold a read connection; the temporary artifact needs an independent write").await?;
+        let mut unit = self
+            .independent
+            .open("a read stages the preview, and the read's own transaction never commits");
+        let client = unit.get_mut().await?;
         let company = scope
             .current_company()
             .ok_or_else(|| Error::refused("Select a company before opening a print preview."))?;
@@ -102,14 +107,14 @@ impl Previews {
             subject: scope.user().to_string(),
             kind: target.map_or_else(|| "workspace".into(), |id| id.get().to_string()),
         };
-        let document = self.document(&client, contract, language, layout).await?;
+        let document = self.document(client, contract, language, layout).await?;
         let options = PdfOptions::default()
             .expires_in_days(1)
             .template_version(contract.version);
         let stored = self
             .artifacts
             .for_owner(scope, company, &OWNER)
-            .render_inline_document(&mut client, reference, document, &options)
+            .render_inline_document(client, reference, document, &options)
             .await
             .map_err(render_error)?;
         Ok(StagedPreview {
@@ -149,12 +154,18 @@ impl Previews {
         Ok(pdf(bytes))
     }
 
-    async fn read(&self, scope: &Scope, company: OrganisationId, id: &str) -> Result<FileBody> {
-        let mut client = self.db.get().await?;
+    async fn read(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: OrganisationId,
+        id: &str,
+    ) -> Result<FileBody> {
+        let client = db.get_mut().await?;
         let document = self
             .artifacts
             .for_owner(scope, company, &OWNER)
-            .read(&mut client, id)
+            .read(&mut *client, id)
             .await
             .map_err(|_| Error::NotFound)?;
         Ok(pdf(document.bytes))
@@ -194,7 +205,7 @@ impl Download<Scope, Error> for Previews {
                         .and_then(|id| OrganisationId::try_from(id).ok())
                         .ok_or(Error::NotFound)?;
                     let id = request.path.get("id").ok_or(Error::NotFound)?;
-                    self.read(request.scope, company, id).await
+                    self.read(request.db, request.scope, company, id).await
                 }
                 "published" => {
                     let revision = request
@@ -202,24 +213,24 @@ impl Download<Scope, Error> for Previews {
                         .get("revision")
                         .and_then(|id| id.parse::<i64>().ok())
                         .ok_or(Error::NotFound)?;
-                    let client = self.db.get().await?;
+                    let client = request.db.get().await?;
                     let (contract, language, layout) = self
                         .templates
                         .print_revision(&**client, request.scope, revision)
                         .await?;
-                    self.sample(&client, contract, &language, &layout).await
+                    self.sample(client, contract, &language, &layout).await
                 }
                 "standard" => {
                     let key = request.path.get("key").ok_or(Error::NotFound)?;
                     let contract = self.templates.print_contract(key)?;
-                    let client = self.db.get().await?;
+                    let client = request.db.get().await?;
                     self.templates
                         .authorize(&**client, request.scope, None, false)
                         .await?;
                     let packaged = contract
                         .packaged(contract.base_language, None)
                         .map_err(|problem| Error::refused(problem.to_string()))?;
-                    self.sample(&client, contract, &packaged.language, &packaged.layout)
+                    self.sample(client, contract, &packaged.language, &packaged.layout)
                         .await
                 }
                 _ => Err(Error::NotFound),

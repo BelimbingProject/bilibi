@@ -18,6 +18,7 @@
 use crate::page_views::PageViews;
 use crate::view::View;
 use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::{ReadClient, Scope};
@@ -183,8 +184,8 @@ pub(crate) const SHARED_COLUMNS: &str = "v.id, v.owner_id, v.name, v.view, v.sha
 impl PageViews {
     /// The views of `page` this reader may open: their own, those shared with
     /// everyone and those shared with a role they hold, by name.
-    pub async fn shared(&self, scope: &Scope, page: &str) -> Result<Vec<SharedView>> {
-        let client = self.db().get().await?;
+    pub async fn shared(&self, db: &Db, scope: &Scope, page: &str) -> Result<Vec<SharedView>> {
+        let client = db.get().await?;
         self.shared_on(&**client, scope, page, None).await
     }
 
@@ -243,8 +244,8 @@ impl PageViews {
 
     /// The tenant's roles by name, for choosing whom to share with; `None`
     /// when the reader may not share (they see no role names).
-    pub async fn share_roles(&self, scope: &Scope) -> Result<Option<Vec<(i64, String)>>> {
-        let client = self.db().get().await?;
+    pub async fn share_roles(&self, db: &Db, scope: &Scope) -> Result<Option<Vec<(i64, String)>>> {
+        let client = db.get().await?;
         match bilibi_authz::authorize_key(&**client, scope, SHARE).await {
             Ok(()) => {}
             Err(Error::Forbidden) => return Ok(None),

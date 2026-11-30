@@ -3,7 +3,12 @@ use super::*;
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_tenancy::Scope;
 
-pub(super) async fn locked(app: &bilibi_web::App, db: &Db, admin: &Scope, id: i64) -> Result<()> {
+pub(super) async fn locked(
+    app: &bilibi_web::App,
+    db: &mut Db,
+    admin: &Scope,
+    id: i64,
+) -> Result<()> {
     let authentication = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
@@ -16,13 +21,14 @@ pub(super) async fn locked(app: &bilibi_web::App, db: &Db, admin: &Scope, id: i6
         before.archived(),
         "archive this disposable record through its owner first"
     );
-    drop(client);
+    db.release();
     let companies = app
         .services
         .get::<CompanyService>(bilibi_company::SERVICE)?;
     assert!(matches!(
         companies
             .save_as(
+                db,
                 &principal,
                 &Edit {
                     id,

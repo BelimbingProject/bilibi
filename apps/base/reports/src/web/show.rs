@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{ColumnInfo, FilterDef, Kind, Report, ReportError, RunInput, RunResult};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -337,10 +338,10 @@ impl Show {
     /// page's 404. The editor on screen is a draft of the version it shows:
     /// when someone saves a newer one, it keeps its base version (changed or
     /// not), so its save is refused as a conflict, never applied over theirs.
-    async fn load(&mut self, scope: &Scope) -> Result<Report> {
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<Report> {
         let report = match &self.builtin {
-            Some(key) => self.pages.reports.builtin(scope, key).await,
-            None => self.pages.reports.get(scope, self.id).await,
+            Some(key) => self.pages.reports.builtin(db, scope, key).await,
+            None => self.pages.reports.get(db, scope, self.id).await,
         }
         .map_err(page_error)?;
         let fresh = self
@@ -363,13 +364,14 @@ impl Show {
     /// Answers `Some((path, flash))` when the event leaves this page.
     async fn event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
     ) -> Result<Option<(String, Option<String>)>> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let shown = self.report.as_ref().map(|r| r.version);
-        let report = self.load(scope).await?;
+        let report = self.load(db, scope).await?;
         match get("type").ok_or(Error::Invalid)? {
             "clear-flash" => clear_flash(&mut self.flash, value),
             "answer" => {
@@ -433,14 +435,16 @@ impl Show {
             }
             "reset_definition" => self.builder = Some(Builder::from_report(&report)),
             "save_definition" if report.owned => {
-                self.save_definition(scope, credential, &report).await?
+                self.save_definition(db, scope, credential, &report).await?
             }
             // Discard changes is a submit of the Sharing form (see `sharing`), so
             // the browser resets the form's controls with the server's draft.
             "save_sharing" if get("discard").is_some() => {
                 self.sharing = Some(Sharing::from_report(&report))
             }
-            "open_schedule" if self.pages.can(scope).await?.schedule => self.schedule.open = true,
+            "open_schedule" if self.pages.can(db, scope).await?.schedule => {
+                self.schedule.open = true
+            }
             "close_schedule" => self.schedule = schedule::Draft::default(),
             "edit_schedule" => self.schedule.read(value)?,
             "subscribe" => {
@@ -449,6 +453,7 @@ impl Show {
                 match self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         "subscribe",
@@ -481,6 +486,7 @@ impl Show {
                     match self
                         .pages
                         .submit(
+                            db,
                             scope,
                             credential,
                             "pause_schedule",
@@ -518,6 +524,7 @@ impl Show {
                     match self
                         .pages
                         .submit(
+                            db,
                             scope,
                             credential,
                             "unsubscribe",
@@ -549,7 +556,7 @@ impl Show {
                 match self
                     .pages
                     .reports
-                    .exportable(scope, report.id, &input, crate::Format::Pdf)
+                    .exportable(db, scope, report.id, &input, crate::Format::Pdf)
                     .await
                 {
                     Ok(()) => return Ok(Some((self.export_href(&report, true), None))),
@@ -569,6 +576,7 @@ impl Show {
                 match self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         "prepare_export",
@@ -589,7 +597,9 @@ impl Show {
                     )?),
                 }
             }
-            "save_sharing" if report.owned => self.save_sharing(scope, credential, value).await?,
+            "save_sharing" if report.owned => {
+                self.save_sharing(db, scope, credential, value).await?
+            }
             "request_copy" => self.confirm = Some(Confirm::Copy),
             "request_delete" if report.owned => {
                 self.confirm = Some(Confirm::Delete(shown.unwrap_or(report.version)))
@@ -600,6 +610,7 @@ impl Show {
                 match self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         "copy",
@@ -631,6 +642,7 @@ impl Show {
                 match self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         "delete",
@@ -726,6 +738,7 @@ impl Show {
 
     async fn save_definition(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         report: &Report,
@@ -738,6 +751,7 @@ impl Show {
         match self
             .pages
             .submit(
+                db,
                 scope,
                 credential,
                 "save_definition",
@@ -764,7 +778,13 @@ impl Show {
         Ok(())
     }
 
-    async fn save_sharing(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn save_sharing(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let Some(sharing) = self.sharing.as_mut() else {
             return Ok(());
         };
@@ -786,6 +806,7 @@ impl Show {
         match self
             .pages
             .submit(
+                db,
                 scope,
                 credential,
                 "save_sharing",
@@ -815,15 +836,15 @@ impl Show {
         Ok(())
     }
 
-    pub async fn render(&mut self, scope: &Scope) -> Result<String> {
-        let report = self.load(scope).await?;
-        let can = self.pages.can(scope).await?;
+    pub async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let report = self.load(db, scope).await?;
+        let can = self.pages.can(db, scope).await?;
         if (self.tab == "sharing" && !report.owned)
             || (self.tab == "schedule" && !schedule::offered(&report, can))
         {
             self.tab = "result".into();
         }
-        let facts = self.facts(scope, &report).await?;
+        let facts = self.facts(db, scope, &report).await?;
         let path = page_path(&report);
         let hrefs: Vec<(String, &str, bool)> = TABS
             .iter()
@@ -852,10 +873,10 @@ impl Show {
             ..Tabs::default()
         })?;
         let body = match self.tab.as_str() {
-            "definition" => self.definition(scope, &report, can).await?,
-            "sharing" => self.sharing(scope, &report, can).await?,
-            "schedule" => self.schedules(scope, &report, can).await?,
-            _ => self.result(scope, &report, can).await?,
+            "definition" => self.definition(db, scope, &report, can).await?,
+            "sharing" => self.sharing(db, scope, &report, can).await?,
+            "schedule" => self.schedules(db, scope, &report, can).await?,
+            _ => self.result(db, scope, &report, can).await?,
         };
         // After the body: a run too heavy for the page withdraws the downloads.
         let header = self.header(&report, can)?;
@@ -973,11 +994,11 @@ impl Show {
         })
     }
 
-    async fn facts(&self, scope: &Scope, report: &Report) -> Result<Html> {
+    async fn facts(&self, db: &mut Db, scope: &Scope, report: &Report) -> Result<Html> {
         let types = self
             .pages
             .reports
-            .record_types(scope, report.definition.oversight)
+            .record_types(db, scope, report.definition.oversight)
             .await
             .map_err(page_error)?;
         let label = types
@@ -1023,9 +1044,15 @@ impl Show {
         })
     }
 
-    async fn result(&mut self, scope: &Scope, report: &Report, can: Can) -> Result<Html> {
+    async fn result(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        report: &Report,
+        can: Can,
+    ) -> Result<Html> {
         let mut out = Html::EMPTY;
-        let offered = self.offered(scope, report).await;
+        let offered = self.offered(db, scope, report).await;
         let asks: Vec<(usize, &FilterDef)> = report
             .definition
             .filters
@@ -1065,8 +1092,8 @@ impl Show {
             background: false,
         };
         let run = match match report.builtin {
-            Some(key) => self.pages.reports.run_builtin(scope, key, &input).await,
-            None => self.pages.reports.run(scope, report.id, &input).await,
+            Some(key) => self.pages.reports.run_builtin(db, scope, key, &input).await,
+            None => self.pages.reports.run(db, scope, report.id, &input).await,
         } {
             // A drill-down's lighter read says nothing about the whole result.
             Ok(run) if self.as_rows => run,
@@ -1095,7 +1122,7 @@ impl Show {
                     &error.to_string(),
                 )?);
                 if can.export && report.builtin.is_none() {
-                    out.push(&self.exports(scope, report).await?);
+                    out.push(&self.exports(db, scope, report).await?);
                 }
                 return Ok(out);
             }
@@ -1136,7 +1163,7 @@ impl Show {
                     let cap = self
                         .pages
                         .reports
-                        .export_rows(scope)
+                        .export_rows(db, scope)
                         .await
                         .map_err(page_error)?;
                     if *total as usize > cap {
@@ -1199,23 +1226,29 @@ impl Show {
             ..Card::default()
         })?);
         if can.export && !self.as_rows && report.builtin.is_none() {
-            out.push(&self.exports(scope, report).await?);
+            out.push(&self.exports(db, scope, report).await?);
         }
         Ok(out)
     }
 
-    async fn schedules(&mut self, scope: &Scope, report: &Report, can: Can) -> Result<Html> {
-        let display = self.pages.display(scope).await?;
+    async fn schedules(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        report: &Report,
+        can: Can,
+    ) -> Result<Html> {
+        let display = self.pages.display(db, scope).await?;
         let subscriptions = self
             .pages
             .reports
-            .subscriptions(scope, report.id)
+            .subscriptions(db, scope, report.id)
             .await
             .map_err(page_error)?;
         let roles = if can.share {
             self.pages
                 .reports
-                .share_roles(scope)
+                .share_roles(db, scope)
                 .await
                 .map_err(page_error)?
         } else {
@@ -1224,7 +1257,7 @@ impl Show {
         let people = if can.share {
             self.pages
                 .reports
-                .share_people(scope)
+                .share_people(db, scope)
                 .await
                 .map_err(page_error)?
         } else {
@@ -1245,7 +1278,7 @@ impl Show {
 
     /// The reader's prepared exports of this report, and the buttons that
     /// ask for one.
-    async fn exports(&mut self, scope: &Scope, report: &Report) -> Result<Html> {
+    async fn exports(&mut self, db: &Db, scope: &Scope, report: &Report) -> Result<Html> {
         if report.definition.oversight {
             return alert(
                 "report-oversight-live",
@@ -1253,11 +1286,11 @@ impl Show {
                 "Oversight downloads are live and bounded. Prepared files and scheduled deliveries are unavailable: child data is not retained in this tenant.",
             );
         }
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let list = self
             .pages
             .reports
-            .exports(scope, Some(report.id))
+            .exports(db, scope, Some(report.id))
             .await
             .map_err(page_error)?;
         let mut rows = Vec::new();
@@ -1366,10 +1399,11 @@ impl Show {
         Ok(&self.hosts[which].1)
     }
 
-    async fn offered(&self, scope: &Scope, report: &Report) -> Vec<ColumnInfo> {
+    async fn offered(&self, db: &mut Db, scope: &Scope, report: &Report) -> Vec<ColumnInfo> {
         self.pages
             .reports
             .columns(
+                db,
                 scope,
                 &report.record_type,
                 self.builder
@@ -1505,8 +1539,14 @@ impl Show {
         render(Breadcrumb { parts: vec![parts] })
     }
 
-    async fn definition(&mut self, scope: &Scope, report: &Report, can: Can) -> Result<Html> {
-        let offered = self.offered(scope, report).await;
+    async fn definition(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        report: &Report,
+        can: Can,
+    ) -> Result<Html> {
+        let offered = self.offered(db, scope, report).await;
         let editable = report.owned && can.author;
         let mut out = Html::EMPTY;
         if !editable {
@@ -1532,7 +1572,7 @@ impl Show {
         })
     }
 
-    async fn sharing(&mut self, scope: &Scope, report: &Report, can: Can) -> Result<Html> {
+    async fn sharing(&mut self, db: &Db, scope: &Scope, report: &Report, can: Can) -> Result<Html> {
         if !can.share {
             let message = if report.shared_with_everyone {
                 "Shared with everyone who can run reports. Ask an administrator for permission to change who it is shared with."
@@ -1548,7 +1588,7 @@ impl Show {
         let roles = self
             .pages
             .reports
-            .share_roles(scope)
+            .share_roles(db, scope)
             .await
             .map_err(page_error)?;
         let sharing = self
@@ -1686,8 +1726,9 @@ impl LiveState<Scope, Error> for Show {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => self.params(values),
                 LiveInput::Event(value) => {
-                    if let Some((path, message)) =
-                        self.event(request.scope, request.credential, value).await?
+                    if let Some((path, message)) = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await?
                     {
                         return Ok(LiveBody {
                             redirect: Some(path),
@@ -1697,7 +1738,7 @@ impl LiveState<Scope, Error> for Show {
                     }
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.query(),

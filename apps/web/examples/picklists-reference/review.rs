@@ -17,6 +17,7 @@ use super::{Browser, Proof, CATEGORY, REGION};
 use bilibi_base::agent_api::plans::{PlannedOperation, Plans};
 use bilibi_base::picklists::{self, NewValue};
 use bilibi_company::CompanyService;
+use bilibi_database::Db;
 use bilibi_database::{Error, MutationBoundary};
 use bilibi_tenancy::{CreateOutcome, NewTenant, Scope, Tenants};
 use serde_json::json;
@@ -24,19 +25,26 @@ use std::{sync::Arc, time::Duration};
 
 type Outcome = std::result::Result<(), Box<dyn std::error::Error>>;
 
-pub async fn run(app: &bilibi_web::App, proof: &Proof, admin: &Scope, staff: &Scope) -> Outcome {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    app: &bilibi_web::App,
+    proof: &Proof,
+    admin: &Scope,
+    staff: &Scope,
+) -> Outcome {
     println!("-- review cases");
-    default_race(proof, admin).await?;
-    cap(proof).await?;
-    audited_tenant(app, proof, admin).await?;
-    installation_curator(app, proof, staff).await?;
-    pool_pressure(proof, admin).await?;
+    default_race(pool, proof, admin).await?;
+    cap(db).await?;
+    audited_tenant(db, app, proof, admin).await?;
+    installation_curator(db, app, proof, staff).await?;
+    pool_pressure(db, proof, admin).await?;
     // Codes that differ only in punctuation, for the page's element ids.
     for code in ["a.b", "a_b", "a-b"] {
-        let mut client = proof.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = proof
             .boundary
-            .begin(&mut client, admin.mutation_context("picklists.reference"))
+            .begin(client, admin.mutation_context("picklists.reference"))
             .await?;
         let new = NewValue {
             code: code.into(),
@@ -53,11 +61,8 @@ pub async fn run(app: &bilibi_web::App, proof: &Proof, admin: &Scope, staff: &Sc
     Ok(())
 }
 
-async fn default_race(proof: &Proof, admin: &Scope) -> Outcome {
-    let mut first = proof
-        .db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+async fn default_race(pool: &bilibi_database_pool::Pool, proof: &Proof, admin: &Scope) -> Outcome {
+    let mut first = bilibi_walkthrough_fixture::checking().await?;
     let mut a = proof
         .boundary
         .begin(&mut first, admin.mutation_context("picklists.reference"))
@@ -68,37 +73,39 @@ async fn default_race(proof: &Proof, admin: &Scope) -> Outcome {
         .await?;
     // B asks for another default while A still holds its transaction.
     let (db, boundary, lists, scope): (_, Arc<MutationBoundary>, _, Scope) = (
-        proof.db.clone(),
+        proof.pool.open(),
         proof.boundary.clone(),
         proof.lists.clone(),
         admin.clone(),
     );
-    let b = tokio::spawn(async move {
-        let mut client = db.get().await?;
-        let mut tx = boundary
-            .begin(&mut client, scope.mutation_context("picklists.reference"))
-            .await?;
-        match lists
-            .set_default(&mut tx, &scope, CATEGORY, Some("warranty"))
-            .await
-        {
-            Ok(Ok(_)) => {
-                tx.commit().await?;
-                Ok::<_, Error>("saved".to_owned())
+    let b = tokio::spawn({
+        let mut db = pool.open();
+        async move {
+            let client = db.get_mut().await?;
+            let mut tx = boundary
+                .begin(client, scope.mutation_context("picklists.reference"))
+                .await?;
+            match lists
+                .set_default(&mut tx, &scope, CATEGORY, Some("warranty"))
+                .await
+            {
+                Ok(Ok(_)) => {
+                    tx.commit().await?;
+                    Ok::<_, Error>("saved".to_owned())
+                }
+                Ok(Err(errors)) => {
+                    tx.rollback().await?;
+                    Ok(format!("refused {errors:?}"))
+                }
+                Err(error) => Ok(format!("failed: {error:?}")),
             }
-            Ok(Err(errors)) => {
-                tx.rollback().await?;
-                Ok(format!("refused {errors:?}"))
-            }
-            Err(error) => Ok(format!("failed: {error:?}")),
         }
     });
     tokio::time::sleep(Duration::from_millis(500)).await;
     let waiting = !b.is_finished();
     a.commit().await?;
     let b = b.await??;
-    let defaults: Vec<String> = proof
-        .db
+    let defaults: Vec<String> = db
         .get()
         .await?
         .query(
@@ -116,8 +123,8 @@ async fn default_race(proof: &Proof, admin: &Scope) -> Outcome {
     Ok(())
 }
 
-async fn cap(proof: &Proof) -> Outcome {
-    let mut client = proof.db.get().await?;
+async fn cap(db: &mut Db) -> Outcome {
+    let client = db.get_mut().await?;
     let tenant: i64 = client
         .query_one(
             "INSERT INTO tenants(name) VALUES('Cap check') RETURNING id",
@@ -153,15 +160,12 @@ async fn cap(proof: &Proof) -> Outcome {
     Ok(())
 }
 
-async fn audited_tenant(app: &bilibi_web::App, proof: &Proof, admin: &Scope) -> Outcome {
+async fn audited_tenant(db: &Db, app: &bilibi_web::App, proof: &Proof, admin: &Scope) -> Outcome {
     let tenants = app.services.get::<Tenants>("base/tenancy.tenants")?;
     let companies = app
         .services
         .get::<CompanyService>(bilibi_company::SERVICE)?;
-    let mut client = proof
-        .db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = proof
         .boundary
         .begin(&mut client, admin.mutation_context("tenant.create"))
@@ -182,7 +186,7 @@ async fn audited_tenant(app: &bilibi_web::App, proof: &Proof, admin: &Scope) -> 
         .provision_new_tenant_in(&mut tx, admin, &receipt, &["Audited Co".into()])
         .await?;
     tx.commit().await?;
-    let client = proof.db.get().await?;
+    let client = db.get().await?;
     let values: i64 = client
         .query_one(
             "SELECT count(*) FROM base_picklist_values WHERE tenant_id=$1",
@@ -204,12 +208,17 @@ async fn audited_tenant(app: &bilibi_web::App, proof: &Proof, admin: &Scope) -> 
     Ok(())
 }
 
-async fn installation_curator(app: &bilibi_web::App, proof: &Proof, staff: &Scope) -> Outcome {
+async fn installation_curator(
+    db: &mut Db,
+    app: &bilibi_web::App,
+    proof: &Proof,
+    staff: &Scope,
+) -> Outcome {
     for (list, code) in [(REGION, "east"), (CATEGORY, "staff-made")] {
-        let mut client = proof.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = proof
             .boundary
-            .begin(&mut client, staff.mutation_context("picklists.reference"))
+            .begin(client, staff.mutation_context("picklists.reference"))
             .await?;
         let new = NewValue {
             code: code.into(),
@@ -229,7 +238,7 @@ async fn installation_curator(app: &bilibi_web::App, proof: &Proof, staff: &Scop
     }
     // The reviewed contract follows the same rule.
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let login = app.user.login("staff@example.test", password).await?;
+    let login = app.user.login(db, "staff@example.test", password).await?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let browser = Browser {
         app,
@@ -238,6 +247,7 @@ async fn installation_curator(app: &bilibi_web::App, proof: &Proof, staff: &Scop
     for (list, code) in [(REGION, "west"), (CATEGORY, "staff-planned")] {
         let plan = plans
             .preview(
+                db,
                 &browser,
                 &[PlannedOperation {
                     key: "base.picklists.value.create".into(),
@@ -262,10 +272,9 @@ async fn installation_curator(app: &bilibi_web::App, proof: &Proof, staff: &Scop
 /// asks the bootstrap source for the installation facts. A source that took a
 /// second connection would leave all of them waiting once there are more
 /// callers than connections, so each read must also finish inside a deadline.
-async fn pool_pressure(proof: &Proof, admin: &Scope) -> Outcome {
+async fn pool_pressure(db: &Db, proof: &Proof, admin: &Scope) -> Outcome {
     const CALLERS: usize = 40;
-    proof
-        .db
+    db
         .get()
         .await?
         .execute(
@@ -276,7 +285,7 @@ async fn pool_pressure(proof: &Proof, admin: &Scope) -> Outcome {
     let started = std::time::Instant::now();
     let mut reads = tokio::task::JoinSet::new();
     for _ in 0..CALLERS {
-        let (db, lists, admin) = (proof.db.clone(), proof.lists.clone(), admin.clone());
+        let (db, lists, admin) = (proof.pool.open(), proof.lists.clone(), admin.clone());
         reads.spawn(async move {
             let client = db.get().await?;
             lists.choices(&**client, &admin, CATEGORY, None).await

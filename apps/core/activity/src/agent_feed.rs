@@ -38,14 +38,17 @@ impl ReadHandler for GetFeedKey {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         _: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let key = owner()?.feed_key(scope).await?;
+            let key = owner()?.feed_key(db, scope).await?;
             Ok(key_record(key.as_ref()).into())
         })
     }
@@ -68,7 +71,10 @@ impl WriteHandler for CreateFeedKey {
                 .preview_create_feed_key(client, scope)
                 .await
                 .map_err(|e| invalid(e, ""))?;
-            let replaces = owner.feed_key(scope).await?.is_some();
+            let replaces = owner
+                .feed_key_on(client.sql_client().await?, scope)
+                .await?
+                .is_some();
             Ok(json!({"creates_feed_key": true, "replaces_existing_link": replaces}).into())
         })
     }

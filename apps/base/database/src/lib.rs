@@ -1,22 +1,33 @@
-//! Shared PostgreSQL pool, errors, migration runner, and transactional mutation capture.
+//! The unit of work's database (ADR 36), errors, the migration runner and
+//! transactional mutation capture. The process pool itself lives in
+//! `bilibi-database-pool`, which only hosts depend on.
 pub mod page_write;
-mod pool;
 pub mod seeds;
 pub mod timing;
 mod transaction;
+mod unit;
 pub use transaction::{
     Capture, CaptureFuture, Change, Context, MutationBoundary, MutationTransaction, Principal,
 };
 
 use bilibi_module_registry::Module;
-use deadpool_postgres::{Manager, Pool, PoolError, Runtime, TimeoutType};
+use deadpool_postgres::TimeoutType;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::time::Duration;
-use tokio_postgres::NoTls;
 
-pub use pool::{Connection, Db};
+/// The types a unit's connection comes in, so no module depends on the pool
+/// crate itself (ADR 36: only `bilibi-database` and `bilibi-database-pool`
+/// may, `scripts/db-hosts.py`).
+pub use deadpool_postgres::{ClientWrapper, PoolError, Transaction as UnitTransaction};
+#[doc(hidden)]
+pub use unit::host;
+pub use unit::{Background, Db, Independent};
 pub type Result<T> = std::result::Result<T, Error>;
+/// Registry service: [`Independent`], the pool for writes that must commit
+/// even when the caller's unit rolls back.
+pub const INDEPENDENT: &str = "base/database.independent";
+/// Registry service: [`Background`], fresh units for work nobody waits for.
+pub const BACKGROUND: &str = "base/database.background";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -129,8 +140,9 @@ impl Error {
             _ => None,
         }
     }
-    /// Whether the pool stayed empty for its whole wait ([`PoolLimits`]): the
-    /// process is out of connections, the database itself may be healthy.
+    /// Whether the pool stayed empty for its whole wait (`PoolLimits` in
+    /// `bilibi-database-pool`): the process is out of connections, the
+    /// database itself may be healthy.
     pub fn is_pool_exhausted(&self) -> bool {
         matches!(
             self,
@@ -159,66 +171,6 @@ impl Error {
                 )
         )
     }
-}
-
-/// How many connections one process may hold, and how long a caller waits
-/// for one. Every part of a process (pages, live sockets, Queue slots,
-/// schedulers) shares the one pool, so both are bounded: a caller that finds
-/// the pool empty for `wait` gets [`Error::Pool`] (a 503 for a page, a retry
-/// for a job) instead of waiting for ever.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PoolLimits {
-    pub size: usize,
-    pub wait: Duration,
-}
-impl PoolLimits {
-    pub const SIZE_ENV: &'static str = "DATABASE_POOL_SIZE";
-    pub const WAIT_ENV: &'static str = "DATABASE_POOL_WAIT_SECONDS";
-    /// The operator's limits: `DATABASE_POOL_SIZE` (1 to 1000, default 16)
-    /// and `DATABASE_POOL_WAIT_SECONDS` (1 to 300, default 5). They are
-    /// environment values, not settings: the pool exists before a setting
-    /// can be read. A value outside its range refuses the start.
-    pub fn from_env() -> Result<Self> {
-        Ok(Self {
-            size: env_number(Self::SIZE_ENV, 16, 1..=1000)? as usize,
-            wait: Duration::from_secs(env_number(Self::WAIT_ENV, 5, 1..=300)?),
-        })
-    }
-}
-fn env_number(name: &str, default: u64, range: std::ops::RangeInclusive<u64>) -> Result<u64> {
-    let value: Option<u64> = match std::env::var(name) {
-        Err(std::env::VarError::NotPresent) => return Ok(default),
-        Ok(value) if value.trim().is_empty() => return Ok(default),
-        Ok(value) => value.trim().parse().ok(),
-        Err(_) => None,
-    };
-    value.filter(|value| range.contains(value)).ok_or_else(|| {
-        eprintln!(
-            "{name} must be a whole number from {} to {}.",
-            range.start(),
-            range.end()
-        );
-        Error::Invalid
-    })
-}
-
-/// The process pool, with the operator's [`PoolLimits::from_env`].
-pub fn pool(url: &str) -> Result<Db> {
-    pool_with(url, PoolLimits::from_env()?)
-}
-/// A pool with explicit limits, for a private host or a walkthrough.
-pub fn pool_with(url: &str, limits: PoolLimits) -> Result<Db> {
-    if limits.size == 0 || limits.wait.is_zero() {
-        return Err(Error::Invalid);
-    }
-    let config = url.parse().map_err(|_| Error::Invalid)?;
-    Pool::builder(Manager::new(config, NoTls))
-        .max_size(limits.size)
-        .wait_timeout(Some(limits.wait))
-        .runtime(Runtime::Tokio1)
-        .build()
-        .map(Db::new)
-        .map_err(|_| Error::Internal)
 }
 
 /// What a migration run did: the versions it applied, and recorded versions no
@@ -255,8 +207,8 @@ pub struct Moved {
 /// (`Migrated::moved`): the hash proves it is the same migration, so renaming a
 /// module needs no list of old names. A changed file under another owner is
 /// still refused.
-pub async fn migrate(db: &Db, modules: &[&'static Module]) -> Result<Migrated> {
-    let mut client = db.get().await?;
+pub async fn migrate(db: &mut Db, modules: &[&'static Module]) -> Result<Migrated> {
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     tx.execute("SELECT pg_advisory_xact_lock(841317)", &[])
         .await?;
@@ -366,7 +318,13 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/database", layer: bilibi_module_registry::Layer::Base,
         dependencies: &["base/module_registry"], migrations: &[MIGRATION, ("004-database-boundary", include_str!("../migrations/004-boundary.sql"))],
-        services: &[bilibi_module_registry::Service {id:"base/database.mutations", factory: |_| Ok(std::sync::Arc::new(MutationBoundary::default()))}, bilibi_module_registry::Service {id:"base/database.pool", factory: |services| services.get::<Db>("bootstrap.database").map(|value|value as bilibi_module_registry::Value) }],
+        services: &[
+            bilibi_module_registry::Service {id:"base/database.mutations", factory: |_| Ok(std::sync::Arc::new(MutationBoundary::default()))},
+            // The host provides both from its pool (`bilibi-database-pool`); no
+            // module is ever given the pool itself (ADR 36).
+            bilibi_module_registry::Service {id: INDEPENDENT, factory: |services| services.get::<Independent>("bootstrap.independent").map(|value| value as bilibi_module_registry::Value)},
+            bilibi_module_registry::Service {id: BACKGROUND, factory: |services| services.get::<Background>("bootstrap.background").map(|value| value as bilibi_module_registry::Value)},
+        ],
     }
 }
 inventory::submit! {

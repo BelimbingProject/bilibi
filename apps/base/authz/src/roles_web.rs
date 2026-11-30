@@ -19,6 +19,7 @@ use crate::{
     Reach,
 };
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{NamedOrganisation, OrganisationSearch, Scope};
@@ -238,15 +239,16 @@ fn owner_name(role: &RoleSummary, owner: Option<&NamedOrganisation>) -> String {
 impl Pages {
     pub(crate) async fn roles_view(
         &self,
+        db: &Db,
         scope: &Scope,
         state: &mut ListState,
         columns: &ListColumns,
     ) -> Result<String> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let can_create = crate::decide(&**client, scope, roles::CREATE)
             .await?
             .allowed;
-        let companies = self.visible_companies(&client, scope).await?;
+        let companies = self.visible_companies(client, scope).await?;
         let mut page = roles::list(&**client, scope, &companies, &query(state)).await?;
         // An out-of-range page (a stale link, a narrower search) lands on the
         // last real page instead of an empty one with no pager.
@@ -346,12 +348,13 @@ impl Pages {
 
     pub(crate) async fn role_view(
         &self,
+        db: &Db,
         scope: &Scope,
         id: i64,
         columns: &ListColumns,
     ) -> Result<(String, String)> {
-        let client = self.db.get().await?;
-        let companies = self.visible_companies(&client, scope).await?;
+        let client = db.get().await?;
+        let companies = self.visible_companies(client, scope).await?;
         // Another tenant's id and a missing id are the same answer.
         let details = roles::get(&**client, scope, &companies, id)
             .await?
@@ -643,16 +646,16 @@ fn render_create(
 
 /// The first paint shows the same picker and preselection the mounted form
 /// will, so nothing changes under the reader when the socket attaches.
-pub(crate) async fn create_view(pages: &Pages, scope: &Scope) -> Result<String> {
-    let form = RoleCreate::mount(pages.clone(), scope).await?;
-    let picker = form.picker(scope).await?;
+pub(crate) async fn create_view(db: &Db, pages: &Pages, scope: &Scope) -> Result<String> {
+    let form = RoleCreate::mount(db, pages.clone(), scope).await?;
+    let picker = form.picker(db, scope).await?;
     render_create(
         &form.role,
         &picker,
         &form.errors,
         false,
         &form.permission_search,
-        form.permission_choices(scope).await?,
+        form.permission_choices(db, scope).await?,
     )
 }
 
@@ -666,6 +669,7 @@ pub(crate) struct Roles {
 
 impl LiveState<Scope, Error> for Roles {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
@@ -704,7 +708,7 @@ impl LiveState<Scope, Error> for Roles {
             }
             let html = self
                 .pages
-                .roles_view(request.scope, &mut self.state, &self.columns)
+                .roles_view(db, request.scope, &mut self.state, &self.columns)
                 .await?;
             Ok(LiveBody {
                 html,
@@ -725,6 +729,7 @@ pub(crate) struct RoleShow {
 
 impl LiveState<Scope, Error> for RoleShow {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
@@ -744,7 +749,7 @@ impl LiveState<Scope, Error> for RoleShow {
             }
             let (html, _name) = self
                 .pages
-                .role_view(request.scope, self.id, &self.columns)
+                .role_view(db, request.scope, self.id, &self.columns)
                 .await?;
             Ok(LiveBody {
                 html,
@@ -822,13 +827,13 @@ pub(crate) struct CompanyPicker {
     chosen: Option<(i64, String)>,
 }
 impl RoleCreate {
-    pub(crate) async fn mount(pages: Pages, scope: &Scope) -> Result<Self> {
+    pub(crate) async fn mount(db: &Db, pages: Pages, scope: &Scope) -> Result<Self> {
         // Belimbing preselects nothing; the actor's current workplace is the one
         // choice that is certainly in scope, so it is offered first.
         let own = match scope.current_company() {
             Some(id) => {
                 let ids = [id];
-                Self::companies(&pages, scope, OrganisationSearch::among(&ids))
+                Self::companies(db, &pages, scope, OrganisationSearch::among(&ids))
                     .await?
                     .first()
                     .map(|company| company.id.get())
@@ -850,8 +855,12 @@ impl RoleCreate {
             selected_capabilities: Vec::new(),
         })
     }
-    async fn permission_choices(&self, scope: &Scope) -> Result<bilibi_ui::PermissionChoices> {
-        let options = self.visible_permissions(scope).await?;
+    async fn permission_choices(
+        &self,
+        db: &Db,
+        scope: &Scope,
+    ) -> Result<bilibi_ui::PermissionChoices> {
+        let options = self.visible_permissions(db, scope).await?;
         Ok(bilibi_ui::PermissionChoices {
             hidden_selected: self
                 .selected_capabilities
@@ -865,8 +874,12 @@ impl RoleCreate {
         })
     }
 
-    async fn visible_permissions(&self, scope: &Scope) -> Result<Vec<bilibi_ui::PermissionChoice>> {
-        let client = self.pages.db.get().await?;
+    async fn visible_permissions(
+        &self,
+        db: &Db,
+        scope: &Scope,
+    ) -> Result<Vec<bilibi_ui::PermissionChoice>> {
+        let client = db.get().await?;
         if !crate::decide(&**client, scope, "admin.authz.role.update")
             .await?
             .allowed
@@ -909,39 +922,41 @@ impl RoleCreate {
     /// The tenant's unarchived companies `search` finds: an archived one is
     /// read-only and create would refuse it, so the picker never offers it.
     async fn companies(
+        db: &Db,
         pages: &Pages,
         scope: &Scope,
         search: OrganisationSearch<'_>,
     ) -> Result<Vec<NamedOrganisation>> {
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         pages
             .parties
             .find_organisations(&**client, scope, search)
             .await
     }
     /// Whether `id` is a company the picker would offer.
-    async fn offered(&self, scope: &Scope, id: i64) -> Result<Option<NamedOrganisation>> {
+    async fn offered(&self, db: &Db, scope: &Scope, id: i64) -> Result<Option<NamedOrganisation>> {
         let Ok(id) = OrganisationId::new(id) else {
             return Ok(None);
         };
         let ids = [id];
         Ok(
-            Self::companies(&self.pages, scope, OrganisationSearch::among(&ids))
+            Self::companies(db, &self.pages, scope, OrganisationSearch::among(&ids))
                 .await?
                 .into_iter()
                 .next(),
         )
     }
-    pub(crate) async fn picker(&self, scope: &Scope) -> Result<CompanyPicker> {
+    pub(crate) async fn picker(&self, db: &Db, scope: &Scope) -> Result<CompanyPicker> {
         let chosen = match self.role.company_id {
             Some(id) => self
-                .offered(scope, id)
+                .offered(db, scope, id)
                 .await?
                 .map(|company| (company.id.get(), company.name)),
             None => None,
         };
         let hits = if chosen.is_none() && !self.company_query.trim().is_empty() {
             Self::companies(
+                db,
                 &self.pages,
                 scope,
                 OrganisationSearch::text(&self.company_query),
@@ -963,6 +978,7 @@ impl RoleCreate {
 
 impl LiveState<Scope, Error> for RoleCreate {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
@@ -1036,7 +1052,7 @@ impl LiveState<Scope, Error> for RoleCreate {
                             // The source's `validate_inclusion`: a value the
                             // picker never offered is a field error.
                             let offered = match company_id {
-                                Some(id) => self.offered(request.scope, id).await?.is_some(),
+                                Some(id) => self.offered(db, request.scope, id).await?.is_some(),
                                 None => false,
                             };
                             let outcome = if company_id.is_some() && !offered {
@@ -1049,6 +1065,7 @@ impl LiveState<Scope, Error> for RoleCreate {
                                 self.pages
                                     .grants
                                     .create_role_with_capabilities(
+                                        db,
                                         request.scope,
                                         &self.role,
                                         &self.selected_capabilities,
@@ -1058,7 +1075,7 @@ impl LiveState<Scope, Error> for RoleCreate {
                             match outcome {
                                 CreatedRole::Refused(errors) => self.errors = errors,
                                 CreatedRole::Created(id) => {
-                                    let client = self.pages.db.get().await?;
+                                    let client = db.get().await?;
                                     for (key, to) in [
                                         (roles::VIEW, format!("/authz/roles/{id}")),
                                         (roles::LIST, "/authz/roles".to_owned()),
@@ -1095,7 +1112,7 @@ impl LiveState<Scope, Error> for RoleCreate {
                     }
                 }
             }
-            let picker = self.picker(request.scope).await?;
+            let picker = self.picker(db, request.scope).await?;
             Ok(LiveBody {
                 html: render_create(
                     &self.role,
@@ -1103,7 +1120,7 @@ impl LiveState<Scope, Error> for RoleCreate {
                     &self.errors,
                     self.created,
                     &self.permission_search,
-                    self.permission_choices(request.scope).await?,
+                    self.permission_choices(db, request.scope).await?,
                 )?,
                 ..LiveBody::default()
             })

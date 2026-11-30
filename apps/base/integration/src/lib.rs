@@ -6,7 +6,7 @@
 //! `send`/`stream` are the only outgoing HTTP path; `ConnectorPolicy` is the
 //! operator's check on where a connector's own socket may go; `record_incoming` and
 //! `record_incoming_system` are the API adapter seam, called once after
-//! dispatch. Recording is a machine measurement on its own pooled connection,
+//! dispatch. Recording is a machine measurement on an independent connection,
 //! outside the caller's transaction and outside mutation capture; manual
 //! deletion is an audited mutation. `web` is the API Exchanges list and
 //! detail (`/system/api-exchanges`).
@@ -33,7 +33,7 @@ pub use scorer::{
 pub use transport::{Failure, Outgoing, Reply, Streamed};
 
 use bilibi_authz::{authorize_key, SystemScope};
-use bilibi_database::{Change, Context, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Change, Context, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Module, Service};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -376,8 +376,10 @@ pub(crate) fn valid_call(call: &Call) -> bool {
 }
 
 pub struct Integration {
-    db: Db,
     boundary: Arc<MutationBoundary>,
+    /// Exchange records commit even when the caller's transaction rolls
+    /// back (ADR 36).
+    independent: Arc<bilibi_database::Independent>,
     settings: Arc<bilibi_settings::Settings>,
     scorers: scorer::Scorers,
     clients: transport::Clients,
@@ -388,15 +390,15 @@ pub struct Integration {
 }
 impl Integration {
     pub(crate) fn new(
-        db: Db,
         boundary: Arc<MutationBoundary>,
+        independent: Arc<bilibi_database::Independent>,
         settings: Arc<bilibi_settings::Settings>,
         scorers: scorer::Scorers,
     ) -> Result<Self> {
         let (agent_activity, _) = broadcast::channel(128);
         Ok(Self {
-            db,
             boundary,
+            independent,
             settings,
             scorers,
             clients: transport::Clients::new()?,
@@ -504,9 +506,10 @@ impl Integration {
         .await
     }
 
-    /// Validates and writes one row on its own pooled connection. Insertion is
-    /// a machine measurement: no mutation capture, no actor attribution beyond
-    /// the row's own columns.
+    /// Validates and writes one row on an independent connection, so the row
+    /// stays when the caller's transaction rolls back. Insertion is a machine
+    /// measurement: no mutation capture, no actor attribution beyond the
+    /// row's own columns.
     async fn insert(&self, record: Record<'_>) -> Result<String> {
         let (host, path) = redaction::location(&record.endpoint);
         let valid = bounded(Some(record.system), 255)
@@ -553,12 +556,10 @@ impl Integration {
             "ix_{}",
             data_encoding::BASE32_NOPAD.encode(uuid::Uuid::new_v4().as_bytes())
         );
-        let client = self
-            .db
-            .get_independent(
-                "the HTTP exchange must be recorded even if the caller's transaction rolls back",
-            )
-            .await?;
+        let db = self
+            .independent
+            .open("the HTTP exchange must be recorded even if the caller's transaction rolls back");
+        let client = db.get().await?;
         client
             .execute(
                 "INSERT INTO base_integration_exchanges(public_id,tenant_id,direction,system,provider,operation,endpoint,method,host,path,\
@@ -945,33 +946,30 @@ inventory::submit! {
             ("base-integration-007-payload-index", include_str!("../migrations/007-payload-index.sql")),
             ("base-integration-008-scorer-deliveries", include_str!("../migrations/008-scorer-deliveries.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
-            let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
             let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
             let settings = services.get::<bilibi_settings::Settings>("base/settings.store")?;
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
             let composition = services.get::<bilibi_module_registry::Composition>("bootstrap.composition")?;
             let scorers = scorer::Scorers::from_catalog(&catalog, &composition)?;
-            let integration = Integration::new(db, boundary, settings, scorers)
+            let integration = Integration::new(boundary, services.get(bilibi_database::INDEPENDENT)?, settings, scorers)
                 .map_err(|_| bilibi_module_registry::RegistryError::Service("base/integration HTTP client".into()))?;
             Ok(Arc::new(integration))
         } }, Service { id: "base/integration.pages", factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 integration: services.get(SERVICE)?,
                 display: services.get("base/datetime.display")?,
                 locales: services.get("base/locale.locales")?,
                 views: services.get::<bilibi_grid::PageViews>(bilibi_grid::PAGE_VIEWS)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             }))))
-        } }, Service { id: reference_webhook::SERVICE, factory: |services| {
-            Ok(reference_webhook::service(services.get::<Db>("base/database.pool")?.as_ref().clone()))
+        } }, Service { id: reference_webhook::SERVICE, factory: |_| {
+            Ok(reference_webhook::service())
         } }, Service { id: "base/integration.retention", factory: |services| {
             Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(retention::Retention {
                 integration: services.get(SERVICE)?,
                 schedule: services.get("base/schedule.store")?,
                 settings: services.get("base/settings.store")?,
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
-            }))))
+                }))))
         } }],
     }
 }

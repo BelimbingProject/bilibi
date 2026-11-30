@@ -31,27 +31,31 @@ impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         "base/software"
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let software = bound()?;
             let value = match self {
-                Self::Status => software.status(scope).await?,
-                Self::Catalogue => software.catalogue(scope).await?,
+                Self::Status => software.status(db, scope).await?,
+                Self::Catalogue => software.catalogue(db, scope).await?,
                 Self::Releases => {
                     software
                         .releases_with(
+                            db,
                             scope,
                             input["refresh"].as_bool() == Some(true),
                             input["prerelease"].as_bool() == Some(true),
                         )
                         .await?
                 }
-                Self::Open => software.open(scope, input).await?,
+                Self::Open => software.open(db, scope, input).await?,
             };
             Ok(value.into())
         })

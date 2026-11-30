@@ -389,9 +389,12 @@ impl ReadHandler for List {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
@@ -422,10 +425,10 @@ impl ReadHandler for List {
             };
             let filter = reader.done(filter)?;
             let owner = owner()?;
-            let page = owner.list(scope, &filter).await?;
+            let page = owner.list(db, scope, &filter).await?;
             let ids: Vec<i64> = page.entries.iter().map(|d| d.id).collect();
-            let marks = owner.marks(scope, &ids).await?;
-            let latest = owner.latest_revisions(scope, &page.entries).await?;
+            let marks = owner.marks(db, scope, &ids).await?;
+            let latest = owner.latest_revisions(db, scope, &page.entries).await?;
             let documents: Vec<Value> = page
                 .entries
                 .iter()
@@ -455,26 +458,32 @@ impl ReadHandler for Get {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner()?;
             let id = id(input)?;
-            let document = owner.get(scope, id).await?;
-            let revisions = owner.revisions(scope, id).await?;
-            let links = owner.links(scope, id).await?;
+            let document = owner.get(db, scope, id).await?;
+            let revisions = owner.revisions(db, scope, id).await?;
+            let links = owner.links(db, scope, id).await?;
             let records: Vec<Reference> = links.iter().map(|l| l.record.clone()).collect();
-            let named = owner.records().resolve(scope, &records).await?;
-            let marks = owner.marks(scope, &[id]).await?;
-            let definitions = owner.custom_fields(scope).await?;
-            let retention = if owner.may_manage(scope).await?
-                && owner.granted(scope, &[id], "manage").await?.contains(&id)
+            let named = owner.records().resolve(db, scope, &records).await?;
+            let marks = owner.marks(db, scope, &[id]).await?;
+            let definitions = owner.custom_fields(db, scope).await?;
+            let retention = if owner.may_manage(db, scope).await?
+                && owner
+                    .granted(db, scope, &[id], "manage")
+                    .await?
+                    .contains(&id)
             {
-                Some(owner.retention_statuses(scope, id).await?)
+                Some(owner.retention_statuses(db, scope, id).await?)
             } else {
                 None
             };
@@ -531,15 +540,18 @@ impl ReadHandler for Access {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let grants = owner()?
-                .access(scope, id(input)?)
+                .access(db, scope, id(input)?)
                 .await
                 .map_err(|e| invalid(e, "", "id"))?;
             Ok(json!({"access": grants.iter().map(access_record).collect::<Vec<_>>()}).into())
@@ -886,14 +898,17 @@ impl ReadHandler for Duplicates {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
-    fn call<'a>(
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let duplicates = owner()?.duplicates(scope, id(input)?).await?;
+            let duplicates = owner()?.duplicates(db, scope, id(input)?).await?;
             Ok(
                 json!({"duplicates": duplicates.iter().map(duplicate_record).collect::<Vec<_>>()})
                     .into(),

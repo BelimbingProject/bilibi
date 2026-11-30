@@ -37,7 +37,6 @@ pub struct Pages {
     pub locales: Arc<bilibi_locale::Locales>,
     pub step_up: Arc<bilibi_step_up::StepUp>,
     pub picklists: Arc<bilibi_picklists::PickLists>,
-    pub db: Db,
 }
 impl Pages {
     fn shared(&self) -> Self {
@@ -50,7 +49,6 @@ impl Pages {
             locales: self.locales.clone(),
             step_up: self.step_up.clone(),
             picklists: self.picklists.clone(),
-            db: self.db.clone(),
         }
     }
     fn call<'a>(
@@ -70,13 +68,13 @@ impl Pages {
     }
     /// The reader's display context: their clock mode and their company's
     /// time zone.
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display.display(&**client, scope, None, locale).await
     }
     /// Account names for the ids given, in one directory read.
-    async fn names(&self, scope: &Scope, users: &[i64]) -> Result<HashMap<i64, String>> {
+    async fn names(&self, db: &Db, scope: &Scope, users: &[i64]) -> Result<HashMap<i64, String>> {
         let principals: Vec<PrincipalRef> = users
             .iter()
             .filter_map(|id| PrincipalRef::new(PrincipalKind::User, *id).ok())
@@ -84,7 +82,7 @@ impl Pages {
         if principals.is_empty() {
             return Ok(HashMap::new());
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let ranked = self
             .directory
             .rank(&**client, scope, &principals, &Query::default())
@@ -106,8 +104,8 @@ pub(crate) struct Clock {
     ready: bool,
 }
 impl Clock {
-    pub async fn new(pages: &Pages, scope: &Scope, browser: Option<&str>) -> Result<Self> {
-        let display = pages.display(scope).await?;
+    pub async fn new(db: &Db, pages: &Pages, scope: &Scope, browser: Option<&str>) -> Result<Self> {
+        let display = pages.display(db, scope).await?;
         let zone = display.clock(browser, Timestamp::now()).timezone;
         let ready =
             display.mode != Mode::Local || browser.is_some_and(bilibi_datetime::valid_timezone);
@@ -385,9 +383,10 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let mut state = self.state(&request, scope).await?;
+            let mut state = self.state(request.db, &request, scope).await?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -403,13 +402,14 @@ impl Page<Scope, Error> for Pages {
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            Ok(Some(self.state(&request, scope).await?))
+            Ok(Some(self.state(request.db, &request, scope).await?))
         })
     }
 }
 impl Pages {
     async fn state(
         &self,
+        db: &Db,
         request: &PageRequest<'_, Scope>,
         scope: &Scope,
     ) -> Result<Box<dyn LiveState<Scope, Error>>> {
@@ -420,8 +420,14 @@ impl Pages {
                 request.framed,
             )?),
             "detail" => Box::new(
-                record::Detail::new(self.shared(), scope, record_id(request)?, request.framed)
-                    .await?,
+                record::Detail::new(
+                    db,
+                    self.shared(),
+                    scope,
+                    record_id(request)?,
+                    request.framed,
+                )
+                .await?,
             ),
             "feed" => Box::new(feed::Feed::new(self.shared(), request.query)?),
             "company" | "person" | "record" => Box::new(panel::Panel::new(self.shared(), request)?),

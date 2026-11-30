@@ -10,6 +10,7 @@ use crate::{
 };
 use bilibi_affiliation::identity::account_standing as affiliation_standing;
 use bilibi_company::{account_eligibility, AccountEligibility};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
 use bilibi_person::account_standing as person_standing;
@@ -289,6 +290,7 @@ impl Audience {
 /// a wrong password while locked is not counted: this is the password step,
 /// before any second-factor challenge.
 pub(crate) async fn password_identity(
+    db: &mut Db,
     users: &UserService,
     audience: Audience,
     target_tenant: Option<i64>,
@@ -299,7 +301,7 @@ pub(crate) async fn password_identity(
     if password.len() > password::MAX_LENGTH {
         return Err(CredentialError::Rejected);
     }
-    let client = users.db.get().await.map_err(Error::from)?;
+    let client = db.get().await.map_err(Error::from)?;
     let tenant = audience.tenant();
     let row = client
         .query_opt(
@@ -322,19 +324,21 @@ pub(crate) async fn password_identity(
     }
     if !matched {
         let limits = users.sign_in_limits(&**client).await?;
-        drop(client);
+        db.release();
         // Counted after the answer: the audited writes (and at the limit
         // the lock and its notice) would otherwise make a wrong password on
         // a real address measurably slower than on an unknown one.
         let mail = users.reset_mail();
-        tokio::spawn(async move {
-            if let Err(error) = mail.sign_in_failed(tenant, user, limits).await {
-                bilibi_module_registry::server_log!(
-                    Error,
-                    "sign-in: a wrong password for user {user} was not counted: {error}"
-                );
-            }
-        });
+        users
+            .background
+            .spawn("counting a wrong password", move |mut db| async move {
+                if let Err(error) = mail.sign_in_failed(&mut db, tenant, user, limits).await {
+                    bilibi_module_registry::server_log!(
+                        Error,
+                        "sign-in: a wrong password for user {user} was not counted: {error}"
+                    );
+                }
+            });
         return Err(CredentialError::Rejected);
     }
     if !workspace {
@@ -347,8 +351,8 @@ pub(crate) async fn password_identity(
             return Err(CredentialError::WorkspaceUnavailable);
         }
     }
-    drop(client);
-    users.sign_in_passed(tenant, user, audience).await?;
+    db.release();
+    users.sign_in_passed(db, tenant, user, audience).await?;
     Ok((tenant, user, stored.ok_or(CredentialError::Rejected)?))
 }
 
@@ -441,8 +445,8 @@ async fn save_links(
 
 impl UserService {
     /// One account of the actor's tenant with its party links; `admin.user.view`.
-    pub async fn account(&self, scope: &Scope, user: i64) -> Result<Account> {
-        let client = self.db.get().await?;
+    pub async fn account(&self, db: &Db, scope: &Scope, user: i64) -> Result<Account> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         bilibi_authz::authorize_key(&**client, &scope, VIEW).await?;
         read_account(&**client, &scope, user, false)
@@ -463,11 +467,13 @@ impl UserService {
     /// and locks a live, non-system identity. Desks remain separate.
     pub async fn link_person(
         &self,
+        db: &mut Db,
         scope: &Scope,
         user: i64,
         person: PersonId,
     ) -> std::result::Result<AccountLinks, LinkError> {
-        self.set_person_link(scope, user, Some(person), None).await
+        self.set_person_link(db, scope, user, Some(person), None)
+            .await
     }
     /// Initializes a new staff account's person and desk in the creator's transaction.
     pub(crate) async fn initialize_desk_in(
@@ -499,14 +505,16 @@ impl UserService {
     /// identity and the desks reached through that Person have changed.
     pub async fn unlink(
         &self,
+        db: &mut Db,
         scope: &Scope,
         user: i64,
     ) -> std::result::Result<AccountLinks, LinkError> {
-        self.set_person_link(scope, user, None, None).await
+        self.set_person_link(db, scope, user, None, None).await
     }
 
     pub(crate) async fn set_person_link(
         &self,
+        db: &mut Db,
         scope: &Scope,
         user: i64,
         person: Option<PersonId>,
@@ -517,10 +525,10 @@ impl UserService {
         } else {
             "user.unlink"
         };
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context(action))
+            .begin(&mut *client, scope.mutation_context(action))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         bilibi_authz::authorize_key(tx.sql(), &scope, UPDATE).await?;

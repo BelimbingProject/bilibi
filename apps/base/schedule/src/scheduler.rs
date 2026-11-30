@@ -10,6 +10,7 @@ use crate::{
 };
 use bilibi_authz::SystemScope;
 use bilibi_database::{Db, Error, Result};
+use bilibi_database_pool::Pool;
 use bilibi_module_registry::Services;
 use jiff::Timestamp;
 use std::{sync::Arc, time::Duration};
@@ -51,22 +52,19 @@ pub struct Poll {
 }
 
 pub struct Scheduler {
-    db: Db,
+    /// The host's pool: one unit of work per poll.
+    pool: Pool,
     schedule: Arc<Schedule>,
     config: Config,
 }
 impl Scheduler {
     /// Call after `Services::install`, like the Queue executor.
-    pub fn from_services(services: &Services, config: Config) -> Result<Arc<Self>> {
-        Self::new(
-            services.get::<Db>("base/database.pool")?.as_ref().clone(),
-            services.get("base/schedule.store")?,
-            config,
-        )
+    pub fn from_services(services: &Services, pool: &Pool, config: Config) -> Result<Arc<Self>> {
+        Self::new(pool, services.get("base/schedule.store")?, config)
     }
-    pub fn new(db: Db, schedule: Arc<Schedule>, config: Config) -> Result<Arc<Self>> {
+    pub fn new(pool: &Pool, schedule: Arc<Schedule>, config: Config) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
-            db,
+            pool: pool.clone(),
             schedule,
             config: config.validate()?,
         }))
@@ -79,7 +77,8 @@ impl Scheduler {
             if *shutdown.borrow() {
                 return Ok(());
             }
-            match self.poll(Timestamp::now()).await {
+            let polled = self.poll(&mut self.pool.open(), Timestamp::now()).await;
+            match polled {
                 Ok(poll) => {
                     self.schedule
                         .beat(Timestamp::now(), self.config.poll_interval);
@@ -102,8 +101,8 @@ impl Scheduler {
         }
     }
     /// `now` is the caller's clock, so any moment can be replayed exactly.
-    pub async fn poll(&self, now: Timestamp) -> Result<Poll> {
-        let mut client = self.db.get().await?;
+    pub async fn poll(&self, db: &mut Db, now: Timestamp) -> Result<Poll> {
+        let client = db.get_mut().await?;
         let mut report = Poll {
             settled: occurrence::reconcile(&**client, None).await?,
             ..Poll::default()
@@ -135,7 +134,7 @@ impl Scheduler {
             }
             match self
                 .schedule
-                .claim_scheduled(&mut client, &scheduler, item.key(), intended)
+                .claim_scheduled(&mut *client, &scheduler, item.key(), intended)
                 .await
             {
                 Ok(Ok(claimed)) => {

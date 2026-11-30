@@ -201,6 +201,7 @@ impl Detail {
     /// is the stored address, so a restricted phone stays absent and kept.
     async fn save_fact(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         name: &str,
@@ -211,7 +212,7 @@ impl Detail {
             .iter()
             .find(|(key, _)| *key == name)
             .map_or("Verification Status", |(_, label)| *label);
-        let current = self.pages.addresses.read(scope, self.id).await?;
+        let current = self.pages.addresses.read(db, scope, self.id).await?;
         let mut address = current.address;
         // Never carry a masked phone into a replacement input: it holds only
         // its partial value. Left out, the owner keeps the stored value.
@@ -226,6 +227,7 @@ impl Detail {
         let result = self
             .pages
             .submit(
+                db,
                 scope,
                 credential,
                 "save_field",
@@ -256,6 +258,7 @@ impl Detail {
     }
     async fn save_location(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -266,11 +269,12 @@ impl Detail {
         editing
             .draft
             .change(
+                db,
                 &self.pages.addresses,
                 &LocationDraft::posted(&form(value, "location")?),
             )
             .await?;
-        let current = self.pages.addresses.read(scope, self.id).await?;
+        let current = self.pages.addresses.read(db, scope, self.id).await?;
         let mut address = current.address;
         // A masked phone holds only its partial value: left out, the owner
         // keeps the stored value.
@@ -282,6 +286,7 @@ impl Detail {
         match self
             .pages
             .submit(
+                db,
                 scope,
                 credential,
                 "save_location",
@@ -317,7 +322,13 @@ impl Detail {
         }
         Ok(())
     }
-    async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<bool> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<bool> {
         match event(value)? {
             "save_field" => {
                 let name = value["field"].as_str().ok_or(Error::Invalid)?;
@@ -332,8 +343,8 @@ impl Detail {
                     .and_then(|v| v.parse().ok())
                     .ok_or(Error::Invalid)?;
                 // Every write asks Authz again: what the page drew is not a decision.
-                if self.pages.allowed(scope, UPDATE).await? {
-                    self.save_fact(scope, credential, name, submitted, version)
+                if self.pages.allowed(db, scope, UPDATE).await? {
+                    self.save_fact(db, scope, credential, name, submitted, version)
                         .await?;
                 } else {
                     self.statuses
@@ -341,13 +352,14 @@ impl Detail {
                 }
             }
             "edit_location" => {
-                if self.pages.allowed(scope, UPDATE).await? {
-                    let current = self.pages.addresses.read(scope, self.id).await?;
+                if self.pages.allowed(db, scope, UPDATE).await? {
+                    let current = self.pages.addresses.read(db, scope, self.id).await?;
                     if self.countries.is_empty() {
-                        self.countries = self.pages.countries().await?;
+                        self.countries = self.pages.countries(db).await?;
                     }
                     self.editing = Some(Editing {
                         draft: LocationDraft::new(
+                            db,
                             &self.pages.addresses,
                             Location::of(&current.address),
                         )
@@ -367,6 +379,7 @@ impl Detail {
                     editing
                         .draft
                         .change(
+                            db,
                             &self.pages.addresses,
                             &LocationDraft::posted(&form(value, "location")?),
                         )
@@ -374,8 +387,8 @@ impl Detail {
                 }
             }
             "save_location" => {
-                if self.pages.allowed(scope, UPDATE).await? {
-                    self.save_location(scope, credential, value).await?;
+                if self.pages.allowed(db, scope, UPDATE).await? {
+                    self.save_location(db, scope, credential, value).await?;
                 } else {
                     self.editing = None;
                     self.statuses
@@ -793,16 +806,15 @@ impl Detail {
             ..Card::default()
         })
     }
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.pages.db.get().await?;
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "addresses").await?;
-        drop(client);
-        let record = self.pages.addresses.detail(scope, self.id).await?;
-        let editable = self.pages.allowed(scope, UPDATE).await?;
+        let record = self.pages.addresses.detail(db, scope, self.id).await?;
+        let editable = self.pages.allowed(db, scope, UPDATE).await?;
         if !editable {
             self.editing = None;
         }
-        self.history = self.pages.allowed(scope, AUDIT_LIST).await?;
+        self.history = self.pages.allowed(db, scope, AUDIT_LIST).await?;
         let mut back = Html::EMPTY;
         match self.context(&record) {
             Some(Context::Company(id)) => back.push(&render(BackLink {
@@ -867,11 +879,11 @@ impl LiveState<Scope, Error> for Detail {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => self.params(query),
                 LiveInput::Event(value) => {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?;
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
     fn panels(&self) -> Vec<PanelSpec> {

@@ -7,7 +7,7 @@ use bilibi_agent_api::{
     Registry, Reviews,
 };
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_user::IdentityConfiguration;
 use serde_json::{json, Value};
@@ -49,7 +49,6 @@ struct ReviewAgent<'a> {
     plans: &'a Plans,
     reviews: &'a Reviews,
     step_up: &'a bilibi_step_up::StepUp,
-    db: &'a bilibi_database::Db,
     scope: &'a Scope,
     authority: &'a dyn PlanAuthority,
 }
@@ -57,6 +56,7 @@ struct ReviewAgent<'a> {
 impl ReviewAgent<'_> {
     async fn call(
         &self,
+        db: &mut Db,
         name: &str,
         arguments: Value,
     ) -> Result<Value, Box<dyn std::error::Error>> {
@@ -67,10 +67,10 @@ impl ReviewAgent<'_> {
             "params": {"name": name, "arguments": arguments},
         });
         match mcp::dispatch(
+            db,
             self.registry,
             self.plans,
             Some(Session {
-                db: self.db,
                 scope: self.scope,
                 authority: self.authority,
                 step_up: self.step_up,
@@ -164,16 +164,17 @@ fn authenticator_code(key: &str, offset: i64) -> String {
 }
 
 async fn enroll_authenticator(
+    db: &mut Db,
     app: &bilibi_web::App,
     scope: &Scope,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let enrollment = app
         .user
-        .begin_two_factor(scope, bilibi_walkthrough_fixture::PASSWORD)
+        .begin_two_factor(db, scope, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|error| format!("begin 2FA: {error:?}"))?;
     app.user
-        .confirm_two_factor(scope, &authenticator_code(&enrollment.key, -1))
+        .confirm_two_factor(db, scope, &authenticator_code(&enrollment.key, -1))
         .await
         .map_err(|error| format!("confirm 2FA: {error:?}"))?;
     Ok(enrollment.key)
@@ -187,39 +188,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &std::env::var("APP_ORIGIN")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &std::env::var("APP_ORIGIN")?)?;
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let login = app
         .user
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
     prove("walkthrough login is admitted", !login.pending)?;
-    let browser_scope = app.security.guard(&login.token).await?;
-    let authenticator = enroll_authenticator(&app, &browser_scope).await?;
+    let browser_scope = app.security.guard(db, &login.token).await?;
+    let authenticator = enroll_authenticator(db, &app, &browser_scope).await?;
     let settings = app
         .services
         .get::<bilibi_settings::Settings>("base/settings.store")?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let device = access
-        .start_device(CLIENT_ID, "SSO review walkthrough")
+        .start_device(db, CLIENT_ID, "SSO review walkthrough")
         .await?;
     access
-        .decide(&browser_scope, &device.user_code, Decision::Approve)
+        .decide(db, &browser_scope, &device.user_code, Decision::Approve)
         .await?;
     let connection = access
-        .list_connections(&browser_scope)
+        .list_connections(db, &browser_scope)
         .await?
         .into_iter()
         .next()
         .ok_or("device approval created no agent connection")?;
-    let claims = access.review_claims(&browser_scope, connection.id).await?;
+    let claims = access
+        .review_claims(db, &browser_scope, connection.id)
+        .await?;
     let agent_scope = access
-        .seal(&claims, "sso-agent-review-walkthrough", None)
+        .seal(db, &claims, "sso-agent-review-walkthrough", None)
         .await?;
     let authority = AgentAuthority {
         access: &access,
@@ -233,7 +242,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         plans: &plans,
         reviews: &reviews,
         step_up: &app.step_up,
-        db: &db,
         scope: &agent_scope,
         authority: &authority,
     };
@@ -256,6 +264,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let opened = agent
         .call(
+            db,
             "review_entries",
             json!({"key": OPERATION, "entries": [draft]}),
         )
@@ -289,7 +298,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "stored review operations omit the draft secret",
         !contains(&stored_operations, &draft_secret),
     )?;
-    drop(client);
+    db.release();
 
     let entered = json!({
         "company_id": 1,
@@ -298,6 +307,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let preview = agent
         .call(
+            db,
             "plan",
             json!({"operations": [{"key": OPERATION, "input": entered.clone()}]}),
         )
@@ -308,6 +318,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let committed = agent
         .call(
+            db,
             "commit",
             json!({
                 "operations": [{"key": OPERATION, "input": entered}],
@@ -381,7 +392,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
         }),
     )?;
-    drop(client);
+    db.release();
 
     let final_operations = json!([{
         "key": OPERATION,
@@ -389,6 +400,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }]);
     agent
         .call(
+            db,
             "review_outcome",
             json!({
                 "review_id": review_id,
@@ -398,7 +410,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let status = agent
-        .call("review_status", json!({"review_id": review_id}))
+        .call(db, "review_status", json!({"review_id": review_id}))
         .await?;
     prove(
         "review status reports the saved outcome",

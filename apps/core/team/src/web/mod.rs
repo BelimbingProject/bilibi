@@ -54,7 +54,6 @@ static MEMBER_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub teams: Arc<Teams>,
     pub users: Arc<UserService>,
     pub picklists: Arc<PickLists>,
@@ -138,6 +137,7 @@ impl bilibi_ui::page::Page<Scope, Error> for Pages {
             let mut state = self.state(&r)?;
             let body = state
                 .update(LiveRequest {
+                    db: r.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -291,12 +291,12 @@ fn label_of(field: &str) -> String {
 }
 
 impl State {
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         if let Some(query) = self.initial_query.take() {
-            self.columns.from_params(scope, &query).await?;
+            self.columns.from_params(db, scope, &query).await?;
         }
-        self.columns.refresh_views(scope).await?;
-        let connection = self.pages.db.get().await?;
+        self.columns.refresh_views(db, scope).await?;
+        let connection = db.get().await?;
         let client = &**connection;
         let locale = self
             .pages
@@ -405,15 +405,15 @@ impl State {
             self.rows = rows;
             self.total = total as u64;
         }
-        drop(connection);
+        db.release();
         if self.reload {
             let keys: Vec<Value> = match &self.record {
                 Some(r) => r.members.iter().map(|m| m.user_id.into()).collect(),
                 None => self.rows.iter().map(|r| r.team.id.into()).collect(),
             };
-            self.columns.load(scope, &keys, &display).await?;
+            self.columns.load(db, scope, &keys, &display).await?;
             let subs: Vec<Value> = self.subs.iter().map(|r| r.team.id.into()).collect();
-            self.sub_columns.load(scope, &subs, &display).await?;
+            self.sub_columns.load(db, scope, &subs, &display).await?;
             self.reload = false;
         }
         Ok(())
@@ -422,6 +422,7 @@ impl State {
     /// and, for a dialog, its field errors.
     async fn submit(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -432,6 +433,7 @@ impl State {
             .pages
             .contracts
             .submit(
+                db,
                 &Call {
                     scope,
                     credential,
@@ -473,7 +475,13 @@ impl State {
         self.flash = Some((StatusKind::Error, message.clone()));
         Ok(Err([("form".to_owned(), vec![message])].into()))
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         match text(v, "type") {
             "filters" => {
                 self.list
@@ -496,6 +504,7 @@ impl State {
                 if matches!(
                     columns
                         .handle(
+                            db,
                             scope,
                             &params,
                             bilibi_grid::ViewCaller {
@@ -520,15 +529,15 @@ impl State {
             ),
             bilibi_records::DROP_EVENT => {
                 let records = text(v, "records").to_owned();
-                self.receive_drop(scope, &records).await?;
+                self.receive_drop(db, scope, &records).await?;
             }
-            event => return self.dialog_event(scope, credential, event, v).await,
+            event => return self.dialog_event(db, scope, credential, event, v).await,
         }
         Ok(())
     }
     /// Staff dropped on the Teams tile, or carried by "Add to team": the
     /// same add-members review as "+ Add members", with them chosen.
-    async fn receive_drop(&mut self, scope: &Scope, text: &str) -> Result<()> {
+    async fn receive_drop(&mut self, db: &mut Db, scope: &Scope, text: &str) -> Result<()> {
         if !self.can_create {
             self.flash = Some((
                 StatusKind::Error,
@@ -536,7 +545,12 @@ impl State {
             ));
             return Ok(());
         }
-        match self.pages.records.receive(scope, ADD_TARGET, text).await? {
+        match self
+            .pages
+            .records
+            .receive(db, scope, ADD_TARGET, text)
+            .await?
+        {
             Ok(dropped) => {
                 let mut draft = self.add.take().unwrap_or_default();
                 draft.team = draft.team.or(self.id);
@@ -549,16 +563,15 @@ impl State {
                 }
                 self.add = Some(draft);
                 self.flash = None;
-                self.search_staff(scope, String::new()).await?;
+                self.search_staff(db, scope, String::new()).await?;
             }
             Err(refusal) => self.flash = Some((StatusKind::Error, refusal.message())),
         }
         Ok(())
     }
-    async fn view(&self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "teams").await?;
-        drop(client);
 
         let (header, sections, variant) = match &self.record {
             Some(record) => record::view(self, record, &words)?,
@@ -633,7 +646,7 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             // Refresh permissions before processing a stale page's events.
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             match r.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(v) => {
@@ -649,10 +662,10 @@ impl LiveState<Scope, Error> for State {
                     }
                     self.reload = true;
                 }
-                LiveInput::Event(v) => self.event(r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
             };
             if let Some(drop) = self.drop.take() {
-                self.receive_drop(r.scope, &drop).await?;
+                self.receive_drop(r.db, r.scope, &drop).await?;
             }
             if let Some((path, message)) = self.redirect.take() {
                 return Ok(LiveBody {
@@ -661,9 +674,9 @@ impl LiveState<Scope, Error> for State {
                     ..LiveBody::default()
                 });
             }
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             Ok(LiveBody {
-                html: self.view(r.scope).await?,
+                html: self.view(r.db, r.scope).await?,
                 query: {
                     let mut q = self.list.to_params();
                     q.extend(self.columns.params());

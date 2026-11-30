@@ -14,7 +14,7 @@ use bilibi_authz::{
     VocabularyContribution, VOCABULARY,
 };
 use bilibi_base::picklists::{self, NewValue, PickLists};
-use bilibi_database::{pool, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_integration::{
     Integration, Origin, ScoreDecision, ScoreEvent, ScoreFailure, Scorer, ScorerResult,
     CONNECTOR_DESTINATIONS, SCORERS, SERVICE,
@@ -150,17 +150,18 @@ enum ConnectorError {
     Action(#[from] Error),
 }
 
+#[derive(Clone)]
 struct Connector {
     integration: Arc<Integration>,
     owner: Arc<PickLists>,
     boundary: Arc<MutationBoundary>,
     authentication: Arc<Authentication>,
-    db: Db,
 }
 
 impl Connector {
     async fn run(
         &self,
+        db: &mut Db,
         scope: &Scope,
         key: &str,
         fields: Map<String, Value>,
@@ -168,6 +169,7 @@ impl Connector {
         let decision = self
             .integration
             .score(
+                db,
                 Origin::User(scope),
                 scope,
                 SCORER,
@@ -183,12 +185,12 @@ impl Connector {
         }
         let input: NewValue =
             serde_json::from_value(decision.input.clone()).map_err(|_| Error::Invalid)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let system = SystemScope::rehydrate(&**client, scope.tenant(), Some(PRINCIPAL)).await?;
         let actor = self.authentication.for_system(&**client, &system).await?;
         let mut context = actor.mutation_context(ACTION);
         context.trace_id.clone_from(&decision.delivery_id);
-        let mut tx = self.boundary.begin(&mut client, context).await?;
+        let mut tx = self.boundary.begin(client, context).await?;
         self.owner
             .create(&mut tx, &actor, QUEUE_LIST, &input)
             .await?
@@ -255,22 +257,31 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?)?;
+    let pool = bilibi_database_pool::pool(
+        &std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?,
+    )?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     let integration = services.get::<bilibi_integration::Integration>(SERVICE)?;
     let settings = services.get::<Settings>("base/settings.store")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db
-        .get_detached("the scorer walkthrough's checking connection")
-        .await?;
+    let client = db.get_mut().await?;
     let admin = authentication
         .authenticate(&**client, 1, 4, "scorer-walkthrough".into())
         .await?;
@@ -288,24 +299,30 @@ async fn main() -> Result<()> {
     let owner = services.get::<PickLists>(picklists::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants
-        .set_system(&admin, PRINCIPAL, picklists::MANAGE, Some(true))
+        .set_system(db, &admin, PRINCIPAL, picklists::MANAGE, Some(true))
         .await?;
-    configure(&boundary, &settings, &mut client, &admin, &destination).await?;
+    configure(
+        &boundary,
+        &settings,
+        db.get_mut().await?,
+        &admin,
+        &destination,
+    )
+    .await?;
     let connector = Connector {
         integration,
         owner: owner.clone(),
         boundary: boundary.clone(),
         authentication,
-        db: db.clone(),
     };
     let first_key = "case-opened-41";
     assert!(matches!(
-        connector.run(&admin, first_key, fields("urgent")).await,
+        connector.run(db, &admin, first_key, fields("urgent")).await,
         Err(ConnectorError::Score(ScoreFailure::NotConfigured))
     ));
     let mut tx = boundary
         .begin(
-            &mut client,
+            db.get_mut().await?,
             admin.mutation_context("integration.scorer.walkthrough"),
         )
         .await?;
@@ -314,12 +331,12 @@ async fn main() -> Result<()> {
         .await?;
     tx.commit().await?;
     assert!(matches!(
-        connector.run(&admin, first_key, fields("urgent")).await,
+        connector.run(db, &admin, first_key, fields("urgent")).await,
         Err(ConnectorError::Score(ScoreFailure::NotConfigured))
     ));
     let mut tx = boundary
         .begin(
-            &mut client,
+            db.get_mut().await?,
             admin.mutation_context("integration.scorer.walkthrough"),
         )
         .await?;
@@ -329,17 +346,21 @@ async fn main() -> Result<()> {
     tx.commit().await?;
 
     println!("== Approved fields and signed request drive the fixed owner action");
-    let initial_values = owner.values(&**client, &admin, QUEUE_LIST, false).await?;
+    let initial_values = owner
+        .values(&**db.get_mut().await?, &admin, QUEUE_LIST, false)
+        .await?;
     assert!(initial_values
         .iter()
         .all(|value| &*value.code != "priority"));
     let decision = connector
-        .run(&admin, first_key, fields("urgent"))
+        .run(db, &admin, first_key, fields("urgent"))
         .await
         .expect("signed scoring and owner action");
     let first_delivery = decision.delivery_id;
     assert_eq!(decision.result, "priority");
-    let values = owner.values(&**client, &admin, QUEUE_LIST, false).await?;
+    let values = owner
+        .values(&**db.get_mut().await?, &admin, QUEUE_LIST, false)
+        .await?;
     assert_eq!(values.len(), initial_values.len() + 1);
     let priority = values
         .iter()
@@ -349,7 +370,7 @@ async fn main() -> Result<()> {
 
     println!("== Deduplication withholds a second delivery and action");
     assert!(matches!(
-        connector.run(&admin, first_key, fields("urgent")).await,
+        connector.run(db, &admin, first_key, fields("urgent")).await,
         Err(ConnectorError::Score(ScoreFailure::Duplicate))
     ));
 
@@ -357,20 +378,29 @@ async fn main() -> Result<()> {
     let mut extra = fields("urgent");
     extra.insert("private_note".into(), json!("must stay here"));
     assert!(matches!(
-        connector.run(&admin, "case-opened-42", extra).await,
+        connector.run(db, &admin, "case-opened-42", extra).await,
         Err(ConnectorError::Score(ScoreFailure::Invalid))
     ));
 
     println!("== An extra reply field is refused");
     assert!(matches!(
         connector
-            .run(&admin, "case-opened-extra-reply", fields("unexpected"))
+            .run(db, &admin, "case-opened-extra-reply", fields("unexpected"))
             .await,
         Err(ConnectorError::Score(ScoreFailure::InvalidReply))
     ));
 
     println!("== Clearing the tenant override revokes an in-flight valid reply");
-    let delivery = connector.run(&admin, "case-opened-43", fields("normal"));
+    // The in-flight delivery is one request and the revocation another: each
+    // its own unit of work (ADR 36).
+    let delivery = {
+        let (connector, admin, mut other) = (connector.clone(), admin.clone(), pool.open());
+        tokio::spawn(async move {
+            connector
+                .run(&mut other, &admin, "case-opened-43", fields("normal"))
+                .await
+        })
+    };
     tokio::pin!(delivery);
     tokio::select! {
         outcome = &mut delivery => panic!("delivery ended before revocation: {outcome:?}"),
@@ -380,7 +410,7 @@ async fn main() -> Result<()> {
     }
     let mut tx = boundary
         .begin(
-            &mut client,
+            db.get_mut().await?,
             admin.mutation_context("integration.scorer.walkthrough"),
         )
         .await?;
@@ -390,22 +420,24 @@ async fn main() -> Result<()> {
     tx.commit().await?;
     receiver.release.notify_one();
     assert!(matches!(
-        delivery.await,
+        delivery.await.expect("the delivery task ends"),
         Err(ConnectorError::Score(ScoreFailure::Revoked))
     ));
     assert!(matches!(
         connector
-            .run(&admin, "case-opened-44", fields("normal"))
+            .run(db, &admin, "case-opened-44", fields("normal"))
             .await,
         Err(ConnectorError::Score(ScoreFailure::NotConfigured))
     ));
     assert_eq!(
-        owner.values(&**client, &admin, QUEUE_LIST, false).await?,
+        owner
+            .values(&**db.get().await?, &admin, QUEUE_LIST, false)
+            .await?,
         values
     );
 
     println!("== Receipts name the exchange and typed result without storing the payload");
-    let receipt = client
+    let receipt = db.get_mut().await?
         .query_one(
             "SELECT state,result,reason,exchange_id IS NOT NULL FROM base_integration_scorer_deliveries WHERE tenant_id=$1 AND delivery_id=$2",
             &[&admin.tenant(), &first_delivery],
@@ -415,7 +447,7 @@ async fn main() -> Result<()> {
     assert_eq!(receipt.get::<_, Option<&str>>(1), Some("priority"));
     assert_eq!(receipt.get::<_, Option<&str>>(2), None);
     assert!(receipt.get::<_, bool>(3));
-    let counts = client
+    let counts = db.get_mut().await?
         .query_one(
             "SELECT count(*),count(request_body),count(request_headers) FROM base_integration_exchanges WHERE tenant_id=$1 AND correlation_id=$2",
             &[&admin.tenant(), &first_delivery],

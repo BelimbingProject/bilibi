@@ -167,7 +167,6 @@ inventory::submit! { bilibi_module_registry::Module {
         ("base-workflow-009-outbox-failure",include_str!("../migrations/009-outbox-failure.sql"))],
     services:&[bilibi_module_registry::Service {id:"base/workflow.engine",factory:|services| {
         Ok(Arc::new(Engine::new(
-            services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
             services.get("base/database.mutations")?, services.get("base/tenancy.authentication")?,
             Registry::from_inventory()?, services.get("base/queue.store")?,
         ).with_approval_services(services.get("base/settings.store")?, services.get("base/notifications.sink")?, services.get("base/step_up.gate")?)))
@@ -187,7 +186,6 @@ inventory::submit! { bilibi_module_registry::Module {
     }}, bilibi_module_registry::Service {id:"base/workflow.pages",factory:|services| {
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
             engine: services.get("base/workflow.engine")?,
-            db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
             display: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?,
         }))))
     }},bilibi_module_registry::Service{id:"base/workflow.approval-reads",factory:|services|{
@@ -198,7 +196,6 @@ inventory::submit! { bilibi_module_registry::Module {
     }},bilibi_module_registry::Service{id:"base/workflow.approval-pages",factory:|services|{
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope,bilibi_database::Error>(Arc::new(approval_web::Pages{
             engine:services.get("base/workflow.engine")?,contracts:services.get("base/agent_api.pages")?,
-            db:services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
             settings:services.get("base/settings.store")?,parties:services.get("base/tenancy.parties")?,directory:services.get("base/principal_directory.directory")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,
         }))))
     }}],

@@ -28,7 +28,6 @@ bilibi_step_up::declare!(
 
 /// Core Administrator settings and the current 2FA enforcement policy.
 pub struct Instances {
-    pub(super) db: Db,
     pub(super) settings: Arc<Settings>,
     pub(super) boundary: Arc<MutationBoundary>,
     pub(super) step_up: Arc<StepUp>,
@@ -67,20 +66,20 @@ impl Instances {
     /// Whether the signed-in account is the Core Administrator, as an unlogged
     /// read for the shell to choose a link. The caller adds the capability
     /// from its own effective set; the editor and `save` still run `authorize_in`.
-    pub async fn is_core_administrator(&self, scope: &Scope) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub async fn is_core_administrator(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         Self::core_administrator(&**client, scope).await
     }
 
-    pub async fn resolve(&self) -> Result<Instance> {
-        let client = self.db.get().await?;
+    pub async fn resolve(&self, db: &Db) -> Result<Instance> {
+        let client = db.get().await?;
         Instance::resolve(&self.settings, &**client).await
     }
-    pub async fn save(&self, scope: &Scope, input: InstanceSettings) -> Result<()> {
-        let mut client = self.db.get().await?;
+    pub async fn save(&self, db: &mut Db, scope: &Scope, input: InstanceSettings) -> Result<()> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(&mut client, scope.mutation_context("system.instance.save"))
+            .begin(&mut *client, scope.mutation_context("system.instance.save"))
             .await?;
         Self::authorize_in(tx.sql(), scope).await?;
         // Serialize role changes and compare the page's role before spending a code.
@@ -137,21 +136,16 @@ impl Instances {
     }
 }
 pub(super) struct EnforcementPolicy {
-    pub db: Db,
     pub settings: Arc<Settings>,
 }
 impl bilibi_step_up::Enforcement for EnforcementPolicy {
-    fn enforced(&self) -> bilibi_tenancy::ProofFuture<'_, bool> {
-        Box::pin(async move {
-            let client = self
-                .db
-                .get_independent(
-                    "step-up asks this from inside the caller's write, through a hook that \
-                     carries no client; one short read",
-                )
-                .await?;
-            Ok(Instance::resolve(&self.settings, &**client).await?.role != Role::Dev)
-        })
+    fn enforced<'a>(
+        &'a self,
+        client: &'a tokio_postgres::Client,
+    ) -> bilibi_tenancy::ProofFuture<'a, bool> {
+        Box::pin(
+            async move { Ok(Instance::resolve(&self.settings, client).await?.role != Role::Dev) },
+        )
     }
 }
 
@@ -163,8 +157,8 @@ pub(super) struct Editor {
     pending: Option<InstanceSettings>,
 }
 impl Editor {
-    pub(super) async fn new(pages: Pages) -> Result<Self> {
-        let role = pages.instances.resolve().await?.role;
+    pub(super) async fn new(db: &Db, pages: Pages) -> Result<Self> {
+        let role = pages.instances.resolve(db).await?.role;
         Ok(Self {
             pages,
             role,
@@ -173,10 +167,9 @@ impl Editor {
             pending: None,
         })
     }
-    pub(super) async fn body(&self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    pub(super) async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         Instances::authorize_in(&**client, scope).await?;
-        drop(client);
         if self.pending.is_some() {
             return super::action_gate(
                 &self.pages.instances.step_up,
@@ -187,7 +180,7 @@ impl Editor {
             )
             .await;
         }
-        let instance = self.pages.instances.resolve().await?;
+        let instance = self.pages.instances.resolve(db).await?;
         let draft = |key: &str| {
             self.draft
                 .as_ref()
@@ -211,7 +204,7 @@ impl Editor {
         role_step.body = role_field;
         role_step.reason = "to change the server role.".into();
         let mut body = render(role_step)?;
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         for (key, label, hint) in [
             (INSTANCE_LABEL_KEY, "Server Label", "Display server name"),
             (
@@ -322,9 +315,9 @@ impl Editor {
 impl LiveState<Scope, Error> for Editor {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let client = self.pages.db.get().await?;
+            let client = request.db.get().await?;
             Instances::authorize_in(&**client, request.scope).await?;
-            drop(client);
+            request.db.release();
             if let LiveInput::Event(value) = request.input {
                 match value.get("type").and_then(Value::as_str) {
                     Some("clear-flash") => self.flash = None,
@@ -356,7 +349,11 @@ impl LiveState<Scope, Error> for Editor {
                         self.flash = None;
                         let result = match input {
                             Ok(input) => {
-                                let result = self.pages.instances.save(&scope, input.clone()).await;
+                                let result = self
+                                    .pages
+                                    .instances
+                                    .save(request.db, &scope, input.clone())
+                                    .await;
                                 if matches!(
                                     result,
                                     Err(Error::StepUpRequired {
@@ -387,7 +384,7 @@ impl LiveState<Scope, Error> for Editor {
                 }
             }
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 ..Default::default()
             })
         })

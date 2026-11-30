@@ -12,6 +12,7 @@ use crate::{
     LIST_STATUS, LIST_SUB_CATEGORY, LIST_TYPE, RECORD,
 };
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_records::Hit;
 use bilibi_tenancy::Scope;
@@ -85,10 +86,10 @@ const PICK_CUSTOM: &str = "pick_custom_reference";
 const CLEAR_CUSTOM: &str = "clear_custom_reference";
 
 impl Detail {
-    pub async fn new(pages: Pages, scope: &Scope, id: i64, framed: bool) -> Result<Self> {
+    pub async fn new(db: &Db, pages: Pages, scope: &Scope, id: i64, framed: bool) -> Result<Self> {
         // The page opens only for a document the reader may see.
-        pages.documents.get(scope, id).await?;
-        let uploads = dialog::uploads(pages.documents.upload_limit(scope).await?);
+        pages.documents.get(db, scope, id).await?;
+        let uploads = dialog::uploads(pages.documents.upload_limit(db, scope).await?);
         Ok(Self {
             pages,
             id,
@@ -124,7 +125,13 @@ impl Detail {
     }
 
     /// One field's save: the patch for that field alone.
-    async fn save_field(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn save_field(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let field = value["field"].as_str().ok_or(Error::Invalid)?;
         if !FIELDS.iter().any(|(key, _)| *key == field)
             || value["id"].as_str() != Some(&self.id.to_string())
@@ -156,7 +163,7 @@ impl Detail {
             json!(submitted)
         };
         if field == "related_document_id" {
-            let current = self.pages.documents.get(scope, self.id).await?;
+            let current = self.pages.documents.get(db, scope, self.id).await?;
             patch["relation"] = if submitted.trim().is_empty() {
                 json!("")
             } else {
@@ -169,6 +176,7 @@ impl Detail {
         let status = match self
             .pages
             .submit(
+                db,
                 scope,
                 credential,
                 "save_field",
@@ -193,6 +201,7 @@ impl Detail {
     /// `None` once it was archived while the page was open.
     async fn custom_definition(
         &self,
+        db: &Db,
         scope: &Scope,
         name: &str,
     ) -> Result<Option<bilibi_custom_fields::Definition>> {
@@ -200,7 +209,7 @@ impl Detail {
         Ok(self
             .pages
             .documents
-            .custom_fields(scope)
+            .custom_fields(db, scope)
             .await?
             .into_iter()
             .find(|definition| definition.key == key))
@@ -210,6 +219,7 @@ impl Detail {
     /// through `core.document.update`, as every other field.
     async fn submit_custom(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         version: i64,
@@ -217,6 +227,7 @@ impl Detail {
     ) -> Result<std::result::Result<Value, Refusal>> {
         self.pages
             .submit(
+                db,
                 scope,
                 credential,
                 "save_custom_field",
@@ -231,6 +242,7 @@ impl Detail {
     /// several-choices field sends its ticked codes joined by commas.
     async fn save_custom_field(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -239,7 +251,7 @@ impl Detail {
         if value["id"].as_str() != Some(&self.id.to_string()) {
             return Err(Error::Invalid);
         }
-        let definition = self.custom_definition(scope, field).await?;
+        let definition = self.custom_definition(db, scope, field).await?;
         let submitted = value["value"].as_str().ok_or(Error::Invalid)?;
         let version = value["version"]
             .as_str()
@@ -274,7 +286,10 @@ impl Detail {
                 | bilibi_custom_fields::Kind::Email,
             ) => json!({"key": key, "value": submitted}),
         };
-        let status = match self.submit_custom(scope, credential, version, pair).await? {
+        let status = match self
+            .submit_custom(db, scope, credential, version, pair)
+            .await?
+        {
             Ok(_) => CommitStatus::Saved,
             Err(Refusal::Fields(fields)) => {
                 let reasons: Vec<&str> = fields.values().flatten().map(String::as_str).collect();
@@ -291,13 +306,14 @@ impl Detail {
     /// refusal shows under the picker.
     async fn save_custom_reference(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         key: &str,
         record: Option<&str>,
     ) -> Result<()> {
         let name = crate::custom::name(key);
-        let Some(definition) = self.custom_definition(scope, &name).await? else {
+        let Some(definition) = self.custom_definition(db, scope, &name).await? else {
             // Archived while the page was open: the next render drops it.
             return Ok(());
         };
@@ -310,9 +326,12 @@ impl Detail {
             }
             None => Value::Null,
         };
-        let version = self.pages.documents.get(scope, self.id).await?.version;
+        let version = self.pages.documents.get(db, scope, self.id).await?.version;
         let pair = json!({"key": definition.key, "value": value});
-        let status = match self.submit_custom(scope, credential, version, pair).await? {
+        let status = match self
+            .submit_custom(db, scope, credential, version, pair)
+            .await?
+        {
             Ok(_) => {
                 self.references.remove(&name);
                 CommitStatus::Saved
@@ -328,7 +347,12 @@ impl Detail {
 
     /// A record custom field's picker search: the form posts
     /// `custom_reference[cf_<key>_search]`.
-    async fn search_custom_reference(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn search_custom_reference(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        value: &Value,
+    ) -> Result<()> {
         let form = params::form_values_checked(value, REFERENCE_FORM, params::FIELD_LIMIT)
             .map_err(Error::refused)?;
         let Some((name, query)) = form
@@ -337,7 +361,7 @@ impl Detail {
         else {
             return Err(Error::Invalid);
         };
-        let Some(definition) = self.custom_definition(scope, name).await? else {
+        let Some(definition) = self.custom_definition(db, scope, name).await? else {
             return Ok(());
         };
         if definition.kind != bilibi_custom_fields::Kind::Reference {
@@ -348,7 +372,7 @@ impl Detail {
         Ok(())
     }
 
-    async fn search(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn search(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let form = params::form_values_checked(value, "related", params::FIELD_LIMIT)
             .map_err(Error::refused)?;
         let query: String = form
@@ -372,7 +396,7 @@ impl Detail {
                     .collect();
                 self.pages
                     .records
-                    .search(scope, &kinds, &self.query)
+                    .search(db, scope, &kinds, &self.query)
                     .await?
             };
         }
@@ -381,6 +405,7 @@ impl Detail {
 
     async fn handle(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -388,7 +413,7 @@ impl Detail {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
             if dialog
-                .event(&self.pages, scope, name, value, &mut self.uploads)
+                .event(db, &self.pages, scope, name, value, &mut self.uploads)
                 .await?
             {
                 return Ok(None);
@@ -396,7 +421,7 @@ impl Detail {
         }
         if let customers::Outcome::Handled(flash) = self
             .customers
-            .handle(&self.pages, scope, credential, self.id, name, value)
+            .handle(db, &self.pages, scope, credential, self.id, name, value)
             .await?
         {
             if flash.is_some() {
@@ -405,21 +430,21 @@ impl Detail {
             return Ok(None);
         }
         match name {
-            "save_field" => self.save_field(scope, credential, value).await?,
-            "save_custom_field" => self.save_custom_field(scope, credential, value).await?,
-            "custom_reference_change" => self.search_custom_reference(scope, value).await?,
+            "save_field" => self.save_field(db, scope, credential, value).await?,
+            "save_custom_field" => self.save_custom_field(db, scope, credential, value).await?,
+            "custom_reference_change" => self.search_custom_reference(db, scope, value).await?,
             PICK_CUSTOM => {
                 let record = value["record"].as_str().ok_or(Error::Invalid)?;
                 let key = value["key"].as_str().ok_or(Error::Invalid)?;
-                self.save_custom_reference(scope, credential, key, Some(record))
+                self.save_custom_reference(db, scope, credential, key, Some(record))
                     .await?
             }
             CLEAR_CUSTOM => {
                 let key = value["key"].as_str().ok_or(Error::Invalid)?;
-                self.save_custom_reference(scope, credential, key, None)
+                self.save_custom_reference(db, scope, credential, key, None)
                     .await?
             }
-            "related_change" => self.search(scope, value).await?,
+            "related_change" => self.search(db, scope, value).await?,
             "link" => {
                 let (kind, id) = value["record"]
                     .as_str()
@@ -429,6 +454,7 @@ impl Detail {
                 match self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         "link",
@@ -473,7 +499,7 @@ impl Detail {
             }
             "mark" => {
                 let mark = value["mark"].as_str().ok_or(Error::Invalid)?;
-                let current = self.marks(scope).await?;
+                let current = self.marks(db, scope).await?;
                 let input = match mark {
                     "favourite" => json!({"id": self.id, "favourite": !current.favourite}),
                     "following" => json!({"id": self.id, "following": !current.following}),
@@ -482,6 +508,7 @@ impl Detail {
                 if let Err(refusal) = self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         "mark",
@@ -495,10 +522,10 @@ impl Detail {
                 }
             }
             "copy_file" => {
-                let document = self.pages.documents.get(scope, self.id).await?;
+                let document = self.pages.documents.get(db, scope, self.id).await?;
                 let mut input = json!({"id": self.id});
                 if document.source == Source::Internal {
-                    match self.pages.documents.copy_file(scope, self.id).await {
+                    match self.pages.documents.copy_file(db, scope, self.id).await {
                         Ok(stored) => input["artifact_id"] = json!(stored.artifact_id),
                         Err(error) => {
                             self.flash = Some((StatusKind::Error, store_refusal(error)?));
@@ -509,6 +536,7 @@ impl Detail {
                 match self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         "copy",
@@ -545,8 +573,8 @@ impl Detail {
                 let Some(Confirm::Merge(duplicate)) = self.confirm.take() else {
                     return Ok(None);
                 };
-                let survivor = self.pages.documents.get(scope, self.id).await?;
-                let source = self.pages.documents.get(scope, duplicate).await?;
+                let survivor = self.pages.documents.get(db, scope, self.id).await?;
+                let source = self.pages.documents.get(db, scope, duplicate).await?;
                 let input = json!({
                     "id": self.id,
                     "version": survivor.version,
@@ -555,7 +583,7 @@ impl Detail {
                 self.flash = Some(
                     match self
                         .pages
-                        .submit(
+                        .submit(db,
                             scope,
                             credential,
                             "merge",
@@ -588,6 +616,7 @@ impl Detail {
                     match self
                         .pages
                         .submit(
+                            db,
                             scope,
                             credential,
                             "unlink",
@@ -606,11 +635,12 @@ impl Detail {
                 if self.confirm.take() != Some(Confirm::Delete) {
                     return Ok(None);
                 }
-                let document = self.pages.documents.get(scope, self.id).await?;
+                let document = self.pages.documents.get(db, scope, self.id).await?;
                 let input = json!({"id": self.id, "version": document.version});
                 match self
                     .pages
                     .submit(
+                        db,
                         scope,
                         credential,
                         "delete",
@@ -656,7 +686,7 @@ impl Detail {
                 self.flash = Some(
                     match self
                         .pages
-                        .submit(
+                        .submit(db,
                             scope,
                             credential,
                             "share",
@@ -689,6 +719,7 @@ impl Detail {
                     match self
                         .pages
                         .submit(
+                            db,
                             scope,
                             credential,
                             "unshare",
@@ -704,9 +735,14 @@ impl Detail {
                 );
             }
             "new_revision" => {
-                let document = self.pages.documents.get(scope, self.id).await?;
-                if self.pages.documents.may_change(scope, &document).await? {
-                    let revisions = self.pages.documents.revisions(scope, self.id).await?;
+                let document = self.pages.documents.get(db, scope, self.id).await?;
+                if self
+                    .pages
+                    .documents
+                    .may_change(db, scope, &document)
+                    .await?
+                {
+                    let revisions = self.pages.documents.revisions(db, scope, self.id).await?;
                     self.dialog = Some(NewRevision::new(
                         document.source,
                         document.revision,
@@ -716,17 +752,25 @@ impl Detail {
             }
             "close_modal" => {
                 if let Some(mut dialog) = self.dialog.take() {
-                    dialog.discard(&self.pages, scope).await;
+                    dialog.discard(db, &self.pages, scope).await;
                 }
             }
             "add_revision" => {
-                let document = self.pages.documents.get(scope, self.id).await?;
+                let document = self.pages.documents.get(db, scope, self.id).await?;
                 let pages = self.pages.shared();
                 let Some(dialog) = &mut self.dialog else {
                     return Ok(None);
                 };
                 if dialog
-                    .submit(&pages, scope, credential, self.id, document.version, value)
+                    .submit(
+                        db,
+                        &pages,
+                        scope,
+                        credential,
+                        self.id,
+                        document.version,
+                        value,
+                    )
                     .await?
                 {
                     self.dialog = None;
@@ -745,11 +789,11 @@ impl Detail {
     }
 
     /// The reader's own marks on this document.
-    async fn marks(&self, scope: &Scope) -> Result<Marks> {
+    async fn marks(&self, db: &Db, scope: &Scope) -> Result<Marks> {
         Ok(self
             .pages
             .documents
-            .marks(scope, &[self.id])
+            .marks(db, scope, &[self.id])
             .await?
             .get(&self.id)
             .copied()
@@ -911,12 +955,13 @@ impl Detail {
     /// and value.
     async fn custom_rows(
         &self,
+        db: &mut Db,
         scope: &Scope,
         d: &Document,
         editable: bool,
     ) -> Result<Vec<(String, String, Html)>> {
         use bilibi_custom_fields::Kind;
-        let definitions = self.pages.documents.custom_fields(scope).await?;
+        let definitions = self.pages.documents.custom_fields(db, scope).await?;
         // Every record field's held record, named in one read with the
         // reader's own access.
         let held: Vec<(&str, Reference)> = definitions
@@ -932,7 +977,7 @@ impl Detail {
         let named: HashMap<&str, bilibi_records::Resolved> = held
             .iter()
             .map(|(key, _)| *key)
-            .zip(self.pages.records.resolve(scope, &references).await?)
+            .zip(self.pages.records.resolve(db, scope, &references).await?)
             .collect();
         let values = self.pages.documents.custom_values();
         let mut rows = Vec::new();
@@ -966,7 +1011,7 @@ impl Detail {
             }
             let html = match (definition.kind, definition.picklist.as_deref()) {
                 (Kind::Choices, Some(_)) => {
-                    let client = self.pages.db.get().await?;
+                    let client = db.get().await?;
                     let shown = values
                         .choice_text(&**client, scope, definition, stored)
                         .await?;
@@ -988,6 +1033,7 @@ impl Detail {
                 }
                 (Kind::Reference, _) => {
                     self.custom_reference(
+                        db,
                         scope,
                         definition,
                         &name,
@@ -997,10 +1043,10 @@ impl Detail {
                     .await?
                 }
                 (Kind::Choice, Some(list)) => {
-                    let shown = self.pages.label(scope, list, Some(&value)).await?;
+                    let shown = self.pages.label(db, scope, list, Some(&value)).await?;
                     let editor = bilibi_ui::Combobox::new(format!("{name}-input"), &name)
                         .value(&value)
-                        .options(self.pages.choices(scope, list, None).await?)
+                        .options(self.pages.choices(db, scope, list, None).await?)
                         .wrapper_class("mb-0");
                     render(InlineChoice {
                         field,
@@ -1058,6 +1104,7 @@ impl Detail {
     /// the picker's Remove). A refusal shows under the picker.
     async fn custom_reference(
         &self,
+        db: &mut Db,
         scope: &Scope,
         definition: &bilibi_custom_fields::Definition,
         name: &str,
@@ -1083,7 +1130,7 @@ impl Detail {
             self.pages
                 .documents
                 .custom_values()
-                .reference_hits(scope, definition, query)
+                .reference_hits(db, scope, definition, query)
                 .await?
         };
         let selected = held
@@ -1123,6 +1170,7 @@ impl Detail {
 
     async fn facts(
         &self,
+        db: &mut Db,
         scope: &Scope,
         words: &bilibi_grid::RecordWords,
         clock: &Clock,
@@ -1130,18 +1178,18 @@ impl Detail {
         editable: bool,
     ) -> Result<Html> {
         let pages = &self.pages;
-        let names = pages.names(scope, &[d.created_by]).await?;
+        let names = pages.names(db, scope, &[d.created_by]).await?;
         let name = |id: i64| names.get(&id).cloned().unwrap_or_default();
         let category = pages
-            .label(scope, LIST_CATEGORY, d.category.as_deref())
+            .label(db, scope, LIST_CATEGORY, d.category.as_deref())
             .await?;
         let sub_category = pages
-            .label(scope, LIST_SUB_CATEGORY, d.sub_category.as_deref())
+            .label(db, scope, LIST_SUB_CATEGORY, d.sub_category.as_deref())
             .await?;
         let document_type = pages
-            .label(scope, LIST_TYPE, d.document_type.as_deref())
+            .label(db, scope, LIST_TYPE, d.document_type.as_deref())
             .await?;
-        let status = pages.label(scope, LIST_STATUS, Some(&d.status)).await?;
+        let status = pages.label(db, scope, LIST_STATUS, Some(&d.status)).await?;
         let mut items: Vec<(&str, &str, Html)> = vec![
             (
                 "Name",
@@ -1178,7 +1226,7 @@ impl Detail {
                     d,
                     "category",
                     (d.category.as_deref().unwrap_or_default(), &category),
-                    pages.choices(scope, LIST_CATEGORY, None).await?,
+                    pages.choices(db, scope, LIST_CATEGORY, None).await?,
                     editable,
                 )?,
             ),
@@ -1193,7 +1241,7 @@ impl Detail {
                     "sub_category",
                     (d.sub_category.as_deref().unwrap_or_default(), &sub_category),
                     pages
-                        .choices(scope, LIST_SUB_CATEGORY, Some(parent))
+                        .choices(db, scope, LIST_SUB_CATEGORY, Some(parent))
                         .await?,
                     editable,
                 )?,
@@ -1210,7 +1258,7 @@ impl Detail {
                     d.document_type.as_deref().unwrap_or_default(),
                     &document_type,
                 ),
-                pages.choices(scope, LIST_TYPE, None).await?,
+                pages.choices(db, scope, LIST_TYPE, None).await?,
                 editable,
             )?,
         ));
@@ -1222,7 +1270,7 @@ impl Detail {
                 d,
                 "status",
                 (&d.status, &status),
-                pages.choices(scope, LIST_STATUS, None).await?,
+                pages.choices(db, scope, LIST_STATUS, None).await?,
                 editable,
             )?,
         ));
@@ -1234,7 +1282,7 @@ impl Detail {
             html
         };
         items.push(("Expires", "expires-on", expiry));
-        let custom_rows = self.custom_rows(scope, d, editable).await?;
+        let custom_rows = self.custom_rows(db, scope, d, editable).await?;
         for (title, key, html) in &custom_rows {
             items.push((title.as_str(), key.as_str(), html.clone()));
         }
@@ -1258,7 +1306,7 @@ impl Detail {
             .map(|id| id.to_string())
             .unwrap_or_default();
         let related_visible = if let Some(id) = d.related_document_id {
-            match pages.documents.get(scope, id).await {
+            match pages.documents.get(db, scope, id).await {
                 Ok(_) => true,
                 Err(Error::NotFound | Error::Forbidden) => false,
                 Err(error) => return Err(error),
@@ -1354,6 +1402,7 @@ impl Detail {
 
     async fn revisions(
         &mut self,
+        db: &Db,
         scope: &Scope,
         clock: &Clock,
         d: &Document,
@@ -1361,15 +1410,15 @@ impl Detail {
         retention: &HashMap<i32, bilibi_artifacts::RetentionStatus>,
         editable: bool,
     ) -> Result<Html> {
-        let may_download = self.pages.documents.may_download(scope).await?
+        let may_download = self.pages.documents.may_download(db, scope).await?
             && self
                 .pages
                 .documents
-                .granted(scope, &[d.id], "download")
+                .granted(db, scope, &[d.id], "download")
                 .await?
                 .contains(&d.id);
         let users: Vec<i64> = revisions.iter().map(|r| r.created_by).collect();
-        let names = self.pages.names(scope, &users).await?;
+        let names = self.pages.names(db, scope, &users).await?;
         let _ = self.revisions.load(revisions, |r| r.revision.to_string());
         let mut rows = Vec::with_capacity(revisions.len());
         let numbers: std::collections::HashMap<i64, i32> =
@@ -1486,9 +1535,15 @@ impl Detail {
         })
     }
 
-    async fn related(&self, scope: &Scope, links: &[Link], editable: bool) -> Result<Html> {
+    async fn related(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        links: &[Link],
+        editable: bool,
+    ) -> Result<Html> {
         let references: Vec<Reference> = links.iter().map(|l| l.record.clone()).collect();
-        let named = self.pages.records.resolve(scope, &references).await?;
+        let named = self.pages.records.resolve(db, scope, &references).await?;
         let mut body = render(SectionHeading {
             id: "document-related-heading",
             title: "Related records",
@@ -1575,9 +1630,15 @@ impl Detail {
         })
     }
 
-    async fn sharing(&self, scope: &Scope, clock: &Clock, grants: &[AccessGrant]) -> Result<Html> {
+    async fn sharing(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        clock: &Clock,
+        grants: &[AccessGrant],
+    ) -> Result<Html> {
         let users: Vec<i64> = grants.iter().map(|grant| grant.user_id).collect();
-        let names = self.pages.names(scope, &users).await?;
+        let names = self.pages.names(db, scope, &users).await?;
         let mut body = render(SectionHeading {
             id: "document-sharing-heading",
             title: "Access",
@@ -1690,18 +1751,18 @@ impl Detail {
         })
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.pages.db.get().await?;
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "documents").await?;
         let revision_words =
             bilibi_grid::RecordWords::load(&**client, scope, "document_revisions").await?;
-        drop(client);
+        db.release();
 
-        let clock = self.pages.clock(scope).await?;
-        let d = self.pages.documents.get(scope, self.id).await?;
-        let editable = self.pages.documents.may_change(scope, &d).await?;
+        let clock = self.pages.clock(db, scope).await?;
+        let d = self.pages.documents.get(db, scope, self.id).await?;
+        let editable = self.pages.documents.may_change(db, scope, &d).await?;
         let mut actions = Html::EMPTY;
-        let marks = self.marks(scope).await?;
+        let marks = self.marks(db, scope).await?;
         for (id, event, mark, on, off) in [
             (
                 "document-favourite",
@@ -1727,7 +1788,7 @@ impl Detail {
                 ..Button::default()
             })?);
         }
-        if self.pages.documents.may_manage(scope).await? {
+        if self.pages.documents.may_manage(db, scope).await? {
             actions.push(&render(Button {
                 id: "document-copy",
                 button_type: "button",
@@ -1774,7 +1835,7 @@ impl Detail {
             title: "Details",
             ..SectionHeading::default()
         })?;
-        details.push(&self.facts(scope, &words, &clock, &d, editable).await?);
+        details.push(&self.facts(db, scope, &words, &clock, &d, editable).await?);
         body.push(&render(Card {
             id: "document-details",
             role: "region",
@@ -1782,33 +1843,33 @@ impl Detail {
             body: details,
             ..Card::default()
         })?);
-        let revisions = self.pages.documents.revisions(scope, self.id).await?;
+        let revisions = self.pages.documents.revisions(db, scope, self.id).await?;
         let retention = if editable {
             self.pages
                 .documents
-                .retention_statuses(scope, self.id)
+                .retention_statuses(db, scope, self.id)
                 .await?
         } else {
             HashMap::new()
         };
         body.push(
             &self
-                .revisions(scope, &clock, &d, &revisions, &retention, editable)
+                .revisions(db, scope, &clock, &d, &revisions, &retention, editable)
                 .await?,
         );
-        let links = self.pages.documents.links(scope, self.id).await?;
-        body.push(&self.related(scope, &links, editable).await?);
-        let duplicates = self.pages.documents.duplicates(scope, self.id).await?;
+        let links = self.pages.documents.links(db, scope, self.id).await?;
+        body.push(&self.related(db, scope, &links, editable).await?);
+        let duplicates = self.pages.documents.duplicates(db, scope, self.id).await?;
         if !duplicates.is_empty() {
-            let may_merge = self.pages.documents.may_merge(scope, &d).await?;
+            let may_merge = self.pages.documents.may_merge(db, scope, &d).await?;
             body.push(&self.duplicates(&duplicates, may_merge)?);
         }
-        if let Ok(grants) = self.pages.documents.access(scope, self.id).await {
-            body.push(&self.sharing(scope, &clock, &grants).await?);
+        if let Ok(grants) = self.pages.documents.access(db, scope, self.id).await {
+            body.push(&self.sharing(db, scope, &clock, &grants).await?);
         }
         if let Some(card) = self
             .customers
-            .render(&self.pages, scope, &clock, &d, self.framed)
+            .render(db, &self.pages, scope, &clock, &d, self.framed)
             .await?
         {
             body.push(&card);
@@ -1817,7 +1878,7 @@ impl Detail {
             Some(Confirm::Merge(id)) => self
                 .pages
                 .documents
-                .get(scope, *id)
+                .get(db, scope, *id)
                 .await
                 .ok()
                 .map(|d| d.name),
@@ -1909,13 +1970,13 @@ impl LiveState<Scope, Error> for Detail {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
                 if let Some(body) = self
-                    .handle(request.scope, request.credential, value)
+                    .handle(request.db, request.scope, request.credential, value)
                     .await?
                 {
                     return Ok(body);
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
     fn uploads(&mut self) -> Option<&mut Uploads> {

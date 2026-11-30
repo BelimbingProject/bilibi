@@ -18,7 +18,7 @@ pub use queued::{
 };
 pub use retention::{PurgeHold, Retention, RetentionEvent, RetentionStatus};
 
-use bilibi_database::{Change, Db, MutationBoundary, MutationTransaction};
+use bilibi_database::{Change, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::Service;
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::{Disclosure, Erasure};
@@ -216,8 +216,11 @@ pub type RenderFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send 
 /// from the caller's `data` and its own records, and returns complete PDF bytes
 /// (use `pdf::render` for text and tables). Never log document contents.
 pub trait PdfOwner: Owner {
+    /// `client` is the caller's connection or transaction (ADR 36), for the
+    /// owner's own records.
     fn render_pdf<'a>(
         &'a self,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         reference: &'a Reference,
@@ -322,7 +325,6 @@ pub struct Artifacts {
     authentication: Arc<Authentication>,
     tokens: render::Tokens,
     queue: Arc<Queue>,
-    db: Db,
 }
 impl Artifacts {
     pub fn for_owner<'a, O: Owner>(
@@ -539,7 +541,7 @@ impl<O: PdfOwner> Owned<'_, O> {
             .await?;
         let bytes = self
             .owner
-            .render_pdf(self.scope, self.company, &reference, data)
+            .render_pdf(&*client, self.scope, self.company, &reference, data)
             .await?;
         self.store_pdf(client, reference, &bytes).await
     }
@@ -1269,8 +1271,7 @@ inventory::submit! {
         migrations:&[("base-artifacts-001",include_str!("../migrations/001-artifacts.sql")),("base-artifacts-002",include_str!("../migrations/002-retention.sql")),("base-artifacts-003-kept",include_str!("../migrations/003-kept.sql"))],
         services:&[Service {id:"base/artifacts.install-policy",factory:|_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(install::InstallPolicy))))},Service {id:"base/artifacts.store",factory:|services| Ok(Arc::new(Artifacts {
             boundary:services.get("base/database.mutations")?, settings:services.get("base/settings.store")?, authentication:services.get("base/tenancy.authentication")?,
-            queue:services.get("base/queue.store")?, db:services.get::<Db>("base/database.pool")?.as_ref().clone(),
-            tokens:render::Tokens::new().map_err(|error| bilibi_module_registry::RegistryError::Contribution(error.to_string()))?,
+            queue:services.get("base/queue.store")?, tokens:render::Tokens::new().map_err(|error| bilibi_module_registry::RegistryError::Contribution(error.to_string()))?,
         }))}],
     }
 }

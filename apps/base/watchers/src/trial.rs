@@ -8,6 +8,7 @@ use crate::run::{
 use crate::script::{ScriptBudget, MAX_SCRIPT_TIME};
 use crate::store::Watchers;
 use bilibi_agent_api::Result;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -38,6 +39,7 @@ const CANDIDATE_PAGE: usize = 128;
 impl Watchers {
     pub(crate) async fn trial(
         &self,
+        db: &mut Db,
         scope: &Scope,
         draft: Draft,
         problems: crate::definition::Problems,
@@ -47,7 +49,7 @@ impl Watchers {
         // The AI observations come first, holding no connection while the
         // provider works and outside the script budget.
         let observed = self
-            .trial_observations(scope, &draft, problems.clone(), days, limit)
+            .trial_observations(db, scope, &draft, problems.clone(), days, limit)
             .await?;
         let started = tokio::time::Instant::now();
         let scripted = draft
@@ -57,8 +59,8 @@ impl Watchers {
         let prelude = ScriptBudget::new(scripted.then_some(started + MAX_SCRIPT_TIME));
         let timeout =
             || bilibi_agent_api::invalid("draft", "The scripted trial reached its time limit.");
-        let mut client = prelude
-            .within(self.db.get())
+        let client = prelude
+            .within(db.get_mut())
             .await
             .map_err(|_| timeout())?
             .map_err(Error::from)?;
@@ -68,7 +70,7 @@ impl Watchers {
         {
             Ok(budget) => budget
                 .within(self.trial_on(
-                    &mut client,
+                    client,
                     scope,
                     (draft, problems),
                     (days, limit),
@@ -81,8 +83,8 @@ impl Watchers {
         };
         if let Err(bilibi_agent_api::Error::Backend(error)) = &result {
             if crate::script::timed_out(error) {
-                crate::script::cancel_sql(&client).await;
-                drop(bilibi_database::Connection::take(client));
+                crate::script::cancel_sql(&**db.get().await.map_err(Error::from)?).await;
+                db.discard();
                 return Err(timeout());
             }
         }
@@ -92,7 +94,7 @@ impl Watchers {
                 Error::UnrecoveredTransaction(_)
             ))
         ) {
-            drop(bilibi_database::Connection::take(client));
+            db.discard();
         }
         result
     }
@@ -140,6 +142,7 @@ impl Watchers {
     /// no run and keeps no record text.
     async fn trial_observations(
         &self,
+        db: &mut Db,
         scope: &Scope,
         draft: &Draft,
         problems: crate::definition::Problems,
@@ -154,7 +157,7 @@ impl Watchers {
         };
         let mut asks = Vec::new();
         let (end, days, trial_id) = {
-            let mut client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get_mut().await.map_err(Error::from)?;
             let review = self.review_draft(&**client, scope, draft, problems).await?;
             if !review.ok() {
                 return Err(super::agent::refused(&review));
@@ -167,7 +170,7 @@ impl Watchers {
             // The audited start comes first, so any provider call or budget
             // spend below is tied to this person, trigger and draft.
             let trial_id = self
-                .start_trial(&mut client, scope, draft, definition, (days, limit))
+                .start_trial(&mut *client, scope, draft, definition, (days, limit))
                 .await?;
             let end: String = client
                 .query_one("SELECT now()::text", &[])
@@ -250,11 +253,11 @@ impl Watchers {
         let tenant = scope.tenant();
         let mut observations = HashMap::new();
         for id in asks {
-            let mut client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get_mut().await.map_err(Error::from)?;
             let mut tx = self
                 .mutations
                 .begin(
-                    &mut client,
+                    &mut *client,
                     scope.mutation_context("watchers.trial.observing"),
                 )
                 .await?;
@@ -315,8 +318,8 @@ impl Watchers {
             let observation = match prepared {
                 Ok((principal, facts)) if self.spend_observation(&mut tx, scope).await? => {
                     tx.commit().await?;
-                    drop(client);
-                    self.ask(&principal, observe, &facts).await?
+                    db.release();
+                    self.ask(db, &principal, observe, &facts).await?
                 }
                 other => {
                     tx.rollback().await?;

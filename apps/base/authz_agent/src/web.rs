@@ -1,6 +1,7 @@
 //! Tenant-facing automation consent. Both browser controls call the same
 //! reviewed operation an agent calls; Authz owns the durable grant and audit.
 use crate::consent::{Kind, LIST, SET};
+use bilibi_database::Db;
 mod principal;
 use askama::Template;
 use bilibi_agent_api::{
@@ -73,15 +74,14 @@ fn text(value: &Value) -> &str {
 #[derive(Clone)]
 pub struct Pages {
     pub contracts: Arc<PageContracts>,
-    pub db: bilibi_database::Db,
     pub settings: Arc<bilibi_settings::Settings>,
 }
 
 impl Pages {
-    async fn facts(&self, scope: &Scope) -> Result<Value> {
+    async fn facts(&self, db: &mut Db, scope: &Scope) -> Result<Value> {
         let mut reply = self
             .contracts
-            .read(scope, LIST, &json!({}))
+            .read(db, scope, LIST, &json!({}))
             .await
             .map_err(backend)?;
         Ok(reply["result"].take())
@@ -123,7 +123,7 @@ impl State {
         self.flash = Some((kind, message.into()));
     }
 
-    async fn event(&mut self, request: &LiveRequest<'_, Scope>, value: &Value) -> Result<()> {
+    async fn event(&mut self, request: &mut LiveRequest<'_, Scope>, value: &Value) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         if self.principal_event(request, value).await? {
             return Ok(());
@@ -155,7 +155,7 @@ impl State {
             "request-consent" => {
                 let kind =
                     Kind::from_input(&json!({"kind":get("kind")})).map_err(|_| Error::Invalid)?;
-                let facts = self.pages.facts(request.scope).await?;
+                let facts = self.pages.facts(request.db, request.scope).await?;
                 let group = &facts[match kind {
                     Kind::Schedule => "schedule",
                     Kind::Events => "events",
@@ -196,7 +196,7 @@ impl State {
                     event: "confirm-consent",
                     contract: SET,
                 };
-                match self.pages.contracts.submit(&call, json!({"kind":kind,"granted":pending.granted})).await {
+                match self.pages.contracts.submit(request.db, &call, json!({"kind":kind,"granted":pending.granted})).await {
                     Ok(_) => self.flash(
                         StatusKind::Success,
                         match (pending.kind, pending.granted) {
@@ -383,8 +383,8 @@ impl State {
         })
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        let facts = self.pages.facts(scope).await?;
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let facts = self.pages.facts(db, scope).await?;
         let search = self.list.search.to_lowercase();
         let header = render(Header {
             title: Html::text("Automation access"),
@@ -404,8 +404,8 @@ impl State {
         ))?;
         let schedules = self.schedule_card(&facts["schedule"], &search)?;
         let events = self.events_card(&facts["events"], &search)?;
-        let principals = self.principal_card(scope, &search).await?;
-        let principal_dialog = self.principal_dialog().await?;
+        let principals = self.principal_card(db, scope, &search).await?;
+        let principal_dialog = self.principal_dialog(db).await?;
         let dialog = match self.pending {
             Some(Pending { kind:Kind::Schedule, granted:true }) => render(ConfirmDialog { id:"automation-consent-confirm", consequence:"Allow scheduled work for your organisation?", detail:"Every schedule listed here may run for your organisation. You can withdraw access later.", confirm:"Grant", working:"Granting…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" })?,
             Some(Pending { kind:Kind::Schedule, granted:false }) => render(ConfirmDialog { id:"automation-consent-confirm", consequence:"Withdraw scheduled work access?", detail:"Waiting and future scheduled work will be refused at its next authorization check.", confirm:"Withdraw", working:"Withdrawing…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" })?,
@@ -447,7 +447,7 @@ struct AutomationView<'a> {
 }
 
 impl LiveState<Scope, Error> for State {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
@@ -455,10 +455,10 @@ impl LiveState<Scope, Error> for State {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
-                LiveInput::Event(value) => self.event(&request, value).await?,
+                LiveInput::Event(value) => self.event(&mut request, value).await?,
             }
             Ok(LiveBody {
-                html: self.render(request.scope).await?,
+                html: self.render(request.db, request.scope).await?,
                 query: self.list.to_params(),
                 ..LiveBody::default()
             })
@@ -483,7 +483,7 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut state = State::new(self.clone(), request.query)?;
             Ok(PageBody {
-                html: state.render(scope).await?,
+                html: state.render(request.db, scope).await?,
                 live: true,
                 title: None,
             })

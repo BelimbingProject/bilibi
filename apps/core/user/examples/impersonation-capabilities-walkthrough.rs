@@ -2,7 +2,6 @@
 //! Run only on a freshly migrated disposable database.
 use bilibi_audit::RequestInfo;
 use bilibi_authz::grants::Grants;
-use bilibi_database::pool;
 use bilibi_tenancy::Scope;
 use bilibi_user::UserService;
 use tokio_postgres::Client;
@@ -73,27 +72,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("use a migrated disposable database for this walkthrough".into());
     }
 
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
-    let app = bilibi_web::App::new(db.clone(), &std::env::var("APP_ORIGIN")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let app = bilibi_web::App::new(&pool, &std::env::var("APP_ORIGIN")?)?;
     let users = app.services.get::<UserService>("core/user.accounts")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
 
-    let administrator = app
-        .security
-        .guard(
-            &users
-                .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
-                .await?
-                .token,
+    let administrator_login = users
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
+    let administrator = app.security.guard(db, &administrator_login.token).await?;
     let login = users
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let operator = app.security.guard(&login.token).await?;
+    let operator = app.security.guard(db, &login.token).await?;
     assert_eq!(operator.user(), OPERATOR);
     let client = db.get().await?;
     assert!(
@@ -106,12 +110,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?
             .allowed
     );
-    drop(client);
+    db.release();
 
     users
-        .impersonate(&login.token, &login.csrf, TARGET, &RequestInfo::default())
+        .impersonate(
+            db,
+            &login.token,
+            &login.csrf,
+            TARGET,
+            &RequestInfo::default(),
+        )
         .await?;
-    let impersonated = app.security.guard(&login.token).await?;
+    let impersonated = app.security.guard(db, &login.token).await?;
     assert_eq!(impersonated.user(), TARGET);
     assert_eq!(
         impersonated
@@ -126,6 +136,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     grants
         .set_direct(
+            db,
             &administrator,
             TARGET,
             NEW_CAPABILITY,
@@ -142,7 +153,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .contains(NEW_CAPABILITY)
     );
     assert_intersection_denies(
-        &client,
+        client,
         &impersonated,
         NEW_CAPABILITY,
         "denied_missing_capability",
@@ -150,9 +161,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     println!("PASS: a capability granted to the viewed account stays refused");
 
-    drop(client);
+    db.release();
     grants
         .set_direct(
+            db,
             &administrator,
             OPERATOR,
             REVOKED_CAPABILITY,
@@ -167,7 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .contains(REVOKED_CAPABILITY)
     );
     assert_intersection_denies(
-        &client,
+        client,
         &impersonated,
         REVOKED_CAPABILITY,
         "denied_explicitly",
@@ -227,11 +239,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("PASS: a field the operator sees masked stays masked while impersonating");
 
-    drop(client);
+    db.release();
     for user in [OPERATOR, TARGET] {
         for capability in [bilibi_person::VIEW, bilibi_person::UPDATE] {
             grants
                 .set_direct(
+                    db,
                     &administrator,
                     user,
                     capability,
@@ -250,7 +263,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(read.masked.iter().any(|field| field == "phone"));
     println!("PASS: a contact read while impersonating withholds and masks the operator's restricted fields");
 
-    drop(client);
+    db.release();
     let persons = app
         .services
         .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?;
@@ -266,6 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let attempt = persons
         .update(
+            db,
             &impersonated,
             person,
             &identity(Some("changed@example.test")),
@@ -281,7 +295,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "person email update while impersonating: {attempt:?}"
     );
     let unchanged = persons
-        .update(&impersonated, person, &identity(None))
+        .update(db, &impersonated, person, &identity(None))
         .await?;
     assert_eq!(unchanged.email, None);
     let client = db.get().await?;

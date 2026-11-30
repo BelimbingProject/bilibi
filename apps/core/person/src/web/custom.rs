@@ -5,8 +5,9 @@
 //! pill with the reader's own access); every save goes through
 //! `core.person.update` or `core.person.create`, which check it against the
 //! tenant's definitions.
-use super::{render, Pages};
+use super::render;
 use bilibi_custom_fields::{codes_of, Definition, Kind};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_records::{Reference, Resolved};
@@ -25,8 +26,8 @@ pub(super) const REFERENCE_FORM: &str = "custom";
 pub(super) const REFERENCE_SEARCH: &str = "custom_reference_search";
 
 /// The tenant's active person fields, in their order.
-pub(super) async fn active(pages: &Pages, scope: &Scope) -> Result<Vec<Definition>> {
-    let client = pages.db.get().await?;
+pub(super) async fn active(db: &Db, scope: &Scope) -> Result<Vec<Definition>> {
+    let client = db.get().await?;
     crate::custom::fields()?
         .active(&**client, scope, crate::custom::RECORD_TYPE)
         .await
@@ -70,6 +71,7 @@ pub(super) struct Names(HashMap<Reference, Resolved>);
 impl Names {
     /// Names every record `definitions`' record fields hold in `values`.
     pub(super) async fn read<'a>(
+        db: &mut Db,
         scope: &Scope,
         definitions: &[&Definition],
         values: impl IntoIterator<Item = &'a crate::Custom>,
@@ -98,7 +100,7 @@ impl Names {
         let wanted: Vec<Reference> = wanted.into_iter().collect();
         let resolved = crate::custom::fields()?
             .records()
-            .resolve(scope, &wanted)
+            .resolve(db, scope, &wanted)
             .await?;
         Ok(Self(
             resolved
@@ -118,7 +120,6 @@ impl Names {
 /// What one page render needs to show values: the reader's display
 /// settings, resolved once, and the named records.
 pub(super) struct Shown<'a> {
-    pub pages: &'a Pages,
     pub scope: &'a Scope,
     pub display: &'a DisplayContext,
     pub names: &'a Names,
@@ -139,10 +140,15 @@ impl Shown<'_> {
     /// How a value reads, as text: a choice or several by their labels
     /// (marked when retired), yes/no, a date in the reader's format, anything
     /// else as stored; `—` when empty. A record field is a pill (`html`).
-    async fn words(&self, definition: &Definition, value: Option<&Value>) -> Result<String> {
+    async fn words(
+        &self,
+        db: &Db,
+        definition: &Definition,
+        value: Option<&Value>,
+    ) -> Result<String> {
         let shown = match definition.kind {
             Kind::Choice | Kind::Choices => {
-                let client = self.pages.db.get().await?;
+                let client = db.get().await?;
                 crate::custom::fields()?
                     .choice_text(&**client, self.scope, definition, value)
                     .await?
@@ -178,6 +184,7 @@ impl Shown<'_> {
     /// pill (`dom_id`), never its id; `—` when empty.
     pub(super) async fn html(
         &self,
+        db: &Db,
         definition: &Definition,
         value: Option<&Value>,
         dom_id: &str,
@@ -196,7 +203,7 @@ impl Shown<'_> {
             | Kind::Link
             | Kind::Phone
             | Kind::Email
-            | Kind::Choices => Ok(Html::text(&self.words(definition, value).await?)),
+            | Kind::Choices => Ok(Html::text(&self.words(db, definition, value).await?)),
         }
     }
 
@@ -205,6 +212,7 @@ impl Shown<'_> {
     /// (`picking`) a picker whose choice saves at once.
     pub(super) async fn fact(
         &self,
+        db: &Db,
         definition: &Definition,
         value: Option<&Value>,
         mut field: InlineField,
@@ -220,7 +228,7 @@ impl Shown<'_> {
                     Kind::Choices => codes_of(value),
                     _ => value.and_then(Value::as_str).into_iter().collect(),
                 };
-                let options = options(self.pages, self.scope, definition, &codes).await?;
+                let options = options(db, self.scope, definition, &codes).await?;
                 let editor = if definition.kind == Kind::Choices {
                     field = field.allow_empty();
                     render(
@@ -244,7 +252,7 @@ impl Shown<'_> {
                     )?
                 };
                 render(InlineChoice {
-                    display: Html::text(&self.words(definition, value).await?),
+                    display: Html::text(&self.words(db, definition, value).await?),
                     field,
                     editor,
                 })
@@ -320,7 +328,7 @@ impl Shown<'_> {
             Kind::Date => render(InlineEdit {
                 field: field
                     .input_type("date")
-                    .display_value(self.words(definition, value).await?),
+                    .display_value(self.words(db, definition, value).await?),
             }),
             Kind::Text | Kind::Number => render(InlineEdit { field }),
         }
@@ -330,12 +338,12 @@ impl Shown<'_> {
 /// A choice or several-choices field's options: the list's active values and
 /// the held ones it no longer offers, marked retired.
 async fn options(
-    pages: &Pages,
+    db: &Db,
     scope: &Scope,
     definition: &Definition,
     held: &[&str],
 ) -> Result<Vec<bilibi_ui::Choice>> {
-    let client = pages.db.get().await?;
+    let client = db.get().await?;
     crate::custom::fields()?
         .choice_options(&**client, scope, definition, held)
         .await
@@ -356,7 +364,7 @@ pub(super) struct Entered<'a> {
 /// record field posts its choice as `kind:id` and its search as
 /// `person_search[cf_<key>]`, raising `pick_custom_reference` and `clear_custom_reference` with `key`.
 pub(super) async fn control(
-    pages: &Pages,
+    db: &mut Db,
     scope: &Scope,
     definition: &Definition,
     entered: Entered<'_>,
@@ -384,7 +392,7 @@ pub(super) async fn control(
     match definition.kind {
         Kind::Choice => {
             let mut choices = vec![bilibi_ui::Choice::new("—".to_owned(), String::new())];
-            choices.extend(options(pages, scope, definition, &[entered.text]).await?);
+            choices.extend(options(db, scope, definition, &[entered.text]).await?);
             render(field(InputKind::Select).options(choices))
         }
         Kind::Choices => {
@@ -392,7 +400,7 @@ pub(super) async fn control(
             let mut select = MultiSelect::in_form("person", &name)
                 .id(&id)
                 .label(&definition.label)
-                .options(options(pages, scope, definition, &codes).await?)
+                .options(options(db, scope, definition, &codes).await?)
                 .values(entered.codes.to_vec())
                 .errors(errors);
             if let Some(help) = &definition.help {
@@ -404,7 +412,7 @@ pub(super) async fn control(
         Kind::Reference => {
             let current = match entered.chosen {
                 Some(held) => crate::custom::fields()?
-                    .references(scope, definition, &[&held.reference.id])
+                    .references(db, scope, definition, &[&held.reference.id])
                     .await?
                     .into_iter()
                     .next(),
@@ -448,6 +456,7 @@ pub(super) async fn control(
 /// A record field's picker hits for `query` (none for a blank one), among
 /// the records the reader may select.
 pub(super) async fn hits(
+    db: &mut Db,
     scope: &Scope,
     definition: &Definition,
     query: &str,
@@ -456,20 +465,21 @@ pub(super) async fn hits(
         return Ok(Vec::new());
     }
     crate::custom::fields()?
-        .reference_hits(scope, definition, query)
+        .reference_hits(db, scope, definition, query)
         .await
 }
 
 /// The record a picker raised (`kind:id`) for a record field, named with
 /// the reader's access; `Invalid` when it is not of the field's kind.
 pub(super) async fn chosen(
+    db: &mut Db,
     scope: &Scope,
     definition: &Definition,
     raised: &str,
 ) -> Result<Resolved> {
     let id = bilibi_custom_fields::picked(definition, raised).ok_or(Error::Invalid)?;
     crate::custom::fields()?
-        .references(scope, definition, &[&id])
+        .references(db, scope, definition, &[&id])
         .await?
         .into_iter()
         .next()
@@ -576,7 +586,7 @@ pub(super) fn conditions(
 /// one of several choices held) from its list, a number or a date between
 /// two bounds.
 pub(super) async fn controls(
-    pages: &Pages,
+    db: &Db,
     scope: &Scope,
     definitions: &[Definition],
     form: &HashMap<String, String>,
@@ -605,7 +615,7 @@ pub(super) async fn controls(
                 Kind::Choice | Kind::Choices => {
                     let mut choices = vec![any()];
                     // Active values only: a filter offers no retired one.
-                    choices.extend(options(pages, scope, definition, &[]).await?);
+                    choices.extend(options(db, scope, definition, &[]).await?);
                     ToolbarControl::select(&id, &key, &label, value, choices)
                 }
                 Kind::Boolean => ToolbarControl::select(
@@ -647,6 +657,7 @@ pub(super) async fn controls(
 /// `shown.names`). One label read per distinct value on the page.
 /// `definitions` are the fields whose column is on screen.
 pub(super) async fn cells(
+    db: &Db,
     shown: &Shown<'_>,
     definitions: &[&Definition],
     people: &[crate::Person],
@@ -661,13 +672,13 @@ pub(super) async fn cells(
             };
             let cell = if definition.kind == Kind::Reference {
                 let dom_id = format!("person-{}-{}", person.id.get(), name.replace('_', "-"));
-                shown.html(definition, Some(value), &dom_id).await?
+                shown.html(db, definition, Some(value), &dom_id).await?
             } else {
                 let label_key = (definition.key.clone(), value.to_string());
                 match labels.get(&label_key) {
                     Some(cell) => cell.clone(),
                     None => {
-                        let cell = shown.html(definition, Some(value), "").await?;
+                        let cell = shown.html(db, definition, Some(value), "").await?;
                         labels.insert(label_key, cell.clone());
                         cell
                     }

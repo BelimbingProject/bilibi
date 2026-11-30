@@ -21,7 +21,7 @@
 //! * `worker`: live scheduler plus executor on the real clock (Ctrl-C stops).
 //! * `inspect`: occurrences, run history and job states, redacted.
 use bilibi_authz::SystemScope;
-use bilibi_database::{pool, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Catalog, Contribution, Provenance, Services};
 use bilibi_queue::{
     self as store, Config as ExecutorConfig, Execution, Executor, Handler, HandlerBinding,
@@ -146,13 +146,18 @@ struct Walkthrough {
     schedule: OnceLock<Arc<Schedule>>,
 }
 impl Handler for Walkthrough {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(schedule) = self.schedule.get() else {
                 return Outcome::Retry("walkthrough_not_ready");
             };
             let outcome = schedule
-                .run(execution, args, |args| async move {
+                .run(db, execution, args, async move |_db, args| {
                     let mut seconds = args["sleep_seconds"].as_u64().unwrap_or(0);
                     // The each-tenant walkthrough makes one tenant slow.
                     if SLOW_TENANT.load(std::sync::atomic::Ordering::Relaxed) == execution.tenant()
@@ -253,10 +258,10 @@ fn dst(schedule: &Schedule, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-async fn review(services: &Services, db: &bilibi_database::Db) -> Result<()> {
+async fn review(services: &Services, db: &mut bilibi_database::Db) -> Result<()> {
     let schedule = services.get::<Schedule>("base/schedule.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     client.batch_execute("INSERT INTO platform_operator(tenant_id) VALUES(1) ON CONFLICT DO NOTHING; DELETE FROM base_schedule_definition_reviews; DELETE FROM base_schedule_suppressions").await?;
     let now: Timestamp = "2026-11-01T05:45:00Z".parse().map_err(|_| Error::Invalid)?;
     let fold = "schedule/walkthrough.fold";
@@ -294,7 +299,7 @@ async fn review(services: &Services, db: &bilibi_database::Db) -> Result<()> {
     println!(
         "manager review  -> {:?}",
         schedule
-            .review(&mut client, &manager, fold, true)
+            .review(client, &manager, fold, true)
             .await
             .map_err(|e| e.to_string())
     );
@@ -309,24 +314,24 @@ async fn review(services: &Services, db: &bilibi_database::Db) -> Result<()> {
     println!(
         "unknown key     -> {:?}",
         schedule
-            .review(&mut client, &admin, "no/such.key", true)
+            .review(client, &admin, "no/such.key", true)
             .await
             .map_err(|e| e.to_string())
     );
 
     println!("\n== Review enables exactly this fingerprint");
-    schedule.review(&mut client, &admin, fold, true).await?;
+    schedule.review(client, &admin, fold, true).await?;
     println!(
         "eligibility(fold) = {:?}",
         schedule.eligibility(&**client, fold).await?
     );
     println!(
         "suppress          -> changed={}",
-        schedule.suppress(&mut client, &admin, fold).await?
+        schedule.suppress(client, &admin, fold).await?
     );
     println!(
         "suppress again    -> changed={} (no audit row)",
-        schedule.suppress(&mut client, &admin, fold).await?
+        schedule.suppress(client, &admin, fold).await?
     );
     println!(
         "eligibility(fold) = {:?}",
@@ -334,14 +339,14 @@ async fn review(services: &Services, db: &bilibi_database::Db) -> Result<()> {
     );
     println!(
         "resume            -> changed={}",
-        schedule.resume(&mut client, &admin, fold).await?
+        schedule.resume(client, &admin, fold).await?
     );
-    schedule.review(&mut client, &admin, fold, false).await?;
+    schedule.review(client, &admin, fold, false).await?;
     println!(
         "after disable     = {:?}",
         schedule.eligibility(&**client, fold).await?
     );
-    schedule.review(&mut client, &admin, fold, true).await?;
+    schedule.review(client, &admin, fold, true).await?;
 
     println!("\n== A material change makes it unreviewed again");
     let item = schedule.definition(fold).expect("registered");
@@ -401,13 +406,13 @@ async fn admin(services: &Services, db: &Db) -> Result<(Arc<Schedule>, Scope)> {
 /// Each mode starts from no walkthrough state and only the definitions it is
 /// about; the others are reviewed as disabled so their refusals stay out of
 /// the picture.
-async fn only(services: &Services, db: &Db, keys: &[&str]) -> Result<()> {
+async fn only(services: &Services, db: &mut Db, keys: &[&str]) -> Result<()> {
     let (schedule, admin) = admin(services, db).await?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     client.batch_execute("DELETE FROM base_schedule_occurrences; DELETE FROM base_schedule_runs; DELETE FROM base_queue_jobs WHERE worker_id IN ('schedule/walkthrough','schedule/walkthrough-tenant','base/schedule-fan-out')").await?;
     for key in KEYS {
         schedule
-            .review(&mut client, &admin, key, keys.contains(&key))
+            .review(client, &admin, key, keys.contains(&key))
             .await?;
     }
     Ok(())
@@ -467,11 +472,9 @@ async fn jobs(db: &Db) -> Result<()> {
     Ok(())
 }
 
-async fn prepare(services: &Services, db: &Db) -> Result<()> {
+async fn prepare(services: &Services, db: &mut Db) -> Result<()> {
     let (schedule, admin) = admin(services, db).await?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     client.batch_execute("INSERT INTO platform_operator(tenant_id) VALUES(1) ON CONFLICT DO NOTHING; DELETE FROM base_schedule_occurrences; DELETE FROM base_schedule_runs; DELETE FROM base_schedule_suppressions; DELETE FROM base_queue_jobs WHERE worker_id IN ('schedule/walkthrough','schedule/walkthrough-tenant','base/schedule-fan-out')").await?;
     for key in KEYS {
         schedule.review(&mut client, &admin, key, true).await?;
@@ -481,15 +484,20 @@ async fn prepare(services: &Services, db: &Db) -> Result<()> {
     // principal the execute capability, audited like any other grant.
     let grants = services.get::<bilibi_base::authz::grants::Grants>("base/authz.grants")?;
     grants
-        .set_system(&admin, PRINCIPAL, EXECUTE, Some(true))
+        .set_system(db, &admin, PRINCIPAL, EXECUTE, Some(true))
         .await?;
     println!("system principal {PRINCIPAL:?} granted {EXECUTE} in tenant 1");
     Ok(())
 }
-async fn poll(services: &Services, db: &Db, now: Timestamp) -> Result<Poll> {
+async fn poll(
+    pool: &bilibi_database_pool::Pool,
+    services: &Services,
+    db: &mut Db,
+    now: Timestamp,
+) -> Result<Poll> {
     let schedule = services.get::<Schedule>("base/schedule.store")?;
-    let scheduler = Scheduler::new(db.clone(), schedule, SchedulerConfig::default())?;
-    let report = scheduler.poll(now).await?;
+    let scheduler = Scheduler::new(pool, schedule, SchedulerConfig::default())?;
+    let report = scheduler.poll(db, now).await?;
     show_poll(
         &format!("poll pid={} now={now}", std::process::id()),
         &report,
@@ -515,37 +523,43 @@ fn race(now: Timestamp) -> Result<()> {
     println!("exactly one row, whichever process got there first:");
     Ok(())
 }
-async fn coalesce(services: &Services, db: &Db) -> Result<()> {
+async fn coalesce(
+    pool: &bilibi_database_pool::Pool,
+    services: &Services,
+    db: &mut Db,
+) -> Result<()> {
     let key = "schedule/walkthrough.hourly";
     let first: Timestamp = "2026-06-01T09:10:00Z".parse().map_err(|_| Error::Invalid)?;
     let later: Timestamp = "2026-06-01T14:40:00Z".parse().map_err(|_| Error::Invalid)?;
     only(services, db, &[key]).await?;
     println!("== Coalesced misfire for {key} (0 * * * * UTC, overlap allowed)");
-    poll(services, db, first).await?;
+    poll(pool, services, db, first).await?;
     println!("-- the app is down for five hours; 10:00, 11:00, 12:00 and 13:00 are missed");
-    poll(services, db, later).await?;
+    poll(pool, services, db, later).await?;
     println!("-- a second poll at the same clock claims nothing new");
-    poll(services, db, later).await?;
+    poll(pool, services, db, later).await?;
     occurrences(db, Some(key)).await
 }
-async fn overlap(services: &Services, db: &Db) -> Result<()> {
+async fn overlap(
+    pool: &bilibi_database_pool::Pool,
+    services: &Services,
+    db: &mut Db,
+) -> Result<()> {
     let key = "schedule/walkthrough.slow";
     let (schedule, admin) = admin(services, db).await?;
     let first: Timestamp = "2026-06-02T08:00:30Z".parse().map_err(|_| Error::Invalid)?;
     let next: Timestamp = "2026-06-02T08:01:30Z".parse().map_err(|_| Error::Invalid)?;
     only(services, db, &[key]).await?;
     println!("== Forbid overlap for {key}: no executor runs here, so the first job stays queued");
-    let report = poll(services, db, first).await?;
+    let report = poll(pool, services, db, first).await?;
     let job = report.claimed.first().map(|c| c.2).ok_or(Error::Internal)?;
     println!(
         "-- next minute: the lease is held, the occurrence is refused and recorded as skipped"
     );
-    poll(services, db, next).await?;
-    poll(services, db, next).await?;
+    poll(pool, services, db, next).await?;
+    poll(pool, services, db, next).await?;
     println!("-- the operator cancels job {job} through Queue; the next poll reconciles the lease");
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let mut tx = boundary
         .begin(
@@ -556,14 +570,19 @@ async fn overlap(services: &Services, db: &Db) -> Result<()> {
     let state = store::cancel_for(&mut tx, &admin, job).await?;
     tx.commit().await?;
     println!("  job {job} -> {state:?}");
-    poll(services, db, next).await?;
+    poll(pool, services, db, next).await?;
     occurrences(db, Some(key)).await?;
     history(&schedule, db, &admin, Some(key)).await
 }
 /// Runs the Queue executor for a few seconds: the walkthrough's private host.
-async fn execute_for(services: &Services, seconds: u64) -> Result<()> {
+async fn execute_for(
+    pool: &bilibi_database_pool::Pool,
+    services: &Services,
+    seconds: u64,
+) -> Result<()> {
     let executor = Executor::from_services(
         services,
+        pool,
         ExecutorConfig {
             concurrency: 2,
             poll_interval: Duration::from_millis(300),
@@ -577,18 +596,23 @@ async fn execute_for(services: &Services, seconds: u64) -> Result<()> {
     let _ = stop.send(true);
     worker.await.map_err(|_| Error::Internal)?
 }
-async fn execute(services: &Services, db: &Db, now: Timestamp) -> Result<()> {
+async fn execute(
+    pool: &bilibi_database_pool::Pool,
+    services: &Services,
+    db: &mut Db,
+    now: Timestamp,
+) -> Result<()> {
     let key = "schedule/walkthrough.minutely";
     let (schedule, admin) = admin(services, db).await?;
     only(services, db, &[key]).await?;
     println!(
         "== Claim at {now}, then execute through the Queue executor as the scheduler principal"
     );
-    poll(services, db, now).await?;
-    execute_for(services, 3).await?;
+    poll(pool, services, db, now).await?;
+    execute_for(pool, services, 3).await?;
     println!("-- run-now by the operator is a manual occurrence, executed as that user");
-    let mut client = db.get().await?;
-    match schedule.run_now(&mut client, &admin, key, now).await? {
+    let client = db.get_mut().await?;
+    match schedule.run_now(client, &admin, key, now).await? {
         Ok(claimed) => println!(
             "  run-now claimed job={} {:?}",
             claimed.job.id(),
@@ -596,13 +620,13 @@ async fn execute(services: &Services, db: &Db, now: Timestamp) -> Result<()> {
         ),
         Err(refusal) => println!("  run-now refused {}", refusal.as_str()),
     }
-    drop(client);
-    execute_for(services, 3).await?;
+    db.release();
+    execute_for(pool, services, 3).await?;
     let later: Timestamp = now
         .checked_add(jiff::Span::new().minutes(1))
         .map_err(|_| Error::Invalid)?;
     println!("-- a claim whose stored review goes stale before it starts is cancelled, not run");
-    poll(services, db, later).await?;
+    poll(pool, services, db, later).await?;
     let item = schedule.definition(key).expect("registered");
     let mut edited = *item.definition();
     edited.expression = "*/2 * * * *";
@@ -613,11 +637,11 @@ async fn execute(services: &Services, db: &Db, now: Timestamp) -> Result<()> {
             &[&key, &fingerprint(key, item.owner(), &edited, item.args())],
         )
         .await?;
-    drop(client);
-    execute_for(services, 3).await?;
-    let mut client = db.get().await?;
-    schedule.review(&mut client, &admin, key, true).await?;
-    drop(client);
+    db.release();
+    execute_for(pool, services, 3).await?;
+    let client = db.get_mut().await?;
+    schedule.review(client, &admin, key, true).await?;
+    db.release();
     println!("-- evidence");
     jobs(db).await?;
     occurrences(db, Some(key)).await?;
@@ -692,9 +716,14 @@ async fn tenant_runs(db: &Db) -> Result<()> {
 /// One executor slot that sleeps `pause` between jobs, so the tenant jobs the
 /// fan-out has just queued are still waiting while the walkthrough changes
 /// consent, suspends a tenant or disables the definition.
-fn slow_executor(services: &Services, pause: Duration) -> Result<Arc<Executor>> {
+fn slow_executor(
+    pool: &bilibi_database_pool::Pool,
+    services: &Services,
+    pause: Duration,
+) -> Result<Arc<Executor>> {
     Executor::from_services(
         services,
+        pool,
         ExecutorConfig {
             concurrency: 1,
             poll_interval: pause,
@@ -703,7 +732,11 @@ fn slow_executor(services: &Services, pause: Duration) -> Result<Arc<Executor>> 
         },
     )
 }
-async fn each_tenant(services: &Services, db: &Db) -> Result<()> {
+async fn each_tenant(
+    pool: &bilibi_database_pool::Pool,
+    services: &Services,
+    db: &mut Db,
+) -> Result<()> {
     let (schedule, admin) = admin(services, db).await?;
     only(services, db, &[TENANT_KEY]).await?;
     {
@@ -733,57 +766,54 @@ async fn each_tenant(services: &Services, db: &Db) -> Result<()> {
     println!("== Tenants: 1 operator (EXECUTE granted), {granted} granted, {ungranted} ungranted, {suspended} suspended (granted), 2 ungranted");
     println!("== One occurrence: exactly one job per consenting active tenant");
     let first: Timestamp = "2026-06-03T10:00:30Z".parse().map_err(|_| Error::Invalid)?;
-    poll(services, db, first).await?;
-    execute_for(services, 4).await?;
+    poll(pool, services, db, first).await?;
+    execute_for(pool, services, 4).await?;
     tenant_runs(db).await?;
     println!("-- the fan-out job is delivered again (a crash after partial work): nothing is queued twice");
     {
         let client = db.get().await?;
         client.execute("UPDATE base_queue_jobs SET state='available',attempt=0,available_at=now(),completed_at=NULL WHERE worker_id='base/schedule-fan-out'", &[]).await?;
     }
-    execute_for(services, 3).await?;
+    execute_for(pool, services, 3).await?;
     tenant_runs(db).await?;
 
     println!("\n== A tenant created after the fan-out joins the next occurrence, not this one");
     let late = walkthrough_tenant(db, "Walkthrough late", "active").await?;
     consent(db, late, Some(true)).await?;
     let second: Timestamp = "2026-06-03T10:01:30Z".parse().map_err(|_| Error::Invalid)?;
-    poll(services, db, second).await?;
-    execute_for(services, 4).await?;
+    poll(pool, services, db, second).await?;
+    execute_for(pool, services, 4).await?;
     tenant_runs(db).await?;
 
     println!("\n== Revoked consent and a suspended tenant cancel their waiting jobs; disabling cancels the rest");
     let third: Timestamp = "2026-06-03T10:02:30Z".parse().map_err(|_| Error::Invalid)?;
-    poll(services, db, third).await?;
+    poll(pool, services, db, third).await?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let slow = tokio::spawn(slow_executor(services, Duration::from_secs(5))?.run(stopped));
+    let slow = tokio::spawn(slow_executor(pool, services, Duration::from_secs(5))?.run(stopped));
     tokio::time::sleep(Duration::from_secs(3)).await;
     consent(db, granted, None).await?;
     walkthrough_tenant(db, "Walkthrough late", "suspended").await?;
-    let mut client = db.get().await?;
-    schedule
-        .review(&mut client, &admin, TENANT_KEY, false)
-        .await?;
-    drop(client);
+    let client = db.get_mut().await?;
+    schedule.review(client, &admin, TENANT_KEY, false).await?;
+    db.release();
     tokio::time::sleep(Duration::from_secs(20)).await;
     let _ = stop.send(true);
     slow.await.map_err(|_| Error::Internal)??;
     println!("-- the next poll settles the cancelled jobs' runs from Queue's state");
-    poll(services, db, third).await?;
+    poll(pool, services, db, third).await?;
     tenant_runs(db).await?;
 
     println!("\n== A slow tenant: its next minute is skipped while the others run");
-    let mut client = db.get().await?;
-    schedule
-        .review(&mut client, &admin, TENANT_KEY, true)
-        .await?;
-    drop(client);
+    let client = db.get_mut().await?;
+    schedule.review(client, &admin, TENANT_KEY, true).await?;
+    db.release();
     walkthrough_tenant(db, "Walkthrough late", "active").await?;
     consent(db, granted, Some(true)).await?;
     SLOW_TENANT.store(granted, std::sync::atomic::Ordering::Relaxed);
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let executor = Executor::from_services(
         services,
+        pool,
         ExecutorConfig {
             concurrency: 4,
             poll_interval: Duration::from_millis(300),
@@ -793,7 +823,7 @@ async fn each_tenant(services: &Services, db: &Db) -> Result<()> {
     )?;
     let running = tokio::spawn(executor.run(stopped));
     for at in ["2026-06-03T10:03:30Z", "2026-06-03T10:04:30Z"] {
-        poll(services, db, at.parse().map_err(|_| Error::Invalid)?).await?;
+        poll(pool, services, db, at.parse().map_err(|_| Error::Invalid)?).await?;
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
     let _ = stop.send(true);
@@ -813,14 +843,16 @@ fn check(label: &str, ok: bool) -> Result<()> {
 /// #558: a tenant administrator's Run now waits for its manual run to end,
 /// even when the definition allows overlap; and reconciliation settles a run
 /// whose job is gone although 300 older runs are still waiting.
-async fn reconcile(services: &Services, db: &Db) -> Result<()> {
+async fn reconcile(
+    pool: &bilibi_database_pool::Pool,
+    services: &Services,
+    db: &mut Db,
+) -> Result<()> {
     prepare(services, db).await?;
     only(services, db, &[ALLOW_KEY]).await?;
     let schedule = services.get::<Schedule>("base/schedule.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     // User 5 administers tenant 2, which is not the operator tenant.
     client.execute(
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(2,5,$1,true) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
@@ -913,14 +945,12 @@ async fn reconcile(services: &Services, db: &Db) -> Result<()> {
         "INSERT INTO base_schedule_occurrences(key,intended_at,trigger,state,tenant_id,job_id) VALUES($1,'2026-02-01T00:00:00Z','scheduled','queued',2,2147483000) RETURNING id",
         &[&ALLOW_KEY],
     ).await?.get(0);
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     schedule
         .review(&mut client, &admin(services, db).await?.1, ALLOW_KEY, false)
         .await?;
     drop(client);
-    let report = poll(services, db, Timestamp::now()).await?;
+    let report = poll(pool, services, db, Timestamp::now()).await?;
     let client = db.get().await?;
     let row = client
         .query_one(
@@ -951,7 +981,7 @@ async fn reconcile(services: &Services, db: &Db) -> Result<()> {
     Ok(())
 }
 /// Manual clock-setting evidence against the real facade, Queue and Audit.
-async fn timing(services: &Services, db: &Db) -> Result<()> {
+async fn timing(pool: &bilibi_database_pool::Pool, services: &Services, db: &mut Db) -> Result<()> {
     prepare(services, db).await?;
     let key = "schedule/walkthrough.fold";
     only(services, db, &[key]).await?;
@@ -962,18 +992,18 @@ async fn timing(services: &Services, db: &Db) -> Result<()> {
             .find(|task| task.key == key)
             .ok_or(Error::NotFound)
     };
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let original = task(schedule.tasks(&**client, &admin, Timestamp::now()).await?)?;
     println!("== Queued default-time work, then change the clock");
     println!(
         "queued: {:?}",
         schedule
-            .run_now(&mut client, &admin, key, Timestamp::now())
+            .run_now(client, &admin, key, Timestamp::now())
             .await?
     );
     schedule
         .set_time(
-            &mut client,
+            client,
             &admin,
             key,
             &original.timing_version,
@@ -994,7 +1024,7 @@ async fn timing(services: &Services, db: &Db) -> Result<()> {
         "stale save: {:?}",
         schedule
             .set_time(
-                &mut client,
+                client,
                 &admin,
                 key,
                 &original.timing_version,
@@ -1007,7 +1037,7 @@ async fn timing(services: &Services, db: &Db) -> Result<()> {
         "invalid time: {:?}",
         schedule
             .set_time(
-                &mut client,
+                client,
                 &admin,
                 key,
                 &changed.timing_version,
@@ -1020,7 +1050,7 @@ async fn timing(services: &Services, db: &Db) -> Result<()> {
         "invalid zone: {:?}",
         schedule
             .set_time(
-                &mut client,
+                client,
                 &admin,
                 key,
                 &changed.timing_version,
@@ -1037,7 +1067,7 @@ async fn timing(services: &Services, db: &Db) -> Result<()> {
         "non-operator manager edit: {:?}",
         schedule
             .set_time(
-                &mut client,
+                client,
                 &manager,
                 key,
                 &changed.timing_version,
@@ -1050,7 +1080,7 @@ async fn timing(services: &Services, db: &Db) -> Result<()> {
         "interval edit: {:?}",
         schedule
             .set_time(
-                &mut client,
+                client,
                 &admin,
                 "schedule/walkthrough.hourly",
                 "unused",
@@ -1059,19 +1089,25 @@ async fn timing(services: &Services, db: &Db) -> Result<()> {
             )
             .await
     );
-    drop(client);
-    execute_for(services, 3).await?;
+    db.release();
+    execute_for(pool, services, 3).await?;
     jobs(db).await?;
     println!("== Poll before the new time: no catch-up from before the change");
-    poll(services, db, Timestamp::now()).await?;
+    poll(pool, services, db, Timestamp::now()).await?;
     println!("== Poll at the new next occurrence");
-    poll(services, db, changed.next_due_at.ok_or(Error::Invalid)?).await?;
-    execute_for(services, 3).await?;
-    let mut client = db.get().await?;
+    poll(
+        pool,
+        services,
+        db,
+        changed.next_due_at.ok_or(Error::Invalid)?,
+    )
+    .await?;
+    execute_for(pool, services, 3).await?;
+    let client = db.get_mut().await?;
     println!("== Save New York 01:30; DST repeats remain two real instants");
     schedule
         .set_time(
-            &mut client,
+            client,
             &admin,
             key,
             &changed.timing_version,
@@ -1098,11 +1134,11 @@ async fn timing(services: &Services, db: &Db) -> Result<()> {
     println!(
         "queued before reset: {:?}",
         schedule
-            .run_now(&mut client, &admin, key, Timestamp::now())
+            .run_now(client, &admin, key, Timestamp::now())
             .await?
     );
     schedule
-        .reset_time(&mut client, &admin, key, &current.timing_version)
+        .reset_time(client, &admin, key, &current.timing_version)
         .await?;
     let reset = task(schedule.tasks(&**client, &admin, Timestamp::now()).await?)?;
     println!(
@@ -1113,14 +1149,14 @@ async fn timing(services: &Services, db: &Db) -> Result<()> {
         reset.time_overridden,
         reset.timing_version != current.timing_version
     );
-    drop(client);
-    execute_for(services, 3).await?;
+    db.release();
+    execute_for(pool, services, 3).await?;
     jobs(db).await?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     println!("== Code fingerprint drift ignores the old override and review");
     schedule
         .set_time(
-            &mut client,
+            client,
             &admin,
             key,
             &reset.timing_version,
@@ -1152,10 +1188,11 @@ async fn timing(services: &Services, db: &Db) -> Result<()> {
     Ok(())
 }
 
-async fn live(services: &Services, db: &Db) -> Result<()> {
+async fn live(pool: &bilibi_database_pool::Pool, services: &Services, db: &mut Db) -> Result<()> {
     let schedule = services.get::<Schedule>("base/schedule.store")?;
     let executor = Executor::from_services(
         services,
+        pool,
         ExecutorConfig {
             concurrency: 2,
             poll_interval: Duration::from_millis(500),
@@ -1164,7 +1201,7 @@ async fn live(services: &Services, db: &Db) -> Result<()> {
         },
     )?;
     let scheduler = Scheduler::new(
-        db.clone(),
+        pool,
         schedule,
         SchedulerConfig {
             poll_interval: Duration::from_secs(2),
@@ -1188,7 +1225,7 @@ async fn live(services: &Services, db: &Db) -> Result<()> {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
             _ = tokio::time::sleep(Duration::from_secs(2)) => {
-                match scheduler.poll(Timestamp::now()).await {
+                match scheduler.poll(db, Timestamp::now()).await {
                     Ok(report)
                         if report.claimed.is_empty()
                             && report.failed.is_empty()
@@ -1208,9 +1245,7 @@ async fn live(services: &Services, db: &Db) -> Result<()> {
 }
 async fn inspect(services: &Services, db: &Db) -> Result<()> {
     let (schedule, admin) = admin(services, db).await?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     println!(
         "== operator tenant: {:?}",
         operator_tenant(&**client).await?
@@ -1242,8 +1277,10 @@ async fn main() -> Result<()> {
     let modules = bilibi_module_registry::discover()?;
     let url =
         std::env::var("DATABASE_URL").unwrap_or_else(|_| "postgres://127.0.0.1/unused".into());
-    let db = pool(&url)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     if command == "dst" {
         // No database: the schedule only needs the catalogs and an unbound boundary.
         let catalog = Catalog::discover(&modules)?;
@@ -1251,9 +1288,8 @@ async fn main() -> Result<()> {
         let schedule = Schedule::from_catalog(
             &catalog,
             queue,
-            Arc::new(bilibi_tenancy::Tenants::new(db.clone(), Arc::default())),
+            Arc::new(bilibi_tenancy::Tenants::new(Arc::default())),
             Arc::new(MutationBoundary::default()),
-            db,
         )?;
         return dst(&schedule, &rest);
     }
@@ -1266,12 +1302,19 @@ async fn main() -> Result<()> {
             None => Ok(Timestamp::now()),
         }
     };
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let handler = Arc::new(Walkthrough {
         schedule: OnceLock::new(),
     });
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -1285,22 +1328,22 @@ async fn main() -> Result<()> {
         .schedule
         .set(services.get::<Schedule>("base/schedule.store")?);
     match command.as_str() {
-        "review" => review(&services, &db).await,
-        "prepare" => prepare(&services, &db).await,
-        "timing" => timing(&services, &db).await,
-        "poll" => poll(&services, &db, instant(0)?).await.map(|_| ()),
+        "review" => review(&services, db).await,
+        "prepare" => prepare(&services, db).await,
+        "timing" => timing(&pool, &services, db).await,
+        "poll" => poll(&pool, &services, db, instant(0)?).await.map(|_| ()),
         "race" => {
-            only(&services, &db, &["schedule/walkthrough.minutely"]).await?;
+            only(&services, db, &["schedule/walkthrough.minutely"]).await?;
             race(instant(0)?)?;
-            occurrences(&db, Some("schedule/walkthrough.minutely")).await
+            occurrences(db, Some("schedule/walkthrough.minutely")).await
         }
-        "coalesce" => coalesce(&services, &db).await,
-        "overlap" => overlap(&services, &db).await,
-        "execute" => execute(&services, &db, instant(0)?).await,
-        "each-tenant" => each_tenant(&services, &db).await,
-        "reconcile" => reconcile(&services, &db).await,
-        "worker" => live(&services, &db).await,
-        "inspect" => inspect(&services, &db).await,
+        "coalesce" => coalesce(&pool, &services, db).await,
+        "overlap" => overlap(&pool, &services, db).await,
+        "execute" => execute(&pool, &services, db, instant(0)?).await,
+        "each-tenant" => each_tenant(&pool, &services, db).await,
+        "reconcile" => reconcile(&pool, &services, db).await,
+        "worker" => live(&pool, &services, db).await,
+        "inspect" => inspect(&services, db).await,
         _ => Err(Error::Invalid),
     }
 }

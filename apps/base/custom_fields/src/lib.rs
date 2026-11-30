@@ -139,11 +139,10 @@ inventory::submit! {
                 // and Authz offers them to Field Restrictions.
                 bilibi_grid::bind_custom_columns(Box::leak(Box::new(grid::Columns { fields: fields.clone() })))?;
                 bilibi_authz::field_catalog::bind_tenant_fields(Box::leak(Box::new(grid::Restrictable { fields: fields.clone() })))?;
-                operations::bind(services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(), fields.clone())?;
+                operations::bind( fields.clone())?;
                 Ok(fields)
             } },
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
-                db: services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),
                 fields: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             })))) },

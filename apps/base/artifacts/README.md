@@ -80,17 +80,18 @@ printing and signed render URLs are below (A4); AES-256 passwords and queued
 rendering are in the last sections (A5).
 
 Implement `PdfOwner` (an `Owner` extension) on the same trusted adapter. `generate_pdf`
-authorizes `Create` first, then calls `render_pdf(scope, company, reference,
-data)`. The owner selects what the document contains from its own records and
-the request `data`, formats dates and exact numbers into strings, and returns
+authorizes `Create` first, then calls `render_pdf(client, scope, company,
+reference, data)`, where `client` is the caller's connection (a read client,
+ADR 36). The owner selects what the document contains from its own records,
+read through `client`, and the request `data`, formats dates and exact numbers into strings, and returns
 complete PDF bytes. `generate_pdf` validates them, then `put` stores them as
 `application/pdf` (reserve, publish, reauthorize, audit). Nothing is rendered
 for an unauthorized actor, and refused output stores nothing.
 
 ```rust,ignore
 impl PdfOwner for DocumentOwner {
-    fn render_pdf<'a>(&'a self, scope: &'a Scope, company: OrganisationId,
-        reference: &'a Reference, data: &'a Value) -> RenderFuture<'a> {
+    fn render_pdf<'a>(&'a self, client: &'a dyn ReadClient, scope: &'a Scope,
+        company: OrganisationId, reference: &'a Reference, data: &'a Value) -> RenderFuture<'a> {
         Box::pin(async move {
             pdf::render(&Document {
                 title: "Record summary".into(),
@@ -236,8 +237,9 @@ Use `Owned::render_inline` / `render_view` (`src/render.rs`) to print an owner's
 HTML template, rather than a module-local browser, `wkhtmltopdf` call or your
 own render route. `Owned::store_pdf` remains the only way to store bytes you made
 elsewhere. Implement `HtmlOwner` (an `Owner` extension) on the trusted adapter:
-`render_html(scope, company, reference, data)` selects only the data the actor may
-see and returns a complete HTML document. Styles, images and fonts must be
+`render_html(client, scope, company, reference, data)` selects only the data the
+actor may see, reading its own records through `client` (the caller's
+connection, ADR 36), and returns a complete HTML document. Styles, images and fonts must be
 embedded (`data:` URLs). Never print user-supplied HTML or URLs, and never log it.
 
 ```rust,ignore
@@ -369,11 +371,10 @@ refusal cancels the job; anything else retries up to 3 attempts and then discard
 Delivery is at least once, completion included: a failing callback retries the whole
 job and the retry stores another artifact (retention owns cleanup), so key the
 business effect on `request_id` and do callback writes inside `execution.begin(..)`,
-which fences them against an expired or cancelled lease. The worker releases
-its authorization connection before calling `pdf_request`. It checks out a
-connection for an `Inline` or `View` render, or after the owner's `Document`
-renderer returns bytes for persistence. The connection is released before
-`pdf_rendered`. `View` needs the Web host's `/pdf/render` route and
+which fences them against an expired or cancelled lease. Everything runs on
+the job's one unit of work (ADR 36): `pdf_request`, `render_html` and
+`render_pdf` get its connection as a read client for the owner's own records,
+and `pdf_rendered` gets the unit itself (`db`) for `execution.begin(..)`. `View` needs the Web host's `/pdf/render` route and
 `pdf.render_origin`, so a private host without HTTP renders `Inline` or `Document`.
 No Domain owner is wired yet: the production worker catalog stays empty.
 

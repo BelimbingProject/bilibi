@@ -208,12 +208,13 @@ impl From<Error> for AcceptError {
 }
 
 pub struct PortalService {
-    pub(crate) db: Db,
     pub(crate) mutations: Arc<MutationBoundary>,
     pub(crate) users: Arc<UserService>,
     pub(crate) grants: Arc<Grants>,
     pub(crate) authentication: Arc<Authentication>,
     pub(crate) mailer: Arc<Mailer>,
+    /// Mail sent after a write commits, on a unit of its own (ADR 36).
+    pub(crate) background: Arc<bilibi_database::Background>,
     pub(crate) templates: Arc<bilibi_templates::Templates>,
     pub(crate) delivery: crate::delivery::Desk,
     pub(crate) media: Arc<bilibi_media::Media>,
@@ -351,9 +352,9 @@ impl PortalService {
     /// site's image, or `None` when it has none or Media cannot serve it (a
     /// page without its logo is still a page). Public: the tenant and the
     /// asset come from the site record, never from the request.
-    pub async fn logo_url(&self, site: &Site) -> Option<String> {
+    pub async fn logo_url(&self, db: &Db, site: &Site) -> Option<String> {
         let asset = site.logo_asset_id?;
-        let client = self.db.get().await.ok()?;
+        let client = db.get().await.ok()?;
         self.media
             .tenant_stream_url(&**client, site.tenant, asset)
             .await
@@ -363,25 +364,28 @@ impl PortalService {
     /// The portal of the public site a request reached, while it is on.
     /// Public: anyone on the site reads the title it brands. A site that is
     /// off is `None`, so its pages answer 404.
-    pub async fn portal_site(&self, site: &bilibi_public::PublicScope) -> Result<Option<Site>> {
-        let client = self.db.get().await?;
+    pub async fn portal_site(
+        &self,
+        db: &Db,
+        site: &bilibi_public::PublicScope,
+    ) -> Result<Option<Site>> {
+        let client = db.get().await?;
         let found = site_of_tenant(&**client, site.tenant())
             .await?
             .filter(|site| site.enabled);
-        drop(client);
-        Ok(self.with_logo(found).await)
+        Ok(self.with_logo(db, found).await)
     }
 
     /// The signed-in customer's own portal site, for its layout and links;
     /// the host refuses the portal's pages while it is off.
-    pub async fn site_of(&self, portal: &PortalScope) -> Result<Option<Site>> {
-        let client = self.db.get().await?;
+    pub async fn site_of(&self, db: &Db, portal: &PortalScope) -> Result<Option<Site>> {
+        let client = db.get().await?;
         let site = site_of_tenant(&**client, portal.scope().tenant()).await?;
-        Ok(self.with_logo(site).await)
+        Ok(self.with_logo(db, site).await)
     }
-    pub(crate) async fn with_logo(&self, site: Option<Site>) -> Option<Site> {
+    pub(crate) async fn with_logo(&self, db: &Db, site: Option<Site>) -> Option<Site> {
         let mut site = site?;
-        site.logo_url = self.logo_url(&site).await;
+        site.logo_url = self.logo_url(db, &site).await;
         Some(site)
     }
 
@@ -657,10 +661,12 @@ impl PortalService {
             bilibi_mail::reference(crate::delivery::REFERENCE_KIND, &invitation.id.to_string()),
         ));
         let (mailer, id, desk) = (self.mailer.clone(), invitation.id, self.delivery.clone());
+        let background = self.background.clone();
         tx.after_commit(move || {
-            tokio::spawn(async move {
+            background.spawn("a customer invitation email", move |mut unit| async move {
+                let db = &mut unit;
                 if let Err(error) = mailer
-                    .deliver_linked_for(tenant, &message, Some(&link))
+                    .deliver_linked_for(db, tenant, &message, Some(&link))
                     .await
                 {
                     bilibi_module_registry::server_log!(
@@ -669,7 +675,7 @@ impl PortalService {
                     );
                     // The relay refused it: staff are told, and can invite again.
                     if let Err(error) = desk
-                        .record(id, None, crate::delivery::Failure::Undelivered)
+                        .record(db, id, None, crate::delivery::Failure::Undelivered)
                         .await
                     {
                         bilibi_module_registry::server_log!(
@@ -825,13 +831,14 @@ impl PortalService {
     /// another site's links are all `None`.
     pub async fn open_invitation(
         &self,
+        db: &Db,
         site: &bilibi_public::PublicScope,
         token: &str,
     ) -> Result<Option<OpenInvitation>> {
         if !token_shaped(token) {
             return Ok(None);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(client
             .query_opt(
                 "SELECT i.name,i.email FROM customer_invitations i JOIN public_sites s ON s.tenant_id=i.tenant_id JOIN tenants t ON t.id=i.tenant_id WHERE s.enabled AND i.token_hash=$1 AND s.tenant_id=$2 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>now() AND t.deleted_at IS NULL AND t.status='active'",
@@ -850,6 +857,7 @@ impl PortalService {
     /// customer then signs in at the portal; no session is made here.
     pub async fn accept(
         &self,
+        db: &mut Db,
         site: &bilibi_public::PublicScope,
         token: &str,
         name: &str,
@@ -867,7 +875,7 @@ impl PortalService {
                     .collect(),
             ));
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let hash = digest(token);
         let row = client
             .query_opt(
@@ -881,7 +889,7 @@ impl PortalService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, PRINCIPAL, "core.portal.invitation.accept"),
             )
             .await?;

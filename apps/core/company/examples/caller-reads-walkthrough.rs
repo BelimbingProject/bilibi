@@ -7,7 +7,8 @@ use bilibi_company::{
     preview_create, relationship_role_by_code, CompanyService, CreateOutcome, DuplicateQuery,
     NewCompany, TypeOutcome,
 };
-use bilibi_database::{pool, Error, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_party::{CalendarDate, EffectiveDates, PartyId, RelationshipInput};
 use bilibi_tenancy::{PartyProofs, Scope};
 use std::{sync::Arc, time::Duration};
@@ -33,12 +34,12 @@ fn period(from: Option<&str>, to: Option<&str>) -> Result<EffectiveDates, Failur
         to.map(day).transpose()?,
     )?)
 }
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 
 #[tokio::main]
@@ -48,17 +49,19 @@ async fn main() -> Result<(), Failure> {
             "set BILIBI_CALLER_READS=disposable on a freshly migrated disposable DB".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:43231")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43231")?;
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let manager = login(&app, "manager@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
-    let admin = login(&app, "admin@example.test").await?;
-    let other = login(&app, "manager@other.example.test").await?;
+    grants.reconcile(db).await?;
+    let manager = login(db, &app, "manager@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let other = login(db, &app, "manager@other.example.test").await?;
     let source = manager.current_company().ok_or("no fixture company")?;
     let companies = app
         .services
@@ -70,9 +73,7 @@ async fn main() -> Result<(), Failure> {
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let proofs = app.services.get::<PartyProofs>("base/tenancy.parties")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let role = relationship_role_by_code(&**client, &manager, "customer")
         .await?
         .ok_or("customer role missing")?;
@@ -225,7 +226,7 @@ async fn main() -> Result<(), Failure> {
             .as_ref()
             .is_some_and(|rows| rows.iter().all(|c| c.id != created.id)),
     )?;
-    drop(observer);
+    db.release();
     let settings = app
         .services
         .get::<bilibi_settings::Settings>("base/settings.store")?;
@@ -305,10 +306,11 @@ async fn main() -> Result<(), Failure> {
             &[&manager.tenant(), &created.id, &link.id.get()],
         ).await?.get(0),
     )?;
-    drop(observer);
+    db.release();
     drop(client);
 
-    let CreateOutcome::Created(created) = companies.create_company(&manager, &new).await? else {
+    let CreateOutcome::Created(created) = companies.create_company(db, &manager, &new).await?
+    else {
         return Err("persistent company create refused".into());
     };
     let company = created.organisation_id()?;
@@ -317,7 +319,8 @@ async fn main() -> Result<(), Failure> {
         target: owner,
         ..input
     };
-    let TypeOutcome::Saved(link) = companies.assign_relationship(&manager, &input).await? else {
+    let TypeOutcome::Saved(link) = companies.assign_relationship(db, &manager, &input).await?
+    else {
         return Err("persistent relationship refused".into());
     };
     let client = db.get().await?;
@@ -328,9 +331,10 @@ async fn main() -> Result<(), Failure> {
         .query_one("SELECT CURRENT_DATE::text", &[])
         .await?
         .get(0);
-    drop(client);
+    db.release();
     let TypeOutcome::Saved(dated) = companies
         .assign_relationship(
+            db,
             &manager,
             &RelationshipInput {
                 role_id: vendor.id,
@@ -349,9 +353,10 @@ async fn main() -> Result<(), Failure> {
             .await?
             .is_none(),
     )?;
-    drop(client);
+    db.release();
     let dated = companies
         .update_relationship(
+            db,
             &manager,
             dated.id,
             &bilibi_company::RelationshipUpdate {
@@ -367,9 +372,10 @@ async fn main() -> Result<(), Failure> {
             .await?
             .is_none(),
     )?;
-    drop(client);
+    db.release();
     companies
         .update_relationship(
+            db,
             &manager,
             dated.id,
             &bilibi_company::RelationshipUpdate {
@@ -385,9 +391,10 @@ async fn main() -> Result<(), Failure> {
             .await?
             .is_some(),
     )?;
-    drop(client);
+    db.release();
     let primary = addresses
         .create_and_attach(
+            db,
             &manager,
             owner,
             &AddressInput {
@@ -404,6 +411,7 @@ async fn main() -> Result<(), Failure> {
         .await?;
     let billing = addresses
         .create_and_attach(
+            db,
             &manager,
             owner,
             &AddressInput {
@@ -466,10 +474,11 @@ async fn main() -> Result<(), Failure> {
         .await?
         .is_none(),
     )?;
-    drop(client);
+    db.release();
 
     let billing_primary = addresses
         .create_and_attach(
+            db,
             &manager,
             owner,
             &AddressInput {
@@ -492,12 +501,14 @@ async fn main() -> Result<(), Failure> {
             .await?
             .is_some_and(|a| a.address.id == billing_primary.address.id),
     )?;
-    drop(client);
+    db.release();
 
     let restrictions = app
         .services
         .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?;
-    restrictions.put(&admin, "addresses", "phone", &[2]).await?;
+    restrictions
+        .put(db, &admin, "addresses", "phone", &[2])
+        .await?;
     let client = db.get().await?;
     let masked = billing_address(&**client, &viewer, owner, &day("2024-06-01")?)
         .await?
@@ -507,19 +518,17 @@ async fn main() -> Result<(), Failure> {
         masked.address.address.phone.is_none()
             && masked.address.restricted.contains(&"phone".to_owned()),
     )?;
-    drop(client);
+    db.release();
 
     let matching = NewCompany {
         code: Some(format!("match-{stamp}")),
         ..new.clone()
     };
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let preview = preview_create(&**client, &manager, &matching)
         .await?
         .map_err(|errors| format!("persistent preview: {errors:?}"))?;
-    let service = companies.create_matches(&manager, &matching).await?;
+    let service = companies.create_matches(db, &manager, &matching).await?;
     let found = duplicates(&**client, &manager, &DuplicateQuery::from(&matching)).await?;
     prove(
         "public preview, standalone lookup and page service return identical candidates",
@@ -531,6 +540,7 @@ async fn main() -> Result<(), Failure> {
     drop(client);
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             bilibi_company::LIST,
@@ -552,12 +562,13 @@ async fn main() -> Result<(), Failure> {
             Err(Error::Forbidden)
         ),
     )?;
-    drop(client);
+    db.release();
     grants
-        .set_direct(&admin, manager.user(), bilibi_company::LIST, None)
+        .set_direct(db, &admin, manager.user(), bilibi_company::LIST, None)
         .await?;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             bilibi_company::CREATE,
@@ -575,12 +586,12 @@ async fn main() -> Result<(), Failure> {
             Err(Error::Forbidden)
         ),
     )?;
-    drop(client);
+    db.release();
     grants
-        .set_direct(&admin, manager.user(), bilibi_company::CREATE, None)
+        .set_direct(db, &admin, manager.user(), bilibi_company::CREATE, None)
         .await?;
     restrictions
-        .put(&admin, "companies", "registration_number", &[1])
+        .put(db, &admin, "companies", "registration_number", &[1])
         .await?;
     let client = db.get().await?;
     let restricted = preview_create(&**client, &manager, &matching)
@@ -590,9 +601,9 @@ async fn main() -> Result<(), Failure> {
         "restricted create field remains a page-compatible field refusal",
         restricted.iter().any(|e| e.field == "registration_number"),
     )?;
-    drop(client);
+    db.release();
     restrictions
-        .remove(&admin, "companies", "registration_number")
+        .remove(db, &admin, "companies", "registration_number")
         .await?;
     let registry = app
         .services
@@ -606,15 +617,18 @@ async fn main() -> Result<(), Failure> {
 
     // Every task holds a connection before any read begins. A nested pool
     // acquisition would exhaust the pool and the deadline would fail this run.
-    let count = db.status().max_size;
+    // The walkthrough's own unit gives its connection back first: every slot
+    // is one task's unit of work.
+    db.release();
+    let count = pool.status().max_size;
     let barrier = Arc::new(Barrier::new(count));
     let mut tasks = JoinSet::new();
     for _ in 0..count {
-        let (db, barrier, scope) = (db.clone(), barrier.clone(), manager.clone());
+        let (mut db, barrier, scope) = (pool.open(), barrier.clone(), manager.clone());
         let role = role.id;
         let matching = matching.clone();
         tasks.spawn(async move {
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             let tx = client.transaction().await?;
             barrier.wait().await;
             let read: &dyn bilibi_tenancy::ReadClient = &*tx;
@@ -657,7 +671,7 @@ async fn main() -> Result<(), Failure> {
     println!("PASS: {count} concurrent transactions at pool size {count}, all reads and public/agent create previews completed");
 
     companies
-        .retire_relationship_role(&manager, role.id, role.version, None)
+        .retire_relationship_role(db, &manager, role.id, role.version, None)
         .await?;
     let client = db.get().await?;
     prove(
@@ -669,9 +683,9 @@ async fn main() -> Result<(), Failure> {
                 .await?
                 .is_some(),
     )?;
-    drop(client);
+    db.release();
     companies
-        .unlink_relationship(&manager, link.id, link.version)
+        .unlink_relationship(db, &manager, link.id, link.version)
         .await?;
     let client = db.get().await?;
     prove(
@@ -680,9 +694,10 @@ async fn main() -> Result<(), Failure> {
             .await?
             .is_none(),
     )?;
-    drop(client);
+    db.release();
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             bilibi_company::VIEW,
@@ -691,6 +706,7 @@ async fn main() -> Result<(), Failure> {
         .await?;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             "admin.address.view",
@@ -718,12 +734,12 @@ async fn main() -> Result<(), Failure> {
             Err(Error::Forbidden)
         ),
     )?;
-    drop(client);
+    db.release();
     grants
-        .set_direct(&admin, manager.user(), bilibi_company::VIEW, None)
+        .set_direct(db, &admin, manager.user(), bilibi_company::VIEW, None)
         .await?;
     grants
-        .set_direct(&admin, manager.user(), "admin.address.view", None)
+        .set_direct(db, &admin, manager.user(), "admin.address.view", None)
         .await?;
     println!(
         "Inspect company {} and its addresses in the running app.",

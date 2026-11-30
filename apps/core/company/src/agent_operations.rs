@@ -27,21 +27,8 @@ use bilibi_database::{Db, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::{OrganisationDirectory, Scope};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 
-/// Handlers are static; the pool they read through is bound once by the
-/// `core/company.companies` service factory. An unbound handler refuses.
-static DB: OnceLock<Db> = OnceLock::new();
-pub fn bind(db: Db) -> bilibi_module_registry::Result<()> {
-    DB.set(db).map_err(|_| {
-        bilibi_module_registry::RegistryError::Service("duplicate company agent binding".into())
-    })
-}
-fn db() -> bilibi_agent_api::Result<&'static Db> {
-    DB.get().ok_or(bilibi_agent_api::Error::Backend(
-        bilibi_database::Error::Internal,
-    ))
-}
 fn invalid(errors: Vec<FieldError>) -> bilibi_agent_api::Error {
     let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for error in errors {
@@ -125,9 +112,13 @@ impl ReadHandler for List {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    fn call<'a>(
+    /// The search opens its own bounded, repeatable-read transaction.
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        db: &'a mut Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
@@ -143,8 +134,8 @@ impl ReadHandler for List {
             // pooled connection held for as long as it takes. Not read-only:
             // the capability check logs its decision, kept unless the
             // database itself failed.
-            let mut pooled = db()?.get().await.map_err(bilibi_database::Error::from)?;
-            let client: &mut tokio_postgres::Client = &mut pooled;
+            let client: &mut tokio_postgres::Client =
+                db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let tx = client
                 .build_transaction()
                 .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -209,15 +200,15 @@ impl ReadHandler for Reachable {
     }
     fn call<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         _input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let client = db()?.get().await.map_err(bilibi_database::Error::from)?;
-            bilibi_authz::authorize_key(&**client, scope, VIEW).await?;
+            let client = client.sql_client().await?;
+            bilibi_authz::authorize_key(client, scope, VIEW).await?;
             let companies = organisation::Directory
-                .reachable(&**client, scope)
+                .reachable(client, scope)
                 .await?
                 .into_iter()
                 .map(|company| {
@@ -302,21 +293,25 @@ impl ReadHandler for Lookup {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    fn call<'a>(
+    /// Matching runs in a transaction of its own, under its timeout.
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        db: &'a mut Db,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let mut client = db()?.get().await.map_err(bilibi_database::Error::from)?;
+            let client: &mut tokio_postgres::Client =
+                db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let value = match self {
                 Self::Duplicates => {
                     let query = serde_json::from_value(input.clone())
                         .map_err(|_| bilibi_database::Error::Invalid)?;
                     // In a transaction, so matching runs under its timeout.
-                    let raw: &mut tokio_postgres::Client = &mut client;
-                    let tx = raw
+                    let tx = client
                         .transaction()
                         .await
                         .map_err(bilibi_database::Error::from)?;
@@ -325,7 +320,7 @@ impl ReadHandler for Lookup {
                 }
                 Self::Hierarchy => serde_json::to_value(
                     crate::hierarchy::hierarchy(
-                        &**client,
+                        &*client,
                         scope,
                         input["company_id"]
                             .as_i64()

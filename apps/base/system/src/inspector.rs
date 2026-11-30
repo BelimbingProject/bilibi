@@ -2,6 +2,7 @@
 //! ancestor does not change the Allowed column: that is the item's own rule.
 use super::{render, Pages, MENU_VIEW};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_menu::Requirement;
 use bilibi_module_registry::contributions::Method;
@@ -69,8 +70,8 @@ impl Inspector {
             .map_err(|_| Error::Internal)?,
         })
     }
-    pub(super) async fn body(&mut self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    pub(super) async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let allowed = bilibi_authz::effective_capabilities(&**client, scope).await?;
         let all = self.pages.menu.items();
         let sources: BTreeSet<_> = all.iter().map(|item| item.provenance.module).collect();
@@ -235,7 +236,9 @@ impl Inspector {
 impl LiveState<Scope, Error> for Inspector {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.pages.authorize(request.scope, MENU_VIEW).await?;
+            self.pages
+                .authorize(request.db, request.scope, MENU_VIEW)
+                .await?;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
@@ -256,7 +259,7 @@ impl LiveState<Scope, Error> for Inspector {
                     _ => return Err(Error::Invalid),
                 },
             }
-            let html = self.body(request.scope).await?;
+            let html = self.body(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.list.to_params(),

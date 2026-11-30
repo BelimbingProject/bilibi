@@ -1,7 +1,7 @@
 //! A real discovered record host for the reusable personal-contact panel.
 //! Use a migrated disposable database; it installs the walkthrough fixture. This is a manually
 //! operated app, with no fixtures, test runner, mocks or assertions.
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::{
     contributions::{Access, Method, Route, ROUTES},
     Contribution, Layer, Module, Provenance, Service,
@@ -37,6 +37,7 @@ impl Page<Scope, Error> for Host {
             let mut state = self.state(request.path)?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope: request.scope.ok_or(Error::Unauthorized)?,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -60,7 +61,9 @@ impl Page<Scope, Error> for Host {
 impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.persons.read(request.scope, self.id).await?;
+            self.persons
+                .read(request.db, request.scope, self.id)
+                .await?;
             Ok(LiveBody { html: "<div id=\"contact-panel-host\" data-shared-ui><div id=\"contact-reference\" data-live-ignore></div></div>".into(), ..LiveBody::default() })
         })
     }
@@ -91,11 +94,14 @@ inventory::submit! { Contribution::new(ROUTES, "person.contact-reference", Prove
 }) }
 #[tokio::main]
 async fn main() -> Result<()> {
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:4499".into());
     let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4499".into());
-    let app = bilibi_web::App::new(db, &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|_| Error::Internal)?;

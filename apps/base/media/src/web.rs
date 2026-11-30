@@ -93,7 +93,6 @@ const INSTALLATION_NAME: &str = "branding.name";
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub media: Arc<Media>,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
@@ -301,6 +300,7 @@ impl Index {
     /// Run one quarantine contract as the page's person and say how it went.
     async fn act(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &'static str,
@@ -318,7 +318,7 @@ impl Index {
                 "base.media.quarantine.purge"
             },
         };
-        match self.pages.contracts.submit(&call, json!({"file_id": id})).await {
+        match self.pages.contracts.submit(db, &call, json!({"file_id": id})).await {
             Ok(_) if event == "rescan" => self.flash(
                 StatusKind::Success,
                 format!("{name} is being scanned again. It stays unavailable until the scanner calls it clean."),
@@ -349,7 +349,13 @@ impl Index {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.state.apply_filters(
@@ -377,7 +383,7 @@ impl Index {
                 // Gone since the list was drawn: the redraw shows that.
                 if let Some(row) = self.shown(value) {
                     let (id, name) = (row.id, display_name(row).to_owned());
-                    self.act(scope, credential, "rescan", id, &name).await?;
+                    self.act(db, scope, credential, "rescan", id, &name).await?;
                 }
             }
             "request_purge" => {
@@ -392,7 +398,7 @@ impl Index {
             "cancel_purge" => self.request = None,
             "purge" => {
                 if let Some(request) = self.request.take() {
-                    self.act(scope, credential, "purge", request.id, &request.name)
+                    self.act(db, scope, credential, "purge", request.id, &request.name)
                         .await?;
                 }
             }
@@ -401,9 +407,9 @@ impl Index {
         Ok(())
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
         let display = pages
             .display
@@ -658,10 +664,11 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => self.state = parse(values)?,
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -689,7 +696,7 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut index = Index::new(self.clone(), request.query)?;
-            let html = index.render(scope).await?;
+            let html = index.render(request.db, scope).await?;
             Ok(PageBody {
                 html,
                 live: true,

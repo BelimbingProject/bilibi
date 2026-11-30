@@ -1,7 +1,7 @@
 //! Manual running-service walkthrough. Explicit disposable DB only; prints real
 //! outcomes and durable state for inspection. No assertions or test harness.
 use bilibi_artifacts::{Artifacts, Operation, Owner, Reference};
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_module_registry::Services;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
@@ -9,10 +9,7 @@ use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 use serde_json::json;
 use std::{
     os::unix::fs::PermissionsExt,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 use tokio_postgres::Client;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -94,12 +91,21 @@ async fn main() -> Result<()> {
     let root = std::env::var("BILIBI_ARTIFACTS_DEMO_ROOT")?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -107,7 +113,7 @@ async fn main() -> Result<()> {
     services.install(&modules)?;
     let store = services.get::<Artifacts>("base/artifacts.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let actor = authentication
         .authenticate(&**client, 1, 1, "walkthrough".into())
         .await?;
@@ -126,9 +132,9 @@ async fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("recover") {
         show(
             "separate-process recovery",
-            documents.recover(&mut client, 100).await,
+            documents.recover(client, 100).await,
         );
-        inventory(&client, &root).await?;
+        inventory(client, &root).await?;
         return Ok(());
     }
     std::fs::create_dir_all(&root)?;
@@ -142,7 +148,7 @@ async fn main() -> Result<()> {
     ] {
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 actor.mutation_context("artifacts.walkthrough.configure"),
             )
             .await?;
@@ -153,13 +159,13 @@ async fn main() -> Result<()> {
     }
     println!("== private publication and integrity");
     let original = documents
-        .put(&mut client, reference(), b"private receipt", "text/plain")
+        .put(client, reference(), b"private receipt", "text/plain")
         .await?;
     println!("published {}", original.id);
     show(
         "authorized read",
         documents
-            .read(&mut client, &original.id)
+            .read(client, &original.id)
             .await
             .map(|d| (d.metadata.id, d.bytes.len())),
     );
@@ -167,7 +173,7 @@ async fn main() -> Result<()> {
         "same-tenant unauthorized actor",
         store
             .for_owner(&peer, company, &owner)
-            .read(&mut client, &original.id)
+            .read(client, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -175,7 +181,7 @@ async fn main() -> Result<()> {
         "cross-tenant read",
         store
             .for_owner(&other, company, &owner)
-            .read(&mut client, &original.id)
+            .read(client, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -183,7 +189,7 @@ async fn main() -> Result<()> {
         "same-owner-id substitute adapter",
         store
             .for_owner(&actor, company, &Substitute)
-            .read(&mut client, &original.id)
+            .read(client, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -193,7 +199,7 @@ async fn main() -> Result<()> {
     show(
         "owner revoked after publication",
         documents
-            .read(&mut client, &original.id)
+            .read(client, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -205,7 +211,7 @@ async fn main() -> Result<()> {
     show(
         "tampered content",
         documents
-            .read(&mut client, &original.id)
+            .read(client, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -214,14 +220,14 @@ async fn main() -> Result<()> {
     show(
         "permissive file mode",
         documents
-            .read(&mut client, &original.id)
+            .read(client, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     println!("== checked read crossing its expiry");
     let brief = documents
-        .put_expiring(&mut client, reference(), b"brief export", "text/plain", 1)
+        .put_expiring(&mut *client, reference(), b"brief export", "text/plain", 1)
         .await?;
     // Fixture-only: bring the deadline to three seconds from now.
     client
@@ -240,21 +246,21 @@ async fn main() -> Result<()> {
     show(
         "checked read before the deadline",
         documents
-            .read_checked(&mut client, &brief.id, &0.0, waits)
+            .read_checked(client, &brief.id, &0.0, waits)
             .await
             .map(|d| d.bytes.len()),
     );
     show(
         "checked read begun before the deadline, check ends after it",
         documents
-            .read_checked(&mut client, &brief.id, &4.0, waits)
+            .read_checked(client, &brief.id, &4.0, waits)
             .await
             .map(|d| d.bytes.len()),
     );
     show(
         "plain read after the deadline",
         documents
-            .read(&mut client, &brief.id)
+            .read(client, &brief.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -274,12 +280,7 @@ async fn main() -> Result<()> {
     show(
         "writer root becomes unavailable",
         documents
-            .put(
-                &mut client,
-                reference(),
-                b"failed FS publication",
-                "text/plain",
-            )
+            .put(client, reference(), b"failed FS publication", "text/plain")
             .await,
     );
     owner.fail_write.store(0, Ordering::SeqCst);
@@ -289,12 +290,7 @@ async fn main() -> Result<()> {
     show(
         "publication audit rollback",
         documents
-            .put(
-                &mut client,
-                reference(),
-                b"failed DB publication",
-                "text/plain",
-            )
+            .put(client, reference(), b"failed DB publication", "text/plain")
             .await,
     );
     client.batch_execute("DROP TRIGGER walkthrough_artifact_fail ON base_audit_actions; DROP FUNCTION walkthrough_artifact_fail(); DROP TRIGGER walkthrough_artifact_age ON base_artifacts; DROP FUNCTION walkthrough_artifact_age();").await?;
@@ -303,7 +299,7 @@ async fn main() -> Result<()> {
     show(
         "read with unavailable audit",
         documents
-            .read(&mut client, &original.id)
+            .read(client, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -312,12 +308,12 @@ async fn main() -> Result<()> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500))?;
     show(
         "delete with unavailable root",
-        documents.delete(&mut client, &original.id).await,
+        documents.delete(client, &original.id).await,
     );
     show(
         "tombstoned read",
         documents
-            .read(&mut client, &original.id)
+            .read(client, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -325,7 +321,7 @@ async fn main() -> Result<()> {
     println!("== database failure after successful unlink");
     let unlinked = documents
         .put(
-            &mut client,
+            client,
             reference(),
             b"purge rollback document",
             "text/plain",
@@ -334,7 +330,7 @@ async fn main() -> Result<()> {
     client.batch_execute("CREATE FUNCTION walkthrough_artifact_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.purge' THEN RAISE EXCEPTION 'fixture purge audit outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_fail();").await?;
     show(
         "purge audit rollback after unlink",
-        documents.delete(&mut client, &unlinked.id).await,
+        documents.delete(client, &unlinked.id).await,
     );
     client.batch_execute("DROP TRIGGER walkthrough_artifact_fail ON base_audit_actions; DROP FUNCTION walkthrough_artifact_fail();").await?;
     client
@@ -342,22 +338,17 @@ async fn main() -> Result<()> {
         .await?;
     show(
         "maintenance denied before candidate selection",
-        documents.recover(&mut client, 100).await,
+        documents.recover(client, 100).await,
     );
     client
         .execute("UPDATE walkthrough_artifact_tickets SET open=true", &[])
         .await?;
     // A ready control document must survive recovery.
     let control = documents
-        .put(
-            &mut client,
-            reference(),
-            b"ready control document",
-            "text/plain",
-        )
+        .put(client, reference(), b"ready control document", "text/plain")
         .await?;
     println!("control artifact {}", control.id);
     println!("== pending durable states; run again with recover");
-    inventory(&client, &root).await?;
+    inventory(client, &root).await?;
     Ok(())
 }

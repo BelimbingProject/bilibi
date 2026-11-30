@@ -174,21 +174,33 @@ pub type ChannelFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 
 
 /// The conversation behind a visitor session. The host proves the origin, the
 /// token and the limits; every method here is the Domain's own decision.
+/// `db` is the unit of work the host opened for this step (ADR 36): read and
+/// write the Domain's own records through it, never through a pool.
 /// `Forbidden`, `Unauthorized` and `NotFound` reach the visitor as one
 /// refusal, `Invalid` as a rejected value, anything else as unavailable.
 pub trait VisitorChannel: Send + Sync {
     /// The site a page named, from the Domain's own records, or `None`. Asked
     /// before any session exists and again each time one is used, so a site
     /// the Domain closed or a removed origin stops its sessions at once.
-    fn site<'a>(&'a self, key: &'a str) -> ChannelFuture<'a, Option<Site>>;
+    fn site<'a>(
+        &'a self,
+        db: &'a mut bilibi_database::Db,
+        key: &'a str,
+    ) -> ChannelFuture<'a, Option<Site>>;
     /// A new visitor on an allow-listed origin: start (or find) the
     /// conversation and return its subject (at most 128 printable
     /// characters).
-    fn admit<'a>(&'a self, site: &'a Site, hello: &'a Hello) -> ChannelFuture<'a, String>;
+    fn admit<'a>(
+        &'a self,
+        db: &'a mut bilibi_database::Db,
+        site: &'a Site,
+        hello: &'a Hello,
+    ) -> ChannelFuture<'a, String>;
     /// One frame from the visitor. The reply, if any, goes to the visitor as
     /// the acknowledgement of that frame.
     fn receive<'a>(
         &'a self,
+        db: &'a mut bilibi_database::Db,
         scope: &'a VisitorScope,
         frame: Frame,
     ) -> ChannelFuture<'a, Option<Value>>;
@@ -200,6 +212,7 @@ pub trait VisitorChannel: Send + Sync {
     /// conversation, and an unknown one means everything.
     fn since<'a>(
         &'a self,
+        db: &'a mut bilibi_database::Db,
         scope: &'a VisitorScope,
         cursor: Option<&'a str>,
     ) -> ChannelFuture<'a, Outbox>;

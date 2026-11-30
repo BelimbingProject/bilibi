@@ -39,6 +39,9 @@ cargo metadata --format-version 1 >/dev/null
 python3 scripts/discover-modules.py --pin
 cat .local/composition/manifest.txt
 
+step 'Only hosts reach the process pool (ADR 36)'
+python3 scripts/db-hosts.py
+
 if [[ "$phase" != build ]]; then
   step "Format and lint every workspace member (profile: ${build})"
   cargo fmt --all -- --check

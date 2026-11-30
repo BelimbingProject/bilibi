@@ -13,7 +13,7 @@ use bilibi_artifacts::{
     PdfOptions, PdfOwner, PdfRequest, QueuedPdfOwner, Reference, RenderFuture, Rendered,
     RequestFuture, Secret, RENDER_WORKER,
 };
-use bilibi_database::{pool, Change, Db, MutationBoundary};
+use bilibi_database::{Change, Db, MutationBoundary};
 use bilibi_module_registry::{Contribution, Module, Provenance, Service};
 use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{
@@ -39,9 +39,7 @@ const WORKER: &str = "pdf-queue-specimen/render";
 const MARKER: &str = "CONFIDENTIAL-STATEMENT-7421";
 const PASSWORD: &str = "correct horse battery 8317";
 
-struct Statements {
-    db: Db,
-}
+struct Statements {}
 impl Owner for Statements {
     fn owner_id(&self) -> &'static str {
         "walkthrough.queued-pdf"
@@ -67,6 +65,7 @@ impl Owner for Statements {
 impl HtmlOwner for Statements {
     fn render_html<'a>(
         &'a self,
+        _: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Scope,
         _: OrganisationId,
         reference: &'a Reference,
@@ -85,6 +84,7 @@ impl HtmlOwner for Statements {
 impl PdfOwner for Statements {
     fn render_pdf<'a>(
         &'a self,
+        _: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Scope,
         _: OrganisationId,
         reference: &'a Reference,
@@ -105,13 +105,13 @@ impl QueuedPdfOwner for Statements {
     }
     fn pdf_request<'a>(
         &'a self,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Execution,
         _: OrganisationId,
         reference: &'a Reference,
         request_id: &'a str,
     ) -> RequestFuture<'a> {
         Box::pin(async move {
-            let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
             let row = client
                 .query_opt("SELECT mode,password,revoke FROM walkthrough_pdf_requests WHERE request_id=$1 AND subject=$2", &[&request_id, &reference.subject])
                 .await?
@@ -130,8 +130,10 @@ impl QueuedPdfOwner for Statements {
                 options = options.password(Secret::new(password)?, None);
             }
             if row.get::<_, bool>("revoke") {
-                // Permission disappears after the data was selected.
-                client
+                // Permission disappears after the data was selected: an
+                // operator elsewhere revokes it, on a connection of their own.
+                bilibi_walkthrough_fixture::checking()
+                    .await?
                     .execute(
                         "DELETE FROM walkthrough_pdf_subjects WHERE subject='statement-1'",
                         &[],
@@ -148,13 +150,14 @@ impl QueuedPdfOwner for Statements {
     }
     fn pdf_rendered<'a>(
         &'a self,
+        db: &'a mut bilibi_database::Db,
         execution: &'a Execution,
         _: OrganisationId,
         _: &'a Reference,
         rendered: Rendered,
     ) -> CompletionFuture<'a> {
         Box::pin(async move {
-            let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let (request, artifact, job) = (
                 rendered.request_id.clone(),
                 rendered.artifact.document.id.clone(),
@@ -166,9 +169,7 @@ impl QueuedPdfOwner for Statements {
                 rendered.artifact.to_map()
             );
             // Fenced by the job's lease; the request ID is the idempotency key.
-            let mut tx = execution
-                .begin(&mut client, "walkthrough.pdf.completed")
-                .await?;
+            let mut tx = execution.begin(client, "walkthrough.pdf.completed").await?;
             let key = request.clone();
             tx.mutate(move |sql| Box::pin(async move {
                 sql.execute("INSERT INTO walkthrough_pdf_completions(request_id,artifact_id,job_id,deliveries) VALUES($1,$2,$3,1) ON CONFLICT (request_id) DO UPDATE SET deliveries=walkthrough_pdf_completions.deliveries+1", &[&key,&artifact,&job]).await?;
@@ -198,8 +199,7 @@ inventory::submit! { Module {
     dependencies: &["base/artifacts", "base/database", "base/queue"], migrations: &[],
     services: &[Service { id: "extensions/pdf_queue_specimen.render", factory: |services| {
         let artifacts = services.get::<Artifacts>("base/artifacts.store")?;
-        let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
-        Ok(Arc::new(artifacts.pdf_handler(Arc::new(Statements { db }))))
+        Ok(Arc::new(artifacts.pdf_handler(Arc::new(Statements { }))))
     } }],
 } }
 
@@ -277,8 +277,10 @@ async fn main() -> Result<()> {
     std::fs::create_dir_all(&out)?;
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let port: u16 = std::env::var("BILIBI_PDF_DEMO_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
@@ -286,7 +288,7 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     // The development origin includes the listener port because the Host guard is exact.
     let origin = format!("http://127.0.0.1:{port}");
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let store_service = app.services.get::<Artifacts>("base/artifacts.store")?;
     let queue = app.services.get::<Queue>("base/queue.store")?;
     let boundary = app
@@ -299,9 +301,7 @@ async fn main() -> Result<()> {
     let router = bilibi_web::staff_router(app.clone());
     tokio::spawn(async move { axum::serve(listener, router).await });
 
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     client.batch_execute("CREATE TABLE IF NOT EXISTS walkthrough_pdf_subjects(subject text PRIMARY KEY,tenant_id bigint,company_id bigint,account_id bigint);
         CREATE TABLE IF NOT EXISTS walkthrough_pdf_requests(request_id text PRIMARY KEY,subject text NOT NULL,mode text NOT NULL,password text,fail_after int NOT NULL DEFAULT 0,revoke boolean NOT NULL DEFAULT false);
         CREATE TABLE IF NOT EXISTS walkthrough_pdf_completions(request_id text PRIMARY KEY,artifact_id text NOT NULL,job_id bigint NOT NULL,deliveries int NOT NULL);
@@ -316,35 +316,29 @@ async fn main() -> Result<()> {
         .authenticate(&**client, 1, 2, "walkthrough".into())
         .await?;
     let company = OrganisationId::new(1).map_err(|_| "invalid company")?;
-    let owner = Statements { db: db.clone() };
+    let owner = Statements {};
     let reference = || Reference {
         subject: "statement-1".into(),
         kind: "statement".into(),
     };
 
-    let configure = |key: &'static str, value: Value| {
-        let (settings, boundary, actor, db) = (
-            settings.clone(),
-            boundary.clone(),
-            actor.clone(),
-            db.clone(),
-        );
-        async move {
-            let mut client = db.get().await?;
-            let mut tx = boundary
-                .begin(
-                    &mut client,
-                    actor.mutation_context("artifacts.walkthrough.configure"),
-                )
-                .await?;
-            let result = settings
-                .put(&mut tx, &actor, Target::Global, key, value)
-                .await;
-            if result.is_ok() {
-                tx.commit().await?;
-            }
-            Result::Ok(result.map_err(|error| error.to_string()))
+    let configure = async |db: &mut Db, key: &'static str, value: Value| {
+        let (settings, boundary, actor) = (settings.clone(), boundary.clone(), actor.clone());
+
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                actor.mutation_context("artifacts.walkthrough.configure"),
+            )
+            .await?;
+        let result = settings
+            .put(&mut tx, &actor, Target::Global, key, value)
+            .await;
+        if result.is_ok() {
+            tx.commit().await?;
         }
+        Result::Ok(result.map_err(|error| error.to_string()))
     };
     println!("== Settings (operator-gated, validated)");
     for (key, value) in [
@@ -364,7 +358,7 @@ async fn main() -> Result<()> {
     ] {
         println!(
             "{key} = {value}: {:?}",
-            configure(key, value.clone()).await?
+            configure(db, key, value.clone()).await?
         );
     }
     show(
@@ -374,6 +368,7 @@ async fn main() -> Result<()> {
 
     let executor = Executor::from_services(
         &app.services,
+        &pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -387,47 +382,43 @@ async fn main() -> Result<()> {
 
     let documents = store_service.for_owner(&actor, company, &owner);
     // Enqueue in the owner's own transaction: request row, job and audit commit together.
-    let enqueue = |request: &'static str,
-                   mode: &'static str,
-                   password: Option<&'static str>,
-                   fail_after: i32,
-                   revoke: bool| {
-        let (boundary, actor, queue, store_service, db) = (
+    let enqueue = async |db: &mut Db,
+                         request: &'static str,
+                         mode: &'static str,
+                         password: Option<&'static str>,
+                         fail_after: i32,
+                         revoke: bool| {
+        let (boundary, actor, queue, store_service) = (
             boundary.clone(),
             actor.clone(),
             queue.clone(),
             store_service.clone(),
-            db.clone(),
         );
-        async move {
-            let owner = Statements { db: db.clone() };
-            let mut client = db.get().await?;
-            client.execute("INSERT INTO walkthrough_pdf_subjects VALUES('statement-1',1,1,1) ON CONFLICT DO NOTHING", &[]).await?;
-            let mut tx = boundary
-                .begin(
-                    &mut client,
-                    actor.mutation_context("walkthrough.pdf.enqueue"),
-                )
-                .await?;
-            let owned = store_service.for_owner(&actor, company, &owner);
-            let reference = Reference {
-                subject: "statement-1".into(),
-                kind: "statement".into(),
-            };
-            let _ = &queue;
-            let inserted = tx.mutate(move |sql| Box::pin(async move {
+
+        let owner = Statements {};
+        let client = db.get_mut().await?;
+        client.execute("INSERT INTO walkthrough_pdf_subjects VALUES('statement-1',1,1,1) ON CONFLICT DO NOTHING", &[]).await?;
+        let mut tx = boundary
+            .begin(client, actor.mutation_context("walkthrough.pdf.enqueue"))
+            .await?;
+        let owned = store_service.for_owner(&actor, company, &owner);
+        let reference = Reference {
+            subject: "statement-1".into(),
+            kind: "statement".into(),
+        };
+        let _ = &queue;
+        let inserted = tx.mutate(move |sql| Box::pin(async move {
                 sql.execute("INSERT INTO walkthrough_pdf_requests(request_id,subject,mode,password,fail_after,revoke) VALUES($1,'statement-1',$2,$3,$4,$5)", &[&request,&mode,&password,&fail_after,&revoke]).await?;
                 Ok(((), vec![Change {kind:"walkthrough.pdf.request".into(),id:1,old:Value::Null,new:json!({"request_id":request,"mode":mode})}]))
             })).await;
-            inserted?;
-            let job = owned.enqueue_pdf(&mut tx, &reference, request).await?;
-            tx.commit().await?;
-            Result::Ok(job.id())
-        }
+        inserted?;
+        let job = owned.enqueue_pdf(&mut tx, &reference, request).await?;
+        tx.commit().await?;
+        Result::Ok(job.id())
     };
 
     println!("== 1. queued inline render, AES-256 protected (password only in the owner's store)");
-    let job = enqueue("req-inline", "inline", Some(PASSWORD), 0, false).await?;
+    let job = enqueue(db, "req-inline", "inline", Some(PASSWORD), 0, false).await?;
     let args: String = client
         .query_one(
             "SELECT args::text FROM base_queue_jobs WHERE id=$1",
@@ -436,12 +427,10 @@ async fn main() -> Result<()> {
         .await?
         .get(0);
     println!("job {job} args (references only): {args}");
-    wait(&db, 1, job).await?;
+    wait(db, 1, job).await?;
     let done = client.query_one("SELECT artifact_id,deliveries FROM walkthrough_pdf_completions WHERE request_id='req-inline'", &[]).await?;
     let (artifact, deliveries): (String, i32) = (done.get(0), done.get(1));
-    let mut c2 = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut c2 = bilibi_walkthrough_fixture::checking().await?;
     let read = documents.read(&mut c2, &artifact).await?;
     let file = out.join("queued-inline-protected.pdf");
     std::fs::write(&file, &read.bytes)?;
@@ -476,8 +465,8 @@ async fn main() -> Result<()> {
 
     println!("== 2. queued signed-route (view) render and document-mode render, both protected");
     for (request, mode) in [("req-view", "view"), ("req-document", "document")] {
-        let job = enqueue(request, mode, Some(PASSWORD), 0, false).await?;
-        let status = wait(&db, 1, job).await?;
+        let job = enqueue(db, request, mode, Some(PASSWORD), 0, false).await?;
+        let status = wait(db, 1, job).await?;
         let artifact: String = client
             .query_one(
                 "SELECT artifact_id FROM walkthrough_pdf_completions WHERE request_id=$1",
@@ -503,8 +492,8 @@ async fn main() -> Result<()> {
     }
 
     println!("== 3. an unprotected queued render (no password) stays readable");
-    let job = enqueue("req-plain", "document", None, 0, false).await?;
-    wait(&db, 1, job).await?;
+    let job = enqueue(db, "req-plain", "document", None, 0, false).await?;
+    wait(db, 1, job).await?;
     let artifact: String = client
         .query_one(
             "SELECT artifact_id FROM walkthrough_pdf_completions WHERE request_id='req-plain'",
@@ -518,8 +507,8 @@ async fn main() -> Result<()> {
     println!("pdftotext: {}", tool("pdftotext", &[&file, "-"]));
 
     println!("== 4. completion callback commits its effect, then fails: the job retries");
-    let job = enqueue("req-retry", "document", Some(PASSWORD), 1, false).await?;
-    wait(&db, 1, job).await?;
+    let job = enqueue(db, "req-retry", "document", Some(PASSWORD), 1, false).await?;
+    wait(db, 1, job).await?;
     let row = client.query_one("SELECT deliveries,job_id FROM walkthrough_pdf_completions WHERE request_id='req-retry'", &[]).await?;
     let artifacts: i64 = client.query_one("SELECT count(*) FROM base_artifacts WHERE owner_id='walkthrough.queued-pdf' AND subject='statement-1' AND content_type='application/pdf'", &[]).await?.get(0);
     println!("business effect rows for req-retry: 1, deliveries={} (idempotent on request ID); {artifacts} PDF artifacts exist overall (the retried render stored its own)", row.get::<_, i32>(0));
@@ -532,8 +521,8 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
-    let job = enqueue("req-revoked", "document", Some(PASSWORD), 0, true).await?;
-    wait(&db, 1, job).await?;
+    let job = enqueue(db, "req-revoked", "document", Some(PASSWORD), 0, true).await?;
+    wait(db, 1, job).await?;
     let stored_after: i64 = client
         .query_one(
             "SELECT count(*) FROM base_artifacts WHERE owner_id='walkthrough.queued-pdf'",
@@ -547,7 +536,7 @@ async fn main() -> Result<()> {
     println!("== 6. protection unavailable: fails closed, never stores an unprotected copy");
     println!(
         "{:?}",
-        configure("pdf.qpdf.binary", json!(format!("{root}/missing-qpdf"))).await?
+        configure(db, "pdf.qpdf.binary", json!(format!("{root}/missing-qpdf"))).await?
     );
     show(
         "protection_available",
@@ -560,8 +549,8 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
-    let job = enqueue("req-nolib", "document", Some(PASSWORD), 0, false).await?;
-    wait(&db, 1, job).await?;
+    let job = enqueue(db, "req-nolib", "document", Some(PASSWORD), 0, false).await?;
+    wait(db, 1, job).await?;
     let stored_after: i64 = client
         .query_one(
             "SELECT count(*) FROM base_artifacts WHERE owner_id='walkthrough.queued-pdf'",
@@ -586,8 +575,8 @@ async fn main() -> Result<()> {
     let options = || -> Result<PdfOptions> {
         Ok(PdfOptions::default().password(Secret::new(PASSWORD)?, None))
     };
-    configure("pdf.qpdf.timeout_seconds", json!(1)).await??;
-    configure("pdf.qpdf.binary", json!(hang.display().to_string())).await??;
+    configure(db, "pdf.qpdf.timeout_seconds", json!(1)).await??;
+    configure(db, "pdf.qpdf.binary", json!(hang.display().to_string())).await??;
     let started = Instant::now();
     show(
         "hanging qpdf",
@@ -601,7 +590,7 @@ async fn main() -> Result<()> {
         started.elapsed().as_millis(),
         tool("pgrep", &["-f", "sleep 3141"])
     );
-    configure("pdf.qpdf.binary", json!(broken.display().to_string())).await??;
+    configure(db, "pdf.qpdf.binary", json!(broken.display().to_string())).await??;
     show(
         "failing qpdf",
         documents
@@ -609,8 +598,8 @@ async fn main() -> Result<()> {
             .await
             .map(|a| a.document.id),
     );
-    configure("pdf.qpdf.timeout_seconds", json!(20)).await??;
-    configure("pdf.qpdf.binary", json!(qpdf)).await??;
+    configure(db, "pdf.qpdf.timeout_seconds", json!(20)).await??;
+    configure(db, "pdf.qpdf.binary", json!(qpdf)).await??;
     println!(
         "leftover bilibi-pdf-* directories: {} (before the walkthrough: {before})",
         leftovers()

@@ -286,8 +286,8 @@ impl WriteHandler for Write {
                             identity::preview_retire(tx, scope, id(input)?, version(input)?).await
                         }
                         None => {
-                            let pooled = persons()?.db.get().await.map_err(Error::from)?;
-                            identity::preview_retire(&**pooled, scope, id(input)?, version(input)?)
+                            let pooled = client.sql_client().await?;
+                            identity::preview_retire(pooled, scope, id(input)?, version(input)?)
                                 .await
                         }
                     }
@@ -311,11 +311,11 @@ impl WriteHandler for Write {
                             .await?;
                         identity::preview_import_undo(tx, scope, person, version).await
                     } else {
-                        let pooled = service.db.get().await.map_err(Error::from)?;
+                        let pooled = client.sql_client().await?;
                         service
                             .bulk
                             .preview_undo(
-                                &**pooled,
+                                pooled,
                                 scope,
                                 "core/person.contacts",
                                 run,
@@ -323,7 +323,7 @@ impl WriteHandler for Write {
                                 version,
                             )
                             .await?;
-                        identity::preview_import_undo(&**pooled, scope, person, version).await
+                        identity::preview_import_undo(pooled, scope, person, version).await
                     }
                     .map_err(invalid)?;
                     json!({"summary":"Remove the unchanged contact created by this import", "person_id":old.id, "version":old.version})

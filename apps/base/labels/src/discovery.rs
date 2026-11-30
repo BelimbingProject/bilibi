@@ -47,7 +47,7 @@ pub(crate) fn bind(
         let reads_direct = !changes.reads.is_empty()
             && changes.reads.iter().all(|read| {
                 registry.operations.get(read.operation).is_some_and(|op| {
-                    matches!(op.definition.handler, Handler::Read(handler) if !handler.requires_transaction())
+                    matches!(op.definition.handler, Handler::Read(handler) if !handler.requires_transaction() && !handler.on_unit())
                 })
             });
         let valid = !changes.purpose.is_empty()

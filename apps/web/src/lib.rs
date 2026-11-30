@@ -39,6 +39,7 @@ use axum::{
     Router,
 };
 use bilibi_database::{Db, Error, Result};
+use bilibi_database_pool::Pool;
 use bilibi_ui::Document;
 use serde::Deserialize;
 use std::{collections::HashMap, sync::Arc};
@@ -67,7 +68,9 @@ pub struct App {
     public: Arc<bilibi_base::public::Public>,
     moved: Arc<routes::MovedRoutes>,
     credential_paths: Arc<CredentialPaths>,
-    pub db: Db,
+    /// The process pool: the host opens one unit of work per request,
+    /// live event, job attempt and command from it (ADR 36).
+    pub pool: Pool,
     pub origin: Arc<str>,
     pub site: Site,
     settings: Arc<bilibi_base::settings::Settings>,
@@ -99,16 +102,16 @@ impl App {
     /// Which instance this is, with the operator's label and colour
     /// (`bilibi_base::system::Instance::resolve`): what every page, consent
     /// page and agent answer names.
-    pub async fn instance(&self) -> Result<bilibi_base::system::Instance> {
-        let client = self.db.get().await?;
+    pub async fn instance(&self, db: &Db) -> Result<bilibi_base::system::Instance> {
+        let client = db.get().await?;
         bilibi_base::system::Instance::resolve(&self.settings, &**client).await
     }
     /// Public OAuth origin policy. Rechecked at issuance so a live role change
     /// cannot keep issuing tokens on a development HTTP origin.
     /// `Ok(false)` is a policy refusal; instance settings that cannot be read
     /// are an `Err`, so callers can report that separately.
-    pub async fn secure_origin(&self) -> Result<bool> {
-        let instance = self.instance().await?;
+    pub async fn secure_origin(&self, db: &Db) -> Result<bool> {
+        let instance = self.instance(db).await?;
         let uri: axum::http::Uri = self.origin.parse().map_err(|_| Error::Invalid)?;
         let host = uri.host().ok_or(Error::Invalid)?.trim_matches(['[', ']']);
         let loopback = host == "localhost"
@@ -125,20 +128,21 @@ impl App {
                     && uri.scheme_str() == Some("http")
                     && loopback)))
     }
-    pub fn new(db: Db, origin: &str) -> Result<Self> {
-        Self::build(db, origin, false)
+    pub fn new(pool: &Pool, origin: &str) -> Result<Self> {
+        Self::build(pool, origin, false)
     }
-    pub fn new_server(db: Db, origin: &str) -> Result<Self> {
-        Self::build(db, origin, true)
+    pub fn new_server(pool: &Pool, origin: &str) -> Result<Self> {
+        Self::build(pool, origin, true)
     }
-    fn build(db: Db, origin: &str, capture_logs: bool) -> Result<Self> {
+    fn build(pool: &Pool, origin: &str, capture_logs: bool) -> Result<Self> {
         let modules = modules()?;
         let mut services = bilibi_module_registry::Services::default();
-        services.provide("bootstrap.database", Arc::new(db))?;
+        // Modules get the named separate connections, never the pool (ADR 36).
+        services.provide("bootstrap.independent", Arc::new(pool.independent()))?;
+        services.provide("bootstrap.background", Arc::new(pool.background()))?;
         // What this program is made of, for Base Software's status and reviews.
         services.provide("bootstrap.composition", Arc::new(composition()))?;
         services.install(&modules)?;
-        let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
         let company = services.get("core/company.companies")?;
         let user = services.get("core/user.accounts")?;
         let security = services.get("base/security.guard")?;
@@ -181,7 +185,7 @@ impl App {
         let public = services.get(bilibi_base::public::SERVICE)?;
         let credential_paths = Arc::new(CredentialPaths::from_catalog(services.catalog()?)?);
         let api = Arc::new(api::Edge::new(&services)?);
-        let webhooks = Arc::new(webhooks::Boundary::bind(&services)?);
+        let webhooks = Arc::new(webhooks::Boundary::bind(&services, pool)?);
         let visitor = Arc::new(visitor::Boundary::bind(&services)?);
         let proxies = Arc::new(proxies::Proxies::new(&settings));
         Ok(Self {
@@ -191,7 +195,7 @@ impl App {
             public,
             moved,
             credential_paths,
-            db,
+            pool: pool.clone(),
             origin: origin.into(),
             site: Site::Staff,
             settings,
@@ -251,7 +255,7 @@ pub fn modules() -> Result<Vec<&'static bilibi_module_registry::Module>> {
 /// The product binary's boot check: the linked Domain and Extension descriptors
 /// must be exactly the mounted crates discovery found. Examples that link their
 /// own reference Extensions call `modules` instead.
-pub async fn verify_composition(db: &bilibi_database::Db) -> Result<()> {
+pub async fn verify_composition(db: &mut bilibi_database::Db) -> Result<()> {
     use bilibi_base::settings::{Definitions, Encryption, Settings};
 
     verify_descriptors()?;
@@ -264,7 +268,7 @@ pub async fn verify_composition(db: &bilibi_database::Db) -> Result<()> {
         Encryption::from_hex(None),
         Arc::default(),
     );
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     tx.execute(
         "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))",
@@ -357,18 +361,18 @@ pub fn status() -> String {
     text
 }
 
-pub async fn migrate(db: &Db) -> Result<bilibi_database::Migrated> {
+pub async fn migrate(db: &mut Db) -> Result<bilibi_database::Migrated> {
     bilibi_database::migrate(db, &modules()?).await
 }
 
 /// `media-cleanup` command: one tenant's abandoned private attachment drafts.
-pub async fn media_cleanup(db: &Db, tenant: i64, hours: u64) -> Result<()> {
-    media::cleanup(db, tenant, hours).await
+pub async fn media_cleanup(pool: &Pool, tenant: i64, hours: u64) -> Result<()> {
+    media::cleanup(pool, tenant, hours).await
 }
 
 /// `media-reconcile` command: files no row needs and assets whose file is gone.
-pub async fn media_reconcile(db: &Db) -> Result<()> {
-    media::reconcile(db).await
+pub async fn media_reconcile(pool: &Pool) -> Result<()> {
+    media::reconcile(pool).await
 }
 
 pub fn staff_router(app: App) -> Router {
@@ -825,10 +829,13 @@ async fn logout(
     headers: HeaderMap,
     Form(form): Form<Logout>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let bearer = token(&headers)?;
     let scope = {
-        let client = app.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         app.user.sessions.check(&**client, &bearer).await?
     };
     if scope.csrf != form.csrf {
@@ -836,12 +843,12 @@ async fn logout(
     }
     let destination = app
         .user
-        .external_logout_destination(&scope, &bearer)
+        .external_logout_destination(db, &scope, &bearer)
         .await
         .unwrap_or(None);
-    app.user.logout(&bearer, &form.csrf).await?;
+    app.user.logout(db, &bearer, &form.csrf).await?;
     let mut response = if let Some(destination) = destination {
-        auth::provider_signed_out(&app, &destination).await?
+        auth::provider_signed_out(db, &app, &destination).await?
     } else {
         Redirect::to("/").into_response()
     };
@@ -860,6 +867,9 @@ async fn upgrade(
     Query(options): Query<HashMap<String, String>>,
     ws: WebSocketUpgrade,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     origin(&app, &headers)?;
     let token = token(&headers)?;
     // Upgrade proves the session only. Each discovered page/panel has its own
@@ -871,8 +881,8 @@ async fn upgrade(
     // then reloads at its first event instead of re-rendering under a top bar
     // that names the old company. A socket opened without the parameter binds
     // the session's company, as before.
-    let scope = app.security.guard(&token).await?;
-    let policy = live::Policy::read(&app).await?;
+    let scope = app.security.guard(db, &token).await?;
+    let policy = live::Policy::read(db, &app).await?;
     let Some(slot) = app.live.admit(&token, &scope, &policy) else {
         return Ok((StatusCode::TOO_MANY_REQUESTS, live::TOO_MANY_SOCKETS).into_response());
     };
@@ -903,16 +913,16 @@ async fn upgrade(
 pub mod seed;
 
 pub async fn render_fields<T>(
-    app: &App,
+    db: &mut Db,
     scope: Option<&bilibi_tenancy::Scope>,
-    render: impl std::future::Future<Output = bilibi_database::Result<T>>,
+    render: impl AsyncFnOnce(&mut Db) -> bilibi_database::Result<T>,
 ) -> bilibi_database::Result<T> {
     let words = match scope {
         Some(scope) => {
-            let client = app.db.get().await?;
+            let client = db.get().await?;
             bilibi_base::grid::render_labels(&**client, scope).await?
         }
         None => bilibi_ui::FieldLabels::default(),
     };
-    words.during(render).await
+    words.during(render(db)).await
 }

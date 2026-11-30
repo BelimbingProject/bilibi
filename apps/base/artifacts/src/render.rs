@@ -90,8 +90,11 @@ pub type HtmlFuture<'a> = Pin<Box<dyn Future<Output = Result<String>> + Send + '
 /// embedded (`data:` URLs), because scripts and every other resource are
 /// blocked. Never print arbitrary user-supplied HTML or URLs, and never log it.
 pub trait HtmlOwner: Owner {
+    /// `client` is the caller's connection or transaction (ADR 36), for the
+    /// owner's own records.
     fn render_html<'a>(
         &'a self,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         reference: &'a Reference,
@@ -305,10 +308,16 @@ async fn print_html(config: &engine::Config, html: String) -> Result<Vec<u8>> {
 }
 
 impl<O: HtmlOwner> Owned<'_, O> {
-    async fn html(&self, reference: &Reference, data: &Value, max: usize) -> Result<String> {
+    async fn html(
+        &self,
+        client: &dyn bilibi_tenancy::ReadClient,
+        reference: &Reference,
+        data: &Value,
+        max: usize,
+    ) -> Result<String> {
         let html = self
             .owner
-            .render_html(self.scope, self.company, reference, data)
+            .render_html(client, self.scope, self.company, reference, data)
             .await?;
         if html.is_empty() || html.len() > max {
             return Err(Error::Invalid);
@@ -346,7 +355,7 @@ impl<O: HtmlOwner> Owned<'_, O> {
         let config = self.store.pdf_config(&*client, None).await?;
         let html = self
             .owner
-            .render_html(self.scope, self.company, &reference, data)
+            .render_html(&*client, self.scope, self.company, &reference, data)
             .await?;
         let bytes = print_html(&config, html).await?;
         self.persist_pdf(client, reference, &bytes, options).await
@@ -421,7 +430,7 @@ impl<O: HtmlOwner> Owned<'_, O> {
                     let Ok(reply) = request else { continue };
                     let answer = match self.authorize(&*client, Operation::Create, Some(&reference)).await {
                         Err(_) => Reply::Refused,
-                        Ok(()) => match self.html(&reference, data, max).await {
+                        Ok(()) => match self.html(&*client, &reference, data, max).await {
                             Ok(html) => Reply::Html(html),
                             Err(_) => Reply::Failed,
                         },

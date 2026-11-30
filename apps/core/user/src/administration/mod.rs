@@ -147,10 +147,6 @@ pub(crate) fn service(
         Error,
     >(std::sync::Arc::new(
         web::Pages {
-            db: services
-                .get::<bilibi_database::Db>("base/database.pool")?
-                .as_ref()
-                .clone(),
             users: services.get("core/user.accounts")?,
             grants: services.get("base/authz.grants")?,
             records: services.get(bilibi_records::SERVICE)?,

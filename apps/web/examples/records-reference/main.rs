@@ -45,7 +45,7 @@ use bilibi_core::agent::{
     code_challenge, AgentAccess, AuthorizeParams, ClientRegistration, CodeExchange, Decision,
     CLIENT_ID,
 };
-use bilibi_database::{pool, Db, Error, MutationBoundary};
+use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_module_registry::{Catalog, Consumer, Contribution, Layer, Module, Provenance};
 use bilibi_records::{
     validate_installed, Access, RecordKind, RecordOwner, Records, Reference, KINDS,
@@ -274,7 +274,7 @@ async fn checks(
 
 async fn reads(
     records: &Records,
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     admin: &Scope,
     viewer: &Scope,
     staff: &Scope,
@@ -289,7 +289,7 @@ async fn reads(
         .collect();
     for (who, scope) in [("admin", admin), ("viewer", viewer)] {
         println!("-- resolve as {who}");
-        for resolved in records.resolve(scope, &stored).await? {
+        for resolved in records.resolve(db, scope, &stored).await? {
             println!(
                 "   {} {}{} -> {} {}",
                 resolved.reference.kind,
@@ -310,7 +310,7 @@ async fn reads(
         ("admin", admin, "61"),
         ("staff (no notes table)", staff, "1"),
     ] {
-        let counts = records.referrers(scope, "company", id).await?;
+        let counts = records.referrers(db, scope, "company", id).await?;
         println!(
             "referrers of company {id} as {who}: {:?}",
             counts
@@ -320,7 +320,7 @@ async fn reads(
         );
     }
     for (who, scope) in [("admin", admin), ("viewer", viewer)] {
-        let hits = records.search(scope, &notes::KINDS, "00").await?;
+        let hits = records.search(db, scope, &notes::KINDS, "00").await?;
         println!(
             "search \"00\" as {who}: {} hit(s): {:?}",
             hits.len(),
@@ -339,17 +339,14 @@ async fn reads(
 async fn merge(
     records: &Records,
     boundary: &MutationBoundary,
-    db: &Db,
+    db: &mut Db,
     admin: &Scope,
     from: &str,
     to: &str,
 ) -> bilibi_database::Result<()> {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut client,
-            admin.mutation_context("records.reference.merge"),
-        )
+        .begin(client, admin.mutation_context("records.reference.merge"))
         .await?;
     records
         .redirect(&mut tx, admin, "company", from, to)
@@ -359,15 +356,16 @@ async fn merge(
 
 /// The cases of the #200 reviews.
 async fn review(
+    pool: &bilibi_database_pool::Pool,
     records: &Arc<Records>,
     boundary: &Arc<MutationBoundary>,
-    db: &Db,
+    db: &mut Db,
     admin: &Scope,
     manager: &Scope,
 ) -> Outcome {
     println!("-- an id with a leading zero");
     for resolved in records
-        .resolve(admin, &[Reference::new("company", "01")])
+        .resolve(db, admin, &[Reference::new("company", "01")])
         .await?
     {
         println!(
@@ -379,20 +377,22 @@ async fn review(
     }
 
     println!("-- overlapping merges (51 into 52 while 52 goes into 53)");
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut first = boundary
-        .begin(
-            &mut client,
-            admin.mutation_context("records.reference.merge"),
-        )
+        .begin(client, admin.mutation_context("records.reference.merge"))
         .await?;
     records
         .redirect(&mut first, admin, "company", "051", "52")
         .await?;
     let second = {
-        let (records, boundary, db, admin) =
-            (records.clone(), boundary.clone(), db.clone(), admin.clone());
-        tokio::spawn(async move { merge(&records, &boundary, &db, &admin, "52", "53").await })
+        // The second merge is another request: its own unit in its own task.
+        let (records, boundary, mut db, admin) = (
+            records.clone(),
+            boundary.clone(),
+            pool.open(),
+            admin.clone(),
+        );
+        tokio::spawn(async move { merge(&records, &boundary, &mut db, &admin, "52", "53").await })
     };
     tokio::time::sleep(Duration::from_millis(500)).await;
     println!(
@@ -404,7 +404,7 @@ async fn review(
         }
     );
     first.commit().await?;
-    drop(client);
+    db.release();
     second.await??;
     for row in db
         .get()
@@ -426,7 +426,7 @@ async fn review(
     for from in 2..=8 {
         merge(records, boundary, db, admin, &from.to_string(), "1").await?;
     }
-    let hits = records.search(admin, &["company"], "0").await?;
+    let hits = records.search(db, admin, &["company"], "0").await?;
     println!(
         "   search \"0\" as admin: {} distinct hit(s): {:?}",
         hits.len(),
@@ -449,7 +449,7 @@ async fn review(
         )
     );
     for resolved in records
-        .resolve(manager, &[Reference::new("company", "1")])
+        .resolve(db, manager, &[Reference::new("company", "1")])
         .await?
     {
         println!(
@@ -458,14 +458,16 @@ async fn review(
             resolved.path.unwrap_or_default()
         );
     }
-    let hits = records.search(manager, &["company"], "Company 0").await?;
+    let hits = records
+        .search(db, manager, &["company"], "Company 0")
+        .await?;
     println!("   search \"Company 0\": {} hit(s)", hits.len());
 
     println!("-- a kind named more than once");
     for copies in [1, 2, 32] {
         let kinds = vec!["company"; copies];
         let started = std::time::Instant::now();
-        let hits = records.search(admin, &kinds, "0").await?;
+        let hits = records.search(db, admin, &kinds, "0").await?;
         let mut distinct: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
         distinct.sort_unstable();
         distinct.dedup();
@@ -480,10 +482,11 @@ async fn review(
     println!("-- 64 concurrent resolves on a pool of 16 connections");
     let mut running = tokio::task::JoinSet::new();
     for _ in 0..64 {
-        let (records, admin) = (records.clone(), admin.clone());
+        // Each resolve is a request of its own: its own unit in its own task.
+        let (records, admin, mut db) = (records.clone(), admin.clone(), pool.open());
         running.spawn(async move {
             records
-                .resolve(&admin, &[Reference::new("company", "1")])
+                .resolve(&mut db, &admin, &[Reference::new("company", "1")])
                 .await
         });
     }
@@ -512,13 +515,15 @@ async fn review(
 
 async fn agent_token(
     app: &bilibi_web::App,
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     scope: &Scope,
 ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
-    let start = access.start_device(CLIENT_ID, "records-reference").await?;
+    let start = access
+        .start_device(db, CLIENT_ID, "records-reference")
+        .await?;
     access
-        .decide(scope, &start.user_code, Decision::Approve)
+        .decide(db, scope, &start.user_code, Decision::Approve)
         .await?;
     // Time travel on the disposable row: the client may poll now.
     db.get()
@@ -529,7 +534,7 @@ async fn agent_token(
         )
         .await?;
     Ok(access
-        .exchange(CLIENT_ID, &start.device_code)
+        .exchange(db, CLIENT_ID, &start.device_code)
         .await?
         .access_token)
 }
@@ -825,6 +830,7 @@ async fn denied_doors(door: &Door) -> Outcome {
 /// a registered client, consent, and the PKCE code exchanged for a token
 /// bound to the app's MCP resource. The token is never printed.
 async fn mcp_token(
+    db: &mut Db,
     app: &bilibi_web::App,
     scope: &Scope,
     origin: &str,
@@ -835,7 +841,7 @@ async fn mcp_token(
     let registration: ClientRegistration = serde_json::from_value(
         json!({"client_name": "Records reference", "redirect_uris": [callback]}),
     )?;
-    let registered = access.register_client(&registration).await?;
+    let registered = access.register_client(db, &registration).await?;
     let client_id = registered["client_id"]
         .as_str()
         .ok_or("no client id")?
@@ -851,7 +857,7 @@ async fn mcp_token(
         code_challenge_method: "S256".into(),
         state: None,
     };
-    let code = access.authorize(scope, &params, &resource).await?;
+    let code = access.authorize(db, scope, &params, &resource).await?;
     let exchange = CodeExchange {
         code,
         client_id,
@@ -860,7 +866,7 @@ async fn mcp_token(
         resource: resource.clone(),
     };
     Ok(access
-        .exchange_code(&exchange, &resource)
+        .exchange_code(db, &exchange, &resource)
         .await?
         .access_token)
 }
@@ -1002,15 +1008,18 @@ async fn page_discovery(addr: std::net::SocketAddr, host: &str, token: &str) -> 
 
 #[tokio::main]
 async fn main() -> Outcome {
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_web::modules()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into());
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     boot_refusals(&modules)?;
     let records = app.services.get::<Records>(bilibi_records::SERVICE)?;
@@ -1063,15 +1072,15 @@ async fn main() -> Outcome {
             &[],
         )
         .await?;
-    drop(client);
+    db.release();
 
     // The owner merges company 61 into company 1, in its own transaction.
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
-    merge(&records, &boundary, &db, &admin, "61", "1").await?;
+    merge(&records, &boundary, db, &admin, "61", "1").await?;
 
-    checks(&records, &db, &admin, &viewer).await?;
+    checks(&records, db, &admin, &viewer).await?;
 
     // Reviewed agent writes, as a signed-in session plans and commits them.
     println!("-- reviewed writes (extensions.records_reference.notes.create)");
@@ -1088,8 +1097,8 @@ async fn main() -> Outcome {
         ("viewer@example.test", "company", "1", "Viewer note"),
         ("admin@example.test", "company", "999999", "Forged"),
     ] {
-        let login = app.user.login(email, password).await?;
-        let scope = app.security.guard(&login.token).await?;
+        let login = app.user.login(db, email, password).await?;
+        let scope = app.security.guard(db, &login.token).await?;
         let browser = Browser {
             app: &app,
             token: &login.token,
@@ -1098,9 +1107,9 @@ async fn main() -> Outcome {
             key: "extensions.records_reference.notes.create".into(),
             input: json!({"body": body, "record": {"kind": person_or_company, "id": id}}),
         }];
-        let plan = plans.preview(&browser, &ops).await?;
+        let plan = plans.preview(db, &browser, &ops).await?;
         if plan["valid"] == true {
-            let committed = plans.commit(&scope, &browser, &ops).await;
+            let committed = plans.commit(db, &scope, &browser, &ops).await;
             println!(
                 "{email} notes {person_or_company} {id}: preview {}, commit {}",
                 plan["results"][0]["preview"]["result"]["summary"],
@@ -1114,11 +1123,11 @@ async fn main() -> Outcome {
         }
     }
 
-    reads(&records, &db, &admin, &viewer, &staff).await?;
+    reads(&records, db, &admin, &viewer, &staff).await?;
 
     // The agent edge over HTTP, with a real agent connection.
     println!("-- agent edge (HTTP)");
-    let token = agent_token(&app, &db, &admin).await?;
+    let token = agent_token(&app, db, &admin).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let host = origin
@@ -1188,7 +1197,7 @@ async fn main() -> Outcome {
         refused["fields"]["kinds"]
     );
 
-    review(&records, &boundary, &db, &admin, &manager).await?;
+    review(&pool, &records, &boundary, db, &admin, &manager).await?;
 
     println!("-- audit");
     for row in db.get().await?.query("SELECT auditable_type, event, actor_type||' '||actor_id, new_values::text FROM base_audit_mutations WHERE auditable_type IN ('record_redirect','records_reference.note') ORDER BY id", &[]).await? {
@@ -1201,10 +1210,10 @@ async fn main() -> Outcome {
         let settings = app
             .services
             .get::<bilibi_base::settings::Settings>("base/settings.store")?;
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 admin.mutation_context("records.reference.configure"),
             )
             .await?;
@@ -1223,7 +1232,7 @@ async fn main() -> Outcome {
         addr,
         host: host.clone(),
         api: token.clone(),
-        mcp: mcp_token(&app, &admin, &origin).await?,
+        mcp: mcp_token(db, &app, &admin, &origin).await?,
     };
     println!("-- a plan's record references on both doors");
     let ops = json!([{"key": "extensions.records_reference.notes.create", "input": {"body": "Plan preview", "record": {"kind": "company", "id": "1"}}}]);
@@ -1330,8 +1339,8 @@ async fn main() -> Outcome {
         );
     }
     let denied = Door {
-        api: agent_token(&app, &db, &manager).await?,
-        mcp: mcp_token(&app, &manager, &origin).await?,
+        api: agent_token(&app, db, &manager).await?,
+        mcp: mcp_token(db, &app, &manager, &origin).await?,
         ..door.clone()
     };
     denied_doors(&denied).await?;

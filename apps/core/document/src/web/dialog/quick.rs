@@ -3,6 +3,7 @@
 use super::{details_form, select, Options, State, UPLOAD};
 use crate::web::{render, size, Pages};
 use crate::{Source, LIST_CATEGORY, LIST_TYPE};
+use bilibi_database::Db;
 use bilibi_database::Result;
 use bilibi_records::Resolved;
 use bilibi_tenancy::Scope;
@@ -29,22 +30,26 @@ pub(crate) struct QuickDocument {
 }
 impl QuickDocument {
     /// Closing without adding removes the file the dialog stored.
-    pub async fn discard(&mut self, pages: &Pages, scope: &Scope) {
-        self.state.discard(pages, scope).await;
+    pub async fn discard(&mut self, db: &mut Db, pages: &Pages, scope: &Scope) {
+        self.state.discard(db, pages, scope).await;
     }
-    pub async fn new(pages: &Pages, scope: &Scope, fixed: Option<Resolved>) -> Result<Self> {
+    pub async fn new(
+        db: &Db,
+        pages: &Pages,
+        scope: &Scope,
+        fixed: Option<Resolved>,
+    ) -> Result<Self> {
         let mut state = State::default();
         state.values.insert("source".into(), "internal".into());
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         for (key, list) in [("category", LIST_CATEGORY), ("document_type", LIST_TYPE)] {
             if let Some(code) = pages.picklists.default(&**client, scope, list).await? {
                 state.values.insert(key.into(), code);
             }
         }
-        drop(client);
         let options = Options {
-            categories: pages.choices(scope, LIST_CATEGORY, None).await?,
-            types: pages.choices(scope, LIST_TYPE, None).await?,
+            categories: pages.choices(db, scope, LIST_CATEGORY, None).await?,
+            types: pages.choices(db, scope, LIST_TYPE, None).await?,
             ..Options::default()
         };
         Ok(Self {
@@ -103,6 +108,7 @@ impl QuickDocument {
     /// the dialog, with the file kept so Save can be pressed again.
     pub async fn submit(
         &mut self,
+        db: &mut Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -115,7 +121,7 @@ impl QuickDocument {
         self.state.notice.clear();
         if self.source() == Source::Internal {
             match uploads.consume(UPLOAD).into_iter().next() {
-                Some(file) => self.state.keep(pages, scope, file).await?,
+                Some(file) => self.state.keep(db, pages, scope, file).await?,
                 None if self.state.stored.is_some() => {}
                 None => {
                     self.state
@@ -128,7 +134,7 @@ impl QuickDocument {
             }
         }
         let call = pages.call(scope, credential, "create", "core.document.create");
-        match pages.contracts.submit(&call, self.input()).await {
+        match pages.contracts.submit(db, &call, self.input()).await {
             Ok(result) => Ok(Some(Added {
                 name: result["result"]["name"]
                     .as_str()

@@ -24,23 +24,24 @@ impl AgentAccess {
     /// and no request scans other companies' trust configurations.
     pub async fn authenticate_provider(
         &self,
+        db: &mut Db,
         public: &str,
         token: &str,
         resource: Option<&str>,
     ) -> std::result::Result<AgentClaims, OAuthError> {
         let admitted = self
             .users
-            .authenticate_provider_access(public, token, resource.is_some())
+            .authenticate_provider_access(db, public, token, resource.is_some())
             .await
             .map_err(refused)?;
         let scope = &admitted.scope;
         let (tenant, user) = (scope.tenant(), scope.user());
         let digest = secrets::digest(token);
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("agent_access.provider.admit"),
             )
             .await?;

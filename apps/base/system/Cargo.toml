@@ -21,7 +21,6 @@ bilibi-residents.workspace = true
 bilibi-settings.workspace = true
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true
-deadpool-postgres.workspace = true
 inventory.workspace = true
 libc = "0.2.190"
 serde_json.workspace = true

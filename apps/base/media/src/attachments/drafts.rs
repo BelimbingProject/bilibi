@@ -58,15 +58,19 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/media-draft-cleanup", 
 pub(crate) struct CleanupJob {
     pub schedule: Arc<Schedule>,
     pub media: Arc<Media>,
-    pub db: Db,
 }
 impl Handler for CleanupJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
             let cleaned = async {
-                let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+                let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
                 self.media
-                    .cleanup_drafts(&mut client, execution.tenant(), DRAFT_AGE)
+                    .cleanup_drafts(client, execution.tenant(), DRAFT_AGE)
                     .await
             }
             .await;

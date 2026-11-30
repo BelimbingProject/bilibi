@@ -3,6 +3,7 @@
 //! contract's version check catches an edit made while it was up.
 use super::Index;
 use crate::web::{refusal, sentences, series_delete, Refusal};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, StatusKind};
@@ -10,13 +11,20 @@ use serde_json::Value;
 
 impl Index {
     /// Opens the dialog for the row's occurrence, as it is now.
-    pub(super) async fn open_series_delete(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    pub(super) async fn open_series_delete(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        value: &Value,
+    ) -> Result<()> {
         let id = value["id"]
             .as_str()
             .and_then(|v| v.parse::<i64>().ok())
             .ok_or(Error::Invalid)?;
-        let activity = self.pages.activities.get(scope, id).await?;
-        if activity.series_id.is_some() && self.pages.activities.may_edit(scope, &activity).await? {
+        let activity = self.pages.activities.get(db, scope, id).await?;
+        if activity.series_id.is_some()
+            && self.pages.activities.may_edit(db, scope, &activity).await?
+        {
             self.series_delete = Some(series_delete::Open {
                 id,
                 title: activity.title,
@@ -31,6 +39,7 @@ impl Index {
     /// all of them, naming the version the dialog opened with.
     pub(super) async fn delete_series(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -54,6 +63,7 @@ impl Index {
             .pages
             .contracts
             .submit(
+                db,
                 &call,
                 serde_json::json!({"id": open.id, "version": open.version, "apply": apply}),
             )

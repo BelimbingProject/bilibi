@@ -9,6 +9,7 @@ use crate::{
 };
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_database_pool::Pool;
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Authentication;
 use std::{
@@ -150,7 +151,8 @@ enum Loop {
     Heartbeats,
 }
 pub struct Supervisor {
-    db: Db,
+    /// The host's pool: one unit per claim, heartbeat, ending and reading.
+    pool: Pool,
     authentication: Arc<Authentication>,
     boundary: Arc<MutationBoundary>,
     readers: BTreeMap<&'static str, Bound>,
@@ -165,7 +167,7 @@ impl Supervisor {
     /// during boot. A reader whose service, principal or capability is
     /// missing or belongs to another module is refused before any reading
     /// starts.
-    pub fn from_services(services: &Services, config: Config) -> Result<Arc<Self>> {
+    pub fn from_services(services: &Services, pool: &Pool, config: Config) -> Result<Arc<Self>> {
         let residents = services.get::<Residents>(SERVICE)?;
         let vocabulary = bilibi_authz::vocabulary()?;
         let mut readers = BTreeMap::new();
@@ -195,7 +197,7 @@ impl Supervisor {
         }
         let config = config.validate()?;
         Ok(Arc::new(Self {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
+            pool: pool.clone(),
             authentication: services.get("base/tenancy.authentication")?,
             boundary: services.get("base/database.mutations")?,
             ids: readers.keys().map(|id| (*id).to_owned()).collect(),
@@ -296,16 +298,18 @@ impl Supervisor {
             // Infrastructure errors expose no SQL and never end the loop;
             // readings that stay unclaimed are simply due at the next poll.
             let claimed_at = Instant::now();
+            let mut claim_db = self.pool.open();
             let claims = tokio::select! {
                 _ = stop.wait_for(|stop| *stop) => break,
                 result = tokio::time::timeout(self.lease() / 3, store::claim(
-                &self.db,
+                &mut claim_db,
                 &self.owner,
                 &self.ids,
                 self.config.lease_seconds,
                 free.min(CLAIM_BATCH) as i64,
                 )) => result,
             };
+            drop(claim_db);
             match claims {
                 Ok(Ok(claims)) => {
                     for claim in claims {
@@ -359,7 +363,7 @@ impl Supervisor {
             // Bounded: a hung statement must not hide that leases are running out.
             let answer = tokio::time::timeout_at(
                 deadline.unwrap_or(asked + beat).min(asked + beat),
-                store::heartbeat(&self.db, &ids, &tokens, self.config.lease_seconds),
+                store::heartbeat(&self.pool.open(), &ids, &tokens, self.config.lease_seconds),
             )
             .await;
             let answer = match answer {
@@ -515,7 +519,14 @@ impl Supervisor {
         if !matches!(
             tokio::time::timeout(
                 self.config.grace,
-                store::end(&self.db, claim.id, &claim.token, delay, failures, code),
+                store::end(
+                    &self.pool.open(),
+                    claim.id,
+                    &claim.token,
+                    delay,
+                    failures,
+                    code
+                ),
             )
             .await,
             Ok(Ok(_))
@@ -538,7 +549,8 @@ impl Supervisor {
             .readers
             .get(claim.reader.as_str())
             .ok_or(Error::Invalid)?;
-        let client = self.db.get().await?;
+        let db = self.pool.open();
+        let client = db.get().await?;
         let system = SystemScope::rehydrate(&**client, claim.tenant, Some(bound.principal)).await?;
         bilibi_authz::authorize_system(&**client, &system, bound.capability).await
     }
@@ -556,11 +568,15 @@ impl Supervisor {
             return Finish::Failed("reader_refused");
         };
         let cancelled = cancel.clone();
+        // The reading's unit of work, in this reading's own task.
+        let mut db = self.pool.open();
         let prepared = tokio::select! {
             biased;
             _ = cancel.wait_for(|cancel| *cancel) => return Finish::Stopped,
-            result = tokio::time::timeout(self.lease() / 3, self.prepare(&claim, bound, cancelled)) => result,
+            result = tokio::time::timeout(self.lease() / 3, self.prepare(&db, &claim, bound, cancelled)) => result,
         };
+        // The reader starts with no connection held: it waits on its socket.
+        db.release();
         let reading = match prepared {
             Ok(Ok(reading)) => reading,
             Ok(Err(Error::Unauthorized | Error::Forbidden)) => {
@@ -568,7 +584,7 @@ impl Supervisor {
             }
             _ => return Finish::Failed("prepare_unavailable"),
         };
-        match bound.service.0.read(&reading).await {
+        match bound.service.0.read(&mut db, &reading).await {
             Ended::Closed => Finish::Closed,
             Ended::Failed(code) if valid_code(code) => Finish::Failed(code),
             Ended::Failed(_) => Finish::Failed("invalid_reader_result"),
@@ -576,11 +592,12 @@ impl Supervisor {
     }
     async fn prepare(
         &self,
+        db: &Db,
         claim: &store::Claim,
         bound: &Bound,
         cancel: watch::Receiver<bool>,
     ) -> Result<Reading> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         // Declaration and durable grant are read live; a tenant that is not
         // active, or a principal without its grant, is refused.
         let system = SystemScope::rehydrate(&**client, claim.tenant, Some(bound.principal)).await?;

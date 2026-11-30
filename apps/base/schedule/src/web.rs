@@ -166,7 +166,6 @@ fn columns(id: &str, builtins: Vec<BuiltinColumn>) -> Result<ListColumns> {
 }
 
 struct Core {
-    db: Db,
     schedule: Arc<Schedule>,
     settings: Arc<Settings>,
     display: Arc<DisplayPolicy>,
@@ -176,7 +175,6 @@ struct Core {
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub fn new(
-        db: Db,
         schedule: Arc<Schedule>,
         settings: Arc<Settings>,
         display: Arc<DisplayPolicy>,
@@ -184,7 +182,6 @@ impl Pages {
         tenants: Arc<Tenants>,
     ) -> Self {
         Self(Arc::new(Core {
-            db,
             schedule,
             settings,
             display,
@@ -399,8 +396,8 @@ impl Board {
         }
         Ok(())
     }
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.core.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         match authorize_operator(&**client, scope, capability).await {
             Ok(_) => Ok(true),
             Err(Error::Forbidden) => Ok(false),
@@ -409,8 +406,8 @@ impl Board {
     }
 
     /// A tenant capability, decided for the signed-in person on every call.
-    async fn holds(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.core.db.get().await?;
+    async fn holds(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         match bilibi_authz::authorize_key(&**client, scope, capability).await {
             Ok(()) => Ok(true),
             Err(Error::Forbidden) => Ok(false),
@@ -418,12 +415,12 @@ impl Board {
         }
     }
 
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let key = get("key").unwrap_or_default().to_owned();
         let schedule = self.core.schedule.clone();
         if get("type") != Some("browser_timezone") {
-            let client = self.core.db.get().await?;
+            let client = db.get().await?;
             self.audience = schedule.audience(&**client, scope).await?;
         }
         match get("type").ok_or(Error::Invalid)? {
@@ -489,14 +486,14 @@ impl Board {
                 }
             }
             "edit_time" => {
-                if !self.allowed(scope, MANAGE).await? {
+                if !self.allowed(db, scope, MANAGE).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
                 let Some(zone) = self.viewer_zone.clone() else {
                     return Ok(());
                 };
-                let client = self.core.db.get().await?;
+                let client = db.get().await?;
                 let task = schedule
                     .tasks(&**client, scope, Timestamp::now())
                     .await?
@@ -525,7 +522,7 @@ impl Board {
             }
             "cancel_time" => self.time_editor = None,
             "save_time" => {
-                if !self.allowed(scope, MANAGE).await? {
+                if !self.allowed(db, scope, MANAGE).await? {
                     self.time_editor = None;
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
@@ -538,10 +535,10 @@ impl Board {
                     .get("time")
                     .cloned()
                     .unwrap_or_default();
-                let mut client = self.core.db.get().await?;
+                let client = db.get_mut().await?;
                 let result = schedule
                     .set_time(
-                        &mut client,
+                        client,
                         scope,
                         editor.task.key,
                         &editor.task.timing_version,
@@ -571,22 +568,22 @@ impl Board {
             "run_now" => {
                 let tenant = self.audience == Audience::Tenant;
                 let allowed = if tenant {
-                    self.holds(scope, TENANT_RUN).await?
+                    self.holds(db, scope, TENANT_RUN).await?
                 } else {
-                    self.allowed(scope, EXECUTE).await?
+                    self.allowed(db, scope, EXECUTE).await?
                 };
                 if !allowed {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
-                let mut client = self.core.db.get().await?;
+                let client = db.get_mut().await?;
                 let result = if tenant {
                     schedule
-                        .run_now_for_tenant(&mut client, scope, &key, Timestamp::now())
+                        .run_now_for_tenant(client, scope, &key, Timestamp::now())
                         .await
                 } else {
                     schedule
-                        .run_now(&mut client, scope, &key, Timestamp::now())
+                        .run_now(client, scope, &key, Timestamp::now())
                         .await
                 };
                 match result {
@@ -596,23 +593,23 @@ impl Board {
                 }
             }
             "resume" => {
-                if !self.allowed(scope, MANAGE).await? {
+                if !self.allowed(db, scope, MANAGE).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
-                let mut client = self.core.db.get().await?;
-                let result = schedule.resume(&mut client, scope, &key).await.map(drop);
+                let client = db.get_mut().await?;
+                let result = schedule.resume(client, scope, &key).await.map(drop);
                 self.outcome(result, "Task resumed.")?;
             }
             "cancel_command" => self.pending = None,
             event @ ("request_enable" | "request_pause" | "request_disable"
             | "request_reset_time") => {
                 let command = Command::parse(event).ok_or(Error::Invalid)?;
-                if !self.allowed(scope, MANAGE).await? {
+                if !self.allowed(db, scope, MANAGE).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
-                let client = self.core.db.get().await?;
+                let client = db.get().await?;
                 match schedule.tasks(&**client, scope, Timestamp::now()).await {
                     Ok(tasks) => match tasks.into_iter().find(|task| task.key == key) {
                         Some(task) => {
@@ -628,7 +625,7 @@ impl Board {
                 let command = Command::parse(event).ok_or(Error::Invalid)?;
                 // The refusal comes first, so a revoked operator hears it even
                 // from a forged event.
-                if !self.allowed(scope, MANAGE).await? {
+                if !self.allowed(db, scope, MANAGE).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
@@ -639,27 +636,24 @@ impl Board {
                     self.pending = Some((held, task));
                     return Ok(());
                 }
-                let mut client = self.core.db.get().await?;
+                let client = db.get_mut().await?;
                 let (result, success) = match command {
                     Command::Enable => (
-                        schedule.review(&mut client, scope, task.key, true).await,
+                        schedule.review(client, scope, task.key, true).await,
                         "Task enabled.",
                     ),
                     Command::Disable => (
-                        schedule.review(&mut client, scope, task.key, false).await,
+                        schedule.review(client, scope, task.key, false).await,
                         "Task disabled.",
                     ),
                     Command::ResetTime => (
                         schedule
-                            .reset_time(&mut client, scope, task.key, &task.timing_version)
+                            .reset_time(client, scope, task.key, &task.timing_version)
                             .await,
                         "Task time reset to code default.",
                     ),
                     Command::Pause => (
-                        schedule
-                            .suppress(&mut client, scope, task.key)
-                            .await
-                            .map(drop),
+                        schedule.suppress(client, scope, task.key).await.map(drop),
                         "Task paused.",
                     ),
                 };
@@ -676,7 +670,7 @@ impl Board {
                 self.outcome(result, success)?;
             }
             "save_retention" => {
-                if !self.allowed(scope, MANAGE).await? {
+                if !self.allowed(db, scope, MANAGE).await? {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(());
                 }
@@ -689,10 +683,9 @@ impl Board {
                     self.flash(StatusKind::Error, retention_bounds());
                     return Ok(());
                 };
-                let mut client = self.core.db.get().await?;
+                let client = db.get_mut().await?;
                 let result =
-                    board::set_keep_days(&schedule, &self.core.settings, &mut client, scope, days)
-                        .await;
+                    board::set_keep_days(&schedule, &self.core.settings, client, scope, days).await;
                 self.outcome(result, "Retention saved.")?;
             }
             _ => return Err(Error::Invalid),
@@ -700,9 +693,9 @@ impl Board {
         Ok(())
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let core = self.core.clone();
-        let client = core.db.get().await?;
+        let client = db.get().await?;
         let now = Timestamp::now();
         let locale = core.locales.resolve(&**client, scope, None).await?.locale;
         let display = core.display.display(&**client, scope, None, locale).await?;
@@ -746,7 +739,7 @@ impl Board {
                 let zone = TimeZone::get(&zone_name).unwrap_or(TimeZone::UTC);
                 body.push(
                     &self
-                        .history_panel(&core, &client, scope, &display, &zone_name, zone)
+                        .history_panel(db, &core, client, scope, &display, &zone_name, zone)
                         .await?,
                 )
             }
@@ -1086,6 +1079,7 @@ impl Board {
 
     async fn history_panel(
         &mut self,
+        db: &Db,
         core: &Core,
         client: &tokio_postgres::Client,
         scope: &Scope,
@@ -1213,7 +1207,7 @@ impl Board {
             if let Ok(proof) = authorize_operator(client, scope, VIEW).await {
                 for id in entries.iter().filter_map(|run| run.tenant_id) {
                     if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(id) {
-                        if let Ok(Some(tenant)) = core.tenants.fetch(&proof, id).await {
+                        if let Ok(Some(tenant)) = core.tenants.fetch(db, &proof, id).await {
                             slot.insert(tenant.name);
                         }
                     }
@@ -1736,6 +1730,7 @@ impl Page<Scope, Error> for Pages {
         (operation == "board").then_some("Schedule")
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             if request.operation != "board" {
                 return Err(Error::NotFound);
@@ -1743,7 +1738,7 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut board = Board::new(self.0.clone(), request.query)?;
             Ok(PageBody {
-                html: board.render(scope).await?,
+                html: board.render(db, scope).await?,
                 live: true,
                 title: None,
             })
@@ -1763,6 +1758,7 @@ impl Page<Scope, Error> for Pages {
 
 impl LiveState<Scope, Error> for Board {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             let before = self.flash.clone();
             // Every input reads the rows again except a column operation
@@ -1774,9 +1770,9 @@ impl LiveState<Scope, Error> for Board {
                     let (tab, tasks, runs) = parse(values)?;
                     (self.tab, self.tasks, self.runs) = (tab, tasks, runs);
                 }
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Event(value) => self.event(db, request.scope, value).await?,
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(db, request.scope).await?;
             let notice = match &self.flash {
                 Some((StatusKind::Success, message)) if self.flash != before => message.clone(),
                 _ => String::new(),

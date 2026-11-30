@@ -2,6 +2,7 @@
 //! provider-specific implementation. The connection and its client secret are
 //! sealed with the installation key (`Settings::seal_owned`) in the connection row.
 use super::*;
+use bilibi_database::Db;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -152,11 +153,12 @@ pub fn claim<'a>(claims: &'a Value, path: &str) -> Option<&'a Value> {
 impl UserService {
     pub async fn identity_configuration(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         id: Option<i64>,
     ) -> Result<(IdentityConfiguration, String)> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.authentication.reprove(&**client, scope).await?;
         self.sso_company(&**client, &scope, company).await?;
         let Some(id) = id else {
@@ -196,17 +198,18 @@ impl UserService {
     }
     pub async fn save_identity_configuration(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: Option<i64>,
         config: IdentityConfiguration,
         secret: Option<String>,
     ) -> std::result::Result<(i64, String), ConfigurationError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.sso.configuration_changed"),
             )
             .await?;
@@ -422,12 +425,16 @@ impl UserService {
         }
         Ok((id, public_id))
     }
-    pub(super) async fn sso_connection(&self, public: &str, enabled: bool) -> Result<Connection> {
-        let client = self.db.get().await?;
+    pub(super) async fn sso_connection(
+        &self,
+        db: &Db,
+        public: &str,
+        enabled: bool,
+    ) -> Result<Connection> {
+        let client = db.get().await?;
         self.sso_connection_in(&**client, public, enabled).await
     }
-    /// Reads on the caller's connection, so a caller holding a transaction never
-    /// waits for a second pooled connection.
+    /// Reads on the caller's connection or transaction (ADR 36).
     pub(crate) async fn sso_connection_in(
         &self,
         client: &dyn bilibi_tenancy::ProofClient,

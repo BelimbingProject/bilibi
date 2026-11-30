@@ -31,6 +31,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bilibi-database-pool.workspace = true
 axum.workspace = true
 bilibi-base.workspace = true
 bilibi-core.workspace = true

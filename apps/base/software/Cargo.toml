@@ -36,5 +36,8 @@ tokio.workspace = true
 tokio-postgres.workspace = true
 url.workspace = true
 
+[dev-dependencies]
+bilibi-database-pool.workspace = true
+
 [lints]
 workspace = true

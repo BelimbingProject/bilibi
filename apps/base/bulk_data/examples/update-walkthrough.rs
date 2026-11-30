@@ -5,7 +5,7 @@
 //! process works them, so every record goes through `core.person.update`.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_bulk_data::{BulkData, UpdateRun, UpdateState, SERVICE};
-use bilibi_database::{pool, Db, Error};
+use bilibi_database::{Db, Error};
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
@@ -38,38 +38,37 @@ struct Person<'a> {
     bulk: &'a BulkData,
     browser: Browser<'a>,
     scope: Scope,
-    db: &'a Db,
 }
 impl Person<'_> {
     /// Preview, then commit, one reviewed write.
-    async fn write(&self, key: &str, input: Value) -> Result<Value, String> {
+    async fn write(&self, db: &mut Db, key: &str, input: Value) -> Result<Value, String> {
         let ops = [PlannedOperation {
             key: key.into(),
             input,
         }];
         let plan = self
             .plans
-            .preview(&self.browser, &ops)
+            .preview(db, &self.browser, &ops)
             .await
             .map_err(|error| error.to_string())?;
         if plan["valid"] != json!(true) {
             return Err(plan["results"][0]["error"].to_string());
         }
         self.plans
-            .commit(&self.scope, &self.browser, &ops)
+            .commit(db, &self.scope, &self.browser, &ops)
             .await
             .map(|result| result["results"][0]["result"]["result"].clone())
             .map_err(|error| error.to_string())
     }
-    async fn update(&self, id: i64) -> Result<UpdateRun, Error> {
-        let client = self.db.get().await?;
+    async fn update(&self, db: &Db, id: i64) -> Result<UpdateRun, Error> {
+        let client = db.get().await?;
         self.bulk.update(&**client, &self.scope, id).await
     }
     /// Starts an update, or prints why it was refused.
-    async fn start(&self, label: &str, input: Value) -> Option<i64> {
+    async fn start(&self, db: &mut Db, label: &str, input: Value) -> Option<i64> {
         let mut input = input;
         input["record_type"] = json!("core/person.contacts");
-        match self.write("base.bulk_data.update.start", input).await {
+        match self.write(db, "base.bulk_data.update.start", input).await {
             Ok(value) => value["id"].as_i64(),
             Err(error) => {
                 println!("{label}: refused — {error}");
@@ -78,9 +77,9 @@ impl Person<'_> {
         }
     }
     /// Waits until the update's job has ended it (or its job stopped).
-    async fn settle(&self, id: i64) -> UpdateRun {
+    async fn settle(&self, db: &Db, id: i64) -> UpdateRun {
         for _ in 0..2400 {
-            let run = self.update(id).await.expect("update");
+            let run = self.update(db, id).await.expect("update");
             if !run.state.working() || run.stopped {
                 return run;
             }
@@ -89,9 +88,9 @@ impl Person<'_> {
         panic!("update {id} did not settle");
     }
     /// Waits until at least `done` records are done.
-    async fn until(&self, id: i64, done: i32) -> UpdateRun {
+    async fn until(&self, db: &Db, id: i64, done: i32) -> UpdateRun {
         for _ in 0..6000 {
-            let run = self.update(id).await.expect("update");
+            let run = self.update(db, id).await.expect("update");
             if run.progress >= done || !run.state.working() {
                 return run;
             }
@@ -116,8 +115,8 @@ impl Person<'_> {
         );
     }
     /// Distinct messages of the records not updated, with how many each.
-    async fn reasons(&self, id: i64) {
-        let client = self.db.get().await.expect("client");
+    async fn reasons(&self, db: &Db, id: i64) {
+        let client = db.get().await.expect("client");
         for row in client
             .query(
                 "SELECT message, count(*)::bigint FROM base_bulk_data_update_rows WHERE update_id=$1 AND outcome<>'update' GROUP BY message ORDER BY 2 DESC",
@@ -135,9 +134,13 @@ impl Person<'_> {
     }
 }
 
-fn start(app: &bilibi_web::App) -> Result<(watch::Sender<bool>, JoinHandle<()>), Failure> {
+fn start(
+    pool: &bilibi_database_pool::Pool,
+    app: &bilibi_web::App,
+) -> Result<(watch::Sender<bool>, JoinHandle<()>), Failure> {
     let executor = Executor::from_services(
         &app.services,
+        pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -160,13 +163,15 @@ async fn main() -> Result<(), Failure> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_web::migrate(&db).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_web::migrate(db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let bulk = app.services.get::<BulkData>(SERVICE)?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
@@ -178,9 +183,12 @@ async fn main() -> Result<(), Failure> {
     ] {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        sessions.push((login.token.clone(), app.security.guard(&login.token).await?));
+        sessions.push((
+            login.token.clone(),
+            app.security.guard(db, &login.token).await?,
+        ));
     }
     let person = |index: usize| Person {
         plans: &plans,
@@ -190,12 +198,9 @@ async fn main() -> Result<(), Failure> {
             token: &sessions[index].0,
         },
         scope: sessions[index].1.clone(),
-        db: &db,
     };
     let (manager, viewer, other) = (person(0), person(1), person(2));
-    let sql = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let sql = bilibi_walkthrough_fixture::checking().await?;
     let ids = |names: &[&str]| {
         let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
         let sql = &sql;
@@ -211,7 +216,7 @@ async fn main() -> Result<(), Failure> {
             .collect::<Vec<_>>()
         }
     };
-    let (stop, worker) = start(&app)?;
+    let (stop, worker) = start(&pool, &app)?;
 
     // 500 contacts to change, imported as a person imports them: no ANALYZE
     // here, as the import refreshes the planner's statistics itself (#719).
@@ -229,6 +234,7 @@ async fn main() -> Result<(), Failure> {
     }
     let import = bulk
         .upload(
+            db,
             &manager.scope,
             "core/person.contacts",
             "contacts.csv",
@@ -246,6 +252,7 @@ async fn main() -> Result<(), Failure> {
         let version = bulk.run(&**sql, &manager.scope, import).await?.version;
         manager
             .write(
+                db,
                 key,
                 json!({"run_id": import, "version": version, "mapping": mapping}),
             )
@@ -280,30 +287,35 @@ async fn main() -> Result<(), Failure> {
     println!("== refused before it starts");
     viewer
         .start(
+            db,
             "the viewer, without the bulk-update capability",
             json!({"field": "kind", "value": "agent", "filter": "{}"}),
         )
         .await;
     manager
         .start(
+            db,
             "a field the type does not offer in bulk",
             json!({"field": "name", "value": "X", "filter": "{}"}),
         )
         .await;
     manager
         .start(
+            db,
             "a value outside the field's choices",
             json!({"field": "kind", "value": "robot", "filter": "{}"}),
         )
         .await;
     manager
         .start(
+            db,
             "no value",
             json!({"field": "kind", "value": " ", "filter": "{}"}),
         )
         .await;
     manager
         .start(
+            db,
             "a page set by hand",
             json!({"field": "kind", "value": "agent", "filter": "{\"page\":2}"}),
         )
@@ -312,18 +324,23 @@ async fn main() -> Result<(), Failure> {
     let three = ids(&["Bulk 001", "Bulk 002", "Bulk 003"]).await;
     manager
         .start(
+            db,
             "three ticked with a limit of 2",
             json!({"field": "kind", "value": "agent", "ids": three}),
         )
         .await;
     if let Some(id) = manager
         .start(
+            db,
             "every match with a limit of 2",
             json!({"field": "kind", "value": "agent", "filter": "{\"search\":\"Bulk\"}"}),
         )
         .await
     {
-        manager.report("every match with a limit of 2", &manager.settle(id).await);
+        manager.report(
+            "every match with a limit of 2",
+            &manager.settle(db, id).await,
+        );
     }
     // Unticked records are left out before the limit counts: 9 match,
     // 7 are unticked, the 2 left are within the limit of 2.
@@ -332,7 +349,7 @@ async fn main() -> Result<(), Failure> {
     ])
     .await;
     if let Some(id) = manager
-        .start(
+        .start(db,
             "9 matching, 7 unticked, with a limit of 2",
             json!({"field": "kind", "value": "human", "filter": "{\"search\":\"Bulk 00\"}", "except_ids": unticked}),
         )
@@ -340,7 +357,7 @@ async fn main() -> Result<(), Failure> {
     {
         manager.report(
             "9 matching, 7 unticked, with a limit of 2",
-            &manager.settle(id).await,
+            &manager.settle(db, id).await,
         );
     }
     sql.execute(
@@ -350,12 +367,14 @@ async fn main() -> Result<(), Failure> {
     .await?;
     manager
         .start(
+            db,
             "neither ticked ids nor filters",
             json!({"field": "kind", "value": "agent"}),
         )
         .await;
     manager
         .start(
+            db,
             "ticked ids and filters both",
             json!({"field": "kind", "value": "agent", "ids": ["1"], "filter": "{}"}),
         )
@@ -366,14 +385,15 @@ async fn main() -> Result<(), Failure> {
     ticked.sort();
     if let Some(id) = manager
         .start(
+            db,
             "two contacts and another tenant's",
             json!({"field": "kind", "value": "agent", "ids": ticked}),
         )
         .await
     {
-        let run = manager.settle(id).await;
+        let run = manager.settle(db, id).await;
         manager.report("ticked", &run);
-        manager.reasons(id).await;
+        manager.reasons(db, id).await;
         let other_kind: String = sql
             .query_one(
                 "SELECT kind FROM persons WHERE name='Bulk Other Tenant'",
@@ -393,13 +413,13 @@ async fn main() -> Result<(), Failure> {
         .await?
         .get(0);
     let id = manager
-        .start(
+        .start(db,
             "500 to agent",
             json!({"field": "kind", "value": "agent", "filter": "{\"search\":\"Bulk\",\"sort\":\"name\"}"}),
         )
         .await
         .expect("started");
-    let run = manager.until(id, 20).await;
+    let run = manager.until(db, id, 20).await;
     // Someone edits Bulk 500 after the records were found.
     sql.execute(
         "UPDATE persons SET name='Bulk 500 (edited)', version=version+1 WHERE tenant_id=1 AND name='Bulk 500'",
@@ -407,9 +427,9 @@ async fn main() -> Result<(), Failure> {
     )
     .await?;
     println!("  edited Bulk 500 when {} were done", run.progress);
-    let run = manager.settle(id).await;
+    let run = manager.settle(db, id).await;
     manager.report("500 to agent", &run);
-    manager.reasons(id).await;
+    manager.reasons(db, id).await;
     let row: (String, String) = sql
         .query_one(
             "SELECT name, kind FROM persons WHERE tenant_id=1 AND name LIKE 'Bulk 500%'",
@@ -445,13 +465,13 @@ async fn main() -> Result<(), Failure> {
     println!("\n== every match but two unticked");
     let unticked = ids(&["Bulk 010", "Bulk 011"]).await;
     if let Some(id) = manager
-        .start(
+        .start(db,
             "498 back to human",
             json!({"field": "kind", "value": "human", "filter": "{\"search\":\"Bulk\"}", "except_ids": unticked}),
         )
         .await
     {
-        manager.report("every match but two", &manager.settle(id).await);
+        manager.report("every match but two", &manager.settle(db, id).await);
         let kinds: Vec<String> = sql
             .query(
                 "SELECT kind FROM persons WHERE tenant_id=1 AND name IN ('Bulk 010','Bulk 011') ORDER BY name",
@@ -466,34 +486,37 @@ async fn main() -> Result<(), Failure> {
     // Back to agent for the sections that follow.
     if let Some(id) = manager
         .start(
+            db,
             "back to agent",
             json!({"field": "kind", "value": "agent", "filter": "{\"search\":\"Bulk\"}"}),
         )
         .await
     {
-        manager.settle(id).await;
+        manager.settle(db, id).await;
     }
 
     println!("\n== the same again: already set");
     if let Some(id) = manager
         .start(
+            db,
             "500 to agent again",
             json!({"field": "kind", "value": "agent", "filter": "{\"search\":\"Bulk\"}"}),
         )
         .await
     {
-        manager.report("again", &manager.settle(id).await);
+        manager.report("again", &manager.settle(db, id).await);
     }
 
     println!("\n== a grant revoked mid-run");
     let id = manager
         .start(
+            db,
             "500 back to human",
             json!({"field": "kind", "value": "human", "filter": "{\"search\":\"Bulk\"}"}),
         )
         .await
         .expect("started");
-    let run = manager.until(id, 60).await;
+    let run = manager.until(db, id, 60).await;
     sql.execute(
         "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability='admin.person.bulk-update'",
         &[],
@@ -503,9 +526,9 @@ async fn main() -> Result<(), Failure> {
         "  revoked admin.person.bulk-update when {} were done",
         run.progress
     );
-    let run = manager.settle(id).await;
+    let run = manager.settle(db, id).await;
     manager.report("revoked", &run);
-    manager.reasons(id).await;
+    manager.reasons(db, id).await;
     sql.execute(
         "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'admin.person.bulk-update')",
         &[],
@@ -515,20 +538,23 @@ async fn main() -> Result<(), Failure> {
     println!("\n== cancelled mid-run");
     let id = manager
         .start(
+            db,
             "500 to human",
             json!({"field": "kind", "value": "human", "filter": "{\"search\":\"Bulk\"}"}),
         )
         .await
         .expect("started");
-    let run = manager.until(id, 30).await;
+    let run = manager.until(db, id, 30).await;
     let cancelled = manager
         .write(
+            db,
             "base.bulk_data.update.cancel",
             json!({"update_id": id, "version": run.version}),
         )
         .await;
     let stale = manager
         .write(
+            db,
             "base.bulk_data.update.cancel",
             json!({"update_id": id, "version": run.version}),
         )
@@ -539,28 +565,28 @@ async fn main() -> Result<(), Failure> {
         stale.err().unwrap_or_default()
     );
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let run = manager.update(id).await?;
+    let run = manager.update(db, id).await?;
     manager.report("cancelled", &run);
 
     println!("\n== a worker stopped mid-run");
     let id = manager
-        .start(
+        .start(db,
             "the rest to human",
             json!({"field": "kind", "value": "human", "filter": "{\"search\":\"Bulk\",\"kind\":\"agent\"}"}),
         )
         .await
         .expect("started");
-    let run = manager.until(id, 80).await;
+    let run = manager.until(db, id, 80).await;
     let _ = stop.send(true);
     let _ = worker.await;
-    let paused = manager.update(id).await?;
+    let paused = manager.update(db, id).await?;
     println!(
         "  worker stopped when {} were done (records {:?})",
         paused.progress, run.records
     );
     tokio::time::sleep(Duration::from_secs(4)).await;
-    let (stop, worker) = start(&app)?;
-    let run = manager.settle(id).await;
+    let (stop, worker) = start(&pool, &app)?;
+    let run = manager.settle(db, id).await;
     manager.report("after a new worker", &run);
     let twice: i64 = sql
         .query_one(
@@ -582,7 +608,7 @@ async fn main() -> Result<(), Failure> {
     );
 
     println!("\n== another tenant");
-    match other.update(id).await {
+    match other.update(db, id).await {
         Ok(run) => println!("other tenant reads update {id}: {}", run.state.as_str()),
         Err(error) => println!("other tenant reads update {id}: refused — {error}"),
     }
@@ -590,6 +616,7 @@ async fn main() -> Result<(), Failure> {
         "other tenant cancels it: {:?}",
         other
             .write(
+                db,
                 "base.bulk_data.update.cancel",
                 json!({"update_id": id, "version": run.version}),
             )
@@ -599,7 +626,7 @@ async fn main() -> Result<(), Failure> {
 
     println!("\n== a busy list: one contact edited every few milliseconds while it resolves");
     let (busy_stop, busy_flag) = watch::channel(false);
-    let busy_db = db.clone();
+    let busy_db = pool.open();
     let busy = tokio::spawn(async move {
         let client = busy_db.get().await.expect("client");
         let mut edits = 0_u64;
@@ -618,16 +645,17 @@ async fn main() -> Result<(), Failure> {
     });
     if let Some(busy_id) = manager
         .start(
+            db,
             "500 to agent while busy",
             json!({"field": "kind", "value": "agent", "filter": "{\"search\":\"Bulk\"}"}),
         )
         .await
     {
-        let run = manager.settle(busy_id).await;
+        let run = manager.settle(db, busy_id).await;
         let _ = busy_stop.send(true);
         println!("  {} edits to Bulk 250 meanwhile", busy.await?);
         manager.report("busy list", &run);
-        manager.reasons(busy_id).await;
+        manager.reasons(db, busy_id).await;
     }
 
     println!("\n== the captured desk was revoked before the job ran");
@@ -635,6 +663,7 @@ async fn main() -> Result<(), Failure> {
     let _ = worker.await;
     let moved_id = manager
         .start(
+            db,
             "500 to human, then desk revoked",
             json!({"field": "kind", "value": "human", "filter": "{\"search\":\"Bulk\"}"}),
         )
@@ -645,8 +674,8 @@ async fn main() -> Result<(), Failure> {
         &[],
     )
     .await?;
-    let (stop, worker) = start(&app)?;
-    let run = manager.settle(moved_id).await;
+    let (stop, worker) = start(&pool, &app)?;
+    let run = manager.settle(db, moved_id).await;
     manager.report("moved", &run);
     println!("  stopped: {}", run.stopped);
     let changed: i64 = sql
@@ -681,12 +710,13 @@ async fn main() -> Result<(), Failure> {
     );
     let next = manager
         .start(
+            db,
             "the company's next update",
             json!({"field": "kind", "value": "human", "filter": "{\"search\":\"Bulk 25\"}"}),
         )
         .await
         .expect("started");
-    let run = manager.settle(next).await;
+    let run = manager.settle(db, next).await;
     manager.report("the next update", &run);
     let after = sql
         .query_one(
@@ -747,7 +777,7 @@ async fn main() -> Result<(), Failure> {
         .await?
         .get(0);
     println!("bulk update notices for the manager: {notices}");
-    let state = manager.update(id).await?.state;
+    let state = manager.update(db, id).await?.state;
     println!("last update ends {}", state == UpdateState::Completed);
 
     let _ = stop.send(true);

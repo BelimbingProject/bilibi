@@ -15,7 +15,8 @@ use bilibi_company::{
     assign_relationship, CompanyService, CreateOutcome, NewCompany, RelationshipEntry,
     RelationshipRoleUpdate, RelationshipUpdate, TypeOutcome, SERVICE,
 };
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_party::{
     CalendarDate, EffectiveDates, OrganisationId, PartyId, RelationshipInput, RelationshipRoleInput,
 };
@@ -73,6 +74,7 @@ fn link(
     }
 }
 async fn company(
+    db: &mut Db,
     companies: &CompanyService,
     scope: &Scope,
     name: &str,
@@ -80,6 +82,7 @@ async fn company(
 ) -> Result<OrganisationId, Error> {
     match companies
         .create_company(
+            db,
             scope,
             &NewCompany {
                 name: name.into(),
@@ -132,12 +135,14 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_COMPANY_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_COMPANY_DEMO=disposable for this walkthrough".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35575")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35575")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let companies = app.services.get::<CompanyService>(SERVICE)?;
     let persons = app.services.get::<PersonService>(bilibi_person::SERVICE)?;
@@ -148,26 +153,24 @@ async fn main() -> Result<(), Error> {
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
-    let manager_login = app.user.login("manager@example.test", password).await?;
-    let staff_login = app.user.login("staff@example.test", password).await?;
-    let viewer_login = app.user.login("viewer@example.test", password).await?;
+    let manager_login = app.user.login(db, "manager@example.test", password).await?;
+    let staff_login = app.user.login(db, "staff@example.test", password).await?;
+    let viewer_login = app.user.login(db, "viewer@example.test", password).await?;
     let other_login = app
         .user
-        .login("manager@other.example.test", password)
+        .login(db, "manager@other.example.test", password)
         .await?;
-    let manager = app.security.guard(&manager_login.token).await?;
-    let staff = app.security.guard(&staff_login.token).await?;
-    let viewer = app.security.guard(&viewer_login.token).await?;
-    let other = app.security.guard(&other_login.token).await?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let manager = app.security.guard(db, &manager_login.token).await?;
+    let staff = app.security.guard(db, &staff_login.token).await?;
+    let viewer = app.security.guard(db, &viewer_login.token).await?;
+    let other = app.security.guard(db, &other_login.token).await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let client: &mut tokio_postgres::Client = &mut client;
     // Re-runs start from the fixture state.
     client.batch_execute("DELETE FROM company_relationships WHERE source_organisation_id IN (SELECT id FROM companies WHERE code LIKE 'k5\\_%') OR role_id IN (SELECT id FROM company_relationship_roles WHERE code LIKE 'wt\\_%'); DELETE FROM company_relationship_roles WHERE code LIKE 'wt\\_%'; DELETE FROM companies WHERE code LIKE 'k5\\_%'; DELETE FROM persons WHERE name LIKE 'K5 %'").await?;
 
     println!("== catalog: contributed defaults reconciled by code, per tenant");
-    let roles = companies.relationship_roles(&manager, false).await?;
+    let roles = companies.relationship_roles(db, &manager, false).await?;
     show(
         "tenant 1 roles",
         roles
@@ -178,7 +181,7 @@ async fn main() -> Result<(), Error> {
     show(
         "tenant 2 roles",
         companies
-            .relationship_roles(&other, false)
+            .relationship_roles(db, &other, false)
             .await?
             .iter()
             .map(|r| r.code.clone())
@@ -195,7 +198,7 @@ async fn main() -> Result<(), Error> {
     show(
         "viewer may list the catalog",
         companies
-            .relationship_roles(&viewer, false)
+            .relationship_roles(db, &viewer, false)
             .await
             .map(|r| r.len()),
     );
@@ -203,6 +206,7 @@ async fn main() -> Result<(), Error> {
         "invalid code and blank inverse",
         companies
             .create_relationship_role(
+                db,
                 &manager,
                 &RelationshipRoleInput {
                     code: "Not Valid!".into(),
@@ -216,6 +220,7 @@ async fn main() -> Result<(), Error> {
         "default code taken",
         companies
             .create_relationship_role(
+                db,
                 &manager,
                 &RelationshipRoleInput {
                     code: "VENDOR".into(),
@@ -227,6 +232,7 @@ async fn main() -> Result<(), Error> {
     );
     let reseller = match companies
         .create_relationship_role(
+            db,
             &manager,
             &RelationshipRoleInput {
                 code: " WT_Reseller ".into(),
@@ -244,6 +250,7 @@ async fn main() -> Result<(), Error> {
         "viewer cannot create a role",
         companies
             .create_relationship_role(
+                db,
                 &viewer,
                 &RelationshipRoleInput {
                     code: "wt_viewer".into(),
@@ -255,12 +262,13 @@ async fn main() -> Result<(), Error> {
     );
     show(
         "other tenant does not see it",
-        companies.relationship_role(&other, reseller.id).await,
+        companies.relationship_role(db, &other, reseller.id).await,
     );
     show(
         "stale rename",
         companies
             .update_relationship_role(
+                db,
                 &manager,
                 reseller.id,
                 &RelationshipRoleUpdate {
@@ -273,6 +281,7 @@ async fn main() -> Result<(), Error> {
     );
     let renamed = match companies
         .update_relationship_role(
+            db,
             &manager,
             reseller.id,
             &RelationshipRoleUpdate {
@@ -297,14 +306,15 @@ async fn main() -> Result<(), Error> {
     );
 
     println!("== parties");
-    let source = company(&companies, &manager, "K5 Source Sdn. Bhd.", "k5_source").await?;
-    let supplier = company(&companies, &manager, "K5 Supplier Ltd", "k5_supplier").await?;
-    let closed = company(&companies, &manager, "K5 Closed Co", "k5_closed").await?;
+    let source = company(db, &companies, &manager, "K5 Source Sdn. Bhd.", "k5_source").await?;
+    let supplier = company(db, &companies, &manager, "K5 Supplier Ltd", "k5_supplier").await?;
+    let closed = company(db, &companies, &manager, "K5 Closed Co", "k5_closed").await?;
     companies
-        .archive_company(&manager, closed.get(), Some("Closed"))
+        .archive_company(db, &manager, closed.get(), Some("Closed"))
         .await?;
     let contact = persons
         .create(
+            db,
             &manager,
             &PersonInput {
                 name: "K5 Contact".into(),
@@ -316,6 +326,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     let retired = persons
         .create(
+            db,
             &manager,
             &PersonInput {
                 name: "K5 Retired".into(),
@@ -326,7 +337,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     persons
-        .retire(&manager, retired.id, retired.version)
+        .retire(db, &manager, retired.id, retired.version)
         .await?;
     show(
         "parties",
@@ -336,6 +347,7 @@ async fn main() -> Result<(), Error> {
     println!("== assignments");
     let first = companies
         .assign_relationship(
+            db,
             &manager,
             &link(
                 source,
@@ -353,6 +365,7 @@ async fn main() -> Result<(), Error> {
         "customer overlapping the same pair",
         companies
             .assign_relationship(
+                db,
                 &manager,
                 &link(
                     source,
@@ -367,6 +380,7 @@ async fn main() -> Result<(), Error> {
         "exact duplicate (same role and start)",
         companies
             .assign_relationship(
+                db,
                 &manager,
                 &link(
                     source,
@@ -381,6 +395,7 @@ async fn main() -> Result<(), Error> {
         "same role, separate earlier interval",
         companies
             .assign_relationship(
+                db,
                 &manager,
                 &link(
                     source,
@@ -395,6 +410,7 @@ async fn main() -> Result<(), Error> {
         "self link",
         companies
             .assign_relationship(
+                db,
                 &manager,
                 &link(
                     source,
@@ -409,6 +425,7 @@ async fn main() -> Result<(), Error> {
         "archived target",
         companies
             .assign_relationship(
+                db,
                 &manager,
                 &link(
                     source,
@@ -423,6 +440,7 @@ async fn main() -> Result<(), Error> {
         "archived source",
         companies
             .assign_relationship(
+                db,
                 &manager,
                 &link(
                     closed,
@@ -437,6 +455,7 @@ async fn main() -> Result<(), Error> {
         "cross-tenant organisation target",
         companies
             .assign_relationship(
+                db,
                 &manager,
                 &link(
                     source,
@@ -451,6 +470,7 @@ async fn main() -> Result<(), Error> {
         "cross-tenant person target from tenant 2",
         companies
             .assign_relationship(
+                db,
                 &other,
                 &link(
                     OrganisationId::new(100)?,
@@ -465,6 +485,7 @@ async fn main() -> Result<(), Error> {
         "retired person target",
         companies
             .assign_relationship(
+                db,
                 &manager,
                 &link(
                     source,
@@ -477,6 +498,7 @@ async fn main() -> Result<(), Error> {
     );
     let person_link = companies
         .assign_relationship(
+            db,
             &manager,
             &link(
                 source,
@@ -491,6 +513,7 @@ async fn main() -> Result<(), Error> {
         "viewer cannot assign",
         companies
             .assign_relationship(
+                db,
                 &viewer,
                 &link(
                     source,
@@ -505,6 +528,7 @@ async fn main() -> Result<(), Error> {
         "staff without own-company binding or tenant-wide reach",
         companies
             .assign_relationship(
+                db,
                 &staff,
                 &link(
                     source,
@@ -528,7 +552,7 @@ async fn main() -> Result<(), Error> {
         "source company page",
         summary(
             &companies
-                .company_relationships(&manager, source, false, "", FIRST_PAGE)
+                .company_relationships(db, &manager, source, false, "", FIRST_PAGE)
                 .await?
                 .entries,
         ),
@@ -537,7 +561,7 @@ async fn main() -> Result<(), Error> {
         "supplier page (incoming, inverse labels)",
         summary(
             &companies
-                .company_relationships(&manager, supplier, false, "", FIRST_PAGE)
+                .company_relationships(db, &manager, supplier, false, "", FIRST_PAGE)
                 .await?
                 .entries,
         ),
@@ -546,7 +570,7 @@ async fn main() -> Result<(), Error> {
         "person page",
         summary(
             &companies
-                .person_relationships(&manager, contact.id, false, "", FIRST_PAGE)
+                .person_relationships(db, &manager, contact.id, false, "", FIRST_PAGE)
                 .await?
                 .entries,
         ),
@@ -554,22 +578,20 @@ async fn main() -> Result<(), Error> {
     show(
         "viewer reads the same page",
         companies
-            .company_relationships(&viewer, source, false, "", FIRST_PAGE)
+            .company_relationships(db, &viewer, source, false, "", FIRST_PAGE)
             .await
             .map(|links| links.entries.len()),
     );
     show(
         "other tenant cannot read the company",
         companies
-            .company_relationships(&other, source, false, "", FIRST_PAGE)
+            .company_relationships(db, &other, source, false, "", FIRST_PAGE)
             .await
             .map(|links| links.entries.len()),
     );
 
     println!("== retirement waits for an in-flight assignment, then refuses new ones");
-    let mut first_connection = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut first_connection = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = mutations
         .begin(
             &mut first_connection,
@@ -595,10 +617,13 @@ async fn main() -> Result<(), Error> {
         let companies = companies.clone();
         let manager = manager.clone();
         let (id, version) = (renamed.id, renamed.version);
-        tokio::spawn(async move {
-            companies
-                .retire_relationship_role(&manager, id, version, None)
-                .await
+        tokio::spawn({
+            let mut db = pool.open();
+            async move {
+                companies
+                    .retire_relationship_role(&mut db, &manager, id, version, None)
+                    .await
+            }
         })
     };
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -613,6 +638,7 @@ async fn main() -> Result<(), Error> {
         "new assignment of a retired role",
         companies
             .assign_relationship(
+                db,
                 &manager,
                 &link(
                     source,
@@ -626,7 +652,7 @@ async fn main() -> Result<(), Error> {
     show(
         "retired role stays listed with history",
         companies
-            .relationship_roles(&manager, true)
+            .relationship_roles(db, &manager, true)
             .await?
             .iter()
             .filter(|r| r.retired())
@@ -637,7 +663,7 @@ async fn main() -> Result<(), Error> {
         "existing link keeps the retired role",
         summary(
             &companies
-                .company_relationships(&manager, source, false, "", FIRST_PAGE)
+                .company_relationships(db, &manager, source, false, "", FIRST_PAGE)
                 .await?
                 .entries,
         )
@@ -655,6 +681,7 @@ async fn main() -> Result<(), Error> {
         "stale update",
         companies
             .update_relationship(
+                db,
                 &manager,
                 first.id,
                 &RelationshipUpdate {
@@ -666,6 +693,7 @@ async fn main() -> Result<(), Error> {
     );
     let moved = companies
         .update_relationship(
+            db,
             &manager,
             first.id,
             &RelationshipUpdate {
@@ -678,11 +706,11 @@ async fn main() -> Result<(), Error> {
     show(
         "end before start",
         companies
-            .end_relationship(&manager, moved.id, moved.version, &day("2025-12-31")?)
+            .end_relationship(db, &manager, moved.id, moved.version, &day("2025-12-31")?)
             .await,
     );
     let ended = companies
-        .end_relationship(&manager, moved.id, moved.version, &day("2026-01-31")?)
+        .end_relationship(db, &manager, moved.id, moved.version, &day("2026-01-31")?)
         .await?;
     show(
         "ended on 2026-01-31",
@@ -692,7 +720,7 @@ async fn main() -> Result<(), Error> {
         "ended link still on the current page",
         summary(
             &companies
-                .company_relationships(&manager, source, false, "", FIRST_PAGE)
+                .company_relationships(db, &manager, source, false, "", FIRST_PAGE)
                 .await?
                 .entries,
         )
@@ -703,20 +731,20 @@ async fn main() -> Result<(), Error> {
         return Err("person link refused".into());
     };
     let unlinked = companies
-        .unlink_relationship(&manager, person_link.id, person_link.version)
+        .unlink_relationship(db, &manager, person_link.id, person_link.version)
         .await?;
     show("unlinked", (unlinked.unlinked(), unlinked.version));
     show(
         "write to an unlinked link",
         companies
-            .unlink_relationship(&manager, unlinked.id, unlinked.version)
+            .unlink_relationship(db, &manager, unlinked.id, unlinked.version)
             .await,
     );
     show(
         "history view",
         summary(
             &companies
-                .company_relationships(&manager, source, true, "", FIRST_PAGE)
+                .company_relationships(db, &manager, source, true, "", FIRST_PAGE)
                 .await?
                 .entries,
         ),
@@ -725,7 +753,7 @@ async fn main() -> Result<(), Error> {
         "person history",
         summary(
             &companies
-                .person_relationships(&manager, contact.id, true, "", FIRST_PAGE)
+                .person_relationships(db, &manager, contact.id, true, "", FIRST_PAGE)
                 .await?
                 .entries,
         ),
@@ -734,6 +762,7 @@ async fn main() -> Result<(), Error> {
         "supplier edits from its own side",
         companies
             .update_relationship(
+                db,
                 &manager,
                 ended.id,
                 &RelationshipUpdate {
@@ -747,8 +776,8 @@ async fn main() -> Result<(), Error> {
 
     println!("== headless operations");
     let listed = registry
-        .call(
-            client,
+        .read(
+            db,
             &manager,
             "core.company.relationship_role.list",
             &json!({"include_retired":true}),
@@ -764,8 +793,8 @@ async fn main() -> Result<(), Error> {
         }),
     );
     let links = registry
-        .call(
-            client,
+        .read(
+            db,
             &manager,
             "core.company.relationship.list",
             &json!({"company_id":source.get(),"include_history":true}),
@@ -783,14 +812,14 @@ async fn main() -> Result<(), Error> {
     show(
         "viewer cannot call a write directly",
         registry
-            .call(client, &viewer, "core.company.relationship.assign", &json!({"source_organisation_id":source.get(),"target_kind":"person","target_id":contact.id,"role_id":partner.get()}))
+            .read(db,  &viewer, "core.company.relationship.assign", &json!({"source_organisation_id":source.get(),"target_kind":"person","target_id":contact.id,"role_id":partner.get()}))
             .await
             .map(|_| ()),
     );
     show(
         "manager cannot call a write directly either",
         registry
-            .call(client, &manager, "core.company.relationship.assign", &json!({"source_organisation_id":source.get(),"target_kind":"person","target_id":contact.id,"role_id":partner.get()}))
+            .read(db,  &manager, "core.company.relationship.assign", &json!({"source_organisation_id":source.get(),"target_kind":"person","target_id":contact.id,"role_id":partner.get()}))
             .await
             .map(|_| ()),
     );
@@ -802,13 +831,13 @@ async fn main() -> Result<(), Error> {
         key: "core.company.relationship.assign".into(),
         input: json!({"source_organisation_id":source.get(),"target_kind":"person","target_id":contact.id,"role_id":partner.get(),"effective_from":"2026-05-01"}),
     }];
-    let plan = plans.preview(&browser, &ops).await?;
+    let plan = plans.preview(db, &browser, &ops).await?;
     show("assign preview valid", &plan["valid"]);
     show(
         "assign preview review",
         plan["results"][0]["preview"]["result"]["summary"].clone(),
     );
-    let committed = plans.commit(&manager, &browser, &ops).await;
+    let committed = plans.commit(db, &manager, &browser, &ops).await;
     show(
         "reviewed assign commit",
         committed
@@ -821,17 +850,17 @@ async fn main() -> Result<(), Error> {
     }];
     show(
         "preview refuses a bad date and a self link",
-        plans.preview(&browser, &bad).await?["results"][0]["error"].clone(),
+        plans.preview(db, &browser, &bad).await?["results"][0]["error"].clone(),
     );
     let ops = [PlannedOperation {
         key: "core.company.relationship_role.create".into(),
         input: json!({"code":"wt_agent","name":"Agent","inverse_name":"Principal"}),
     }];
-    let _review = plans.preview(&browser, &ops).await?;
+    let _review = plans.preview(db, &browser, &ops).await?;
     show(
         "reviewed role create",
         plans
-            .commit(&manager, &browser, &ops)
+            .commit(db, &manager, &browser, &ops)
             .await
             .map(|value| value["results"][0]["result"]["result"]["code"].clone()),
     );
@@ -846,7 +875,7 @@ async fn main() -> Result<(), Error> {
         evidence.get::<_, i64>(4)
     );
     for login in [&manager_login, &staff_login, &viewer_login, &other_login] {
-        app.user.logout(&login.token, &login.csrf).await?;
+        app.user.logout(db, &login.token, &login.csrf).await?;
     }
     println!("K5 has no page; K6 owns the relationship screens. Inspect /companies/{} in the running app for existing-page smoke.", source.get());
     Ok(())

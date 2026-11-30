@@ -10,6 +10,7 @@
 //! BILIBI_COMPANY_DEMO=disposable cargo run -p bilibi-company --example company-picker-proof --locked
 //! ```
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany, SERVICE};
+use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
@@ -38,6 +39,7 @@ impl Checks {
     }
 }
 async fn mount(
+    db: &mut Db,
     pages: &Pages,
     scope: &Scope,
     operation: &'static str,
@@ -46,6 +48,7 @@ async fn mount(
     pages
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &path,
@@ -57,6 +60,7 @@ async fn mount(
         .ok_or(bilibi_database::Error::Internal)
 }
 async fn send(
+    db: &mut Db,
     state: &mut State,
     scope: &Scope,
     credential: &str,
@@ -68,6 +72,7 @@ async fn send(
     };
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential,
             input,
@@ -85,12 +90,14 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_COMPANY_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_COMPANY_DEMO=disposable for this walkthrough".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35575")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35575")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let companies = app.services.get::<CompanyService>(SERVICE)?;
     let company_pages = app.services.get::<Pages>("core/company.pages")?;
@@ -99,14 +106,16 @@ async fn main() -> Result<(), Error> {
         .get::<Pages>("core/company.relationship_pages")?;
     let login = app
         .user
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
     let token = login.token.as_str();
-    let manager = app.security.guard(token).await?;
+    let manager = app.security.guard(db, token).await?;
     let tenant = manager.tenant();
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let client: &tokio_postgres::Client = &client;
     client.batch_execute("DELETE FROM company_relationships WHERE source_organisation_id IN (SELECT id FROM companies WHERE code LIKE 'picker\\_%'); UPDATE companies SET parent_id=NULL WHERE code LIKE 'picker\\_%'; DELETE FROM companies WHERE code LIKE 'picker\\_%'; DELETE FROM persons WHERE code LIKE 'picker-person-%'").await?;
     let customer: i64 = client
@@ -120,6 +129,7 @@ async fn main() -> Result<(), Error> {
     println!("== a tenant with {COMPANIES} more companies and {PEOPLE} people");
     let source = match companies
         .create_company(
+            db,
             &manager,
             &NewCompany {
                 name: "Picker Source".into(),
@@ -157,19 +167,21 @@ async fn main() -> Result<(), Error> {
 
     println!("== the company record page");
     let mut detail = mount(
+        db,
         &company_pages,
         &manager,
         "detail",
         HashMap::from([("id".into(), source.to_string())]),
     )
     .await?;
-    let html = send(&mut detail, &manager, token, None).await?;
+    let html = send(db, &mut detail, &manager, token, None).await?;
     checks.check(
         "it names none of the other companies until asked",
         listed(&html) == 0,
         listed(&html),
     );
     let html = send(
+        db,
         &mut detail,
         &manager,
         token,
@@ -186,6 +198,7 @@ async fn main() -> Result<(), Error> {
         html.as_ref().map(|html| listed(html)),
     );
     let picked = send(
+        db,
         &mut detail,
         &manager,
         token,
@@ -206,10 +219,10 @@ async fn main() -> Result<(), Error> {
     );
 
     println!("== the create page");
-    match mount(&company_pages, &manager, "create", HashMap::new()).await {
+    match mount(db, &company_pages, &manager, "create", HashMap::new()).await {
         Err(error) => checks.check("the create page opens", false, error),
         Ok(mut create) => {
-            let html = send(&mut create, &manager, token, None).await?;
+            let html = send(db, &mut create, &manager, token, None).await?;
             checks.check(
                 "it names none of the companies until asked",
                 listed(&html) == 0,
@@ -224,6 +237,7 @@ async fn main() -> Result<(), Error> {
                 form
             };
             let html = send(
+                db,
                 &mut create,
                 &manager,
                 token,
@@ -239,6 +253,7 @@ async fn main() -> Result<(), Error> {
                 html.as_ref().map(|html| listed(html)),
             );
             let _ = send(
+                db,
                 &mut create,
                 &manager,
                 token,
@@ -246,6 +261,7 @@ async fn main() -> Result<(), Error> {
             )
             .await;
             let created = send(
+                db,
                 &mut create,
                 &manager,
                 token,
@@ -269,14 +285,15 @@ async fn main() -> Result<(), Error> {
 
     println!("== Add Relationship on the relationships page");
     let mut links = mount(
+        db,
         &relationship_pages,
         &manager,
         "company",
         HashMap::from([("id".into(), source.to_string())]),
     )
     .await?;
-    send(&mut links, &manager, token, None).await?;
-    let html = send(&mut links, &manager, token, Some(json!({"type":"new"}))).await?;
+    send(db, &mut links, &manager, token, None).await?;
+    let html = send(db, &mut links, &manager, token, Some(json!({"type":"new"}))).await?;
     checks.check(
         "the dialog names none of the companies until asked",
         listed(&html) == 0,
@@ -306,17 +323,32 @@ async fn main() -> Result<(), Error> {
         );
         let values = |event: &str, search: &str| json!({"type":event,"target_kind":kind,"relationship[party_search]":search,"role_id":customer.to_string(),"effective_from":"2026-01-01","effective_to":""});
         if kind == "person" {
-            send(&mut links, &manager, token, Some(json!({"type":"new"}))).await?;
+            send(db, &mut links, &manager, token, Some(json!({"type":"new"}))).await?;
         }
         // The radio first, then the search.
-        send(&mut links, &manager, token, Some(values("validate", ""))).await?;
-        let html = send(&mut links, &manager, token, Some(values("validate", label))).await;
+        send(
+            db,
+            &mut links,
+            &manager,
+            token,
+            Some(values("validate", "")),
+        )
+        .await?;
+        let html = send(
+            db,
+            &mut links,
+            &manager,
+            token,
+            Some(values("validate", label)),
+        )
+        .await;
         checks.check(
             &format!("searching finds {label}"),
             html.as_ref().is_ok_and(|html| html.contains(&record)),
             html.as_ref().err(),
         );
         let picked = send(
+            db,
             &mut links,
             &manager,
             token,
@@ -324,6 +356,7 @@ async fn main() -> Result<(), Error> {
         )
         .await;
         let saved = send(
+            db,
             &mut links,
             &manager,
             token,

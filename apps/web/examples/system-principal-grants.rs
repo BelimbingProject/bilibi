@@ -4,7 +4,8 @@
 //! No unit-test runner, invented identities, credentials or codes in output.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::{effective_system, grants::Grants, SystemScope};
-use bilibi_database::{pool, Error};
+use bilibi_database::Db;
+use bilibi_database::Error;
 use bilibi_queue::Queue;
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::json;
@@ -37,8 +38,8 @@ fn operation(principal: &str, key: &str, rule: &str, expected: &str) -> PlannedO
 fn change(rule: &str, expected: &str) -> [PlannedOperation; 1] {
     [operation(PRINCIPAL, CAPABILITY, rule, expected)]
 }
-async fn state(app: &bilibi_web::App, label: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let client = app.db.get().await?;
+async fn state(db: &Db, label: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let client = db.get().await?;
     for tenant in [1, 2] {
         let current = effective_system(&**client, tenant, PRINCIPAL).await?;
         let audit:i64 = client.query_one("SELECT count(*) FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type='authz.system_principal'", &[&tenant]).await?.get(0);
@@ -52,16 +53,20 @@ async fn state(app: &bilibi_web::App, label: &str) -> Result<(), Box<dyn std::er
     Ok(())
 }
 async fn attempt(
+    db: &mut Db,
     plans: &Plans,
     scope: &Scope,
     browser: &Browser<'_>,
     label: &str,
     ops: &[PlannedOperation],
 ) {
-    println!("{label} preview: {:?}", plans.preview(browser, ops).await);
+    println!(
+        "{label} preview: {:?}",
+        plans.preview(db, browser, ops).await
+    );
     println!(
         "{label} commit: {:?}",
-        plans.commit(scope, browser, ops).await
+        plans.commit(db, scope, browser, ops).await
     );
 }
 #[tokio::main]
@@ -69,25 +74,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_PRINCIPAL_PROOF").as_deref() != Ok("disposable") {
         return Err(Error::Invalid.into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &std::env::var("APP_ORIGIN")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &std::env::var("APP_ORIGIN")?)?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin = app.security.guard(&login.token).await?;
+    let admin = app.security.guard(db, &login.token).await?;
     let browser = Browser {
         app: &app,
         token: &login.token,
     };
     let manager_login = app
         .user
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let manager = app.security.guard(&manager_login.token).await?;
+    let manager = app.security.guard(db, &manager_login.token).await?;
     let manager_browser = Browser {
         app: &app,
         token: &manager_login.token,
@@ -99,19 +114,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "installed access read: {:?}",
         registry
             .read(
-                &db,
+                db,
                 &admin,
                 "base.authz_agent.system_principal.list",
                 &json!({})
             )
             .await
     );
-    state(&app, "initial standing grant").await?;
+    state(db, "initial standing grant").await?;
     for (rule, expected, label) in [
         ("allow", "clear", "grant without standing access"),
         ("clear", "allow", "withdraw without standing access"),
     ] {
         attempt(
+            db,
             &plans,
             &admin,
             &browser,
@@ -126,6 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await;
     }
     attempt(
+        db,
         &plans,
         &manager,
         &manager_browser,
@@ -134,6 +151,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
+        db,
         &plans,
         &admin,
         &browser,
@@ -142,6 +160,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
+        db,
         &plans,
         &admin,
         &browser,
@@ -155,6 +174,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
+        db,
         &plans,
         &admin,
         &browser,
@@ -162,8 +182,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &change("deny", "clear"),
     )
     .await;
-    state(&app, "deny wins and other tenant unchanged").await?;
+    state(db, "deny wins and other tenant unchanged").await?;
     attempt(
+        db,
         &plans,
         &admin,
         &browser,
@@ -174,9 +195,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stale = change("clear", "allow");
     println!(
         "review before concurrent change: {:?}",
-        plans.preview(&browser, &stale).await
+        plans.preview(db, &browser, &stale).await
     );
     attempt(
+        db,
         &plans,
         &admin,
         &browser,
@@ -186,10 +208,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await;
     println!(
         "stale commit: {:?}",
-        plans.commit(&admin, &browser, &stale).await
+        plans.commit(db, &admin, &browser, &stale).await
     );
-    state(&app, "stale review left deny intact").await?;
+    state(db, "stale review left deny intact").await?;
     attempt(
+        db,
         &plans,
         &admin,
         &browser,
@@ -199,6 +222,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await;
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             CAPABILITY,
@@ -206,6 +230,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     attempt(
+        db,
         &plans,
         &admin,
         &browser,
@@ -214,12 +239,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     grants
-        .set_direct(&admin, admin.user(), CAPABILITY, None)
+        .set_direct(db, &admin, admin.user(), CAPABILITY, None)
         .await?;
     // Disposable configuration only: enable the real host's step-up enforcement,
     // then restore Dev. No policy or credential bypass is added to the product.
     db.get().await?.execute("UPDATE base_settings SET value='\"production\"'::jsonb WHERE key='instance.role' AND tenant_id=0 AND scope_type='global' AND scope_id=0", &[]).await?;
     attempt(
+        db,
         &plans,
         &admin,
         &browser,
@@ -229,6 +255,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await;
     db.get().await?.execute("UPDATE base_settings SET value='\"development\"'::jsonb WHERE key='instance.role' AND tenant_id=0 AND scope_type='global' AND scope_id=0", &[]).await?;
     attempt(
+        db,
         &plans,
         &admin,
         &browser,
@@ -239,10 +266,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reviewed = change("clear", "deny");
     println!(
         "review before authority withdrawal: {:?}",
-        plans.preview(&browser, &reviewed).await
+        plans.preview(db, &browser, &reviewed).await
     );
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             "admin.authz.system-principal.revoke",
@@ -251,10 +279,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!(
         "authority withdrawn commit: {:?}",
-        plans.commit(&admin, &browser, &reviewed).await
+        plans.commit(db, &admin, &browser, &reviewed).await
     );
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             "admin.authz.system-principal.revoke",
@@ -265,15 +294,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     foreign[0].input["tenant_id"] = json!(2);
     println!(
         "caller-supplied tenant refused: {:?}",
-        plans.preview(&browser, &foreign).await
+        plans.preview(db, &browser, &foreign).await
     );
     let queue = app.services.get::<Queue>("base/queue.store")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let system = SystemScope::rehydrate(&**client, admin.tenant(), Some(PRINCIPAL)).await?;
     let mut tx = app
         .mutations
         .begin(
-            &mut client,
+            client,
             system.mutation_context("authz.principal-proof.enqueue"),
         )
         .await?;
@@ -286,7 +315,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     tx.commit().await?;
-    drop(client);
+    db.release();
     println!(
         "Queue withdrawal proof job={}; the running app must cancel it as actor_refused",
         job.id()
@@ -298,13 +327,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if row.state.terminal() {
             break;
         }
-        drop(client);
+        db.release();
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
-    state(&app, "final retained withdrawal").await?;
+    state(db, "final retained withdrawal").await?;
     app.user
-        .logout(&manager_login.token, &manager_login.csrf)
+        .logout(db, &manager_login.token, &manager_login.csrf)
         .await?;
-    app.user.logout(&login.token, &login.csrf).await?;
+    app.user.logout(db, &login.token, &login.csrf).await?;
     Ok(())
 }

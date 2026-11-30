@@ -58,13 +58,12 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 #[derive(Clone)]
 pub(super) struct Pages {
     pub recorder: Arc<Recorder>,
-    pub db: Db,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
 impl Pages {
-    async fn authorize(&self, scope: &Scope) -> Result<()> {
-        let client = self.db.get().await?;
+    async fn authorize(&self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         bilibi_authz::authorize_operator(&**client, scope, VIEW).await?;
         Ok(())
     }
@@ -143,11 +142,11 @@ impl Index {
             to: None,
         }
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let now = SystemTime::now();
         let hour = Duration::from_secs(3600);
         let recorder = &self.pages.recorder;
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -159,20 +158,15 @@ impl Index {
             .display
             .display(&**client, scope, None, locale)
             .await?;
-        let mut connection = Some(client);
-        let diagnostics = recorder.diagnostics_on(&mut connection).await;
+        let diagnostics = recorder.diagnostics_on(db).await;
         let views = if self.tab == TABS[1].0 {
-            let mut samples = recorder
-                .list_samples_on(&mut connection, &self.filter())
-                .await;
+            let mut samples = recorder.list_samples_on(db, &self.filter()).await;
             if let Ok(page) = &samples {
                 if self
                     .list
                     .clamp_to_last_page((page.total as u64).div_ceil(self.list.page_size), true)
                 {
-                    samples = recorder
-                        .list_samples_on(&mut connection, &self.filter())
-                        .await;
+                    samples = recorder.list_samples_on(db, &self.filter()).await;
                 }
             }
             view::Views::Samples(samples)
@@ -185,10 +179,8 @@ impl Index {
                 min_samples: 5,
                 limit: 10,
             };
-            let regressions = recorder.regressions_on(&mut connection, &windows).await;
-            let slowest = recorder
-                .slowest_on(&mut connection, now - hour * 24, now, 10)
-                .await;
+            let regressions = recorder.regressions_on(db, &windows).await;
+            let slowest = recorder.slowest_on(db, now - hour * 24, now, 10).await;
             view::Views::Slowdowns {
                 regressions,
                 slowest,
@@ -241,14 +233,15 @@ impl Page<Scope, Error> for Pages {
         (operation == "index").then_some("Performance")
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
             if request.operation != "index" {
                 return Err(Error::NotFound);
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            self.authorize(scope).await?;
+            self.authorize(db, scope).await?;
             let mut index = Index::new(self, request.query)?;
-            index.load(scope).await?;
+            index.load(db, scope).await?;
             Ok(PageBody {
                 html: index.body()?,
                 live: true,
@@ -258,7 +251,7 @@ impl Page<Scope, Error> for Pages {
     }
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
-            self.authorize(request.scope.ok_or(Error::Unauthorized)?)
+            self.authorize(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
                 "index" => Box::new(Index::new(self, request.query)?),
@@ -271,8 +264,9 @@ impl Page<Scope, Error> for Pages {
 }
 impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        let db = request.db;
         Box::pin(async move {
-            self.pages.authorize(request.scope).await?;
+            self.pages.authorize(db, request.scope).await?;
             let mut reload = true;
             match request.input {
                 LiveInput::Refresh => {}
@@ -325,7 +319,7 @@ impl LiveState<Scope, Error> for Index {
                 },
             }
             if reload || self.data.is_none() {
-                self.load(request.scope).await?;
+                self.load(db, request.scope).await?;
             }
             Ok(LiveBody {
                 html: self.body()?,

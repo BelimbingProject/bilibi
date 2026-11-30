@@ -169,13 +169,13 @@ pub(crate) struct Claim {
 /// `base_resident_readings_due`). Only readers in `readers`, the ones this
 /// process declares, are claimed.
 pub(crate) async fn claim(
-    db: &Db,
+    db: &mut Db,
     owner: &str,
     readers: &[String],
     lease_seconds: i32,
     limit: i64,
 ) -> Result<Vec<Claim>> {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     tx.execute("WITH released AS (SELECT id FROM base_resident_readings WHERE NOT kept AND (lease_expires_at IS NULL OR lease_expires_at<=now()) ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 100) DELETE FROM base_resident_readings r USING released d WHERE r.id=d.id", &[]).await?;
     tx.execute("WITH expired AS (SELECT id FROM base_resident_readings WHERE kept AND state IN ('running','stopping') AND lease_expires_at<=now() ORDER BY lease_expires_at,id FOR UPDATE SKIP LOCKED LIMIT 100) UPDATE base_resident_readings r SET state='waiting',lease_token=NULL,lease_expires_at=NULL,available_at=now(),last_error=CASE WHEN r.state='running' THEN 'owner_lost' ELSE r.last_error END,last_error_at=CASE WHEN r.state='running' THEN clock_timestamp() ELSE r.last_error_at END,updated_at=clock_timestamp() FROM expired e WHERE r.id=e.id", &[]).await?;

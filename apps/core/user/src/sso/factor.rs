@@ -46,14 +46,16 @@ impl Provider for Factor {
     }
     fn start<'a>(&'a self, scope: &'a Scope, purpose: Purpose<'a>) -> ProofFuture<'a, Challenge> {
         Box::pin(async move {
-            let mut client = self.0.db.get().await?;
+            // Step-up evidence: it stays when the caller's write rolls back.
+            let mut unit = self
+                .0
+                .independent
+                .open("an SSO step-up challenge outlives the caller's rollback");
+            let client = unit.get_mut().await?;
             let mut tx = self
                 .0
                 .mutations
-                .begin(
-                    &mut client,
-                    scope.mutation_context("user.sso.challenge_started"),
-                )
+                .begin(client, scope.mutation_context("user.sso.challenge_started"))
                 .await?;
             self.0.authentication.reprove(tx.sql(), scope).await?;
             let (tenant, user) = (scope.tenant(), scope.user());
@@ -103,11 +105,15 @@ impl Provider for Factor {
             if code.len() != 64 {
                 return Ok(Spent::Rejected);
             }
-            let mut client = self.0.db.get().await?;
+            let mut unit = self
+                .0
+                .independent
+                .open("a spent SSO step-up proof outlives the caller's rollback");
+            let client = unit.get_mut().await?;
             let mut tx = self
                 .0
                 .mutations
-                .begin(&mut client, scope.mutation_context("user.sso.proof_spent"))
+                .begin(client, scope.mutation_context("user.sso.proof_spent"))
                 .await?;
             let (tenant, user) = (scope.tenant(), scope.user());
             let proof = hash(code);

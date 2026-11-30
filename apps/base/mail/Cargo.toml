@@ -11,6 +11,7 @@ url.workspace = true
 bilibi-ui.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-database.workspace = true
+tokio-postgres.workspace = true
 bilibi-settings.workspace = true
 serde_json.workspace = true
 inventory.workspace = true
@@ -25,6 +26,7 @@ memchr.workspace = true
 lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls"] }
 
 [dev-dependencies]
+bilibi-database-pool.workspace = true
 bilibi-web.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-base = { path = ".." }

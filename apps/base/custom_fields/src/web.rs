@@ -66,7 +66,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub fields: Arc<CustomFields>,
     pub contracts: Arc<PageContracts>,
 }
@@ -228,7 +227,13 @@ impl Index {
         }
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         self.notice.clear();
         match get("type").ok_or(Error::Invalid)? {
@@ -273,6 +278,7 @@ impl Index {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &Self::call(scope, credential, "create", "base.custom_fields.define"),
                         input,
                     )
@@ -335,6 +341,7 @@ impl Index {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &Self::call(scope, credential, "save_field", "base.custom_fields.update"),
                         input,
                     )
@@ -378,6 +385,7 @@ impl Index {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &Self::call(
                             scope,
                             credential,
@@ -433,7 +441,7 @@ impl Index {
                 let result = self
                     .pages
                     .contracts
-                    .submit(
+                    .submit(db,
                         &Self::call(scope, credential, event, contract),
                         json!({"record_type": definition.record_type, "key": definition.key, "version": definition.version}),
                     )
@@ -475,9 +483,9 @@ impl Index {
         inline
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         let edits = effective_capabilities(&**client, scope)
             .await?
             .contains(MANAGE);
@@ -485,7 +493,6 @@ impl Index {
             .fields
             .definitions(&**client, scope, None, true)
             .await?;
-        drop(client);
         let all_status = self.state.filters.get("status").is_some_and(|s| s == "all");
         let record_type: String = self
             .state
@@ -896,10 +903,11 @@ impl LiveState<Scope, Error> for Index {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -930,7 +938,7 @@ impl Page<Scope, Error> for Pages {
             let html = match request.operation {
                 "index" => {
                     Index::new(self.clone(), request.query)?
-                        .render(scope)
+                        .render(request.db, scope)
                         .await?
                 }
                 _ => return Err(Error::NotFound),

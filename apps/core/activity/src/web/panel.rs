@@ -7,6 +7,7 @@ use super::{
     Refusal, Region,
 };
 use crate::{Activity, Kind, Reference, State};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -92,11 +93,17 @@ impl Panel {
         })
     }
 
-    async fn handle(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn handle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
             if dialog
-                .event(&self.pages, scope, credential, name, value)
+                .event(db, &self.pages, scope, credential, name, value)
                 .await?
             {
                 return Ok(());
@@ -111,7 +118,7 @@ impl Panel {
                 self.columns.handle(&values);
             }
             "new" => {
-                if !self.pages.activities.may_create(scope).await? {
+                if !self.pages.activities.may_create(db, scope).await? {
                     self.notice = Some((
                         NoticeKind::Error,
                         "You do not have permission to create activities.".into(),
@@ -127,11 +134,11 @@ impl Panel {
                 let related = self
                     .pages
                     .records
-                    .resolve(scope, std::slice::from_ref(&self.record))
+                    .resolve(db, scope, std::slice::from_ref(&self.record))
                     .await?
                     .into_iter()
                     .next();
-                let clock = Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
+                let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
                 self.dialog = Some(Dialog::new(kind, related, &clock));
             }
             "close_modal" => self.dialog = None,
@@ -144,7 +151,7 @@ impl Panel {
                     return Err(Error::Invalid);
                 }
                 if dialog
-                    .submit(&pages, scope, credential, value)
+                    .submit(db, &pages, scope, credential, value)
                     .await?
                     .is_some()
                 {
@@ -158,7 +165,7 @@ impl Panel {
                     .as_str()
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
-                let activity = self.pages.activities.get(scope, id).await?;
+                let activity = self.pages.activities.get(db, scope, id).await?;
                 self.confirm = Some((activity.id, activity.title, activity.version));
             }
             "cancel_close" => self.confirm = None,
@@ -173,7 +180,7 @@ impl Panel {
                     match self
                         .pages
                         .contracts
-                        .submit(&call, json!({"id": id, "version": version}))
+                        .submit(db, &call, json!({"id": id, "version": version}))
                         .await
                     {
                         Ok(_) => (NoticeKind::Success, format!("“{title}” closed.")),
@@ -196,6 +203,7 @@ impl Panel {
 
     async fn row(
         &self,
+        db: &Db,
         scope: &Scope,
         clock: &Clock,
         activity: &Activity,
@@ -236,7 +244,7 @@ impl Panel {
         );
         if !activity.is_closed()
             && activity.kind.closing().is_some()
-            && self.pages.activities.may_edit(scope, activity).await?
+            && self.pages.activities.may_edit(db, scope, activity).await?
         {
             row.actions.push(&render(IconButton {
                 id: &format!("{}-close-{id}", self.anchor),
@@ -250,12 +258,11 @@ impl Panel {
         Ok(row)
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.pages.db.get().await?;
+    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "activities").await?;
-        drop(client);
 
-        let clock = Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
+        let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
         let state = if self.history {
             State::Closed
         } else {
@@ -264,18 +271,18 @@ impl Panel {
         let page = self
             .pages
             .activities
-            .for_record(scope, &self.record, state, ROWS)
+            .for_record(db, scope, &self.record, state, ROWS)
             .await?;
         let users: Vec<i64> = page.entries.iter().map(|a| a.assignee_user_id).collect();
-        let names = self.pages.names(scope, &users).await?;
-        let soon = self.pages.activities.imminent_window(scope).await?;
+        let names = self.pages.names(db, scope, &users).await?;
+        let soon = self.pages.activities.imminent_window(db, scope).await?;
         let mut rows = Vec::with_capacity(page.entries.len());
         for activity in &page.entries {
-            rows.push(self.row(scope, &clock, activity, &names, soon).await?);
+            rows.push(self.row(db, scope, &clock, activity, &names, soon).await?);
         }
         let anchor = self.anchor.clone();
         let mut actions = Html::EMPTY;
-        if self.pages.activities.may_create(scope).await? {
+        if self.pages.activities.may_create(db, scope).await? {
             for (kind, label) in [
                 ("call", "Log call"),
                 ("meeting", "New meeting"),
@@ -409,11 +416,11 @@ impl LiveState<Scope, Error> for Panel {
             match request.input {
                 LiveInput::Refresh | LiveInput::Params(_) => {}
                 LiveInput::Event(value) => {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?;
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

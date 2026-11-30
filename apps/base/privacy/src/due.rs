@@ -8,6 +8,7 @@
 //! request's company zone, named, and in UTC.
 use crate::{requests::REQUEST_KIND, retention::tenants, Privacy};
 use bilibi_authz::{SystemAuthentication, SystemScope};
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Mode, Precision};
 use bilibi_notifications::{Notice, NotificationBoundary};
@@ -44,11 +45,16 @@ pub(crate) struct DueJob {
     pub(crate) notifications: Arc<NotificationBoundary>,
 }
 impl Handler for DueJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             self.schedule
-                .run(execution, args, |_| async move {
-                    match self.scan().await {
+                .run(db, execution, args, async move |db, _| {
+                    match self.scan(db).await {
                         Ok(()) => Outcome::Completed,
                         Err(_) => Outcome::Retry("due_notices_failed"),
                     }
@@ -58,11 +64,11 @@ impl Handler for DueJob {
     }
 }
 impl DueJob {
-    async fn scan(&self) -> Result<()> {
-        let mut client = self.privacy.db.get().await?;
+    async fn scan(&self, db: &mut Db) -> Result<()> {
+        let client = db.get_mut().await?;
         let mut failed = false;
-        for tenant in tenants(&client).await? {
-            failed |= self.tenant(&mut client, tenant).await.is_err();
+        for tenant in tenants(client).await? {
+            failed |= self.tenant(&mut *client, tenant).await.is_err();
         }
         if failed {
             Err(Error::Internal)

@@ -5,6 +5,7 @@
 //! lookup budget, so made-up hostnames are bounded before they reach the
 //! database.
 use crate::{sites::hostname_shaped, Public, PublicScope};
+use bilibi_database::Db;
 use bilibi_database::Result;
 use std::time::Instant;
 
@@ -38,14 +39,19 @@ impl Public {
     /// public listener's `port` (`None`: the scheme's default). Anything else
     /// is `None`, one 404. Answers are reused for a few seconds; a write on
     /// this server forgets them.
-    pub async fn resolve(&self, host: &str, port: Option<u16>) -> Result<Option<PublicScope>> {
+    pub async fn resolve(
+        &self,
+        db: &Db,
+        host: &str,
+        port: Option<u16>,
+    ) -> Result<Option<PublicScope>> {
         let Some(name) = host_name(host, port) else {
             return Ok(None);
         };
         if let Some(tenant) = self.cached(&name) {
             return Ok(tenant.map(|tenant| PublicScope { tenant }));
         }
-        self.look_up(name).await
+        self.look_up(db, name).await
     }
     /// The public listener's lookup of a request's `Host` from `sender`:
     /// an answer read in the last few seconds is free; a database lookup
@@ -55,6 +61,7 @@ impl Public {
     /// bounded number of times, whatever its path.
     pub async fn resolve_from(
         &self,
+        db: &Db,
         host: &str,
         port: Option<u16>,
         sender: &str,
@@ -65,10 +72,10 @@ impl Public {
         let tenant = match self.cached(&name) {
             Some(tenant) => tenant,
             None => {
-                if !self.charge_lookup(sender, self.lookup_policy().await?) {
+                if !self.charge_lookup(sender, self.lookup_policy(db).await?) {
                     return Ok(Reached::Busy);
                 }
-                return Ok(match self.look_up(name).await? {
+                return Ok(match self.look_up(db, name).await? {
                     Some(site) => Reached::Site(site),
                     None => Reached::Nothing,
                 });
@@ -88,8 +95,8 @@ impl Public {
             .filter(|(read, _)| read.elapsed() < crate::POLICY_FRESH)
             .map(|(_, tenant)| *tenant)
     }
-    async fn look_up(&self, name: String) -> Result<Option<PublicScope>> {
-        let client = self.db.get().await?;
+    async fn look_up(&self, db: &Db, name: String) -> Result<Option<PublicScope>> {
+        let client = db.get().await?;
         let tenant: Option<i64> = client
             .query_opt(
                 "SELECT h.tenant_id FROM public_site_hostnames h JOIN public_sites s ON s.tenant_id=h.tenant_id JOIN tenants t ON t.id=s.tenant_id WHERE h.hostname=$1 AND s.enabled AND t.deleted_at IS NULL AND t.status='active'",

@@ -17,7 +17,7 @@ use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
     ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_database::{Db, Error, MutationTransaction};
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party::{
     CalendarDate, EffectiveDates, OrganisationId, PartyId, PersonId, RelationshipId,
@@ -32,27 +32,19 @@ use std::{
 };
 
 struct Bound {
-    db: Db,
     proofs: Arc<PartyProofs>,
     directory: Arc<PrincipalDirectory>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
 pub fn bind(
-    db: Db,
     proofs: Arc<PartyProofs>,
     directory: Arc<PrincipalDirectory>,
 ) -> bilibi_module_registry::Result<()> {
-    BOUND
-        .set(Bound {
-            db,
-            proofs,
-            directory,
-        })
-        .map_err(|_| {
-            bilibi_module_registry::RegistryError::Service(
-                "duplicate company relationship agent binding".into(),
-            )
-        })
+    BOUND.set(Bound { proofs, directory }).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service(
+            "duplicate company relationship agent binding".into(),
+        )
+    })
 }
 fn bound() -> bilibi_agent_api::Result<&'static Bound> {
     BOUND.get().ok_or(Error::Internal.into())
@@ -175,7 +167,7 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let bound = bound()?;
-            let client = bound.db.get().await.map_err(Error::from)?;
+            let client = _client.sql_client().await?;
             let not_found = |error: Error| match error {
                 Error::NotFound => bilibi_agent_api::Error::NotFound,
                 other => other.into(),
@@ -183,10 +175,10 @@ impl ReadHandler for Read {
             let value = match self {
                 Self::Roles => {
                     let include_retired = input["include_retired"].as_bool().unwrap_or(false);
-                    let roles = relationship_roles::list(&**client, scope, include_retired).await?;
+                    let roles = relationship_roles::list(client, scope, include_retired).await?;
                     Value::Array(roles.iter().map(|role| role.to_json()).collect())
                 }
-                Self::Role => relationship_roles::get(&**client, scope, role_id(input)?)
+                Self::Role => relationship_roles::get(client, scope, role_id(input)?)
                     .await
                     .map_err(not_found)?
                     .to_json(),
@@ -202,7 +194,7 @@ impl ReadHandler for Read {
                             let company =
                                 OrganisationId::new(company).map_err(|_| Error::Invalid)?;
                             relationships::list_for_company(
-                                &**client,
+                                client,
                                 scope,
                                 &bound.directory,
                                 company,
@@ -215,7 +207,7 @@ impl ReadHandler for Read {
                         (None, Some(person)) => {
                             let person = PersonId::new(person).map_err(|_| Error::Invalid)?;
                             relationships::list_for_person(
-                                &**client,
+                                client,
                                 scope,
                                 &bound.directory,
                                 person,
@@ -242,7 +234,7 @@ impl ReadHandler for Read {
                     }));
                 }
                 Self::Link => {
-                    relationships::read(&**client, scope, &bound.directory, relationship_id(input)?)
+                    relationships::read(client, scope, &bound.directory, relationship_id(input)?)
                         .await
                         .map_err(not_found)?
                         .to_json()
@@ -448,13 +440,13 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 36).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = bound()?.db.get().await.map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let pooled = client.sql_client().await?;
+                    self.preview_on(pooled, scope, input).await
                 }
             }
         })

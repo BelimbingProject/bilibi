@@ -7,7 +7,8 @@ use crate::{
 use bilibi_affiliation::{AffiliationInput, EffectiveDates, OrganisationId};
 use bilibi_audit::{record_action, Attribution};
 use bilibi_company::{NewCompany, ProvisionOutcome};
-use bilibi_database::{Change, Connection, Context, Error, MutationTransaction, Result};
+use bilibi_database::Db;
+use bilibi_database::{Change, Context, Error, MutationTransaction, Result};
 use bilibi_mail::{Address, Message};
 use bilibi_person::{validate_person, PersonInput, PersonKind};
 use bilibi_tenancy::tenant_name_lock;
@@ -94,6 +95,7 @@ pub(crate) fn owner_message(
 impl UserService {
     pub async fn provision_tenant_owner(
         &self,
+        db: &mut Db,
         target: TenantOwnerTarget<'_>,
         owner_email: &str,
     ) -> std::result::Result<(i64, Invitation), FirstTenantOwnerError> {
@@ -136,10 +138,12 @@ impl UserService {
             .ok_or(Error::Internal)?;
         let raw_token = token()?;
         let token_hash = digest(&raw_token);
-        self.mailer.ready().await?;
-        let mut client = Connection::take(self.db.get().await.map_err(Error::from)?);
+        self.mailer.ready(db).await?;
+        // Closed afterwards, never pooled: the setup changes session state.
+        db.mark_session_state();
+        let client: &mut tokio_postgres::Client = db.get_mut().await.map_err(Error::from)?;
         let (tenant, invitation, rendered) = {
-            let sql = tokio_postgres::Client::transaction(&mut client).await?;
+            let sql = client.transaction().await?;
             let (tenant, created) = match target {
                 TenantOwnerTarget::Create { name, company } => {
                     let name = name.trim();
@@ -206,7 +210,7 @@ impl UserService {
                 pending.as_ref().ok_or(Error::Internal)?.get(4)
             };
             let message = owner_message(&name, &email, tenant_name, origin, &raw_token, days)?;
-            let rendered = self.mailer.render(&message).await?;
+            let rendered = self.mailer.render_on(sql.client(), &message).await?;
             let mut tx = self.mutations.adopt_deployment(
                 sql,
                 Context::system(tenant, TENANT_OWNER_PRINCIPAL, TENANT_OWNER_ACTION),
@@ -286,7 +290,7 @@ impl UserService {
             (tenant, invitation, rendered)
         };
         self.mailer
-            .deliver_rendered(rendered)
+            .deliver_rendered(db, rendered)
             .await
             .map_err(|_| FirstTenantOwnerError::Delivery { tenant })?;
         Ok((tenant, invitation))

@@ -101,12 +101,15 @@ async fn main() -> Result<std::process::ExitCode, Error> {
     if std::env::args().any(|arg| arg == "--refusals") {
         return Ok(refusal());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
     let bind = std::env::var("BIND_ADDR").map_err(|_| Error::Invalid)?;
     // Tenant 1's public site answers at the origin's hostname.
-    let app = bilibi_web::App::new(db, &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     if let Some(name) = url::Url::parse(&origin)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
@@ -114,7 +117,7 @@ async fn main() -> Result<std::process::ExitCode, Error> {
         if let Ok(Err(_)) | Err(_) = app
             .services
             .get::<bilibi_base::public::Public>(bilibi_base::public::SERVICE)?
-            .bind_hostname(&app.mutations, 1, &name, true)
+            .bind_hostname(db, &app.mutations, 1, &name, true)
             .await
         {
             eprintln!("{name} cannot name a public site; use an APP_ORIGIN with a hostname such as reference.localhost");

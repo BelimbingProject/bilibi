@@ -19,6 +19,7 @@ use crate::script::{ScriptBudget, MAX_SCRIPT_TIME};
 use crate::store::Watchers;
 use crate::{CHAIN_DEPTH, MAX_ATTEMPTS, RUNS_PER_MINUTE};
 use bilibi_authz::SystemScope;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_events::{Event, Handoff, On, Subscribe, SubscriberFuture};
 use bilibi_grid::FieldType;
@@ -321,14 +322,19 @@ pub(crate) struct Worker {
     pub admission: bool,
 }
 impl Handler for Worker {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(event) = args.get("event_id").and_then(Value::as_i64) else {
                 return Outcome::Cancel("invalid_event_reference");
             };
             let maximum = async {
                 let scope = execution.scope().ok_or(Error::Forbidden)?;
-                let client = self.watchers.db.get().await?;
+                let client = db.get().await?;
                 self.watchers.limit(&**client, scope, MAX_ATTEMPTS).await
             }
             .await;
@@ -343,9 +349,9 @@ impl Handler for Worker {
                 return Outcome::Cancel("attempt_limit");
             }
             let result = if self.admission {
-                self.admit_event(execution, event).await
+                self.admit_event(db, execution, event).await
             } else if let Some(run) = args.get("run_id").and_then(Value::as_i64) {
-                self.act_on_run(execution, event, run).await
+                self.act_on_run(db, execution, event, run).await
             } else {
                 return Outcome::Cancel("invalid_run_reference");
             };
@@ -380,13 +386,13 @@ enum Stop {
 }
 
 impl Worker {
-    async fn admit_event(&self, execution: &Execution, event: i64) -> Result<()> {
+    async fn admit_event(&self, db: &mut Db, execution: &Execution, event: i64) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?;
         let bilibi_queue::Identity::System(system) = execution.identity() else {
             return Err(Error::Forbidden);
         };
         let tenant = scope.tenant();
-        let mut client = self.watchers.db.get().await?;
+        let client = db.get_mut().await?;
         let ids = client
             .query(
                 "SELECT id FROM base_watcher_runs WHERE tenant_id=$1 AND event_id=$2
@@ -397,7 +403,7 @@ impl Worker {
         for row in ids {
             let id: i64 = row.get(0);
             let mut tx = execution
-                .begin(&mut client, "watchers.run.admission")
+                .begin(&mut *client, "watchers.run.admission")
                 .await?;
             if tx
                 .sql()
@@ -430,15 +436,22 @@ impl Worker {
         Ok(())
     }
 
-    async fn act_on_run(&self, execution: &Execution, event: i64, id: i64) -> Result<()> {
+    async fn act_on_run(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        event: i64,
+        id: i64,
+    ) -> Result<()> {
         let started = tokio::time::Instant::now();
         let scope = execution.scope().ok_or(Error::Forbidden)?;
         let prelude = ScriptBudget::new(Some(started + MAX_SCRIPT_TIME));
-        let mut client = match prelude.within(self.watchers.db.get()).await {
+        let got = prelude.within(db.get_mut()).await;
+        let client = match got {
             Ok(client) => client?,
             Err(error) => {
-                let mut client = self.watchers.db.get().await?;
-                return self.stop_timeout(execution, &mut client, id, error).await;
+                let client = db.get_mut().await?;
+                return self.stop_timeout(execution, client, id, error).await;
             }
         };
         let row = prelude.within(client.query_opt(
@@ -449,7 +462,7 @@ impl Worker {
         )).await;
         let row = match row {
             Ok(row) => row?,
-            Err(error) => return self.stop_timeout(execution, &mut client, id, error).await,
+            Err(error) => return self.stop_timeout(execution, client, id, error).await,
         };
         let Some(row) = row else {
             return Ok(());
@@ -467,8 +480,9 @@ impl Worker {
         };
         // The AI observation comes first, outside the script budget, with no
         // pooled connection held while the provider works.
-        let (client, started) = if run.state == "queued" {
-            match crate::observe::before_conditions(
+        let started = if run.state == "queued"
+            && crate::observe::before_conditions(
+                db,
                 &self.watchers,
                 execution,
                 scope,
@@ -479,17 +493,15 @@ impl Worker {
                     depth: run.depth,
                     subject: &run.subject,
                 },
-                client,
             )
             .await?
-            {
-                Some(client) => (client, started),
-                None => (self.watchers.db.get().await?, tokio::time::Instant::now()),
-            }
+        {
+            // The observation held no connection; the script budget starts now.
+            tokio::time::Instant::now()
         } else {
-            (client, started)
+            started
         };
-        self.run(execution, scope, run, started, client).await
+        self.run(db, execution, scope, run, started).await
     }
 
     async fn admit(
@@ -550,12 +562,13 @@ impl Worker {
 
     async fn run(
         &self,
+        db: &mut Db,
         execution: &Execution,
         scope: &Scope,
         run: Run,
         started: tokio::time::Instant,
-        mut client: bilibi_database::Connection,
     ) -> Result<()> {
+        let client = db.get_mut().await?;
         let watchers = &self.watchers;
         let tenant = scope.tenant();
         let prelude = ScriptBudget::new(Some(started + MAX_SCRIPT_TIME));
@@ -564,11 +577,7 @@ impl Worker {
             .await;
         let row = match loaded {
             Ok(row) => row?.ok_or(Error::NotFound)?,
-            Err(error) => {
-                return self
-                    .stop_timeout(execution, &mut client, run.id, error)
-                    .await
-            }
+            Err(error) => return self.stop_timeout(execution, client, run.id, error).await,
         };
         let trigger: &str = row.get(0);
         let mut problems = Vec::new();
@@ -584,17 +593,13 @@ impl Worker {
             .await
         {
             Ok(budget) => budget,
-            Err(error) => {
-                return self
-                    .stop_timeout(execution, &mut client, run.id, error)
-                    .await
-            }
+            Err(error) => return self.stop_timeout(execution, client, run.id, error).await,
         };
         let result = budget.within(async {
             if let Some(code) = watchers.run_refusal(&**client, scope, (run.version, run.depth), &row, &definition).await? {
                 if code == "catalog_changed" {
                     let mut tx = execution
-                        .begin(&mut client, "watchers.review_required")
+                        .begin(client, "watchers.review_required")
                         .await?;
                     let watcher = run.watcher;
                     let version = run.version;
@@ -606,7 +611,7 @@ impl Worker {
                     budget.commit(tx).await?;
                 }
                 return self
-                    .finish(execution, &mut client, run.id, (&budget, Stop::Refused(code)), None)
+                    .finish(execution, client, run.id, (&budget, Stop::Refused(code)), None)
                     .await;
             }
             let offered = watchers.trigger(trigger).ok_or(Error::Invalid)?;
@@ -645,7 +650,7 @@ impl Worker {
                     Ok(read) => read,
                     Err(code) => {
                         return self
-                            .finish(execution, &mut client, run.id, (&budget, Stop::Refused(code)), None)
+                            .finish(execution, client, run.id, (&budget, Stop::Refused(code)), None)
                             .await;
                     }
                 };
@@ -657,7 +662,7 @@ impl Worker {
                     let saved: Option<Value> = row.get(8);
                     if let Some(code) = crate::observe::refusal(saved.as_ref(), subject_version) {
                         return self
-                            .finish(execution, &mut client, run.id, (&budget, Stop::Refused(code)), None)
+                            .finish(execution, client, run.id, (&budget, Stop::Refused(code)), None)
                             .await;
                     }
                     seen.extend(saved.as_ref().map(crate::observe::fact));
@@ -666,7 +671,7 @@ impl Worker {
                 let decided = (Value::Object(evidence_facts(facts)), json!(outcomes));
                 if !matched {
                     return self
-                        .finish(execution, &mut client, run.id, (&budget, Stop::NoMatch), Some(decided))
+                        .finish(execution, client, run.id, (&budget, Stop::NoMatch), Some(decided))
                         .await;
                 }
                 let permits = match watchers
@@ -678,7 +683,7 @@ impl Worker {
                         return self
                             .finish(
                                 execution,
-                                &mut client,
+                                client,
                                 run.id,
                                 (&budget, Stop::Refused(code)),
                                 Some(decided),
@@ -703,7 +708,7 @@ impl Worker {
                         return self
                             .finish(
                                 execution,
-                                &mut client,
+                                client,
                                 run.id,
                                 (&budget, Stop::Refused(code)),
                                 Some(decided),
@@ -713,7 +718,7 @@ impl Worker {
                 };
                 self.decide(
                     execution,
-                    &mut client,
+                    client,
                     &run,
                     &decided,
                     subject_version,
@@ -726,7 +731,7 @@ impl Worker {
             for (position, call) in calls.iter().enumerate() {
                 budget.check()?;
                 match self
-                    .act(execution, &mut client, &run, position as i32, (&budget, call))
+                    .act(execution, client, &run, position as i32, (&budget, call))
                     .await?
                 {
                     Acted::Done => {}
@@ -735,7 +740,7 @@ impl Worker {
                         return self
                             .finish(
                                 execution,
-                                &mut client,
+                                client,
                                 run.id,
                                 (&budget, Stop::Refused(code)),
                                 Some((facts, outcomes)),
@@ -751,7 +756,7 @@ impl Worker {
             };
             self.settle(
                 execution,
-                &mut client,
+                client,
                 run.id,
                 (&budget, state, (refused > 0).then_some("action_refused")),
                 Some((facts, outcomes)),
@@ -761,8 +766,7 @@ impl Worker {
         .await;
         match result.and_then(std::convert::identity) {
             Err(error) if crate::script::timed_out(&error) => {
-                self.stop_timeout(execution, &mut client, run.id, error)
-                    .await
+                self.stop_timeout(execution, client, run.id, error).await
             }
             result => result,
         }

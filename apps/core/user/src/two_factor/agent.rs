@@ -2,6 +2,7 @@
 //! administrators have no operation or page control over the shared factor.
 use super::SETTINGS_PATH;
 use crate::{notifications, reset::normalize_email, UserService};
+use bilibi_database::Db;
 use bilibi_database::{Context, Error, MutationTransaction};
 use bilibi_mail::{Address, Message};
 use bilibi_notifications::Notice;
@@ -165,14 +166,16 @@ pub(super) fn wake(
         return;
     };
     let mailer = service.mailer.clone();
-    tokio::spawn(async move {
-        if let Err(error) = mailer.deliver_for(tenant, &message).await {
-            bilibi_module_registry::server_log!(
-                Warning,
-                "mail: 2FA reset notice for user {user} was not delivered: {error}"
-            );
-        }
-    });
+    service
+        .background
+        .spawn("a 2FA reset notice", move |mut db| async move {
+            if let Err(error) = mailer.deliver_for(&mut db, tenant, &message).await {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "mail: 2FA reset notice for user {user} was not delivered: {error}"
+                );
+            }
+        });
 }
 
 impl UserService {
@@ -181,10 +184,11 @@ impl UserService {
     /// actor is the system principal `two-factor-reset`.
     pub async fn reset_two_factor_by_email(
         &self,
+        db: &mut Db,
         email: &str,
     ) -> Result<TwoFactorEmailReset, TwoFactorEmailError> {
         let email = normalize_email(email).map_err(|_| TwoFactorEmailError::Invalid)?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let rows = client
             .query(
                 &format!("{TARGET_SQL} AND lower(i.email)=$1 AND u.deleted_at IS NULL ORDER BY i.id,(u.tenant_id=i.last_tenant_id) DESC,u.tenant_id"),
@@ -197,12 +201,12 @@ impl UserService {
             [row] => account_from(row),
             _ => return Err(Error::Conflict.into()),
         };
-        drop(client);
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        db.release();
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(account.tenant, "two-factor-reset", "user.two_factor.reset"),
             )
             .await?;

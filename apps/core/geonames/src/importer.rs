@@ -73,13 +73,13 @@ pub(crate) trait Rows: Sized + Send + Sync {
     ) -> impl Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a;
 }
 
-pub(crate) async fn countries(db: &Db, path: &Path) -> Result<Counts, ImportFailure> {
+pub(crate) async fn countries(db: &mut Db, path: &Path) -> Result<Counts, ImportFailure> {
     atomic_import::<Country>(db, path, &()).await
 }
-pub(crate) async fn admin1(db: &Db, path: &Path) -> Result<Counts, ImportFailure> {
+pub(crate) async fn admin1(db: &mut Db, path: &Path) -> Result<Counts, ImportFailure> {
     atomic_import::<Admin1>(db, path, &()).await
 }
-pub(crate) async fn cities(db: &Db, path: &Path) -> Result<Counts, ImportFailure> {
+pub(crate) async fn cities(db: &mut Db, path: &Path) -> Result<Counts, ImportFailure> {
     atomic_import::<City>(db, path, &()).await
 }
 
@@ -88,15 +88,15 @@ pub(crate) async fn cities(db: &Db, path: &Path) -> Result<Counts, ImportFailure
 /// transaction. The country must already be imported; lines naming another
 /// country are skipped.
 pub(crate) async fn postcodes(
-    db: &Db,
+    db: &mut Db,
     country_iso: &str,
     path: &Path,
 ) -> Result<Counts, ImportFailure> {
     let iso = normalize_iso(country_iso)
         .ok_or_else(|| ImportFailure::InvalidCountryIso(country_iso.into()))?;
     let mut lines = open(path).await?;
-    let mut client = db
-        .get()
+    let client = db
+        .get_mut()
         .await
         .map_err(|error| ImportFailure::Database(error.to_string()))?;
     let tx = client.transaction().await?;
@@ -124,13 +124,13 @@ pub(crate) async fn postcodes(
 }
 
 async fn atomic_import<R: Rows>(
-    db: &Db,
+    db: &mut Db,
     path: &Path,
     context: &R::Context,
 ) -> Result<Counts, ImportFailure> {
     let mut lines = open(path).await?;
-    let mut client = db
-        .get()
+    let client = db
+        .get_mut()
         .await
         .map_err(|error| ImportFailure::Database(error.to_string()))?;
     let tx = client.transaction().await?;

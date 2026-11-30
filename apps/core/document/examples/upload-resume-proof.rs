@@ -15,7 +15,7 @@
 //! APP_ORIGIN=http://127.0.0.1:4476 BIND_ADDR=127.0.0.1:4476
 //! cargo run -p bilibi-document --example upload-resume-proof`, then sign in
 //! as `admin@example.test` at `APP_ORIGIN`.
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_document::{Documents, Draft, ShareInput, Upload, SERVICE};
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_queue::{Config, Executor};
@@ -57,8 +57,10 @@ async fn main() -> Result<()> {
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:4476".into());
     let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4476".into());
     let root = PathBuf::from(std::env::var("BILIBI_DOCUMENT_UPLOAD_ROOT")?);
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // The administrator files documents under company 1.
     db.get().await?.batch_execute(
         "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'upload_proof_admin','Upload Proof Admin','human'
@@ -68,7 +70,7 @@ async fn main() -> Result<()> {
             WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
           INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING"
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let mut settings = vec![
         ("media.max_bytes", json!(LIMIT)),
         ("artifacts.max_bytes", json!(LIMIT)),
@@ -99,7 +101,7 @@ async fn main() -> Result<()> {
             )
             .await?;
     }
-    drop(client);
+    db.release();
     let hold = root.join("scan-hold");
     if hold.exists() {
         std::fs::remove_file(&hold)?;
@@ -115,6 +117,7 @@ async fn main() -> Result<()> {
     let worker = tokio::spawn(
         Executor::from_services(
             &app.services,
+            &pool,
             Config {
                 concurrency: 2,
                 poll_interval: Duration::from_millis(200),
@@ -123,7 +126,7 @@ async fn main() -> Result<()> {
         )?
         .run(stopped),
     );
-    seed_downloads(&app).await?;
+    seed_downloads(db, &app).await?;
     std::fs::write(&hold, b"")?;
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     println!("Bilibi at {origin}");
@@ -135,20 +138,24 @@ async fn main() -> Result<()> {
 
 /// Four real files for browser access proofs as viewer@example.test. A
 /// view-only grant still exposes metadata; it withholds only the bytes.
-async fn seed_downloads(app: &bilibi_web::App) -> Result<()> {
+async fn seed_downloads(db: &mut Db, app: &bilibi_web::App) -> Result<()> {
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let scope = app.security.guard(&login.token).await?;
+    let scope = app.security.guard(db, &login.token).await?;
     let documents = app.services.get::<Documents>(SERVICE)?;
-    let client = app.db.get().await?;
+    let client = db.get().await?;
     client.execute(
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
          SELECT $1,2,c,true FROM unnest(ARRAY['core.document.view','core.document.download','base.search.records.list']) c
          ON CONFLICT DO NOTHING", &[&scope.tenant()],
     ).await?;
-    drop(client);
+    db.release();
     for (label, grant) in [
         ("No grant", None),
         ("View only", Some(false)),
@@ -157,6 +164,7 @@ async fn seed_downloads(app: &bilibi_web::App) -> Result<()> {
     ] {
         let stored = documents
             .store_file(
+                db,
                 &scope,
                 Upload {
                     bytes: b"Document browser proof: authorized bytes only.\n",
@@ -164,10 +172,10 @@ async fn seed_downloads(app: &bilibi_web::App) -> Result<()> {
                 },
             )
             .await?;
-        let mut client = app.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(&mut client, scope.mutation_context("core.document.create"))
+            .begin(client, scope.mutation_context("core.document.create"))
             .await?;
         let document = documents
             .create(
@@ -184,7 +192,7 @@ async fn seed_downloads(app: &bilibi_web::App) -> Result<()> {
         if let Some(can_download) = grant {
             let mut tx = app
                 .mutations
-                .begin(&mut client, scope.mutation_context("core.document.share"))
+                .begin(client, scope.mutation_context("core.document.share"))
                 .await?;
             documents
                 .share(

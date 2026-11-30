@@ -1,5 +1,4 @@
 //! Disposable proof that a pending scan blocks merge preview and commit.
-use bilibi_database::pool;
 use bilibi_document::{
     Documents, Draft, MergeSource, ScanStatus, Source, Upload, WriteError, SERVICE,
 };
@@ -33,11 +32,11 @@ impl Scanner for SlowScanner {
     }
 }
 macro_rules! create {
-    ($app:expr,$docs:expr,$scope:expr,$name:expr,$token:expr) => {{
-        let mut client = $app.db.get().await?;
+    ($db:expr, $app:expr,$docs:expr,$scope:expr,$name:expr,$token:expr) => {{
+        let client = $db.get_mut().await?;
         let mut tx = $app
             .mutations
-            .begin(&mut client, $scope.mutation_context("core.document.create"))
+            .begin(client, $scope.mutation_context("core.document.create"))
             .await?;
         let document = $docs
             .create(
@@ -60,8 +59,10 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_DOCUMENT_MERGE_PROOF").as_deref() != Ok("disposable") {
         return Err("disposable only".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     db.get().await?.batch_execute(
   "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'merge_proof_admin','Merge Proof Admin','human'
    WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id
@@ -93,7 +94,7 @@ async fn main() -> Result<()> {
             )
             .await?;
     }
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:4475")?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:4475")?;
     let release = root.join("release");
     if release.exists() {
         std::fs::remove_file(&release)?;
@@ -107,6 +108,7 @@ async fn main() -> Result<()> {
     let worker = tokio::spawn(
         Executor::from_services(
             &app.services,
+            &pool,
             Config {
                 concurrency: 2,
                 poll_interval: Duration::from_millis(200),
@@ -118,11 +120,16 @@ async fn main() -> Result<()> {
     let docs = app.services.get::<Documents>(SERVICE)?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let scope: Scope = app.security.guard(&login.token).await?;
+    let scope: Scope = app.security.guard(db, &login.token).await?;
     let clean = docs
         .store_file(
+            db,
             &scope,
             Upload {
                 bytes: b"clean merge survivor",
@@ -131,10 +138,11 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert_eq!(clean.scan_status, ScanStatus::Clean);
-    let survivor = create!(app, docs, scope, "Merge survivor", clean.artifact_id);
+    let survivor = create!(db, app, docs, scope, "Merge survivor", clean.artifact_id);
     let bytes = format!("slow pending merge proof {}", jiff::Timestamp::now());
     let stored = docs
         .store_file(
+            db,
             &scope,
             Upload {
                 bytes: bytes.as_bytes(),
@@ -143,8 +151,15 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert_eq!(stored.scan_status, ScanStatus::Pending);
-    let source = create!(app, docs, scope, "Pending merge source", stored.artifact_id);
-    let held = docs.revisions(&scope, source.id).await?.remove(0);
+    let source = create!(
+        db,
+        app,
+        docs,
+        scope,
+        "Pending merge source",
+        stored.artifact_id
+    );
+    let held = docs.revisions(db, &scope, source.id).await?.remove(0);
     assert_eq!(held.scan_status, ScanStatus::Pending);
     assert!(held.artifact_id.is_none());
     let src = MergeSource {
@@ -155,15 +170,10 @@ async fn main() -> Result<()> {
         id: survivor.id,
         version: survivor.version,
     };
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let preview = docs.preview_merge(&**client, &scope, dst, &[src]).await;
     let preview_refused = matches!(preview, Err(WriteError::ScanPending));
-    let mut client = app
-        .db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let mut tx = app
         .mutations
         .begin(&mut client, scope.mutation_context("core.document.merge"))
@@ -179,17 +189,12 @@ async fn main() -> Result<()> {
         id: source.id,
         version: source.version,
     };
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let reverse_preview = docs
         .preview_merge(&**client, &scope, reverse_dst, &[reverse_src])
         .await;
     let reverse_preview_refused = matches!(reverse_preview, Err(WriteError::ScanPending));
-    let mut other_client = app
-        .db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut other_client = bilibi_walkthrough_fixture::checking().await?;
     let mut other_tx = app
         .mutations
         .begin(
@@ -213,6 +218,6 @@ async fn main() -> Result<()> {
         return Err("pending merge participant was accepted".into());
     }
     println!("pending survivor preview_refused={reverse_preview_refused}, commit_refused={reverse_commit_refused}");
-    assert_eq!(docs.get(&scope, source.id).await?.id, source.id);
+    assert_eq!(docs.get(db, &scope, source.id).await?.id, source.id);
     Ok(())
 }

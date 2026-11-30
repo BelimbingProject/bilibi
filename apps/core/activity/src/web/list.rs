@@ -10,6 +10,7 @@ use super::{
     BrowserZone, Clock, Pages, Refusal, Region,
 };
 use crate::{Activity, Filter, Kind, Mine, Reference, Sort, State};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -252,6 +253,7 @@ impl Index {
 
     async fn handle(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &Value,
@@ -259,7 +261,7 @@ impl Index {
         let name = event(value)?;
         if let Some(dialog) = &mut self.dialog {
             if dialog
-                .event(&self.pages, scope, credential, name, value)
+                .event(db, &self.pages, scope, credential, name, value)
                 .await?
             {
                 return Ok(None);
@@ -285,7 +287,7 @@ impl Index {
                 self.slot = None;
             }
             calendar::SLOT => {
-                let clock = Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
+                let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
                 if !clock.ready {
                     self.notice = Some(CalendarNotice::Error(
                         "The browser time zone is not available yet. Try again.".into(),
@@ -294,7 +296,7 @@ impl Index {
                     self.notice = Some(CalendarNotice::Error(
                         "The calendar time zone changed. Choose the slot again.".into(),
                     ));
-                } else if !self.pages.activities.may_create(scope).await? {
+                } else if !self.pages.activities.may_create(db, scope).await? {
                     self.notice = Some(CalendarNotice::Error(
                         "You do not have permission to create activities.".into(),
                     ));
@@ -302,7 +304,7 @@ impl Index {
                     match CalendarSlot::from_event(value, &clock.zone) {
                         Ok(slot) => {
                             let (start, end) = slot_times(&slot, &clock);
-                            let assignee = self.slot_assignee(scope, &slot).await?;
+                            let assignee = self.slot_assignee(db, scope, &slot).await?;
                             self.slot = Some(Slot {
                                 clock,
                                 start,
@@ -327,7 +329,7 @@ impl Index {
                     return Ok(None);
                 };
                 slot.read(&form)?;
-                if !self.pages.activities.may_create(scope).await? {
+                if !self.pages.activities.may_create(db, scope).await? {
                     self.notice = Some(CalendarNotice::Error(
                         "You do not have permission to create activities.".into(),
                     ));
@@ -356,7 +358,7 @@ impl Index {
                 // The compact draft already read its fields into the dialog;
                 // the submit reads only what the full form posts.
                 let saved = dialog
-                    .submit(&pages, scope, credential, &serde_json::json!({}))
+                    .submit(db, &pages, scope, credential, &serde_json::json!({}))
                     .await?;
                 match saved {
                     Some(id) => {
@@ -399,7 +401,10 @@ impl Index {
             }
             board::MOVE | board::MOVE_SUBMIT => {
                 let outcome = match BoardMove::from_event(value) {
-                    Ok(change) => self.set_status(scope, credential, name, &change).await?,
+                    Ok(change) => {
+                        self.set_status(db, scope, credential, name, &change)
+                            .await?
+                    }
                     Err(sentence) => Err(sentence),
                 };
                 match outcome {
@@ -414,11 +419,11 @@ impl Index {
                     Err(message) => self.board_notice = Some((StatusKind::Error, message)),
                 }
             }
-            "request_delete_series" => self.open_series_delete(scope, value).await?,
+            "request_delete_series" => self.open_series_delete(db, scope, value).await?,
             "cancel_delete_series" => self.series_delete = None,
-            "delete_series" => self.delete_series(scope, credential, value).await?,
+            "delete_series" => self.delete_series(db, scope, credential, value).await?,
             calendar::MOVE_OPEN => {
-                let clock = Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
+                let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
                 self.move_errors.clear();
                 self.notice = None;
                 self.moving = if clock.ready {
@@ -438,13 +443,17 @@ impl Index {
                 let zone = if name == calendar::MOVE_SUBMIT {
                     self.moving.as_ref().map(|(_, zone)| zone.clone())
                 } else {
-                    let clock = Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
+                    let clock =
+                        Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
                     (clock.ready && value["timezone"].as_str() == Some(clock.zone.as_str()))
                         .then_some(clock.zone)
                 };
                 let outcome = match zone {
                     Some(zone) => match CalendarMove::from_event(value, &zone) {
-                        Ok(change) => self.reschedule(scope, credential, name, &change).await?,
+                        Ok(change) => {
+                            self.reschedule(db, scope, credential, name, &change)
+                                .await?
+                        }
                         Err(sentence) => Err(sentence),
                     },
                     None => Err("The calendar time zone changed. Start the move again.".to_owned()),
@@ -485,7 +494,7 @@ impl Index {
                 }
             }
             "new" => {
-                if self.pages.activities.may_create(scope).await? {
+                if self.pages.activities.may_create(db, scope).await? {
                     let kind = match value["kind"].as_str() {
                         Some("call") => Kind::Call,
                         Some("meeting") => Kind::Meeting,
@@ -496,7 +505,7 @@ impl Index {
                         Some(r) => self
                             .pages
                             .records
-                            .resolve(scope, std::slice::from_ref(r))
+                            .resolve(db, scope, std::slice::from_ref(r))
                             .await?
                             .into_iter()
                             .next()
@@ -504,7 +513,8 @@ impl Index {
                         None => None,
                     };
                     self.slot = None;
-                    let clock = Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
+                    let clock =
+                        Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
                     self.dialog = Some(Dialog::new(kind, related, &clock));
                 } else {
                     self.flash = Some((
@@ -522,7 +532,7 @@ impl Index {
                 if dialog.submit_event() != name {
                     return Err(Error::Invalid);
                 }
-                if let Some(id) = dialog.submit(&pages, scope, credential, value).await? {
+                if let Some(id) = dialog.submit(db, &pages, scope, credential, value).await? {
                     let message = dialog.created_message();
                     self.dialog = None;
                     return Ok(Some(LiveBody {
@@ -537,7 +547,7 @@ impl Index {
                     .as_str()
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
-                let activity = self.pages.activities.get(scope, id).await?;
+                let activity = self.pages.activities.get(db, scope, id).await?;
                 self.confirm = Some((activity.id, activity.title, activity.version));
             }
             "cancel_close" => self.confirm = None,
@@ -552,7 +562,7 @@ impl Index {
                     match self
                         .pages
                         .contracts
-                        .submit(&call, serde_json::json!({"id": id, "version": version}))
+                        .submit(db, &call, serde_json::json!({"id": id, "version": version}))
                         .await
                     {
                         Ok(_) => (StatusKind::Success, format!("“{title}” closed.")),
@@ -575,6 +585,7 @@ impl Index {
 
     async fn row(
         &self,
+        db: &Db,
         scope: &Scope,
         clock: &Clock,
         activity: &Activity,
@@ -625,7 +636,7 @@ impl Index {
         );
         if !activity.is_closed()
             && activity.kind.closing().is_some()
-            && self.pages.activities.may_edit(scope, activity).await?
+            && self.pages.activities.may_edit(db, scope, activity).await?
         {
             row.actions.push(&render(IconButton {
                 id: &format!("activities-close-{id}"),
@@ -635,7 +646,9 @@ impl Index {
                 ..IconButton::new("check-circle", "Close")
             })?);
         }
-        if activity.series_id.is_some() && self.pages.activities.may_edit(scope, activity).await? {
+        if activity.series_id.is_some()
+            && self.pages.activities.may_edit(db, scope, activity).await?
+        {
             row.actions.push(&render(IconButton {
                 id: &format!("activities-delete-series-{id}"),
                 event: "request_delete_series",
@@ -668,6 +681,7 @@ impl Index {
     /// sentence the page shows; the item stays where the server drew it.
     async fn reschedule(
         &self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -678,7 +692,7 @@ impl Index {
         else {
             return missing();
         };
-        let activity = match self.pages.activities.get(scope, id).await {
+        let activity = match self.pages.activities.get(db, scope, id).await {
             Ok(activity) => activity,
             Err(Error::NotFound | Error::Forbidden) => return missing(),
             Err(error) => return Err(error),
@@ -718,6 +732,7 @@ impl Index {
             .pages
             .contracts
             .submit(
+                db,
                 &call,
                 serde_json::json!({"id": id, "version": version, "patch": patch}),
             )
@@ -745,6 +760,7 @@ impl Index {
     /// its address query and how many items it drew.
     async fn calendar_view(
         &self,
+        db: &Db,
         scope: &Scope,
         clock: &Clock,
         mut query: HashMap<String, String>,
@@ -757,7 +773,7 @@ impl Index {
         let (from, to) = probe.range(&clock.zone).ok_or(Error::Internal)?;
         if probe.view == calendar::CalendarView::Year {
             // A year is drawn from a count of each day, not from the items.
-            return self.year_view(scope, clock, query, today, to).await;
+            return self.year_view(db, scope, clock, query, today, to).await;
         }
         let mut filter = self.filter();
         filter.between = Some((from, to));
@@ -765,7 +781,7 @@ impl Index {
         filter.descending = false;
         filter.page = 1;
         filter.page_size = crate::CALENDAR_LIMIT;
-        let page = self.pages.activities.list(scope, &filter).await?;
+        let page = self.pages.activities.list(db, scope, &filter).await?;
         let me = scope.user();
         let mut people: Vec<i64> = page
             .entries
@@ -775,7 +791,7 @@ impl Index {
             .collect();
         people.sort_unstable();
         people.dedup();
-        let names = self.pages.names(scope, &people).await?;
+        let names = self.pages.names(db, scope, &people).await?;
         let mut lanes = vec![CalendarLane::new(me.to_string(), &scope.user_name)];
         lanes.extend(people.iter().map(|id| {
             let label = names
@@ -790,9 +806,9 @@ impl Index {
             .into_iter()
             .map(|lane| lane.key.clone())
             .collect();
-        let may_create = self.pages.activities.may_create(scope).await?;
-        let edit_all = may_create && self.pages.activities.may_edit_all(scope).await?;
-        let soon = self.pages.activities.imminent_window(scope).await?;
+        let may_create = self.pages.activities.may_create(db, scope).await?;
+        let edit_all = may_create && self.pages.activities.may_edit_all(db, scope).await?;
+        let soon = self.pages.activities.imminent_window(db, scope).await?;
         let mut items = Vec::new();
         for a in &page.entries {
             let lane = a.assignee_user_id.to_string();
@@ -833,7 +849,7 @@ impl Index {
             };
             items.push(item);
         }
-        let marks = self.day_marks(scope, &state.dates()).await?;
+        let marks = self.day_marks(db, scope, &state.dates()).await?;
         query.insert("display".into(), "calendar".into());
         let count = items.len();
         let mut drawn = Calendar::new(
@@ -886,13 +902,13 @@ impl Index {
         Ok((html, query, count))
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.pages.db.get().await?;
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "activities").await?;
-        drop(client);
+        db.release();
 
-        let clock = Clock::new(&self.pages, scope, self.zone.zone.as_deref()).await?;
-        let may_create = self.pages.activities.may_create(scope).await?;
+        let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
+        let may_create = self.pages.activities.may_create(db, scope).await?;
         let mut actions = Html::EMPTY;
         if may_create {
             for (kind, label) in [
@@ -973,7 +989,7 @@ impl Index {
         let form = self.list.filters_form();
         // The tag filter offers the tenant's own list, so a tag is chosen by
         // its label and matched by its code.
-        let connection = self.pages.db.get().await?;
+        let connection = db.get().await?;
         let mut tag_options = vec![("Any tag".to_owned(), String::new())];
         tag_options.extend(
             self.pages
@@ -983,7 +999,7 @@ impl Index {
                 .into_iter()
                 .map(|choice| (choice.label, choice.value)),
         );
-        drop(connection);
+        db.release();
         let mut controls = vec![
             ToolbarControl::search(
                 "activities-search",
@@ -1047,20 +1063,21 @@ impl Index {
         let mut query = HashMap::new();
         let rows = match self.display {
             Display::Calendar => {
-                let (html, shown, count) =
-                    self.calendar_view(scope, &clock, self.address()).await?;
+                let (html, shown, count) = self
+                    .calendar_view(db, scope, &clock, self.address())
+                    .await?;
                 body.push(&html);
                 query = shown;
                 count
             }
             Display::Board => {
-                let (html, shown, count) = self.board_view(scope, &clock).await?;
+                let (html, shown, count) = self.board_view(db, scope, &clock).await?;
                 body.push(&html);
                 query = shown;
                 count
             }
             Display::Table => {
-                let (card, count) = self.table_view(scope, &clock).await?;
+                let (card, count) = self.table_view(db, scope, &clock).await?;
                 body.push(&card);
                 count
             }
@@ -1130,28 +1147,41 @@ impl Index {
     }
 
     /// The table of one page of activities, with its pagination.
-    async fn table_view(&mut self, scope: &Scope, clock: &Clock) -> Result<(Html, usize)> {
-        let mut page = self.pages.activities.list(scope, &self.filter()).await?;
+    async fn table_view(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        clock: &Clock,
+    ) -> Result<(Html, usize)> {
+        let mut page = self
+            .pages
+            .activities
+            .list(db, scope, &self.filter())
+            .await?;
         let total_pages = (page.total.max(0) as u64).div_ceil(self.list.page_size);
         if self.list.clamp_to_last_page(total_pages, true) {
-            page = self.pages.activities.list(scope, &self.filter()).await?;
+            page = self
+                .pages
+                .activities
+                .list(db, scope, &self.filter())
+                .await?;
         }
         let references: Vec<Reference> = page
             .entries
             .iter()
             .filter_map(|a| a.related.clone())
             .collect();
-        let named = self.pages.records.resolve(scope, &references).await?;
+        let named = self.pages.records.resolve(db, scope, &references).await?;
         let mut named = named.iter();
         let users: Vec<i64> = page.entries.iter().map(|a| a.assignee_user_id).collect();
-        let names = self.pages.names(scope, &users).await?;
+        let names = self.pages.names(db, scope, &users).await?;
         let _ = self.columns.load(&page.entries, |a| a.id.to_string());
-        let soon = self.pages.activities.imminent_window(scope).await?;
+        let soon = self.pages.activities.imminent_window(db, scope).await?;
         let mut rows = Vec::with_capacity(page.entries.len());
         for activity in &page.entries {
             let related = activity.related.as_ref().and_then(|_| named.next());
             rows.push(
-                self.row(scope, clock, activity, related, &names, soon)
+                self.row(db, scope, clock, activity, related, &names, soon)
                     .await?,
             );
         }
@@ -1217,14 +1247,14 @@ impl LiveState<Scope, Error> for Index {
                 }
                 LiveInput::Event(value) => {
                     if let Some(body) = self
-                        .handle(request.scope, request.credential, value)
+                        .handle(request.db, request.scope, request.credential, value)
                         .await?
                     {
                         return Ok(body);
                     }
                 }
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }

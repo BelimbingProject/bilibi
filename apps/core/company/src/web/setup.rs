@@ -65,7 +65,6 @@ struct Settled<'a> {
 }
 
 pub(crate) struct Setup {
-    db: Db,
     company: Arc<CompanyService>,
     /// `None` until the first draw decides it from whether any company exists.
     select_mode: Option<bool>,
@@ -74,9 +73,8 @@ pub(crate) struct Setup {
     flash: Flash,
 }
 impl Setup {
-    pub fn new(db: Db, company: Arc<CompanyService>) -> Self {
+    pub fn new(company: Arc<CompanyService>) -> Self {
         Self {
-            db,
             company,
             select_mode: None,
             form: HashMap::new(),
@@ -87,8 +85,8 @@ impl Setup {
 
     /// The page, or where to send the reader: the operator's company once it
     /// stands on one.
-    async fn draw(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let client = self.db.get().await?;
+    async fn draw(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let client = db.get().await?;
         if let Some(company) = primary::platform_operator_company(&**client).await? {
             let href = format!("/companies/{}", company.id.get());
             // Without the live socket the page still says where to go.
@@ -205,7 +203,7 @@ impl Setup {
     }
 
     /// One event; `Some(url)` when the operator now stands on that company.
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<Option<String>> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<Option<String>> {
         let get = |key| value.get(key).and_then(Value::as_str).unwrap_or("");
         match get("type") {
             "set_mode" => match get("mode") {
@@ -219,7 +217,7 @@ impl Setup {
                         .put(StatusKind::Error, "Select a company in this workspace.");
                     return Ok(None);
                 };
-                match self.company.designate_operator_company(scope, id).await {
+                match self.company.designate_operator_company(db, scope, id).await {
                     Ok(_) => {
                         self.flash.put(
                             StatusKind::Success,
@@ -279,7 +277,7 @@ impl Setup {
                     website: text("website"),
                     ..NewCompany::default()
                 };
-                match self.company.create_operator_company(scope, &new).await {
+                match self.company.create_operator_company(db, scope, &new).await {
                     Ok(CreateOutcome::Created(company)) => {
                         self.flash.put(
                             StatusKind::Success,
@@ -313,7 +311,7 @@ impl LiveState<Scope, Error> for Setup {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => {}
                 LiveInput::Event(value) => {
-                    if let Some(url) = self.event(request.scope, value).await? {
+                    if let Some(url) = self.event(request.db, request.scope, value).await? {
                         return Ok(LiveBody {
                             redirect: Some(url),
                             flash: self.flash.take(),
@@ -324,12 +322,12 @@ impl LiveState<Scope, Error> for Setup {
             }
             // The route admits only the operator holding `admin.company.update`;
             // a reader who lost it since mounting is refused here too.
-            let client = self.db.get().await?;
+            let client = request.db.get().await?;
             if !allowed(&**client, request.scope, crate::UPDATE).await? {
                 return Err(Error::Forbidden);
             }
-            drop(client);
-            self.draw(request.scope).await
+            request.db.release();
+            self.draw(request.db, request.scope).await
         })
     }
 }

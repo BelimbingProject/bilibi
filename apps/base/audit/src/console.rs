@@ -102,7 +102,7 @@ pub struct ConsoleAnswer {
 /// Operator identity is proven here and its refusal recorded, like every
 /// other guard. Capability checks belong to the screen that offers the console.
 pub async fn execute_readonly(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     request: ConsoleRequest<'_>,
     info: Option<&RequestInfo>,
@@ -120,21 +120,23 @@ pub struct ConsoleOptions {
 }
 
 pub async fn execute_readonly_with_options(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     request: ConsoleRequest<'_>,
     options: &ConsoleOptions,
     info: Option<&RequestInfo>,
 ) -> Result<ConsoleAnswer> {
+    // The command's connection is closed, not returned, even if this future
+    // is cancelled: what a read-only transaction still allows to outlive it
+    // (a session advisory lock, a session setting) dies with it instead of
+    // reaching the next unit.
+    db.mark_session_state();
     let execution = async {
-        // The command runs on a connection taken out of the pool and closed
-        // when it ends: what a read-only transaction still allows to outlive
-        // it (a session advisory lock, a session setting) dies with that
-        // connection instead of reaching the next pooled caller.
-        let mut client = bilibi_database::Connection::take(db.get().await?);
-        run(&mut client, scope, &request, options).await
+        let client = db.get_mut().await?;
+        run(client, scope, &request, options).await
     }
     .await;
+    db.discard();
     let (outcome, result) = match execution {
         Ok(answer) => answer,
         // Connection, operator-proof and transaction setup errors also count as
@@ -184,8 +186,8 @@ pub async fn record_outcome(
             payload["message"] = json!("Query execution failed.");
         }
     }
-    // The execution connection has been rolled back and released. Recording on
-    // a separate checkout also survives a connection broken by the command.
+    // The execution connection has been rolled back and closed. Recording on
+    // the unit's next connection also survives one broken by the command.
     let client = db.get().await?;
     record_action(
         &**client,

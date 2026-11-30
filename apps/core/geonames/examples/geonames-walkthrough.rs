@@ -4,10 +4,9 @@
 //! Migrates, shows the installed country/Admin1 snapshot, then clears the
 //! disposable database's geography and demonstrates empty and sample lookups,
 //! including hostile input and the Grid catalog entry.
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_geonames::{Geonames, IndexQuery, SERVICE};
 use bilibi_module_registry::Services;
-use std::sync::Arc;
 
 fn show(label: &str, value: impl std::fmt::Debug) {
     println!("{label}: {value:?}");
@@ -20,25 +19,33 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
     )?;
     services.install(&modules)?;
     let geo = services.get::<Geonames>(SERVICE)?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = db.get().await?;
     println!("== installed reference data (before resetting the walkthrough)");
-    show("presence", geo.presence().await?);
-    show("get_country(MY)", geo.get_country("MY").await?);
-    show("get_admin1(MY.14)", geo.get_admin1("MY.14").await?);
+    show("presence", geo.presence(db).await?);
+    show("get_country(MY)", geo.get_country(db, "MY").await?);
+    show("get_admin1(MY.14)", geo.get_admin1(db, "MY.14").await?);
     // Clear geography only for this disposable lookup walkthrough. A repeat
     // migrate does not replay the snapshot after deliberate deletion.
     client
@@ -46,17 +53,20 @@ async fn main() -> Result<()> {
         .await?;
 
     println!("== deliberately emptied reference tables");
-    let presence = geo.presence().await?;
+    let presence = geo.presence(db).await?;
     show("presence", presence);
     show("is_empty", presence.is_empty());
-    show("countries", geo.list_countries().await?.len());
-    show("get_country(MY)", geo.get_country("MY").await?);
+    show("countries", geo.list_countries(db).await?.len());
+    show("get_country(MY)", geo.get_country(db, "MY").await?);
     show(
         "page_countries",
-        geo.page_countries(&IndexQuery::default()).await?,
+        geo.page_countries(db, &IndexQuery::default()).await?,
     );
-    show("postcodes", geo.search_postcodes("MY", "").await?);
-    show("lookup_postcode", geo.lookup_postcode("MY", "50000").await?);
+    show("postcodes", geo.search_postcodes(db, "MY", "").await?);
+    show(
+        "lookup_postcode",
+        geo.lookup_postcode(db, "MY", "50000").await?,
+    );
 
     println!("== after a hand-made sample");
     client
@@ -77,40 +87,46 @@ async fn main() -> Result<()> {
                (1733037,'Shah Alam','Shah Alam',NULL,3.0733,101.5185,'MY','12',584340,'Asia/Kuala_Lumpur');",
         )
         .await?;
-    show("presence", geo.presence().await?);
-    show("country_options", geo.country_options().await?);
-    show("admin1_options(MY)", geo.admin1_options("my", true).await?);
+    show("presence", geo.presence(db).await?);
+    show("country_options", geo.country_options(db).await?);
+    show(
+        "admin1_options(MY)",
+        geo.admin1_options(db, "my", true).await?,
+    );
     show(
         "admin1_filter_countries",
-        geo.admin1_filter_countries().await?,
+        geo.admin1_filter_countries(db).await?,
     );
-    show("get_admin1(MY.14)", geo.get_admin1("MY.14").await?);
+    show("get_admin1(MY.14)", geo.get_admin1(db, "MY.14").await?);
     show(
         "search_postcodes(MY, '5')",
-        geo.search_postcodes("MY", "5").await?,
+        geo.search_postcodes(db, "MY", "5").await?,
     );
     show(
         "lookup_postcode(MY, 50000)",
-        geo.lookup_postcode("MY", "50000").await?.len(),
+        geo.lookup_postcode(db, "MY", "50000").await?.len(),
     );
     show(
         "search_city_names(MY, 'kol', admin1 MY.14)",
-        geo.search_city_names("MY", "kol", Some("MY.14")).await?,
+        geo.search_city_names(db, "MY", "kol", Some("MY.14"))
+            .await?,
     );
     show(
         "search_city_names(MY, 'x', admin1 FR.11)",
-        geo.search_city_names("MY", "x", Some("FR.11")).await?,
+        geo.search_city_names(db, "MY", "x", Some("FR.11")).await?,
     );
     show(
         "get_city_by_geoname_id",
-        geo.get_city_by_geoname_id(1733037).await?.map(|c| c.name),
+        geo.get_city_by_geoname_id(db, 1733037)
+            .await?
+            .map(|c| c.name),
     );
     let mut query = IndexQuery {
         search: Some("ma".into()),
         sort_by: Some("population".into()),
         ..IndexQuery::default()
     };
-    let page = geo.page_countries(&query).await?;
+    let page = geo.page_countries(db, &query).await?;
     show(
         "page_countries(ma, population)",
         (
@@ -125,7 +141,7 @@ async fn main() -> Result<()> {
     query.search = None;
     show(
         "page_admin1(MY)",
-        geo.page_admin1(&query)
+        geo.page_admin1(db, &query)
             .await?
             .entries
             .iter()
@@ -134,16 +150,19 @@ async fn main() -> Result<()> {
     );
     show(
         "page_postcodes",
-        geo.page_postcodes(&IndexQuery::default())
+        geo.page_postcodes(db, &IndexQuery::default())
             .await?
             .total_entries,
     );
     show(
         "postcode summaries",
-        geo.list_postcode_country_summaries(&IndexQuery {
-            sort_by: Some("record_count".into()),
-            ..IndexQuery::default()
-        })
+        geo.list_postcode_country_summaries(
+            db,
+            &IndexQuery {
+                sort_by: Some("record_count".into()),
+                ..IndexQuery::default()
+            },
+        )
         .await?,
     );
 
@@ -156,26 +175,29 @@ async fn main() -> Result<()> {
         sort_dir: Some("sideways".into()),
         country_iso: Some("ZZZ".into()),
     };
-    let page = geo.page_countries(&hostile).await?;
+    let page = geo.page_countries(db, &hostile).await?;
     show(
         "page_countries",
         (page.page, page.page_size, page.total_entries),
     );
     show(
         "page_admin1 bad iso",
-        geo.page_admin1(&hostile).await?.total_entries,
+        geo.page_admin1(db, &hostile).await?.total_entries,
     );
     show(
         "search_postcodes huge prefix",
-        geo.search_postcodes("MY", &"9".repeat(500)).await?,
+        geo.search_postcodes(db, "MY", &"9".repeat(500)).await?,
     );
     show(
         "search_postcodes wildcard",
-        geo.search_postcodes("MY", "%").await?,
+        geo.search_postcodes(db, "MY", "%").await?,
     );
-    show("get_city(-1)", geo.get_city_by_geoname_id(-1).await?);
-    show("get_city(2^40)", geo.get_city_by_geoname_id(1 << 40).await?);
-    show("table survived", geo.list_countries().await?.len());
+    show("get_city(-1)", geo.get_city_by_geoname_id(db, -1).await?);
+    show(
+        "get_city(2^40)",
+        geo.get_city_by_geoname_id(db, 1 << 40).await?,
+    );
+    show("table survived", geo.list_countries(db).await?.len());
 
     println!("== grid catalog");
     let installed = bilibi_grid::installed()?;

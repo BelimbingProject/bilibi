@@ -13,16 +13,17 @@ fn boot(contributions: Vec<&Contribution>) -> bilibi_module_registry::Result<Sch
         inventory::iter::<Consumer>.into_iter().collect(),
         contributions,
     )?;
-    let db = bilibi_database::pool("postgres://127.0.0.1/unused")
+    let pool = bilibi_database_pool::pool("postgres://127.0.0.1/unused")
         .map_err(|error| RegistryError::Contribution(error.to_string()))?;
+    let mut unit = pool.open();
+    let _db = &mut unit;
     Schedule::from_catalog(
         &catalog,
         Arc::new(bilibi_queue::Queue::new(
             bilibi_queue::Workers::from_catalog(&catalog)?,
         )),
-        Arc::new(bilibi_tenancy::Tenants::new(db.clone(), Arc::default())),
+        Arc::new(bilibi_tenancy::Tenants::new(Arc::default())),
         Arc::new(MutationBoundary::default()),
-        db,
     )
 }
 

@@ -220,7 +220,6 @@ impl Store<'_> {
 
 /// The job that delivers one queued request.
 pub(crate) struct EmailJob {
-    pub db: Db,
     pub mailer: Arc<Mailer>,
     pub locales: Arc<bilibi_locale::Locales>,
     pub templates: Arc<bilibi_templates::Templates>,
@@ -229,9 +228,14 @@ pub(crate) struct EmailJob {
     pub origin: String,
 }
 impl Handler for EmailJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
-            match self.run(execution, &args).await {
+            match self.run(db, execution, &args).await {
                 Ok(Done::Settled) => Outcome::Completed,
                 Ok(Done::Retry) => Outcome::Retry("email_delivery_failed"),
                 // The sender lost their account or the capability.
@@ -251,10 +255,10 @@ enum Done {
     Retry,
 }
 impl EmailJob {
-    async fn run(&self, execution: &Execution, args: &Value) -> Result<Done> {
+    async fn run(&self, db: &mut Db, execution: &Execution, args: &Value) -> Result<Done> {
         let scope = execution.scope().ok_or(Error::Unauthorized)?.clone();
         let request = args["email"].as_i64().ok_or(Error::Invalid)?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let tenant = scope.tenant();
         let Some(row) = client
             .query_opt(
@@ -297,7 +301,7 @@ impl EmailJob {
             }
         };
         let (Some(current), Some(to), None) = (current, to, reason) else {
-            self.settle(execution, &mut client, request, "suppressed", reason)
+            self.settle(execution, &mut *client, request, "suppressed", reason)
                 .await?;
             return Ok(Done::Settled);
         };
@@ -347,21 +351,21 @@ impl EmailJob {
                     ),
                 );
                 self.mailer
-                    .deliver_linked_for(tenant, &message, Some(&link))
+                    .deliver_linked_for(db, tenant, &message, Some(&link))
                     .await
                     .is_ok()
             }
             _ => false,
         };
         if delivered {
-            self.settle(execution, &mut client, request, "sent", None)
+            self.settle(execution, &mut *db.get_mut().await?, request, "sent", None)
                 .await?;
             return Ok(Done::Settled);
         }
         if execution.attempt >= execution.max_attempts {
             self.settle(
                 execution,
-                &mut client,
+                &mut *db.get_mut().await?,
                 request,
                 "failed",
                 Some("delivery_failed"),

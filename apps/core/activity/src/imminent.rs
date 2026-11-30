@@ -2,6 +2,7 @@
 //! activity is marked "Due soon" on the list, the calendar, the status tiles
 //! and record pages. A tenant setting (README, Calendar).
 use crate::{Activities, MODULE};
+use bilibi_database::Db;
 use bilibi_database::Result;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Target, ValueType, DEFINITIONS};
@@ -31,8 +32,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, IMMINENT_HOURS, Provenance {
 impl Activities {
     /// The tenant's imminent window (setting `core.activity.imminent_hours`,
     /// 24 hours until it is set).
-    pub async fn imminent_window(&self, scope: &Scope) -> Result<jiff::SignedDuration> {
-        let client = self.db.get().await?;
+    pub async fn imminent_window(&self, db: &Db, scope: &Scope) -> Result<jiff::SignedDuration> {
+        let client = db.get().await?;
         let hours = self
             .settings
             .get(&**client, scope, Target::Tenant, IMMINENT_HOURS)

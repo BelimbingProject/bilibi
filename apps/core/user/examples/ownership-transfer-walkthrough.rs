@@ -1,5 +1,5 @@
 //! Running proof of the two-person installation ownership transfer on a disposable database.
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_security::Authentication;
 use bilibi_system::Instances;
 use bilibi_tenancy::{prove_owner, Scope};
@@ -63,20 +63,20 @@ struct Account {
 }
 
 impl Account {
-    async fn enroll(app: &bilibi_web::App, email: &str) -> Result<Self> {
+    async fn enroll(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Self> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        let scope = app.security.guard(&login.token).await?;
+        let scope = app.security.guard(db, &login.token).await?;
         let enrollment = app
             .user
-            .begin_two_factor(&scope, bilibi_walkthrough_fixture::PASSWORD)
+            .begin_two_factor(db, &scope, bilibi_walkthrough_fixture::PASSWORD)
             .await
             .map_err(|error| format!("begin 2FA: {error:?}"))?;
         let first = code(&enrollment.key);
         app.user
-            .confirm_two_factor(&scope, &first)
+            .confirm_two_factor(db, &scope, &first)
             .await
             .map_err(|error| format!("confirm 2FA: {error:?}"))?;
         Ok(Self {
@@ -102,11 +102,13 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let client = db.get().await?;
     client
         .execute(
@@ -120,10 +122,10 @@ async fn main() -> Result<()> {
             &[],
         )
         .await?;
-    drop(client);
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35579")?;
-    let mut owner = Account::enroll(&app, "manager@example.test").await?;
-    let mut next = Account::enroll(&app, "contractor@example.test").await?;
+    db.release();
+    let app = bilibi_web::App::new(&pool, "http://localhost:35579")?;
+    let mut owner = Account::enroll(db, &app, "manager@example.test").await?;
+    let mut next = Account::enroll(db, &app, "contractor@example.test").await?;
 
     let before_roles: Vec<(i64, i64)> = db
         .get()
@@ -143,7 +145,7 @@ async fn main() -> Result<()> {
         .for_agent(901, None, "ownership-proof".into(), None);
     ensure(
         matches!(
-            app.user.offer_ownership(&agent_owner, 7).await,
+            app.user.offer_ownership(db, &agent_owner, 7).await,
             Err(OwnershipError::BrowserOnly)
         ),
         "an agent session cannot start a transfer",
@@ -155,16 +157,16 @@ async fn main() -> Result<()> {
     let impersonated_owner = authentication
         .authenticate_session(&**client, 1, 1, Some(4), None, String::new())
         .await?;
-    drop(client);
+    db.release();
     ensure(
         matches!(
-            app.user.offer_ownership(&impersonated_owner, 7).await,
+            app.user.offer_ownership(db, &impersonated_owner, 7).await,
             Err(OwnershipError::BrowserOnly)
         ),
         "an impersonated session cannot start a transfer",
     )?;
     let owner_code = owner.step_up().await;
-    match app.user.offer_ownership(&owner_code, 5).await {
+    match app.user.offer_ownership(db, &owner_code, 5).await {
         Err(OwnershipError::Target) => {
             println!("ok: an account in another tenant cannot be offered ownership")
         }
@@ -177,7 +179,7 @@ async fn main() -> Result<()> {
     }
 
     let owner_code = owner.step_up().await;
-    let expired = app.user.offer_ownership(&owner_code, 7).await?;
+    let expired = app.user.offer_ownership(db, &owner_code, 7).await?;
     db.get()
         .await?
         .execute(
@@ -188,21 +190,21 @@ async fn main() -> Result<()> {
     let next_code = next.step_up().await;
     ensure(
         matches!(
-            app.user.accept_ownership(&next_code, expired).await,
+            app.user.accept_ownership(db, &next_code, expired).await,
             Err(OwnershipError::Expired)
         ),
         "an expired offer leaves the owner unchanged",
     )?;
 
     let owner_code = owner.step_up().await;
-    let accepted = app.user.offer_ownership(&owner_code, 7).await?;
+    let accepted = app.user.offer_ownership(db, &owner_code, 7).await?;
     let agent_next = next
         .scope
         .clone()
         .for_agent(902, None, "ownership-proof".into(), None);
     ensure(
         matches!(
-            app.user.accept_ownership(&agent_next, accepted).await,
+            app.user.accept_ownership(db, &agent_next, accepted).await,
             Err(OwnershipError::BrowserOnly)
         ),
         "an agent session cannot accept a transfer",
@@ -211,11 +213,11 @@ async fn main() -> Result<()> {
     let impersonated_next = authentication
         .authenticate_session(&**client, 1, 7, Some(4), None, String::new())
         .await?;
-    drop(client);
+    db.release();
     ensure(
         matches!(
             app.user
-                .accept_ownership(&impersonated_next, accepted)
+                .accept_ownership(db, &impersonated_next, accepted)
                 .await,
             Err(OwnershipError::BrowserOnly)
         ),
@@ -230,9 +232,9 @@ async fn main() -> Result<()> {
             &[&VIEW, &MANAGE],
         )
         .await?;
-    drop(client);
+    db.release();
     let next_code = next.step_up().await;
-    app.user.accept_ownership(&next_code, accepted).await?;
+    app.user.accept_ownership(db, &next_code, accepted).await?;
 
     let client = db.get().await?;
     ensure(
@@ -243,19 +245,19 @@ async fn main() -> Result<()> {
         prove_owner(&**client, &owner.scope).await.is_err(),
         "the previous owner no longer holds owner standing",
     )?;
-    drop(client);
+    db.release();
     let instances = app.services.get::<Instances>(bilibi_system::SERVICE)?;
-    let mode = instances.installation_mode().await?;
+    let mode = instances.installation_mode(db).await?;
     ensure(
         instances
-            .change_installation_mode(&next.scope, mode, mode)
+            .change_installation_mode(db, &next.scope, mode, mode)
             .await
             .is_ok(),
         "the new owner can use the existing owner-only installation policy action",
     )?;
     ensure(
         instances
-            .change_installation_mode(&owner.scope, mode, mode)
+            .change_installation_mode(db, &owner.scope, mode, mode)
             .await
             .is_err(),
         "the previous owner cannot use the existing owner-only installation policy action",
@@ -265,11 +267,11 @@ async fn main() -> Result<()> {
         .services
         .get::<bilibi_base::software::Software>(bilibi_base::software::SERVICE)?;
     ensure(
-        software.status(&next.scope).await.is_ok(),
+        software.status(db, &next.scope).await.is_ok(),
         "the owner can open Software without a role grant",
     )?;
     ensure(
-        software.status(&owner.scope).await.is_ok(),
+        software.status(db, &owner.scope).await.is_ok(),
         "the former owner's ordinary Software read grant still works",
     )?;
 

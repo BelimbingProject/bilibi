@@ -188,7 +188,6 @@ fn invalid(errors: Vec<FieldError>) -> WriteResult<()> {
 /// The `core/consent` facade. Every call refreshes the scope and checks its
 /// capability; no call takes a tenant from input.
 pub struct Consent {
-    db: Db,
     authentication: Arc<Authentication>,
     picklists: Arc<PickLists>,
     settings: Arc<Settings>,
@@ -375,8 +374,13 @@ impl Consent {
     }
     /// The answer `check` would give now, logging nothing. Needs
     /// `core.consent.view`.
-    pub async fn preview(&self, scope: &Scope, question: &Question) -> WriteResult<Answer> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn preview(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        question: &Question,
+    ) -> WriteResult<Answer> {
+        let client = db.get().await.map_err(Error::from)?;
         self.preview_on(&**client, scope, question).await
     }
     /// [`Consent::preview`] on the caller's connection or transaction, for a
@@ -419,11 +423,12 @@ impl Consent {
     /// see them).
     pub async fn for_person(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         person: PersonId,
     ) -> Result<Standing> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         bilibi_authz::authorize_proof(&**client, &scope, VIEW).await?;
         bilibi_company::authorize_work_target(&**client, &scope, company_id, VIEW).await?;
@@ -438,13 +443,14 @@ impl Consent {
     /// one purpose or channel. Needs `core.consent.view`.
     pub async fn history(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         person: PersonId,
         purpose: Option<&str>,
         channel: Option<Channel>,
     ) -> Result<Vec<Decision>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         bilibi_authz::authorize_proof(&**client, &scope, VIEW).await?;
         bilibi_company::authorize_work_target(&**client, &scope, company_id, VIEW).await?;
@@ -454,8 +460,8 @@ impl Consent {
     /// The purposes a decision may be recorded for, in the reader's
     /// language: every active `core.consent.purposes` value.
     /// Needs `core.consent.view`.
-    pub async fn purposes(&self, scope: &Scope) -> Result<Vec<bilibi_ui::Choice>> {
-        let client = self.db.get().await?;
+    pub async fn purposes(&self, db: &Db, scope: &Scope) -> Result<Vec<bilibi_ui::Choice>> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         bilibi_authz::authorize_proof(&**client, &scope, VIEW).await?;
         self.picklists
@@ -463,8 +469,8 @@ impl Consent {
             .await
     }
     /// Whether the reader holds `capability` now.
-    pub async fn may(&self, scope: &Scope, capability: &'static str) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub async fn may(&self, db: &Db, scope: &Scope, capability: &'static str) -> Result<bool> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         bilibi_authz::holds_proof(&**client, &scope, capability).await
     }
@@ -619,11 +625,12 @@ impl Consent {
     /// One suppression. Needs `core.consent.view`.
     pub async fn suppression(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         id: i64,
     ) -> Result<Suppression> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         bilibi_authz::authorize_proof(&**client, &scope, VIEW).await?;
         bilibi_company::authorize_work_target(&**client, &scope, company_id, VIEW).await?;
@@ -636,11 +643,12 @@ impl Consent {
     /// A page of suppressions, newest first. Needs `core.consent.view`.
     pub async fn suppressions(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         filter: &SuppressionFilter,
     ) -> Result<SuppressionPage> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         self.suppressions_on(&**client, scope, company_id, filter)
             .await
     }
@@ -674,7 +682,6 @@ inventory::submit! { Module {
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let consent = Arc::new(Consent {
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             authentication: s.get("base/tenancy.authentication")?,
             picklists: s.get(bilibi_picklists::SERVICE)?,
             settings: s.get("base/settings.store")?,
@@ -690,7 +697,6 @@ inventory::submit! { Module {
             directory: s.get("base/principal_directory.directory")?,
             display: s.get("base/datetime.display")?,
             locales: s.get("base/locale.locales")?,
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
-        }))))
+            }))))
     }}],
 } }

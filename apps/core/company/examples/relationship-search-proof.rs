@@ -12,6 +12,7 @@
 //! ```
 use bilibi_agent_api::Registry;
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany, SERVICE};
+use bilibi_database::Db;
 use bilibi_party::OrganisationId;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
@@ -55,6 +56,7 @@ fn rows(html: &str) -> Vec<i64> {
     ids
 }
 async fn company(
+    db: &mut Db,
     companies: &CompanyService,
     scope: &Scope,
     name: &str,
@@ -62,6 +64,7 @@ async fn company(
 ) -> Result<OrganisationId, Error> {
     match companies
         .create_company(
+            db,
             scope,
             &NewCompany {
                 name: name.into(),
@@ -75,11 +78,17 @@ async fn company(
         CreateOutcome::Refused(errors) => Err(format!("create refused: {errors:?}").into()),
     }
 }
-async fn open(pages: &Pages, scope: &Scope, company: OrganisationId) -> Result<State, Error> {
+async fn open(
+    db: &mut Db,
+    pages: &Pages,
+    scope: &Scope,
+    company: OrganisationId,
+) -> Result<State, Error> {
     let path = HashMap::from([("id".to_owned(), company.get().to_string())]);
     pages
         .0
         .mount(PageRequest {
+            db,
             operation: "company",
             scope: Some(scope),
             path: &path,
@@ -92,12 +101,14 @@ async fn open(pages: &Pages, scope: &Scope, company: OrganisationId) -> Result<S
 }
 /// Types `text` in the page's search box, as the toolbar posts it.
 async fn search(
+    db: &mut Db,
     state: &mut State,
     scope: &Scope,
     text: &str,
 ) -> Result<(String, HashMap<String, String>), bilibi_database::Error> {
     let body = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&json!({"type":"filters","filters[search]":text})),
@@ -111,12 +122,14 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_COMPANY_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_COMPANY_DEMO=disposable for this walkthrough".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35577")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35577")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let companies = app.services.get::<CompanyService>(SERVICE)?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
@@ -125,13 +138,15 @@ async fn main() -> Result<(), Error> {
         .get::<Pages>("core/company.relationship_pages")?;
     let login = app
         .user
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let manager = app.security.guard(&login.token).await?;
+    let manager = app.security.guard(db, &login.token).await?;
     let tenant = manager.tenant();
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let client: &mut tokio_postgres::Client = &mut client;
     // Re-runs start from the seeded state.
     client.batch_execute("DELETE FROM company_relationships WHERE source_organisation_id IN (SELECT id FROM companies WHERE code LIKE 'search\\_%') OR target_organisation_id IN (SELECT id FROM companies WHERE code LIKE 'search\\_%'); DELETE FROM companies WHERE code LIKE 'search\\_%'; DELETE FROM persons WHERE code LIKE 'search-person-%' OR code LIKE 'crowd-person-%' OR code='search-rare'").await?;
@@ -147,10 +162,10 @@ async fn main() -> Result<(), Error> {
     let (vendor, customer) = (role("vendor").await?, role("customer").await?);
 
     println!("== a company with {PEOPLE} linked people, one more linked last, and three companies");
-    let source = company(&companies, &manager, "Search Source", "search_source").await?;
-    let zulu = company(&companies, &manager, "Zulu Partner", "search_zulu").await?;
-    let alpha = company(&companies, &manager, "Alpha Supplier", "search_alpha").await?;
-    let beta = company(&companies, &manager, "Beta Buyer", "search_beta").await?;
+    let source = company(db, &companies, &manager, "Search Source", "search_source").await?;
+    let zulu = company(db, &companies, &manager, "Zulu Partner", "search_zulu").await?;
+    let alpha = company(db, &companies, &manager, "Alpha Supplier", "search_alpha").await?;
+    let beta = company(db, &companies, &manager, "Beta Buyer", "search_beta").await?;
     let link = |from: OrganisationId, to: OrganisationId| async move {
         sql
             .query_one(
@@ -188,13 +203,13 @@ async fn main() -> Result<(), Error> {
         .await?
         .get(0);
     let total = PEOPLE + 1 + 3;
-    let crowd = company(&companies, &manager, "Search Crowd", "search_crowd").await?;
+    let crowd = company(db, &companies, &manager, "Search Crowd", "search_crowd").await?;
     people(crowd, "crowd-person", "Crowd Person", CROWD).await?;
     let mut checks = Checks::default();
 
     println!("== the relationships page's search box");
-    let mut state = open(&pages, &manager, source).await?;
-    match search(&mut state, &manager, "rarename").await {
+    let mut state = open(db, &pages, &manager, source).await?;
+    match search(db, &mut state, &manager, "rarename").await {
         Err(error) => checks.check("searching a person's name answers", false, error),
         Ok((html, query)) => {
             checks.check(
@@ -215,7 +230,7 @@ async fn main() -> Result<(), Error> {
         }
     }
     // The names holding "Person 002" (five-digit numbers) are 00200-00299: 100.
-    match search(&mut state, &manager, "Person 002").await {
+    match search(db, &mut state, &manager, "Person 002").await {
         Err(error) => checks.check("searching many people answers", false, error),
         Ok((html, _)) => {
             let first = html.find("Search Person 00200");
@@ -246,12 +261,12 @@ async fn main() -> Result<(), Error> {
             "a company is found by code, _ taken literally",
         ),
     ] {
-        match search(&mut state, &manager, text).await {
+        match search(db, &mut state, &manager, text).await {
             Err(error) => checks.check(label, false, error),
             Ok((html, _)) => checks.check(label, rows(&html) == [want], rows(&html)),
         }
     }
-    match search(&mut state, &manager, "%").await {
+    match search(db, &mut state, &manager, "%").await {
         Err(error) => checks.check("% matches only a literal %", false, error),
         Ok((html, _)) => checks.check(
             "% matches only a literal %",
@@ -259,7 +274,7 @@ async fn main() -> Result<(), Error> {
             rows(&html).len(),
         ),
     }
-    match search(&mut state, &manager, "").await {
+    match search(db, &mut state, &manager, "").await {
         Err(error) => checks.check("clearing the search answers", false, error),
         Ok((html, _)) => checks.check(
             "clearing the search shows every link again",
@@ -269,8 +284,8 @@ async fn main() -> Result<(), Error> {
     }
 
     println!("== a company linked to {CROWD} people");
-    let mut crowded = open(&pages, &manager, crowd).await?;
-    match search(&mut crowded, &manager, "Crowd Person 00001").await {
+    let mut crowded = open(db, &pages, &manager, crowd).await?;
+    match search(db, &mut crowded, &manager, "Crowd Person 00001").await {
         Err(error) => checks.check("the page says why it cannot search", false, error),
         Ok((html, _)) => checks.check(
             "the page says why it cannot search, and lists nothing",
@@ -283,8 +298,8 @@ async fn main() -> Result<(), Error> {
 
     println!("== the agent list operation");
     let listed = registry
-        .call(
-            client,
+        .read(
+            db,
             &manager,
             "core.company.relationship.list",
             &json!({"company_id":source.get(),"search":"Rarename"}),
@@ -300,8 +315,8 @@ async fn main() -> Result<(), Error> {
         listed.as_ref().map(|value| value["meta"].clone()),
     );
     let refused = registry
-        .call(
-            client,
+        .read(
+            db,
             &manager,
             "core.company.relationship.list",
             &json!({"company_id":crowd.get(),"search":"Crowd"}),

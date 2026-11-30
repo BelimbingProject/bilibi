@@ -6,7 +6,7 @@
 //!
 //!     BILIBI_DISPOSABLE_P4_DEMO=yes cargo run -p bilibi-web --example p4-locale-datetime
 use bilibi_base::{
-    database::{pool, Error, MutationBoundary, Result},
+    database::{Error, MutationBoundary, Result},
     datetime::{
         timezones, valid_timezone, Clock, DisplayContext, DisplayPolicy, Format, Mode, Period,
         Precision, MODE_KEY, TIMEZONE_KEY,
@@ -19,7 +19,6 @@ use bilibi_base::{
 };
 use jiff::Timestamp;
 use serde_json::json;
-use std::sync::Arc;
 
 fn resolved_line(label: &str, r: &locale::Resolved) {
     println!(
@@ -42,11 +41,21 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -58,7 +67,7 @@ async fn main() -> Result<()> {
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     // Company, linked with the rest of Core, binds the organisation proofs.
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     client
         .execute(
             "INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING",
@@ -126,7 +135,7 @@ async fn main() -> Result<()> {
         &locales.resolve(&**client, &actor, Some(&facts)).await?,
     );
     let mut tx = boundary
-        .begin(&mut client, actor.mutation_context("p4.locale.adopt"))
+        .begin(client, actor.mutation_context("p4.locale.adopt"))
         .await?;
     println!(
         "  adopt_inferred -> {:?}",
@@ -141,7 +150,7 @@ async fn main() -> Result<()> {
         &locales.resolve(&**client, &actor, None).await?,
     );
     let mut tx = boundary
-        .begin(&mut client, actor.mutation_context("p4.locale.adopt"))
+        .begin(client, actor.mutation_context("p4.locale.adopt"))
         .await?;
     println!(
         "  second adopt (other facts) -> {:?}",
@@ -152,7 +161,7 @@ async fn main() -> Result<()> {
     );
     tx.commit().await?;
     let mut tx = boundary
-        .begin(&mut client, actor.mutation_context("p4.locale.user"))
+        .begin(client, actor.mutation_context("p4.locale.user"))
         .await?;
     locales.put_user(&mut tx, &actor, "ja_jp").await?;
     tx.commit().await?;
@@ -161,7 +170,7 @@ async fn main() -> Result<()> {
         &locales.resolve(&**client, &actor, None).await?,
     );
     let mut tx = boundary
-        .begin(&mut client, actor.mutation_context("p4.locale.user"))
+        .begin(client, actor.mutation_context("p4.locale.user"))
         .await?;
     println!(
         "  unsupported user locale refused: {:?}",
@@ -169,7 +178,7 @@ async fn main() -> Result<()> {
     );
     tx.rollback().await?;
     let mut tx = boundary
-        .begin(&mut client, actor.mutation_context("p4.locale.user"))
+        .begin(client, actor.mutation_context("p4.locale.user"))
         .await?;
     locales.delete_user(&mut tx, &actor).await?;
     tx.commit().await?;
@@ -178,7 +187,7 @@ async fn main() -> Result<()> {
         &locales.resolve(&**client, &actor, None).await?,
     );
     let mut tx = boundary
-        .begin(&mut client, actor.mutation_context("p4.locale.global"))
+        .begin(client, actor.mutation_context("p4.locale.global"))
         .await?;
     locales.put_global(&mut tx, &actor, "fr-FR").await?;
     tx.commit().await?;
@@ -187,7 +196,7 @@ async fn main() -> Result<()> {
         &locales.resolve(&**client, &actor, Some(&facts)).await?,
     );
     let mut tx = boundary
-        .begin(&mut client, actor.mutation_context("p4.locale.global"))
+        .begin(client, actor.mutation_context("p4.locale.global"))
         .await?;
     locales.delete_global(&mut tx, &actor).await?;
     tx.commit().await?;
@@ -239,7 +248,7 @@ async fn main() -> Result<()> {
         company: Some(company),
     };
     let mut tx = boundary
-        .begin(&mut client, actor.mutation_context("p4.datetime.write"))
+        .begin(client, actor.mutation_context("p4.datetime.write"))
         .await?;
     println!(
         "  invalid zone refused: {:?}",
@@ -281,7 +290,7 @@ async fn main() -> Result<()> {
             .await?,
     );
     let mut tx = boundary
-        .begin(&mut client, actor.mutation_context("p4.datetime.write"))
+        .begin(client, actor.mutation_context("p4.datetime.write"))
         .await?;
     settings
         .put(
@@ -328,7 +337,7 @@ async fn main() -> Result<()> {
     ] {
         for mode in Mode::ALL {
             let mut tx = boundary
-                .begin(&mut client, actor.mutation_context("p4.datetime.mode"))
+                .begin(client, actor.mutation_context("p4.datetime.mode"))
                 .await?;
             policy.put_mode(&mut tx, &actor, mode.as_str()).await?;
             tx.commit().await?;
@@ -346,7 +355,7 @@ async fn main() -> Result<()> {
         }
     }
     let mut tx = boundary
-        .begin(&mut client, actor.mutation_context("p4.datetime.mode"))
+        .begin(client, actor.mutation_context("p4.datetime.mode"))
         .await?;
     policy.delete_mode(&mut tx, &actor).await?;
     tx.commit().await?;

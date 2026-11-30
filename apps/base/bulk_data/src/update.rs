@@ -23,6 +23,7 @@ use crate::{
     UPDATE_MAX_RECORDS, VIEW,
 };
 use bilibi_agent_api::Error as ContractError;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_notifications::Notice;
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome as JobOutcome};
@@ -694,13 +695,18 @@ impl BulkData {
 
     /// The job's work: resolve the records once, then update them in
     /// bounded slices.
-    pub(crate) async fn work_update(&self, execution: &Execution, id: i64) -> Result<()> {
+    pub(crate) async fn work_update(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        id: i64,
+    ) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?.clone();
         if scope.principal().is_some() {
             return Err(Error::Forbidden);
         }
-        let mut object = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut object;
+        let object = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = object;
         let mut run = load(&*client, &scope, id, false).await?;
         let Ok((registered, bulk)) = self.updatable(&run.record_type) else {
             return self
@@ -830,7 +836,7 @@ impl BulkData {
                 input.insert(bulk.get_id.into(), crate::typed(id));
                 let version = match self
                     .jobs
-                    .read(client, execution, bulk.get, &Value::Object(input))
+                    .read_on(client, execution, bulk.get, &Value::Object(input))
                     .await
                 {
                     Ok(answer) => answer["result"]["version"].as_i64(),
@@ -902,7 +908,7 @@ impl BulkData {
                 input.insert(bulk.get_id.into(), crate::typed(record));
                 match self
                     .jobs
-                    .read(client, execution, bulk.get, &Value::Object(input))
+                    .read_on(client, execution, bulk.get, &Value::Object(input))
                     .await
                 {
                     Ok(answer) => {
@@ -1101,12 +1107,17 @@ impl BulkData {
 pub(crate) struct UpdateJob(pub Arc<BulkData>);
 
 impl Handler for UpdateJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(id) = args["update"].as_i64() else {
                 return JobOutcome::Cancel("worker_args_refused");
             };
-            match self.0.work_update(execution, id).await {
+            match self.0.work_update(db, execution, id).await {
                 Ok(()) => JobOutcome::Completed,
                 Err(Error::Unauthorized | Error::Forbidden) => JobOutcome::Cancel("actor_refused"),
                 Err(Error::NotFound) => JobOutcome::Cancel("update_missing"),

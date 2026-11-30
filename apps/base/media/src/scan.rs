@@ -9,6 +9,7 @@
 //! scan generation, which a rescan raises: only the newest job may decide.
 use crate::{quarantine::MANAGE, storage, stored, Error, Media, Result, Stored, COLUMNS, EXTERNAL};
 use bilibi_authz::SystemScope;
+use bilibi_database::Db;
 use bilibi_database::{Change, MutationTransaction};
 use bilibi_notifications::{Notice, MAX_RECIPIENTS};
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
@@ -277,9 +278,15 @@ impl Media {
     /// connection held, then record the verdict under the job's fenced lease.
     /// An attempt after [`SCAN_ATTEMPTS`] asks no scanner and settles the file
     /// `failed` (`scan_error`).
-    async fn scan(&self, execution: &Execution, id: i64, generation: i64) -> Result<Outcome> {
+    async fn scan(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        id: i64,
+        generation: i64,
+    ) -> Result<Outcome> {
         let tenant = execution.tenant();
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client
             .query_opt(
                 &format!("SELECT {COLUMNS} FROM base_media_assets WHERE id=$1 AND tenant_id=$2"),
@@ -292,7 +299,7 @@ impl Media {
             return Ok(Outcome::Completed);
         }
         if execution.attempt > SCAN_ATTEMPTS {
-            drop(client);
+            db.release();
             let settled = Decision {
                 state: ScanState::Failed,
                 reason: Some("scan_error"),
@@ -300,7 +307,7 @@ impl Media {
                 scanner: None,
                 version: None,
             };
-            return self.record(execution, id, generation, settled).await;
+            return self.record(db, execution, id, generation, settled).await;
         }
         let policy = self.policy(&**client).await?;
         let timeout = self
@@ -309,7 +316,7 @@ impl Media {
             .as_u64()
             .ok_or(Error::InvalidRules)?;
         let roots = self.disks(&**client).await?;
-        drop(client);
+        db.release();
         let scanner = self.scanner.get().cloned();
         let (finding, name, version) = match &scanner {
             None => (Finding::NoAnswer("scanner_unavailable"), None, None),
@@ -364,7 +371,7 @@ impl Media {
             scanner: name,
             version,
         };
-        self.record(execution, id, generation, decision).await
+        self.record(db, execution, id, generation, decision).await
     }
 
     /// The bytes to scan, read whole once a load slot is free (`streams.rs`),
@@ -394,15 +401,16 @@ impl Media {
     /// file still awaits this job's generation.
     async fn record(
         &self,
+        db: &mut Db,
         execution: &Execution,
         id: i64,
         generation: i64,
         decision: Decision,
     ) -> Result<Outcome> {
         let tenant = execution.tenant();
-        let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         // `begin` fences the lease and re-proves the principal's grant.
-        let mut tx = execution.begin(&mut client, "media.scan.verdict").await?;
+        let mut tx = execution.begin(&mut *client, "media.scan.verdict").await?;
         let locked = tx
             .sql()
             .query_opt(
@@ -535,7 +543,12 @@ pub(crate) struct ScanJob {
     pub media: Arc<Media>,
 }
 impl Handler for ScanJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let (Some(id), Some(generation)) = (
                 args.get("asset_id").and_then(Value::as_i64),
@@ -543,7 +556,7 @@ impl Handler for ScanJob {
             ) else {
                 return Outcome::Cancel("invalid_asset_reference");
             };
-            match self.media.scan(execution, id, generation).await {
+            match self.media.scan(db, execution, id, generation).await {
                 Ok(outcome) => outcome,
                 Err(Error::NotFound) => Outcome::Cancel("asset_unavailable"),
                 Err(_) => Outcome::Retry("scan_store_unavailable"),

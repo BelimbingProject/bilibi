@@ -250,22 +250,29 @@ impl Postcodes {
         })
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let reader = reader(&self.pages, scope).await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let reader = reader(db, &self.pages, scope).await?;
         let geonames = &self.pages.geonames;
-        let mut page = geonames.page_postcodes(&index_query(&self.list)).await?;
+        let mut page = geonames
+            .page_postcodes(db, &index_query(&self.list))
+            .await?;
         if self.list.clamp_to_last_page(page.total_pages, true) {
-            page = geonames.page_postcodes(&index_query(&self.list)).await?;
+            page = geonames
+                .page_postcodes(db, &index_query(&self.list))
+                .await?;
         }
         let summaries = geonames
-            .list_postcode_country_summaries(&crate::IndexQuery {
-                sort_by: self.summary.sort_by.clone(),
-                sort_dir: self.summary.sort_dir.map(|dir| dir.key().to_owned()),
-                ..crate::IndexQuery::default()
-            })
+            .list_postcode_country_summaries(
+                db,
+                &crate::IndexQuery {
+                    sort_by: self.summary.sort_by.clone(),
+                    sort_dir: self.summary.sort_dir.map(|dir| dir.key().to_owned()),
+                    ..crate::IndexQuery::default()
+                },
+            )
             .await?;
         let countries = geonames
-            .country_options()
+            .country_options(db)
             .await?
             .into_iter()
             .map(|(label, iso)| Choice::new(label, iso))
@@ -283,25 +290,25 @@ impl Postcodes {
         Ok(())
     }
 
-    async fn admin1_options(&self, country_iso: &str) -> Result<Vec<Choice>> {
+    async fn admin1_options(&self, db: &Db, country_iso: &str) -> Result<Vec<Choice>> {
         Ok(self
             .pages
             .geonames
-            .admin1_options(country_iso, true)
+            .admin1_options(db, country_iso, true)
             .await?
             .into_iter()
             .map(|(label, code)| Choice::new(label, code))
             .collect())
     }
 
-    async fn open_new(&mut self) -> Result<()> {
+    async fn open_new(&mut self, db: &Db) -> Result<()> {
         let country = self
             .shown
             .as_ref()
             .and_then(|shown| shown.countries.first())
             .map(|choice| choice.value.clone())
             .unwrap_or_default();
-        let admin1_options = self.admin1_options(&country).await?;
+        let admin1_options = self.admin1_options(db, &country).await?;
         self.flash.clear();
         self.draft = Some(Draft {
             action: ModalAction::New,
@@ -315,7 +322,7 @@ impl Postcodes {
         Ok(())
     }
 
-    async fn open_edit(&mut self, id: Option<&str>) -> Result<()> {
+    async fn open_edit(&mut self, db: &Db, id: Option<&str>) -> Result<()> {
         let found = params::positive_id(id).and_then(|id| {
             self.shown
                 .as_ref()?
@@ -329,7 +336,7 @@ impl Postcodes {
             self.flash.put(StatusKind::Error, GONE);
             return Ok(());
         };
-        let admin1_options = self.admin1_options(&postcode.country_iso).await?;
+        let admin1_options = self.admin1_options(db, &postcode.country_iso).await?;
         // The form selects the full `CC.code` identity; the index row keeps
         // GeoNames' raw value.
         let admin1 = postcode.admin1_code.as_deref().map(|code| {
@@ -366,7 +373,7 @@ impl Postcodes {
 
     /// The form changed: keep what it posted, offer the chosen country's
     /// divisions and show what a save would refuse.
-    async fn validate(&mut self, posted: HashMap<String, String>) -> Result<()> {
+    async fn validate(&mut self, db: &Db, posted: HashMap<String, String>) -> Result<()> {
         let Some(draft) = &self.draft else {
             return Ok(());
         };
@@ -375,11 +382,11 @@ impl Postcodes {
             .cloned()
             .or_else(|| draft.values.get("country_iso").cloned())
             .unwrap_or_default();
-        let admin1_options = self.admin1_options(&country).await?;
+        let admin1_options = self.admin1_options(db, &country).await?;
         let errors = self
             .pages
             .geonames
-            .check_postcode(&PostcodeDraft::from_params(&posted))
+            .check_postcode(db, &PostcodeDraft::from_params(&posted))
             .await?;
         if let Some(draft) = &mut self.draft {
             draft.values.extend(posted);
@@ -399,7 +406,12 @@ impl Postcodes {
     }
 
     /// Returns whether the list must be read again.
-    async fn save(&mut self, scope: &Scope, posted: HashMap<String, String>) -> Result<bool> {
+    async fn save(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        posted: HashMap<String, String>,
+    ) -> Result<bool> {
         let Some(draft) = &mut self.draft else {
             self.flash.put(StatusKind::Error, GONE);
             return Ok(true);
@@ -408,13 +420,16 @@ impl Postcodes {
         let submitted = PostcodeDraft::from_params(&draft.values);
         let (result, created) = match &draft.action {
             ModalAction::New => (
-                self.pages.geonames.create_postcode(scope, &submitted).await,
+                self.pages
+                    .geonames
+                    .create_postcode(db, scope, &submitted)
+                    .await,
                 true,
             ),
             ModalAction::Edit { id, revision } => (
                 self.pages
                     .geonames
-                    .update_postcode(scope, *id, revision, &submitted)
+                    .update_postcode(db, scope, *id, revision, &submitted)
                     .await,
                 false,
             ),
@@ -464,7 +479,13 @@ impl Postcodes {
     }
 
     /// An inline place-name correction; `reference` is `{id}|{revision}`.
-    async fn save_place(&mut self, scope: &Scope, reference: &str, value: &str) -> Result<bool> {
+    async fn save_place(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        reference: &str,
+        value: &str,
+    ) -> Result<bool> {
         let Some((id, revision)) = reference
             .split_once('|')
             .and_then(|(id, revision)| Some((params::positive_id(Some(id))?, revision)))
@@ -480,7 +501,7 @@ impl Postcodes {
         match self
             .pages
             .geonames
-            .update_postcode(scope, id, revision, &draft)
+            .update_postcode(db, scope, id, revision, &draft)
             .await
         {
             Ok(postcode) => {
@@ -546,7 +567,7 @@ impl Postcodes {
     /// `toggleCountryPicker`). The control only shows for an operator; this
     /// asks the flag the last load read, and the import itself asks the
     /// database again.
-    async fn open_picker(&mut self) -> Result<()> {
+    async fn open_picker(&mut self, db: &Db) -> Result<()> {
         let can_update = self
             .shown
             .as_ref()
@@ -561,7 +582,7 @@ impl Postcodes {
         let countries = self
             .pages
             .geonames
-            .list_countries()
+            .list_countries(db)
             .await?
             .into_iter()
             .map(|country| (country.country, country.iso))
@@ -608,7 +629,7 @@ impl Postcodes {
     /// Import pressed with the picker open: run the ticked countries, in
     /// ISO order, and close the picker (Belimbing `import`). A country
     /// imported since the picker opened is skipped: Update owns it.
-    async fn start_import(&mut self, scope: &Scope) -> Result<()> {
+    async fn start_import(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let imported = self.imported_isos();
         let targets: Vec<Target> = self
             .picker
@@ -627,12 +648,12 @@ impl Postcodes {
             self.flash.put(StatusKind::Error, NONE_SELECTED);
             return Ok(());
         }
-        self.start(scope, RunKind::Import, targets, IMPORT_DENIED)
+        self.start(db, scope, RunKind::Import, targets, IMPORT_DENIED)
             .await
     }
 
     /// Update pressed: run every imported country again (Belimbing `update`).
-    async fn start_update(&mut self, scope: &Scope) -> Result<()> {
+    async fn start_update(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let targets: Vec<Target> = self
             .imported_isos()
             .into_iter()
@@ -641,17 +662,19 @@ impl Postcodes {
         if targets.is_empty() {
             return Ok(());
         }
-        self.start(scope, RunKind::Update, targets, DENIED).await
+        self.start(db, scope, RunKind::Update, targets, DENIED)
+            .await
     }
 
     async fn start(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         kind: RunKind,
         targets: Vec<Target>,
         denied: &'static str,
     ) -> Result<()> {
-        match self.run.start(&self.pages, scope, targets).await? {
+        match self.run.start(db, &self.pages, scope, targets).await? {
             Started::Ok => {
                 self.run_kind = kind;
                 self.picker = None;
@@ -952,9 +975,9 @@ impl Postcodes {
         })
     }
 
-    pub async fn view(&mut self, scope: &Scope, requery: bool) -> Result<String> {
+    pub async fn view(&mut self, db: &Db, scope: &Scope, requery: bool) -> Result<String> {
         if requery || self.shown.is_none() {
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         }
         let shown = self.shown.as_ref().ok_or(Error::Internal)?;
         let can_update = shown.reader.can_update;
@@ -1231,7 +1254,7 @@ impl LiveState<Scope, Error> for Postcodes {
                         }
                         Some("page") => self.list.put_page(get("page")),
                         Some("open-country-picker") => {
-                            self.open_picker().await?;
+                            self.open_picker(request.db).await?;
                             requery = false;
                         }
                         Some("close-country-picker") => {
@@ -1243,19 +1266,19 @@ impl LiveState<Scope, Error> for Postcodes {
                             requery = false;
                         }
                         Some("import-postcodes") => {
-                            self.start_import(request.scope).await?;
+                            self.start_import(request.db, request.scope).await?;
                             requery = false;
                         }
                         Some("update-postcodes") => {
-                            self.start_update(request.scope).await?;
+                            self.start_update(request.db, request.scope).await?;
                             requery = false;
                         }
                         Some("new-postcode") => {
-                            self.open_new().await?;
+                            self.open_new(request.db).await?;
                             requery = false;
                         }
                         Some("edit-postcode") => {
-                            self.open_edit(get("id")).await?;
+                            self.open_edit(request.db, get("id")).await?;
                             requery = false;
                         }
                         Some("close-postcode-modal") => {
@@ -1264,6 +1287,7 @@ impl LiveState<Scope, Error> for Postcodes {
                         }
                         Some("validate-postcode") => {
                             self.validate(
+                                request.db,
                                 params::form_values_checked(event, FORM, params::FIELD_LIMIT)
                                     .map_err(bilibi_database::Error::refused)?,
                             )
@@ -1273,6 +1297,7 @@ impl LiveState<Scope, Error> for Postcodes {
                         Some("save-postcode") => {
                             requery = self
                                 .save(
+                                    request.db,
                                     request.scope,
                                     params::form_values_checked(event, FORM, params::FIELD_LIMIT)
                                         .map_err(bilibi_database::Error::refused)?,
@@ -1285,7 +1310,12 @@ impl LiveState<Scope, Error> for Postcodes {
                                 return Err(Error::Invalid);
                             }
                             requery = self
-                                .save_place(request.scope, get("id").unwrap_or_default(), value)
+                                .save_place(
+                                    request.db,
+                                    request.scope,
+                                    get("id").unwrap_or_default(),
+                                    value,
+                                )
                                 .await?;
                         }
                         Some("clear-flash") => {
@@ -1296,7 +1326,9 @@ impl LiveState<Scope, Error> for Postcodes {
                     }
                 }
             }
-            let html = self.view(request.scope, requery || changed).await?;
+            let html = self
+                .view(request.db, request.scope, requery || changed)
+                .await?;
             Ok(LiveBody {
                 html,
                 query: postcodes_query(&self.list, &self.summary),

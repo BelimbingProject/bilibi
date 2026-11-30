@@ -11,6 +11,7 @@ use crate::{
     CredentialError, UserService,
 };
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_security::Scope;
 use bilibi_ui::{
@@ -135,7 +136,6 @@ pub struct Pages {
     pub users: Arc<UserService>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
-    pub db: bilibi_database::Db,
     pub grants: Arc<bilibi_authz::grants::Grants>,
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
@@ -146,6 +146,7 @@ impl Pages {
     /// state's refresh, as Person's pages do.
     async fn account_state(
         &self,
+        db: &Db,
         request: &PageRequest<'_, Scope>,
     ) -> Result<Option<Box<dyn LiveState<Scope, Error>>>, Error> {
         Ok(Some(match request.operation {
@@ -159,6 +160,7 @@ impl Pages {
             "ownership" => Box::new(crate::account_ui::Ownership::new(self.clone())),
             "two_factor" | "confirm_access" => {
                 crate::factor_choice::state(
+                    db,
                     self.users.clone(),
                     request.scope.ok_or(Error::Unauthorized)?,
                     request.query,
@@ -208,9 +210,10 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            if let Some(mut state) = self.account_state(&request).await? {
+            if let Some(mut state) = self.account_state(request.db, &request).await? {
                 let body = state
                     .update(LiveRequest {
+                        db: request.db,
                         scope,
                         credential: "",
                         input: LiveInput::Refresh,
@@ -220,7 +223,7 @@ impl Page<Scope, Error> for Pages {
                 // The page title is the user's name.
                 let title = if request.operation == "detail" {
                     let id = crate::account_ui::record_id(request.path)?;
-                    Some(self.users.account(scope, id).await?.name)
+                    Some(self.users.account(request.db, scope, id).await?.name)
                 } else {
                     None
                 };
@@ -237,22 +240,24 @@ impl Page<Scope, Error> for Pages {
                     title: None,
                 }),
                 "appearance" if request.query.is_empty() => {
-                    let stored = Stored::load(&self.users, scope).await?;
+                    let stored = Stored::load(request.db, &self.users, scope).await?;
                     Ok(PageBody {
                         html: appearance::render(&stored, FlashMap::default())?,
                         live: true,
                         title: None,
                     })
                 }
-                "notifications" => crate::inbox::render_page(self, scope, request.query).await,
-                "bell" => crate::inbox::render_bell(self, scope).await,
+                "notifications" => {
+                    crate::inbox::render_page(request.db, self, scope, request.query).await
+                }
+                "bell" => crate::inbox::render_bell(request.db, self, scope).await,
                 _ => Err(Error::NotFound),
             }
         })
     }
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
-            if let Some(state) = self.account_state(&request).await? {
+            if let Some(state) = self.account_state(request.db, &request).await? {
                 request.scope.ok_or(Error::Unauthorized)?;
                 return Ok(Some(state));
             }
@@ -269,7 +274,7 @@ impl Page<Scope, Error> for Pages {
                 }),
                 "appearance" if request.query.is_empty() => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
-                    let stored = Stored::load(&self.users, scope).await?;
+                    let stored = Stored::load(request.db, &self.users, scope).await?;
                     Box::new(AppearancePage::new(self.users.clone(), stored, scope))
                 }
                 "notifications" => crate::inbox::mount_page(self, request.query)?,
@@ -307,7 +312,7 @@ enum PasswordEvent {
 impl PasswordPage {
     async fn change(
         &mut self,
-        request: &LiveRequest<'_, Scope>,
+        request: &mut LiveRequest<'_, Scope>,
         current: &str,
         password: &str,
         confirmation: &str,
@@ -337,7 +342,13 @@ impl PasswordPage {
         }
         match self
             .users
-            .change_password(request.credential, &request.scope.csrf, current, password)
+            .change_password(
+                request.db,
+                request.credential,
+                &request.scope.csrf,
+                current,
+                password,
+            )
             .await
         {
             Ok(()) => self.success = true,
@@ -362,7 +373,7 @@ impl PasswordPage {
 }
 
 impl LiveState<Scope, Error> for PasswordPage {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
@@ -377,7 +388,7 @@ impl LiveState<Scope, Error> for PasswordPage {
                             password_confirmation,
                         } => {
                             self.change(
-                                &request,
+                                &mut request,
                                 &current_password,
                                 &password,
                                 &password_confirmation,

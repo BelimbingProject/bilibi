@@ -14,6 +14,7 @@
 //! payload or a log line. The secret is sealed with the installation key
 //! (`Settings::seal_owned`) and never leaves the server except inside the
 //! enrollment page, once, after the password was re-entered.
+use bilibi_database::Db;
 mod agent;
 pub(crate) use agent::lock_reset_target;
 mod provider;
@@ -50,7 +51,8 @@ pub const PORTAL_SETTINGS_PATH: &str = "/portal/account/two-factor";
 /// A customer's step-up prompt on the portal, mounted by Core Portal.
 pub const PORTAL_CONFIRM_PATH: &str = "/portal/account/two-factor/confirm";
 /// Why checking a code takes its connection detached.
-const STEP_UP_CONNECTION: &str = "step-up proof and failure evidence must survive the caller's rollback; refuse immediately if the pool is full";
+const STEP_UP_CONNECTION: &str =
+    "step-up proof and failure evidence must survive the caller's rollback";
 /// The owner the sealed secret is bound to (`Settings::seal_owned`), with
 /// installation scope `0` and the identity id ([`SignIn`]).
 const OWNER: &str = "core/user.two_factor";
@@ -185,10 +187,10 @@ async fn now_unix(client: &impl GenericClient) -> Result<i64> {
 
 impl UserService {
     /// Whether the account has a confirmed authenticator.
-    pub async fn two_factor_status(&self, scope: &Scope) -> Result<TwoFactorStatus> {
+    pub async fn two_factor_status(&self, db: &Db, scope: &Scope) -> Result<TwoFactorStatus> {
         Ok(TwoFactorStatus {
             enabled: {
-                let client = self.db.get().await?;
+                let client = db.get().await?;
                 client.query_opt("SELECT 1 FROM user_two_factor WHERE identity_id=(SELECT identity_id FROM users WHERE tenant_id=$1 AND id=$2) AND confirmed_at IS NOT NULL", &[&scope.tenant(), &scope.user()]).await?.is_some()
             },
         })
@@ -204,13 +206,18 @@ impl UserService {
     /// Step one of enrollment: the password again, then a fresh secret,
     /// sealed and stored as pending (replacing an earlier unfinished one).
     /// Returns what the page shows the app; nothing about it is kept.
-    pub async fn begin_two_factor(&self, scope: &Scope, current: &str) -> Outcome<Enrollment> {
+    pub async fn begin_two_factor(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        current: &str,
+    ) -> Outcome<Enrollment> {
         refuse_impersonation(scope)?;
         if !self.settings.encryption_available() {
             return Err(TwoFactorError::Unavailable);
         }
         let (tenant, user) = (scope.tenant(), scope.user());
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.sessions
             .require_portable_authority(&**client, scope)
             .await?;
@@ -230,7 +237,7 @@ impl UserService {
         let matched = current.len() <= password::MAX_LENGTH
             && password::verify(current, Some(&stored)).await?;
         if !matched {
-            self.failed(&mut client, scope, "password").await?;
+            self.failed(&mut *client, scope, "password").await?;
             return Err(TwoFactorError::IncorrectPassword);
         }
         let issuer = self.issuer()?;
@@ -242,7 +249,7 @@ impl UserService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.two_factor.enrollment_started"),
             )
             .await?;
@@ -281,10 +288,10 @@ impl UserService {
 
     /// Step two: a current code from the app turns the pending secret on
     /// and counts as this session's step-up.
-    pub async fn confirm_two_factor(&self, scope: &Scope, code: &str) -> Outcome<()> {
+    pub async fn confirm_two_factor(&self, db: &mut Db, scope: &Scope, code: &str) -> Outcome<()> {
         refuse_impersonation(scope)?;
         let (tenant, user) = (scope.tenant(), scope.user());
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.sessions
             .require_portable_authority(&**client, scope)
             .await?;
@@ -303,13 +310,13 @@ impl UserService {
         let secret = self.open_secret(SignIn::of(&row, 3), &row.get(0))?;
         let step = totp::verify(&secret, code, now_unix(&**client).await?, row.get(2))?;
         let Some(step) = step else {
-            self.failed(&mut client, scope, "authenticator").await?;
+            self.failed(&mut *client, scope, "authenticator").await?;
             return Err(TwoFactorError::InvalidCode);
         };
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("user.two_factor.enabled"),
             )
             .await?;
@@ -357,22 +364,22 @@ impl UserService {
 
     /// Step-up: a current authenticator code marks this session as having
     /// confirmed access just now.
-    pub async fn step_up(&self, scope: &Scope, code: &str) -> Outcome<()> {
+    pub async fn step_up(&self, db: &mut Db, scope: &Scope, code: &str) -> Outcome<()> {
         refuse_impersonation(scope)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
-        let step = self.prove(&mut client, scope, code).await?;
-        self.consume(&mut client, scope, step, Spend::StepUp).await
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let step = self.prove(&mut *client, scope, code).await?;
+        self.consume(client, scope, step, Spend::StepUp).await
     }
 
     /// Step one of moving to a new phone: a current code from the old
     /// phone (spent here), then a fresh secret for the new one. Nothing is
     /// stored: the old secret keeps working until [`Self::confirm_move`]
     /// proves the new phone's first code.
-    pub async fn begin_move(&self, scope: &Scope, code: &str) -> Outcome<Enrollment> {
+    pub async fn begin_move(&self, db: &mut Db, scope: &Scope, code: &str) -> Outcome<Enrollment> {
         if !self.settings.encryption_available() {
             return Err(TwoFactorError::Unavailable);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.sessions
             .require_portable_authority(&**client, scope)
             .await?;
@@ -386,9 +393,9 @@ impl UserService {
             .ok_or(Error::Unauthorized)?
             .get(0);
         let issuer = self.issuer()?;
-        let step = self.prove(&mut client, scope, code).await?;
+        let step = self.prove(&mut *client, scope, code).await?;
         self.consume(
-            &mut client,
+            &mut *client,
             scope,
             step,
             Spend::Purpose {
@@ -403,13 +410,19 @@ impl UserService {
 
     /// Step two of moving: the new phone's first code replaces the secret.
     /// The old phone stops working. Audited as `user.two_factor.moved`.
-    pub async fn confirm_move(&self, scope: &Scope, to: &Enrollment, code: &str) -> Outcome<()> {
+    pub async fn confirm_move(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        to: &Enrollment,
+        code: &str,
+    ) -> Outcome<()> {
         refuse_impersonation(scope)?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let secret = data_encoding::BASE32_NOPAD
             .decode(to.secret.as_bytes())
             .map_err(|_| Error::Internal)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.sessions
             .require_portable_authority(&**client, scope)
             .await?;
@@ -425,7 +438,7 @@ impl UserService {
             .map(|row| SignIn::of(&row, 0))
             .ok_or(Error::Unauthorized)?;
         let Some(step) = step else {
-            self.failed(&mut client, scope, "authenticator").await?;
+            self.failed(&mut *client, scope, "authenticator").await?;
             return Err(TwoFactorError::InvalidCode);
         };
         let sealed = self
@@ -433,7 +446,10 @@ impl UserService {
             .seal_owned(OWNER, 0, sign_in.identity, &json!(to.secret))?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("user.two_factor.moved"))
+            .begin(
+                &mut *client,
+                scope.mutation_context("user.two_factor.moved"),
+            )
             .await?;
         self.sessions
             .require_portable_authority(tx.sql(), scope)

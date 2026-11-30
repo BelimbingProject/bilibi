@@ -12,6 +12,7 @@ use crate::layouts::{self, Entry, RoleOption};
 use crate::web::{audience, columns, Core, SharedActions, WORKSPACE};
 use askama::Template;
 use bilibi_agent_api::{page::Call, Error as ContractError};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -69,6 +70,7 @@ pub(crate) struct SharedPage {
 
 impl SharedPage {
     pub(crate) async fn load(
+        db: &Db,
         core: &Core,
         scope: &Scope,
         query: &HashMap<String, String>,
@@ -77,7 +79,7 @@ impl SharedPage {
             .get("t")
             .and_then(|tree| layouts::clean_tree(tree))
             .unwrap_or_default();
-        let client = core.db.get().await?;
+        let client = db.get().await?;
         let entries = core.layouts.shared(&**client, scope).await?;
         let role_options = layouts::role_options(&**client, scope).await?;
         Ok(Self {
@@ -92,8 +94,8 @@ impl SharedPage {
         })
     }
 
-    async fn reload(&mut self, core: &Core, scope: &Scope) -> Result<()> {
-        let client = core.db.get().await?;
+    async fn reload(&mut self, db: &Db, core: &Core, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         self.entries = core.layouts.shared(&**client, scope).await?;
         self.role_options = layouts::role_options(&**client, scope).await?;
         Ok(())
@@ -105,6 +107,7 @@ impl SharedPage {
 
     async fn event(
         &mut self,
+        db: &mut Db,
         core: &Core,
         scope: &Scope,
         credential: &str,
@@ -134,9 +137,9 @@ impl SharedPage {
                     event: "publish_layout",
                     contract: agent::PUBLISH,
                 };
-                match core.contracts.submit(&call, json!({"company_id":company.get(),"label":label,"slug":slug,"tree":tree,"roles":roles,"version":version})).await {
+                match core.contracts.submit(db, &call, json!({"company_id":company.get(),"label":label,"slug":slug,"tree":tree,"roles":roles,"version":version})).await {
                     Ok(_) => {
-                        self.reload(core, scope).await?;
+                        self.reload(db, core, scope).await?;
                         self.flash(StatusKind::Success, "Shared the workspace.");
                         self.label.clear();
                         self.roles.clear();
@@ -150,7 +153,7 @@ impl SharedPage {
                         self.flash(StatusKind::Error, message);
                     }
                     Err(ContractError::Backend(Error::Conflict)) => {
-                        self.reload(core, scope).await?;
+                        self.reload(db, core, scope).await?;
                         self.flash(StatusKind::Error, "The workspace changed. Review it and try again.");
                     }
                     Err(_) => self.flash(StatusKind::Error, "The workspace could not be shared."),
@@ -179,12 +182,13 @@ impl SharedPage {
                 match core
                     .contracts
                     .submit(
+                        db,
                         &call,
                         json!({"company_id":company,"slug":entry.slug,"version":version}),
                     )
                     .await
                 {
-                    Ok(_) => self.reload(core, scope).await?,
+                    Ok(_) => self.reload(db, core, scope).await?,
                     Err(ContractError::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized)
                     }
@@ -192,7 +196,7 @@ impl SharedPage {
                         self.flash(StatusKind::Error, "You cannot manage shared workspaces.");
                     }
                     Err(ContractError::Backend(Error::Conflict) | ContractError::NotFound) => {
-                        self.reload(core, scope).await?;
+                        self.reload(db, core, scope).await?;
                         self.flash(
                             StatusKind::Error,
                             "The workspace changed. Review it and try again.",
@@ -326,14 +330,19 @@ impl LiveState<Scope, Error> for Mounted {
         Box::pin(async move {
             let before = self.page.flash.clone();
             match request.input {
-                LiveInput::Refresh => self.page.reload(&self.core, request.scope).await?,
+                LiveInput::Refresh => {
+                    self.page
+                        .reload(request.db, &self.core, request.scope)
+                        .await?
+                }
                 LiveInput::Params(values) => {
                     let flash = self.page.flash.take();
                     let columns = std::mem::replace(
                         &mut self.page.columns,
                         columns("shared-workspaces", COLUMNS)?,
                     );
-                    self.page = SharedPage::load(&self.core, request.scope, values).await?;
+                    self.page =
+                        SharedPage::load(request.db, &self.core, request.scope, values).await?;
                     self.page.flash = flash;
                     self.page.columns = columns;
                 }
@@ -341,7 +350,13 @@ impl LiveState<Scope, Error> for Mounted {
                     let event: Event =
                         serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
                     self.page
-                        .event(&self.core, request.scope, request.credential, event)
+                        .event(
+                            request.db,
+                            &self.core,
+                            request.scope,
+                            request.credential,
+                            event,
+                        )
                         .await?;
                 }
             }

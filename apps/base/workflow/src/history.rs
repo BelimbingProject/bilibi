@@ -2,6 +2,7 @@ use crate::{
     definitions::{Flow, OwnedSubject},
     Engine, Load, Operation, Request, Subject,
 };
+use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, Result};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
@@ -109,6 +110,7 @@ impl Engine {
     /// through its display context without a session time zone.
     pub async fn history(
         &self,
+        db: &mut Db,
         scope: &Scope,
         kind: &str,
         id: i64,
@@ -118,7 +120,7 @@ impl Engine {
         if !(1..=500).contains(&limit) || after.is_some_and(|v| v <= 0) {
             return Err(Error::Invalid);
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let sql = client.transaction().await?;
         let scope = self.live(&sql, scope).await?;
         let (owner, flow) = self.registry.subject(kind)?;

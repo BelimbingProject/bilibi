@@ -9,7 +9,7 @@
 //! 3. A `core.person.update` built while a contact was hidden keeps that
 //!    contact when the restriction is lifted before the plan commits.
 use bilibi_agent_api::{Definitions, Handler, OperationClient, DEFINITIONS};
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_person::{PersonInput, PersonKind, PersonService};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, ReadClient, Scope};
 use serde_json::{json, Value};
@@ -108,27 +108,28 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             "BILIBI_PERSON_PROOF=disposable and a fresh disposable DATABASE_URL required".into(),
         );
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:45483")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:45483")?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
     let client = db.get().await?;
     let manager = auth.authenticate(&**client, 1, 1, String::new()).await?;
-    drop(client);
+    db.release();
     let people = app.services.get::<PersonService>(bilibi_person::SERVICE)?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
-    let (stats, connection) =
-        tokio_postgres::connect(&std::env::var("DATABASE_URL")?, tokio_postgres::NoTls).await?;
-    tokio::spawn(connection);
+    // The walkthrough's own connection, outside the pool it drives.
+    let stats = bilibi_walkthrough_fixture::checking().await?;
 
     let mut failures = 0;
     let mut check = |ok: bool, what: &str| {
@@ -146,6 +147,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     for n in 1..=30 {
         people
             .create(
+                db,
                 &manager,
                 &contact(
                     &format!("Listed {n:02}"),
@@ -156,10 +158,8 @@ async fn main() -> Result<(), Box<dyn Failure>> {
             .await
             .map_err(|e| format!("{e:?}"))?;
     }
-    db.resize(1);
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    pool.resize(1);
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let before = rows_read(&stats, "base_custom_fields").await?;
     let tx = client.transaction().await?;
     let listed = read(
@@ -191,6 +191,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     // 2. One number written two ways, and a national number that is not compared.
     people
         .create(
+            db,
             &manager,
             &contact("Phone Owner", "phone.owner@example.test", "+60 12-345 6789"),
         )
@@ -251,6 +252,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     // update is planned; the restriction is lifted before it commits.
     let person = people
         .create(
+            db,
             &manager,
             &contact("Hidden Contact", "kept@example.test", "+60 19-876 5432"),
         )
@@ -312,7 +314,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         .map_err(|e| format!("{e:?}"))?;
     tx.commit().await?;
     drop(client);
-    let after = people.read(&manager, person.id).await?;
+    let after = people.read(db, &manager, person.id).await?;
     check(
         after.name == "Renamed Contact",
         &format!("the commit renamed the contact ({})", after.name),
@@ -327,20 +329,17 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     );
     // A visible contact still clears with an empty string.
     let cleared = json!({"person_id": person.id.get(), "version": after.version, "identity": {"name": "Renamed Contact", "kind": "human", "phone": ""}});
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut client,
-            manager.mutation_context("person.contact.proof"),
-        )
+        .begin(client, manager.mutation_context("person.contact.proof"))
         .await?;
     update
         .commit(&mut tx, &manager, &cleared)
         .await
         .map_err(|e| format!("{e:?}"))?;
     tx.commit().await?;
-    drop(client);
-    let after = people.read(&manager, person.id).await?;
+    db.release();
+    let after = people.read(db, &manager, person.id).await?;
     check(
         after.phone.is_none() && after.email.as_deref() == Some("kept@example.test"),
         &format!(

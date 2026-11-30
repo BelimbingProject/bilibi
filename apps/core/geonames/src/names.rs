@@ -8,6 +8,7 @@ use crate::{
     model::{Admin1Index, CountryIndex},
     UPDATE,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 
@@ -43,6 +44,7 @@ impl Geonames {
     /// updated index row comes back for the screen to show in place.
     pub async fn update_country_name(
         &self,
+        db: &Db,
         scope: &Scope,
         id: i64,
         name: &str,
@@ -51,7 +53,7 @@ impl Geonames {
             return Err(NameWriteError::NotFound);
         }
         let name = validated(name)?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         bilibi_authz::authorize_key(&**client, scope, UPDATE).await?;
         let row = client
             .query_opt(
@@ -68,6 +70,7 @@ impl Geonames {
     /// Renames a first-level division by its id, as `update_country_name`.
     pub async fn update_admin1_name(
         &self,
+        db: &Db,
         scope: &Scope,
         id: i64,
         name: &str,
@@ -76,7 +79,7 @@ impl Geonames {
             return Err(NameWriteError::NotFound);
         }
         let name = validated(name)?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         bilibi_authz::authorize_key(&**client, scope, UPDATE).await?;
         let row = client
             .query_opt(

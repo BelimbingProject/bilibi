@@ -3,6 +3,7 @@
 use super::{dismiss, render, status, view, when, Pages, NEW};
 use crate::{ExportRun, Run, UpdateRun, CREATE};
 use bilibi_authz::effective_capabilities;
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -124,10 +125,10 @@ impl Index {
         })
     }
 
-    pub(super) async fn render(&mut self, scope: &Scope) -> Result<String> {
+    pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let mut object = pages.db.get().await?;
-        let client: &tokio_postgres::Client = &object;
+        let object = db.get_mut().await?;
+        let client: &tokio_postgres::Client = object;
         let display = pages.display(client, scope).await?;
         let may_create = effective_capabilities(client, scope)
             .await?
@@ -138,8 +139,8 @@ impl Index {
             .runs(client, scope, self.state.offset() as i64, size)
             .await?;
         let updates = pages.bulk.updates(client, scope, RECENT).await?;
-        let exports = pages.bulk.exports(&mut object, scope, RECENT).await?;
-        drop(object);
+        let exports = pages.bulk.exports(object, scope, RECENT).await?;
+        db.release();
         if self.rows_changed {
             self.columns.load(&runs, |run: &Run| run.id.to_string());
             self.export_columns
@@ -419,7 +420,7 @@ impl LiveState<Scope, Error> for Index {
                     }
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),

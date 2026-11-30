@@ -14,7 +14,7 @@
 //! `/companies/1`, then its History.
 use bilibi_audit::subject_history;
 use bilibi_audit_views::{HistoryKind, HISTORY_KINDS};
-use bilibi_database::{pool, Change, Error, MutationBoundary};
+use bilibi_database::{Change, Error, MutationBoundary};
 use bilibi_module_registry::{Contribution, Provenance};
 use serde_json::json;
 
@@ -38,24 +38,30 @@ async fn main() -> Outcome {
         );
     }
     let env = |key: &str| std::env::var(key).map_err(|_| Error::Invalid);
-    let db = pool(&env("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&env("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = env("APP_ORIGIN")?;
     let bind = env("BIND_ADDR")?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin = app.security.guard(&login.token).await?;
+    let admin = app.security.guard(db, &login.token).await?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let written: i64 = client
         .query_one(
             "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type=$1",
@@ -74,10 +80,7 @@ async fn main() -> Outcome {
             ),
         ] {
             let mut tx = boundary
-                .begin(
-                    &mut client,
-                    admin.mutation_context("walkthrough.history-kinds"),
-                )
+                .begin(client, admin.mutation_context("walkthrough.history-kinds"))
                 .await?;
             tx.mutate(move |_| {
                 Box::pin(async move {
@@ -106,7 +109,7 @@ async fn main() -> Outcome {
             .filter(|entry| entry.auditable_type == KIND)
             .count()
     );
-    drop(client);
+    db.release();
     println!(
         "Sign in at {origin} as admin@example.test and open {origin}/companies/1, then History."
     );

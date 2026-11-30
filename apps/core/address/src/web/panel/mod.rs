@@ -107,7 +107,13 @@ pub(super) struct Panel {
     statuses: bilibi_ui::CommitStates,
 }
 impl Panel {
-    pub async fn new(pages: Pages, scope: &Scope, owner: PartyId, anchor: String) -> Result<Self> {
+    pub async fn new(
+        db: &Db,
+        pages: Pages,
+        scope: &Scope,
+        owner: PartyId,
+        anchor: String,
+    ) -> Result<Self> {
         let columns = COLUMNS
             .into_iter()
             .map(|(id, label)| {
@@ -143,13 +149,13 @@ impl Panel {
             pending: None,
             statuses: bilibi_ui::CommitStates::default(),
         };
-        panel.reload(scope).await?;
+        panel.reload(db, scope).await?;
         Ok(panel)
     }
     /// An archived company or a retired/system Person keeps its addresses
     /// readable and refuses every change.
-    async fn owner_read_only(&self, scope: &Scope) -> Result<bool> {
-        let client = self.pages.db.get().await?;
+    async fn owner_read_only(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         Ok(match self.owner {
             PartyId::Organisation(id) => matches!(
                 bilibi_company::require_writable(&**client, scope, id.get(), false).await,
@@ -161,11 +167,14 @@ impl Panel {
             }
         })
     }
-    async fn reload(&mut self, scope: &Scope) -> Result<()> {
-        self.read_only = self.owner_read_only(scope).await?;
-        self.can_manage =
-            !self.read_only && self.pages.allowed(scope, self.profile.capability).await?;
-        self.attached = self.pages.addresses.attached(scope, self.owner).await?;
+    async fn reload(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        self.read_only = self.owner_read_only(db, scope).await?;
+        self.can_manage = !self.read_only
+            && self
+                .pages
+                .allowed(db, scope, self.profile.capability)
+                .await?;
+        self.attached = self.pages.addresses.attached(db, scope, self.owner).await?;
         sort(&mut self.attached, &self.sort_by, self.sort_dir);
         self.columns
             .load(&self.attached, |a| a.address.id.to_string());
@@ -207,13 +216,15 @@ impl LiveState<Scope, Error> for Panel {
         Box::pin(async move {
             match request.input {
                 LiveInput::Event(value) => {
-                    self.handle(request.scope, request.credential, value)
+                    self.handle(request.db, request.scope, request.credential, value)
                         .await?
                 }
-                LiveInput::Refresh | LiveInput::Params(_) => self.reload(request.scope).await?,
+                LiveInput::Refresh | LiveInput::Params(_) => {
+                    self.reload(request.db, request.scope).await?
+                }
             }
             Ok(LiveBody {
-                html: self.view(request.scope).await?,
+                html: self.view(request.db, request.scope).await?,
                 rows: self.attached.len(),
                 ..LiveBody::default()
             })

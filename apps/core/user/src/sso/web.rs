@@ -1,6 +1,7 @@
 //! Company identity administration.
 use super::*;
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
     Contribution, Provenance,
@@ -71,7 +72,7 @@ struct State {
     back: String,
 }
 impl Pages {
-    async fn state(&self, r: &PageRequest<'_, Scope>) -> Result<State> {
+    async fn state(&self, db: &Db, r: &PageRequest<'_, Scope>) -> Result<State> {
         let scope = r.scope.ok_or(Error::Unauthorized)?;
         let company = r
             .path
@@ -85,7 +86,11 @@ impl Pages {
             .transpose()?;
         let mut unreadable = false;
         let (config, public) = if let Some(company) = company {
-            match self.users.identity_configuration(scope, company, id).await {
+            match self
+                .users
+                .identity_configuration(db, scope, company, id)
+                .await
+            {
                 Ok(read) => read,
                 Err(Error::Invalid) if id.is_some() => {
                     unreadable = true;
@@ -132,9 +137,11 @@ impl Page<Scope, Error> for Pages {
     }
     fn render<'a>(&'a self, r: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
-            let state = self.state(&r).await?;
+            let state = self.state(r.db, &r).await?;
             Ok(PageBody {
-                html: state.view(r.scope.ok_or(Error::Unauthorized)?).await?,
+                html: state
+                    .view(r.db, r.scope.ok_or(Error::Unauthorized)?)
+                    .await?,
                 live: true,
                 title: None,
             })
@@ -143,7 +150,7 @@ impl Page<Scope, Error> for Pages {
     fn mount<'a>(&'a self, r: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             Ok(Some(
-                Box::new(self.state(&r).await?) as Box<dyn LiveState<Scope, Error>>
+                Box::new(self.state(r.db, &r).await?) as Box<dyn LiveState<Scope, Error>>
             ))
         })
     }
@@ -158,7 +165,7 @@ impl State {
         )
     }
 
-    async fn view(&self, scope: &Scope) -> Result<String> {
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
         let mut parts = Vec::new();
         if !self.errors.is_empty() {
             let mut summary = bilibi_ui::ErrorSummary::new("sso-errors");
@@ -168,16 +175,15 @@ impl State {
             parts.push(render(&summary)?);
         }
         if let Some(company) = self.company {
-            let client = self.users.db.get().await?;
+            let client = db.get().await?;
             self.users.sso_company(&**client, scope, company).await?;
             let rows=client.query("SELECT id FROM user_identity_providers WHERE tenant_id=$1 AND company_id=$2 ORDER BY id LIMIT 100",&[&scope.tenant(),&company]).await?;
-            drop(client);
             let mut choices = vec![Choice::new("New connection", "")];
             for row in rows {
                 let id: i64 = row.get(0);
                 let label = match self
                     .users
-                    .identity_configuration(scope, company, Some(id))
+                    .identity_configuration(db, scope, company, Some(id))
                     .await
                 {
                     Ok((c, _)) => c.label,
@@ -236,7 +242,7 @@ impl State {
                 parts.push(button("Change connection", "edit")?);
                 let active = self
                     .users
-                    .scim_token_present(scope, company, self.id.ok_or(Error::Invalid)?)
+                    .scim_token_present(db, scope, company, self.id.ok_or(Error::Invalid)?)
                     .await?;
                 parts.push(render(&bilibi_ui::SectionHeading {
                     title: "Automatic provisioning (SCIM)",
@@ -313,7 +319,7 @@ impl State {
                     ..Default::default()
                 })?);
                 let c = &self.config;
-                let client = self.users.db.get().await?;
+                let client = db.get().await?;
                 let roles = bilibi_authz::roles::list(
                     &**client,
                     scope,
@@ -327,7 +333,6 @@ impl State {
                     },
                 )
                 .await?;
-                drop(client);
                 let role_choices = std::iter::once(Choice::new("No default role", ""))
                     .chain(
                         roles
@@ -336,7 +341,7 @@ impl State {
                             .map(|role| Choice::new(&role.name, role.id.to_string())),
                     )
                     .collect();
-                let accounts = self.users.list_company_accounts(scope, company).await?;
+                let accounts = self.users.list_company_accounts(db, scope, company).await?;
                 let account_choices = std::iter::once(Choice::new("Choose an administrator", ""))
                     .chain(accounts.iter().map(|account| {
                         Choice::new(
@@ -517,7 +522,7 @@ impl State {
                 })?);
             }
             if self.id.is_some() {
-                let accounts = self.users.list_company_accounts(scope, company).await?;
+                let accounts = self.users.list_company_accounts(db, scope, company).await?;
                 let choices: Vec<Choice> = accounts
                     .iter()
                     .map(|a| Choice::new(format!("{} ({})", a.name, a.email), a.id.to_string()))
@@ -558,15 +563,14 @@ impl State {
                 }
             }
         } else {
-            let connections = self.users.external_identity_connections(scope).await?;
+            let connections = self.users.external_identity_connections(db, scope).await?;
             for (public, label) in connections {
                 if self.confirm {
-                    let client = self.users.db.get().await?;
+                    let client = db.get().await?;
                     let c = self
                         .users
                         .readable_connection_in(&**client, &public)
                         .await?;
-                    drop(client);
                     if c.is_none_or(|c| c.config.step_up_acr.is_none()) {
                         continue;
                     }
@@ -588,7 +592,7 @@ impl State {
             if parts.is_empty() {
                 parts.push(Html::text("Your company has no sign-in connection. Ask your administrator to connect one."));
             }
-            let client = self.users.db.get().await?;
+            let client = db.get().await?;
             if bilibi_authz::decide(&**client, scope, config::MANAGE)
                 .await?
                 .allowed
@@ -623,11 +627,15 @@ impl State {
         .render()
         .map_err(|_| Error::Internal)
     }
-    async fn event(&mut self, r: &LiveRequest<'_, Scope>, event: &Value) -> Result<Option<String>> {
+    async fn event(
+        &mut self,
+        r: &mut LiveRequest<'_, Scope>,
+        event: &Value,
+    ) -> Result<Option<String>> {
         let company = self.company.ok_or(Error::Invalid)?;
-        let client = self.users.db.get().await?;
+        let client = r.db.get().await?;
         self.users.sso_company(&**client, r.scope, company).await?;
-        drop(client);
+        r.db.release();
         let get = |key: &str| event[key].as_str().unwrap_or("");
         self.scim_token = None;
         match get("type") {
@@ -637,14 +645,20 @@ impl State {
                 if !self.rotate_scim
                     && self
                         .users
-                        .scim_token_present(r.scope, company, self.id.ok_or(Error::Invalid)?)
+                        .scim_token_present(r.db, r.scope, company, self.id.ok_or(Error::Invalid)?)
                         .await?
                 {
                     return Err(Error::Invalid);
                 }
                 self.scim_token = self
                     .users
-                    .rotate_scim_token(r.scope, company, self.id.ok_or(Error::Invalid)?, false)
+                    .rotate_scim_token(
+                        r.db,
+                        r.scope,
+                        company,
+                        self.id.ok_or(Error::Invalid)?,
+                        false,
+                    )
                     .await?;
                 self.rotate_scim = false;
                 self.notice = "SCIM token created. Copy and store it now.".into();
@@ -656,7 +670,7 @@ impl State {
                     return Err(Error::Invalid);
                 }
                 self.users
-                    .rotate_scim_token(r.scope, company, self.id.ok_or(Error::Invalid)?, true)
+                    .rotate_scim_token(r.db, r.scope, company, self.id.ok_or(Error::Invalid)?, true)
                     .await?;
                 self.revoke_scim = false;
                 self.notice = "SCIM token revoked. Automatic provisioning is off.".into();
@@ -780,6 +794,7 @@ impl State {
                 let result = match self
                     .contracts
                     .submit(
+                        r.db,
                         &bilibi_agent_api::page::Call {
                             scope: r.scope,
                             credential: r.credential,
@@ -806,7 +821,7 @@ impl State {
             }
             "link" => {
                 let user: i64 = get("user").parse().map_err(|_| Error::Invalid)?;
-                self.contracts.submit(&bilibi_agent_api::page::Call{scope:r.scope,credential:r.credential,service:SERVICE,event:"link",contract:agent::LINK},json!({"provider":self.public,"user_id":user,"issuer":self.config.protocol["issuer"],"subject":get("subject")})).await.map_err(agent_error)?;
+                self.contracts.submit(r.db, &bilibi_agent_api::page::Call{scope:r.scope,credential:r.credential,service:SERVICE,event:"link",contract:agent::LINK},json!({"provider":self.public,"user_id":user,"issuer":self.config.protocol["issuer"],"subject":get("subject")})).await.map_err(agent_error)?;
                 self.notice = "Account linked.".into();
             }
             "ask-unlink" => {
@@ -819,6 +834,7 @@ impl State {
                 let user = self.unlink.take().ok_or(Error::Invalid)?;
                 self.contracts
                     .submit(
+                        r.db,
                         &bilibi_agent_api::page::Call {
                             scope: r.scope,
                             credential: r.credential,
@@ -838,11 +854,11 @@ impl State {
     }
 }
 impl LiveState<Scope, Error> for State {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let mut redirect = None;
             if let LiveInput::Event(event) = r.input {
-                match self.event(&r, event).await {
+                match self.event(&mut r, event).await {
                     Ok(path) => {
                         redirect = path;
                         self.error = false
@@ -856,7 +872,7 @@ impl LiveState<Scope, Error> for State {
                 }
             }
             Ok(LiveBody {
-                html: self.view(r.scope).await?,
+                html: self.view(r.db, r.scope).await?,
                 redirect,
                 query: self
                     .id

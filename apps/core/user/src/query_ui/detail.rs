@@ -38,6 +38,7 @@ pub(super) struct Detail {
 }
 impl Detail {
     pub async fn load(
+        db: &mut Db,
         pages: Pages,
         scope: &Scope,
         slug: &str,
@@ -49,7 +50,7 @@ impl Detail {
             Some(
                 pages
                     .queries
-                    .get(scope, queries::QueryKey::Slug(slug))
+                    .get(db, scope, queries::QueryKey::Slug(slug))
                     .await
                     .map_err(database_error)?,
             )
@@ -81,11 +82,11 @@ impl Detail {
             dirty: false,
         };
         if !state.draft.sql_query.trim().is_empty() {
-            state.run(scope).await?;
+            state.run(db, scope).await?;
         }
         Ok(state)
     }
-    async fn run(&mut self, scope: &Scope) -> Result<()> {
+    async fn run(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.error.clear();
         self.result = None;
         let options = queries::ConsoleOptions {
@@ -97,6 +98,7 @@ impl Detail {
             .pages
             .queries
             .execute(
+                db,
                 scope,
                 queries::ConsoleRequest {
                     sql: &self.draft.sql_query,
@@ -123,7 +125,7 @@ impl Detail {
                     if self.list.clamp_to_last_page(result.last_page as u64, true) {
                         // C9 returns an empty out-of-bounds page; repeat against the
                         // clamped URL while retaining this page's unsaved draft.
-                        return Box::pin(self.run(scope)).await;
+                        return Box::pin(self.run(db, scope)).await;
                     }
                     let builtins = result
                         .columns
@@ -198,6 +200,7 @@ impl Detail {
     }
     async fn event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         value: &Value,
         editor: bool,
@@ -226,18 +229,18 @@ impl Detail {
             }
             "run_query" => {
                 self.list.page = 1;
-                self.run(scope).await?;
+                self.run(db, scope).await?;
             }
             "page_results" => {
                 self.list.put_page(get("page"));
-                self.run(scope).await?;
+                self.run(db, scope).await?;
             }
             "result_page_size" => {
                 self.list.apply_filters(
                     &params::form_values_checked(value, "filters", params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );
-                self.run(scope).await?;
+                self.run(db, scope).await?;
             }
             "results_grid" => {
                 let column = if let Some(columns) = &mut self.columns {
@@ -257,7 +260,7 @@ impl Detail {
                     self.descending = self.sort.as_ref() == Some(&column) && !self.descending;
                     self.sort = Some(column);
                     self.list.page = 1;
-                    self.run(scope).await?;
+                    self.run(db, scope).await?;
                 }
             }
             "save" => {
@@ -266,6 +269,7 @@ impl Detail {
                         self.pages
                             .queries
                             .update(
+                                db,
                                 scope,
                                 queries::QueryKey::Id(old.id),
                                 old.version,
@@ -273,7 +277,7 @@ impl Detail {
                             )
                             .await
                     }
-                    None => self.pages.queries.create(scope, &self.draft).await,
+                    None => self.pages.queries.create(db, scope, &self.draft).await,
                 };
                 match saved {
                     Ok(saved) => {
@@ -299,7 +303,7 @@ impl Detail {
                     match self
                         .pages
                         .queries
-                        .duplicate(scope, queries::QueryKey::Id(old.id))
+                        .duplicate(db, scope, queries::QueryKey::Id(old.id))
                         .await
                     {
                         Ok(saved) => {
@@ -319,7 +323,7 @@ impl Detail {
                         match self
                             .pages
                             .queries
-                            .delete(scope, queries::QueryKey::Id(old.id), old.version)
+                            .delete(db, scope, queries::QueryKey::Id(old.id), old.version)
                             .await
                         {
                             Ok(_) => {
@@ -358,7 +362,7 @@ impl Detail {
 impl LiveState<Scope, Error> for Detail {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let editor = self.pages.editor(request.scope).await?;
+            let editor = self.pages.editor(request.db, request.scope).await?;
             if !editor {
                 self.pending = false;
             }
@@ -367,10 +371,10 @@ impl LiveState<Scope, Error> for Detail {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
                     self.list = parse(query, SPEC.clone())?;
-                    self.run(request.scope).await?;
+                    self.run(request.db, request.scope).await?;
                 }
                 LiveInput::Event(value) => {
-                    redirect = self.event(request.scope, value, editor).await?
+                    redirect = self.event(request.db, request.scope, value, editor).await?
                 }
             }
             Ok(LiveBody {

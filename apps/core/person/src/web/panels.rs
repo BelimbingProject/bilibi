@@ -37,17 +37,17 @@ impl LiveState<Scope, Error> for Contact {
                     return Err(Error::Invalid);
                 }
                 self.detail
-                    .handle(request.scope, request.credential, value)
+                    .handle(request.db, request.scope, request.credential, value)
                     .await?;
             }
-            let client = self.detail.pages.db.get().await?;
+            let client = request.db.get().await?;
             let words = bilibi_grid::RecordWords::load(&**client, request.scope, "persons").await?;
-            drop(client);
+            request.db.release();
             let person = self
                 .detail
                 .pages
                 .persons
-                .read(request.scope, self.detail.id)
+                .read(request.db, request.scope, self.detail.id)
                 .await?;
             let link = render(RecordLink {
                 workspace: self.framed,
@@ -63,7 +63,14 @@ impl LiveState<Scope, Error> for Contact {
                     link,
                     contacts: self
                         .detail
-                        .contacts(request.scope, &words, &person, &self.anchor, false)
+                        .contacts(
+                            request.db,
+                            request.scope,
+                            &words,
+                            &person,
+                            &self.anchor,
+                            false,
+                        )
                         .await?,
                 })?
                 .to_string(),

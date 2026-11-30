@@ -72,7 +72,6 @@ pub enum CreatedRole {
 }
 
 pub struct Grants {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     vocabulary: Vocabulary,
     authentication: Arc<bilibi_tenancy::Authentication>,
@@ -81,7 +80,6 @@ pub struct Grants {
 }
 impl Grants {
     pub fn new(
-        db: Db,
         boundary: Arc<MutationBoundary>,
         vocabulary: Vocabulary,
         authentication: Arc<bilibi_tenancy::Authentication>,
@@ -89,7 +87,6 @@ impl Grants {
         step_up: Arc<bilibi_step_up::StepUp>,
     ) -> Self {
         Self {
-            db,
             boundary,
             vocabulary,
             authentication,
@@ -167,16 +164,17 @@ impl Grants {
     /// table.
     pub async fn assign_role(
         &self,
+        db: &mut Db,
         actor: &Scope,
         user: i64,
         role: i64,
         assigned: bool,
     ) -> Result<()> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 actor.mutation_context("authz.principal_role.set"),
             )
             .await?;
@@ -445,17 +443,18 @@ impl Grants {
     /// become effective at the next decision.
     pub async fn set_direct(
         &self,
+        db: &mut Db,
         actor: &Scope,
         user: i64,
         key: &str,
         rule: Option<Direct>,
     ) -> Result<()> {
         self.known(key)?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 actor.mutation_context("authz.principal_capability.set"),
             )
             .await?;
@@ -562,17 +561,18 @@ impl Grants {
     /// whose owner supports it (`CapabilityDefinition::with_reach`).
     pub async fn set_role_capability(
         &self,
+        db: &mut Db,
         actor: &Scope,
         role: i64,
         key: &str,
         grant: Option<Reach>,
     ) -> Result<()> {
         self.known(key)?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 actor.mutation_context("authz.role_capability.set"),
             )
             .await?;
@@ -687,13 +687,20 @@ impl Grants {
     /// company that is missing, cross-tenant or archived, come back as field
     /// errors rather than a failed write: the company is reproved through
     /// Tenancy on the write's own transaction, never trusted from the form.
-    pub async fn create_role(&self, actor: &Scope, role: &NewRole) -> Result<CreatedRole> {
-        self.create_role_with_capabilities(actor, role, &[]).await
+    pub async fn create_role(
+        &self,
+        db: &mut Db,
+        actor: &Scope,
+        role: &NewRole,
+    ) -> Result<CreatedRole> {
+        self.create_role_with_capabilities(db, actor, role, &[])
+            .await
     }
 
     /// Create a role and its capabilities together, with the ordinary grant checks.
     pub async fn create_role_with_capabilities(
         &self,
+        db: &mut Db,
         actor: &Scope,
         role: &NewRole,
         capabilities: &[String],
@@ -706,10 +713,10 @@ impl Grants {
             .iter()
             .map(|key| (key.clone(), Reach::All))
             .collect::<Vec<_>>();
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(&mut client, actor.mutation_context("authz.role.create"))
+            .begin(&mut *client, actor.mutation_context("authz.role.create"))
             .await?;
         let created = self
             .create_role_in(&mut tx, actor, role, &capabilities)
@@ -851,6 +858,7 @@ impl Grants {
     /// the administration capability. Declaration bounds every stored allow.
     pub async fn set_system(
         &self,
+        db: &mut Db,
         actor: &Scope,
         principal: &str,
         key: &str,
@@ -865,11 +873,11 @@ impl Grants {
         if !declaration.capabilities.contains(&key) {
             return Err(Error::Invalid);
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 actor.mutation_context("authz.system_principal.set"),
             )
             .await?;
@@ -1014,8 +1022,8 @@ impl Grants {
     /// Explicit deployment/CLI operation. It extends the existing seed roles
     /// in place, preserves IDs/assignments/restrictions/direct overrides, and
     /// synchronizes only the contributed roles' metadata and role grants.
-    pub async fn reconcile(&self) -> Result<()> {
-        let mut client = self.db.get().await?;
+    pub async fn reconcile(&self, db: &mut Db) -> Result<()> {
+        let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         self.reconcile_in(&tx).await?;
         tx.commit().await?;

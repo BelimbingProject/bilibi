@@ -290,7 +290,7 @@ pub struct KeyPage {
 /// Group every row the scope may read that passes the filters, and aggregate
 /// each group. See the module documentation for the rules.
 pub async fn summarize(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     root: &str,
     spec: &SummarySpec,
@@ -299,7 +299,7 @@ pub async fn summarize(
 }
 
 pub async fn report_summary(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     root: &str,
     spec: &SummarySpec,
@@ -308,13 +308,13 @@ pub async fn report_summary(
 }
 
 async fn summarize_with_mode(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     root: &str,
     spec: &SummarySpec,
     report: bool,
 ) -> Result<Summary, QueryError> {
-    let mut client = db.get().await.map_err(Error::from)?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .read_only(!report)
@@ -533,12 +533,12 @@ pub(crate) async fn summarize_catalog(
 /// One page of root keys, filtered and sorted over every row the scope may
 /// read, with the matching total. Pass the keys to [`crate::project`].
 pub async fn page_keys(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     root: &str,
     spec: &PageSpec,
 ) -> Result<KeyPage, QueryError> {
-    let mut client = db.get().await.map_err(Error::from)?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .read_only(true)
@@ -554,7 +554,7 @@ pub async fn page_keys(
 }
 
 pub async fn report_page<S: AsRef<str>>(
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     root: &str,
     spec: &PageSpec,
@@ -563,7 +563,7 @@ pub async fn report_page<S: AsRef<str>>(
     file_cap: Option<usize>,
 ) -> Result<(KeyPage, crate::Projection, Vec<Value>), QueryError> {
     spec.bounds.check()?;
-    let mut client = db.get().await.map_err(Error::from)?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)

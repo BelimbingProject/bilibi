@@ -2,6 +2,7 @@
 //! eligibility remain inside Engine for browser, API and MCP callers alike.
 use crate::*;
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -11,10 +12,14 @@ use std::sync::{Arc, OnceLock};
 const BELL_APPROVALS: usize = 99;
 pub(crate) struct ApprovalTodos(pub Arc<Engine>);
 impl bilibi_notifications::TodoSource for ApprovalTodos {
-    fn read<'a>(&'a self, scope: &'a Scope) -> bilibi_notifications::TodoFuture<'a> {
+    fn read<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+    ) -> bilibi_notifications::TodoFuture<'a> {
         Box::pin(async move {
             {
-                let client = self.0.db.get().await?;
+                let client = db.get().await?;
                 match bilibi_authz::authorize_key(&**client, scope, crate::approval_web::VIEW).await
                 {
                     Ok(()) => {}
@@ -28,6 +33,7 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
             let page = match self
                 .0
                 .my_approvals(
+                    db,
                     scope,
                     &ApprovalQuery {
                         limit: (BELL_APPROVALS + 1) as i64,
@@ -91,22 +97,29 @@ impl ReadHandler for Reads {
     fn owner(&self) -> &'static str {
         "base/workflow"
     }
+    /// Each read proves the live scope and reads in one transaction: the
+    /// door's (ADR 36).
+    fn requires_transaction(&self) -> bool {
+        true
+    }
     fn call<'a>(
         &'a self,
-        _: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let engine = self.engine.get().ok_or(Error::Internal)?;
+            let sql = client.transaction().ok_or(Error::Internal)?;
             let limit = input["page_size"].as_i64().unwrap_or(25).clamp(1, 100);
             let output = match self.kind {
                 "delegations" => {
-                    json!({"entries":engine.approval_delegations(scope,input["case"].as_str().ok_or(Error::Invalid)?,input["company"].as_i64().ok_or(Error::Invalid)?,input["after"].as_i64().unwrap_or(0),limit).await?})
+                    json!({"entries":engine.approval_delegations_on(sql, scope,input["case"].as_str().ok_or(Error::Invalid)?,input["company"].as_i64().ok_or(Error::Invalid)?,input["after"].as_i64().unwrap_or(0),limit).await?})
                 }
                 "history" => json!(
                     engine
-                        .approval_history(
+                        .approval_history_on(
+                            sql,
                             scope,
                             input["request"].as_i64().ok_or(Error::Invalid)?,
                             input["after"].as_i64().unwrap_or(0),
@@ -116,7 +129,8 @@ impl ReadHandler for Reads {
                 ),
                 "exceptions" => {
                     let (rows, next) = engine
-                        .approval_exceptions(
+                        .approval_exceptions_on(
+                            sql,
                             scope,
                             input["after"].as_i64().unwrap_or(0),
                             limit,
@@ -152,7 +166,8 @@ impl ReadHandler for Reads {
                         None
                     };
                     let page = engine
-                        .my_approvals(
+                        .my_approvals_on(
+                            sql,
                             scope,
                             &ApprovalQuery {
                                 limit,

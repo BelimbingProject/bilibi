@@ -20,7 +20,8 @@
 //! `requests-walkthrough`). Each check fails the executable when the stored
 //! state breaks the contract.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, MutationBoundary, Result as DbResult};
+use bilibi_database::Db;
+use bilibi_database::{Error, MutationBoundary, Result as DbResult};
 use bilibi_module_registry::{Contribution, Module, Provenance};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_personal_data::{
@@ -178,15 +179,15 @@ struct Account {
     used: i64,
 }
 impl Account {
-    async fn enroll(app: &bilibi_web::App, email: &str) -> Result<Self> {
+    async fn enroll(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Self> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        let scope = app.security.guard(&login.token).await?;
+        let scope = app.security.guard(db, &login.token).await?;
         let enrollment = app
             .user
-            .begin_two_factor(&scope, bilibi_walkthrough_fixture::PASSWORD)
+            .begin_two_factor(db, &scope, bilibi_walkthrough_fixture::PASSWORD)
             .await
             .map_err(|e| format!("begin two-factor: {e:?}"))?;
         let mut account = Self {
@@ -197,7 +198,7 @@ impl Account {
         };
         let first = account.code().await;
         app.user
-            .confirm_two_factor(&account.scope, &first)
+            .confirm_two_factor(db, &account.scope, &first)
             .await
             .map_err(|e| format!("confirm two-factor: {e:?}"))?;
         Ok(account)
@@ -378,7 +379,12 @@ fn store_entry<'a>(export: &'a Value, store: &str) -> Option<&'a Value> {
 
 /// Mounts the request page as `account` and checks how many locates its
 /// first render, four more inputs and Find again cost.
-async fn page_locates(app: &bilibi_web::App, account: &Account, id: i64) -> Result<()> {
+async fn page_locates(
+    db: &mut Db,
+    app: &bilibi_web::App,
+    account: &Account,
+    id: i64,
+) -> Result<()> {
     let pages = app
         .services
         .get::<PageService<Scope, Error>>("base/privacy.pages")?;
@@ -387,6 +393,7 @@ async fn page_locates(app: &bilibi_web::App, account: &Account, id: i64) -> Resu
     let Some(mut live) = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "request",
             scope: Some(&account.scope),
             path: &path,
@@ -401,6 +408,7 @@ async fn page_locates(app: &bilibi_web::App, account: &Account, id: i64) -> Resu
     let start = LOCATES.load(Ordering::SeqCst);
     let refresh = live
         .update(LiveRequest {
+            db,
             scope: &account.scope,
             credential: &account.token,
             input: LiveInput::Refresh,
@@ -421,6 +429,7 @@ async fn page_locates(app: &bilibi_web::App, account: &Account, id: i64) -> Resu
         json!({"type": "open_verify"}),
     ] {
         live.update(LiveRequest {
+            db,
             scope: &account.scope,
             credential: &account.token,
             input: LiveInput::Event(&event),
@@ -428,6 +437,7 @@ async fn page_locates(app: &bilibi_web::App, account: &Account, id: i64) -> Resu
         .await?;
     }
     live.update(LiveRequest {
+        db,
         scope: &account.scope,
         credential: &account.token,
         input: LiveInput::Refresh,
@@ -440,6 +450,7 @@ async fn page_locates(app: &bilibi_web::App, account: &Account, id: i64) -> Resu
     )?;
     let again = json!({"type": "locate_again"});
     live.update(LiveRequest {
+        db,
         scope: &account.scope,
         credential: &account.token,
         input: LiveInput::Event(&again),
@@ -462,32 +473,34 @@ async fn main() -> Result<()> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if std::env::args().nth(1).as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
     // ADR 19: the file handlers need explicit desks, not an unlinked admin.
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human') ON CONFLICT DO NOTHING; \
         UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,3,1),(1,4,2),(1,3,2) ON CONFLICT DO NOTHING; \
         SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35575")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35575")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let mut admin = Account::enroll(&app, "admin@example.test").await?;
-    let second = Account::enroll(&app, "ai@agent.my").await?;
+    grants.reconcile(db).await?;
+    let mut admin = Account::enroll(db, &app, "admin@example.test").await?;
+    let second = Account::enroll(db, &app, "ai@agent.my").await?;
     let privacy = app.services.get::<Privacy>(bilibi_privacy::SERVICE)?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let settings = app.services.get::<Settings>("base/settings.store")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    erasure_approval::publish_rules(&app, &mut client, &admin.scope, 1).await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
+    erasure_approval::publish_rules(db, &app, &admin.scope, 1).await?;
     {
         let mut tx = boundary
             .begin(
@@ -527,6 +540,7 @@ async fn main() -> Result<()> {
         .await?;
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -543,10 +557,10 @@ async fn main() -> Result<()> {
         "pat-page@example.test",
     )
     .await?;
-    page_locates(&app, &admin, paged.id).await?;
+    page_locates(db, &app, &admin, paged.id).await?;
 
     println!("== #564: matches past the candidate cap are counted, not lost");
-    let located = privacy.locate(&admin.scope, paged.id).await?;
+    let located = privacy.locate(db, &admin.scope, paged.id).await?;
     let probe = located
         .iter()
         .find(|(store, _, _)| store == STORE)
@@ -736,9 +750,9 @@ async fn main() -> Result<()> {
         )
         .await?;
     let erasure = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &second.scope,
         &admin.step_up().await,
         &erasure,
@@ -884,18 +898,16 @@ async fn main() -> Result<()> {
     )?;
 
     println!("== #598: a hold placed while an erasure holds the guard gives up with try again");
-    let guard = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let guard = bilibi_walkthrough_fixture::checking().await?;
     guard
         .batch_execute("BEGIN; SELECT pg_advisory_xact_lock_shared(841330, 1)")
         .await?;
     let started = std::time::Instant::now();
     let placed = {
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         privacy
             .place_hold(
-                &mut client,
+                client,
                 &admin.scope,
                 HoldTarget::Person { person: mo },
                 "Placed during an erasure",

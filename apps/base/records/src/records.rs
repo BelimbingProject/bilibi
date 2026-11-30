@@ -5,9 +5,8 @@
 //! finds records for a picker (`search`), repoints merged records
 //! (`redirect`), supplies survivor membership for holder reads (`matching`)
 //! and counts who points at a record (`referrers`). It reads no
-//! owner table directly and the owner never learns its holders. No method
-//! holds a pooled connection while Grid takes one, so concurrent callers
-//! cannot fill the pool and wait on each other.
+//! owner table directly and the owner never learns its holders. Every method
+//! runs on the caller's unit of work (ADR 36).
 use crate::declaration::{Access, Holder, PortalStepUp, RecordKind};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_grid::{
@@ -121,7 +120,6 @@ impl Refusal {
 
 /// The registry service `base/records.records`.
 pub struct Records {
-    pub(crate) db: Db,
     pub(crate) settings: Arc<Settings>,
     pub(crate) kinds: BTreeMap<&'static str, (&'static RecordKind, &'static str)>,
     pub(crate) holders: Vec<&'static Holder>,
@@ -321,11 +319,16 @@ impl Records {
     /// record is then put to the owner's own access check, the one `check`
     /// asks on save. A row the reader cannot see, a record the owner refuses,
     /// a removed record, an unknown or unmounted kind and a malformed id all
-    /// come back unnamed, never as an error. It takes one pooled connection
-    /// for one `REPEATABLE READ` transaction; a caller that already holds one
-    /// uses [`Records::resolve_on`].
-    pub async fn resolve(&self, scope: &Scope, references: &[Reference]) -> Result<Vec<Resolved>> {
-        let mut client = self.db.get().await?;
+    /// come back unnamed, never as an error. It runs one `REPEATABLE READ`
+    /// transaction on the unit's connection; a caller already inside a
+    /// transaction uses [`Records::resolve_on`].
+    pub async fn resolve(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        references: &[Reference],
+    ) -> Result<Vec<Resolved>> {
+        let client = db.get_mut().await?;
         let tx = client
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -337,8 +340,7 @@ impl Records {
     }
 
     /// [`Records::resolve`] on the caller's transaction, for a page or read
-    /// that already holds its pooled connection: it takes no connection and
-    /// starts, commits or rolls back nothing. The transaction must be
+    /// already inside one: it starts, commits or rolls back nothing. The transaction must be
     /// `REPEATABLE READ` or `SERIALIZABLE` (`Error::Invalid` otherwise), so
     /// each Grid projection reads the reader's grants and the rows in one
     /// snapshot, and must allow writes: owners record their access decisions
@@ -481,7 +483,34 @@ impl Records {
     /// tenant's `records.picker_hits` distinct records, reading at most 500
     /// matches; a kind named twice or not mounted is searched once or not at
     /// all. A hit is still `check`ed on save.
-    pub async fn search(&self, scope: &Scope, kinds: &[&str], text: &str) -> Result<Vec<Hit>> {
+    pub async fn search(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        kinds: &[&str],
+        text: &str,
+    ) -> Result<Vec<Hit>> {
+        let client = db.get_mut().await?;
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .await?;
+        let hits = self.search_on(&tx, scope, kinds, text).await?;
+        tx.commit().await?;
+        Ok(hits)
+    }
+
+    /// [`Records::search`] on the caller's `REPEATABLE READ` transaction, as
+    /// [`Records::resolve_on`] requires; each page of matches is read in a
+    /// savepoint under the picker's statement bounds.
+    pub async fn search_on(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        kinds: &[&str],
+        text: &str,
+    ) -> Result<Vec<Hit>> {
         let needle: String = text
             .trim()
             .chars()
@@ -492,9 +521,8 @@ impl Records {
             return Ok(Vec::new());
         }
         let limit = {
-            let client = self.db.get().await?;
             self.settings
-                .get(&**client, scope, Target::Tenant, PICKER_HITS)
+                .get(tx, scope, Target::Tenant, PICKER_HITS)
                 .await?
                 .value
                 .as_i64()
@@ -523,7 +551,7 @@ impl Records {
             let mut offset = 0;
             while seen.len() < limit && offset < SEARCH_SCAN {
                 let Some(page) = self
-                    .matches(scope, kind.table, label_field, &needle, offset)
+                    .matches_on(tx, scope, kind.table, label_field, &needle, offset)
                     .await?
                 else {
                     break;
@@ -532,14 +560,12 @@ impl Records {
                 offset += SEARCH_PAGE;
                 let page: Vec<Reference> =
                     page.into_iter().map(|id| Reference::new(key, id)).collect();
-                for resolved in self.resolve(scope, &page).await? {
+                for resolved in self.resolve_on(tx, scope, &page).await? {
                     let Some(label) = resolved.label else {
                         continue;
                     };
-                    let selectable = {
-                        let client = self.db.get().await?;
-                        kind.owner.select(&**client, scope, &resolved.id).await? == Access::Readable
-                    };
+                    let selectable =
+                        kind.owner.select(tx, scope, &resolved.id).await? == Access::Readable;
                     if selectable && seen.len() < limit && seen.insert(resolved.id.clone()) {
                         hits.push(Hit {
                             label,
@@ -563,45 +589,49 @@ impl Records {
     /// One page of a kind's matches in key order, read in a read-only
     /// transaction of its own under Grid's bounds and released before the
     /// page is named. `None` when the reader may not read the table.
-    async fn matches(
+    /// One page of keys whose label contains `needle`, read in a savepoint
+    /// so the picker's statement bounds end with it.
+    async fn matches_on(
         &self,
+        tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         table: &str,
         label_field: &str,
         needle: &str,
         offset: i64,
     ) -> Result<Option<Vec<String>>> {
-        let mut client = self.db.get().await?;
-        let tx = client
-            .build_transaction()
-            .read_only(true)
-            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-            .start()
-            .await?;
-        tx.batch_execute(BOUNDS).await?;
-        let sql = match text_search_sql(&*tx, scope, table, &[label_field]).await {
-            Ok(sql) => sql,
-            Err(QueryError::ForbiddenRoot) => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let page = tx
-            .query(
-                &format!("SELECT k::text FROM ({sql}) AS s(k) ORDER BY k LIMIT $5 OFFSET $6"),
-                &[
-                    &scope.tenant(),
-                    &scope.user(),
-                    &scope.current_company().map(|company| company.get()),
-                    &needle,
-                    &SEARCH_PAGE,
-                    &offset,
-                ],
-            )
-            .await?
-            .iter()
-            .map(|row| row.get(0))
-            .collect();
-        tx.commit().await?;
-        Ok(Some(page))
+        tx.batch_execute("SAVEPOINT records_matches").await?;
+        let page = async {
+            tx.batch_execute(BOUNDS).await?;
+            let sql = match text_search_sql(tx, scope, table, &[label_field]).await {
+                Ok(sql) => sql,
+                Err(QueryError::ForbiddenRoot) => return Ok(None),
+                Err(error) => return Err(Error::from(error)),
+            };
+            let page = tx
+                .query(
+                    &format!("SELECT k::text FROM ({sql}) AS s(k) ORDER BY k LIMIT $5 OFFSET $6"),
+                    &[
+                        &scope.tenant(),
+                        &scope.user(),
+                        &scope.current_company().map(|company| company.get()),
+                        &needle,
+                        &SEARCH_PAGE,
+                        &offset,
+                    ],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            Ok(Some(page))
+        }
+        .await;
+        tx.batch_execute(
+            "ROLLBACK TO SAVEPOINT records_matches; RELEASE SAVEPOINT records_matches",
+        )
+        .await?;
+        page
     }
 
     /// Points `(kind, from)` at `(kind, to)` after the owner merged the two
@@ -709,14 +739,20 @@ impl Records {
     /// merged into `id` count too. A mounted kind's id is read in its one
     /// spelling and a malformed one is refused; an unmounted kind's is taken
     /// as given. The owner never learns its holders.
-    pub async fn referrers(&self, scope: &Scope, kind: &str, id: &str) -> Result<Vec<Referrers>> {
+    pub async fn referrers(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        kind: &str,
+        id: &str,
+    ) -> Result<Vec<Referrers>> {
         let id = match self.kind(kind) {
             Some(record) => Self::canonical(record, id).ok_or(Error::Invalid)?,
             None => id.to_owned(),
         };
         // Count for the survivor: a merged id names the record it moved to,
         // and every id merged into that record counts with it.
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let id = Self::redirected(&**client, scope.tenant(), kind, std::slice::from_ref(&id))
             .await?
             .remove(&id)
@@ -730,7 +766,7 @@ impl Records {
             .iter()
             .map(|row| row.get("record_id"))
             .collect();
-        drop(client);
+        db.release();
         let mut counts = Vec::new();
         'holders: for holder in &self.holders {
             let mut count = 0;
@@ -752,7 +788,7 @@ impl Records {
                     timezone: "UTC".into(),
                     max_groups: 1,
                 };
-                match bilibi_grid::summarize(&self.db, scope, holder.table, &spec).await {
+                match bilibi_grid::summarize(db, scope, holder.table, &spec).await {
                     Ok(summary) => count += summary.total.rows,
                     // The reader may not read the table or one of its fields.
                     Err(QueryError::ForbiddenRoot | QueryError::Column(_, _)) => continue 'holders,

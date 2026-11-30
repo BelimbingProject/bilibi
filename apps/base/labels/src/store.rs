@@ -1,7 +1,7 @@
 //! The label overrides and the facade that reads and writes them. Every
 //! statement binds its values and carries the tenant predicate; every write
 //! goes through the caller's mutation transaction and is audited.
-use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_menu::Menu;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -163,14 +163,13 @@ pub struct Plan {
 }
 
 pub struct Labels {
-    pub(crate) db: Db,
     menu: Menu,
     sources: Vec<&'static SubjectSource>,
 }
 
 impl Labels {
-    pub(crate) fn new(db: Db, menu: Menu, sources: Vec<&'static SubjectSource>) -> Self {
-        Self { db, menu, sources }
+    pub(crate) fn new(menu: Menu, sources: Vec<&'static SubjectSource>) -> Self {
+        Self { menu, sources }
     }
 
     /// The tenant's overrides. Reads need no capability: a label is shown to

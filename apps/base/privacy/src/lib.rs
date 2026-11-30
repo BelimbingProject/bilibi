@@ -35,7 +35,7 @@ use bilibi_authz::{
     CapabilityDefinition, StandingGrant, SystemPrincipalDefinition, VocabularyContribution,
     STANDING_GRANTS, VOCABULARY,
 };
-use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
+use bilibi_database::{Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{
     Catalog, Consumer, Contribution, Layer, Module, Provenance, Ready, Result as RegistryResult,
     Service,
@@ -106,11 +106,13 @@ pub const EXPORT_PURGE_SCHEDULE: &str = "base/privacy.export-purge";
 /// The mounted personal-data stores, the holds over them and the requests
 /// that reach them.
 pub struct Privacy {
-    db: Db,
     boundary: Arc<MutationBoundary>,
     engine: Arc<bilibi_workflow::Engine>,
     queue: Arc<Queue>,
     step_up: Arc<bilibi_step_up::StepUp>,
+    /// A reveal inside a write records its audit here, so the record stays
+    /// when the write rolls back (ADR 36).
+    independent: Arc<bilibi_database::Independent>,
     settings: Arc<bilibi_settings::Settings>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
@@ -407,14 +409,13 @@ fn build(services: &bilibi_module_registry::Services) -> RegistryResult<Privacy>
             "the personal-data grant issuer was already claimed".into(),
         )
     })?;
-    let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
     bilibi_personal_data::bind_holds(Arc::new(holds::Source))?;
     Ok(Privacy {
-        db,
         boundary: services.get("base/database.mutations")?,
         engine: services.get("base/workflow.engine")?,
         queue: services.get("base/queue.store")?,
         step_up,
+        independent: services.get(bilibi_database::INDEPENDENT)?,
         settings: services.get("base/settings.store")?,
         parties,
         artifacts: services.get("base/artifacts.store")?,
@@ -454,7 +455,6 @@ inventory::submit! {
             } },
             Service { id: web::SERVICE, factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     privacy: services.get(SERVICE)?,
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     parties: services.get("base/tenancy.parties")?,
@@ -464,7 +464,6 @@ inventory::submit! {
             } },
             Service { id: web::DOWNLOADS, factory: |services| {
                 Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, bilibi_database::Error>(Arc::new(web::Documents {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     privacy: services.get(SERVICE)?,
                 }))))
             } },

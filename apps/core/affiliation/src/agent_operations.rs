@@ -12,7 +12,7 @@ use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
     ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_database::{Db, Error, MutationTransaction};
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_person::{PersonInput, PersonKind, WriteError};
 use bilibi_tenancy::{PartyProofs, Scope};
@@ -23,17 +23,15 @@ use std::{
 };
 
 struct Bound {
-    db: Db,
     proofs: Arc<PartyProofs>,
     bulk: Arc<bilibi_bulk_data::BulkData>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
 pub fn bind(
-    db: Db,
     proofs: Arc<PartyProofs>,
     bulk: Arc<bilibi_bulk_data::BulkData>,
 ) -> bilibi_module_registry::Result<()> {
-    BOUND.set(Bound { db, proofs, bulk }).map_err(|_| {
+    BOUND.set(Bound { proofs, bulk }).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate affiliation agent binding".into())
     })
 }
@@ -181,13 +179,13 @@ impl ReadHandler for Read {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let client = bound()?.db.get().await.map_err(Error::from)?;
+            let client = _client.sql_client().await?;
             match self {
                 Self::List => {
                     let query: Search = serde_json::from_value(input.clone()).map_err(|_| {
                         bilibi_agent_api::invalid("query", "has an unknown or malformed field")
                     })?;
-                    let page = identity::search(&**client, scope, &query)
+                    let page = identity::search(client, scope, &query)
                         .await
                         .map_err(shape)?;
                     Ok(Output::Page(Page {
@@ -198,7 +196,7 @@ impl ReadHandler for Read {
                     }))
                 }
                 Self::Get => Ok(Output::Data(record(
-                    identity::read(&**client, scope, id(input)?)
+                    identity::read(client, scope, id(input)?)
                         .await
                         .map_err(not_found)?,
                 ))),
@@ -406,13 +404,13 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            // The door's own transaction when it gives one: a preview never
-            // asks the pool for a second connection.
+            // The door's own transaction when it gives one, else its unit's
+            // connection (ADR 36).
             match client.transaction() {
                 Some(tx) => self.preview_on(tx, scope, input).await,
                 None => {
-                    let pooled = bound()?.db.get().await.map_err(Error::from)?;
-                    self.preview_on(&**pooled, scope, input).await
+                    let pooled = client.sql_client().await?;
+                    self.preview_on(pooled, scope, input).await
                 }
             }
         })

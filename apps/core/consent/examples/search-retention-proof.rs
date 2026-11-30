@@ -10,7 +10,7 @@ use bilibi_consent::{
     Channel, Consent, Contact, Question, Reason, State, SuppressionFilter, SuppressionInput,
     SERVICE as CONSENT,
 };
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_privacy::{setting_keys, HoldTarget, Privacy, SERVICE as PRIVACY, SWEEP_SCHEDULE};
 use bilibi_settings::{Settings, Target};
@@ -124,44 +124,50 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if std::env::args().nth(1).as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
     // A Dev instance: granting the scheduler asks for no second factor.
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     // Consent writes need a desk in their company (ADR 19).
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human') ON CONFLICT DO NOTHING; \
         UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,4,2) ON CONFLICT DO NOTHING; \
         SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35576")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35576")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin = app.security.guard(&login.token).await?;
+    let admin = app.security.guard(db, &login.token).await?;
     let consent = app.services.get::<Consent>(CONSENT)?;
     let privacy = app.services.get::<Privacy>(PRIVACY)?;
     let settings = app.services.get::<Settings>("base/settings.store")?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = db.get_mut().await?;
     let mut checks = Checks::default();
 
     println!("== the dispatch log keeps its checks and drops their addresses after the period");
     let old_address = check(
         &consent,
         &boundary,
-        &mut client,
+        client,
         &admin,
         1,
         address("old.reader@example.net"),
@@ -171,7 +177,7 @@ async fn main() -> Result<()> {
     let old_both = check(
         &consent,
         &boundary,
-        &mut client,
+        client,
         &admin,
         1,
         Contact {
@@ -184,7 +190,7 @@ async fn main() -> Result<()> {
     let held = check(
         &consent,
         &boundary,
-        &mut client,
+        client,
         &admin,
         1,
         address("held.reader@example.net"),
@@ -194,7 +200,7 @@ async fn main() -> Result<()> {
     let recent = check(
         &consent,
         &boundary,
-        &mut client,
+        client,
         &admin,
         1,
         address("recent.reader@example.net"),
@@ -204,7 +210,7 @@ async fn main() -> Result<()> {
     let other_company = check(
         &consent,
         &boundary,
-        &mut client,
+        client,
         &admin,
         2,
         address("other.reader@example.net"),
@@ -220,7 +226,7 @@ async fn main() -> Result<()> {
         .await?;
     privacy
         .place_hold(
-            &mut client,
+            client,
             &admin,
             HoldTarget::Record {
                 kind: bilibi_consent::LOG_RECORD.into(),
@@ -231,24 +237,8 @@ async fn main() -> Result<()> {
         .await?;
     let [enabled, period, _] = setting_keys(CLASS);
     let configured = async {
-        put(
-            &boundary,
-            &settings,
-            &mut client,
-            &admin,
-            &period,
-            json!(30),
-        )
-        .await?;
-        put(
-            &boundary,
-            &settings,
-            &mut client,
-            &admin,
-            &enabled,
-            json!(true),
-        )
-        .await
+        put(&boundary, &settings, client, &admin, &period, json!(30)).await?;
+        put(&boundary, &settings, client, &admin, &enabled, json!(true)).await
     }
     .await;
     checks.ensure(
@@ -260,15 +250,17 @@ async fn main() -> Result<()> {
         .get::<bilibi_base::schedule::Schedule>("base/schedule.store")?;
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let workers = tokio::spawn(executor.run(stopped));
     schedule
-        .review(&mut client, &admin, SWEEP_SCHEDULE, true)
+        .review(client, &admin, SWEEP_SCHEDULE, true)
         .await?;
     grants
         .set_system(
+            db,
             &admin,
             bilibi_base::schedule::PRINCIPAL,
             bilibi_base::schedule::EXECUTE,
@@ -276,10 +268,15 @@ async fn main() -> Result<()> {
         )
         .await?;
     let _ = schedule
-        .run_now(&mut client, &admin, SWEEP_SCHEDULE, jiff::Timestamp::now())
+        .run_now(
+            db.get_mut().await?,
+            &admin,
+            SWEEP_SCHEDULE,
+            jiff::Timestamp::now(),
+        )
         .await?;
     for _ in 0..90 {
-        let open: i64 = client
+        let open: i64 = db.get_mut().await?
             .query_one(
                 "SELECT count(*) FROM base_queue_jobs WHERE worker_id='base/privacy-retention-sweep' AND state NOT IN ('completed','cancelled','discarded')",
                 &[],
@@ -293,7 +290,7 @@ async fn main() -> Result<()> {
     }
     let _ = stop.send(true);
     let _ = workers.await;
-    let summary = client
+    let summary = db.get_mut().await?
         .query_opt(
             "SELECT acted,kept FROM base_privacy_sweeps WHERE tenant_id=1 AND class=$1 AND company_id=1 AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1",
             &[&CLASS],
@@ -304,7 +301,7 @@ async fn main() -> Result<()> {
         summary == Some((2, 1)),
         &format!("company 1's sweep summary: 2 anonymised, 1 kept for its hold ({summary:?})"),
     );
-    let rows: Vec<LogRow> = client
+    let rows: Vec<LogRow> = db.get_mut().await?
         .query(
             "SELECT id,person_id,address,key,outcome,erased_at IS NOT NULL FROM core_consent_log WHERE id=ANY($1) ORDER BY id",
             &[&vec![old_address, old_both, held, recent, other_company]],
@@ -337,7 +334,7 @@ async fn main() -> Result<()> {
         row(other_company).is_some_and(|r| r.2.as_deref() == Some("other.reader@example.net")),
         "company 2, which did not turn the class on, keeps its old check",
     );
-    let leaked: i64 = client
+    let leaked: i64 = db.get_mut().await?
         .query_one(
             "SELECT count(*) FROM base_audit_mutations WHERE auditable_type=$1 AND auditable_id=ANY($2) \
              AND (coalesce(old_values::text,'')||coalesce(new_values::text,'')) ~ '(old\\.reader|ada\\.private)@example\\.net|retention-old-'",
@@ -351,7 +348,7 @@ async fn main() -> Result<()> {
     );
 
     println!("== the address searches read indexes, not whole tables");
-    client
+    db.get_mut().await?
         .batch_execute(
             "INSERT INTO core_consent_log(tenant_id,company_id,address,channel,purpose,key,at,outcome,caller) \
              SELECT 1,1,CASE WHEN n%2=0 THEN 'reader'||n||'@example.net' ELSE '+601'||lpad(n::text,8,'0') END,'email','marketing','bulk-'||n,now(),'allowed','walkthrough/bulk' \
@@ -366,7 +363,7 @@ async fn main() -> Result<()> {
     let emails = vec!["reader12@example.net".to_owned()];
     let phones = vec!["%60100012345%".to_owned()];
     let locate = plan(
-        &client,
+        &**db.get_mut().await?,
         "SELECT count(*) FROM core_consent_log WHERE tenant_id=$1 AND person_id IS NULL AND address IS NOT NULL AND (address=ANY($2) OR regexp_replace(address,'[^0-9]','','g') ILIKE ANY($3))",
         &[&1i64, &emails, &phones],
     )
@@ -379,6 +376,7 @@ async fn main() -> Result<()> {
     );
     let page = consent
         .suppressions(
+            db,
             &admin,
             1,
             &SuppressionFilter {
@@ -397,7 +395,7 @@ async fn main() -> Result<()> {
         ),
     );
     let search = plan(
-        &client,
+        &**db.get_mut().await?,
         "SELECT count(*) FROM core_consent_suppressions WHERE tenant_id=$1 AND company_id=$2 AND (lower(address) LIKE $3 OR person_id=$4)",
         &[&1i64, &1i64, &"%bounce1234@%", &None::<i64>],
     )
@@ -408,7 +406,10 @@ async fn main() -> Result<()> {
     );
     {
         let mut tx = boundary
-            .begin(&mut client, admin.mutation_context("walkthrough.consent"))
+            .begin(
+                db.get_mut().await?,
+                admin.mutation_context("walkthrough.consent"),
+            )
             .await?;
         consent
             .suppress(
@@ -431,6 +432,7 @@ async fn main() -> Result<()> {
     }
     let by_person = consent
         .suppressions(
+            db,
             &admin,
             1,
             &SuppressionFilter {

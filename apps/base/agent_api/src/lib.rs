@@ -81,9 +81,11 @@ pub trait OperationClient: bilibi_tenancy::ReadClient {
     fn transaction(&self) -> Option<&tokio_postgres::Transaction<'_>> {
         None
     }
-    /// Whether dispatch released its admission connection before calling this read.
-    fn detached_read(&self) -> bool {
-        false
+    /// The door's unit of work, when the read runs on one rather than inside
+    /// a caller's transaction (ADR 36). A read that cannot run inside a
+    /// transaction (a trial that runs other operations) refuses without it.
+    fn unit(&self) -> Option<&bilibi_database::Db> {
+        None
     }
     fn reserve_preview_value(&self, _namespace: &'static str, _value: &str) -> bool {
         true
@@ -133,46 +135,34 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
             .insert((namespace, value.to_owned()))
     }
 }
-/// The client a read handler gets from [`Registry::call`]: one pooled
-/// connection, taken on the handler's first query and kept until the call
-/// ends. The dispatcher holds none while the handler runs, so a handler whose
-/// facade takes connections of its own (Grid, Base Search, Base Records)
-/// never waits on a pool its own callers have filled.
-struct Pooled<'a> {
-    db: &'a bilibi_database::Db,
-    connection: tokio::sync::OnceCell<bilibi_database::Connection>,
-}
-impl Pooled<'_> {
-    async fn connection(&self) -> bilibi_database::Result<&bilibi_database::Connection> {
-        self.connection
-            .get_or_try_init(|| async { Ok(self.db.get().await?) })
-            .await
-    }
-}
-impl bilibi_tenancy::ProofClient for Pooled<'_> {
+/// The client a read handler gets from [`Registry::read`]: the door's unit
+/// of work (ADR 36), whose one connection is taken on the handler's first
+/// query. Every facade the handler calls on it shares that connection.
+struct UnitRead<'a>(&'a bilibi_database::Db);
+impl bilibi_tenancy::ProofClient for UnitRead<'_> {
     fn query_opt<'a>(
         &'a self,
         sql: &'a str,
         params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
     ) -> bilibi_tenancy::ProofFuture<'a, Option<tokio_postgres::Row>> {
-        Box::pin(async move { Ok(self.connection().await?.query_opt(sql, params).await?) })
+        Box::pin(async move { Ok(self.0.get().await?.query_opt(sql, params).await?) })
     }
 }
-impl bilibi_tenancy::ReadClient for Pooled<'_> {
+impl bilibi_tenancy::ReadClient for UnitRead<'_> {
     fn query<'a>(
         &'a self,
         sql: &'a str,
         params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
     ) -> bilibi_tenancy::ProofFuture<'a, Vec<tokio_postgres::Row>> {
-        Box::pin(async move { Ok(self.connection().await?.query(sql, params).await?) })
+        Box::pin(async move { Ok(self.0.get().await?.query(sql, params).await?) })
     }
 }
-impl OperationClient for Pooled<'_> {
-    fn detached_read(&self) -> bool {
-        self.connection.get().is_none()
-    }
+impl OperationClient for UnitRead<'_> {
     fn sql_client(&self) -> bilibi_tenancy::ProofFuture<'_, &tokio_postgres::Client> {
-        Box::pin(async move { Ok(&***self.connection().await?) })
+        Box::pin(async move { Ok(&**self.0.get().await?) })
+    }
+    fn unit(&self) -> Option<&bilibi_database::Db> {
+        Some(self.0)
     }
 }
 
@@ -253,15 +243,44 @@ pub trait ReadHandler: Send + Sync {
     fn requires_transaction(&self) -> bool {
         false
     }
+    /// The isolation the door's transaction runs at when this read
+    /// [requires one](ReadHandler::requires_transaction): a read whose owner
+    /// reads grants and rows in one snapshot declares `RepeatableRead`.
+    fn isolation(&self) -> tokio_postgres::IsolationLevel {
+        tokio_postgres::IsolationLevel::ReadCommitted
+    }
     fn selection_grid_paths(&self) -> Option<(&'static str, &'static [&'static str])> {
         None
     }
+    /// A read whose owner works on a unit of work of its own (its facades
+    /// open their own transactions): its door passes that unit to
+    /// [`ReadHandler::call_unit`] (ADR 36). Pages, `/api/v1`, MCP and queued
+    /// jobs can; a read gathered inside another operation's transaction
+    /// (`Registry::call_in`, `call_on`) is refused with `channel_not_allowed`.
+    fn on_unit(&self) -> bool {
+        false
+    }
+    /// The read on the client its door holds: the door's unit of work, or a
+    /// caller's transaction. An [`on_unit`](ReadHandler::on_unit) read
+    /// implements [`ReadHandler::call_unit`] instead.
     fn call<'a>(
         &'a self,
-        client: &'a dyn OperationClient,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Err(Error::ChannelNotAllowed) })
+    }
+    /// The read on the door's own unit of work; by default
+    /// [`ReadHandler::call`] on its connection.
+    fn call_unit<'a>(
+        &'a self,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         input: &'a Value,
-    ) -> OperationFuture<'a>;
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { self.call(&UnitRead(db), scope, input).await })
+    }
 }
 /// Safe-write owners return deterministic review facts without business writes.
 /// Include versions/defaults/reference facts; commit must lock and revalidate
@@ -1111,30 +1130,6 @@ impl Registry {
         }
         Ok(json!({"key":guide.key,"title":guide.title,"summary":guide.summary,"body":body}))
     }
-    /// Runs read operation `key` for `scope` on the caller's connection, for
-    /// a caller that already holds one (a walkthrough, a test fixture). Request
-    /// doors use [`Registry::read`], which releases its authorization connection
-    /// before dispatch.
-    pub async fn call(
-        &self,
-        client: &mut (impl GenericClient + Sync),
-        scope: &Scope,
-        key: &str,
-        input: &Value,
-    ) -> Result<Value> {
-        let op = self.admitted(key, scope, input)?;
-        authorize_read(client, scope, op.capability, input).await?;
-        let Handler::Read(handler) = op.handler else {
-            return Err(Error::WritesNotEnabled);
-        };
-        let output = if handler.requires_transaction() {
-            transactional_read(client, handler, scope, input).await?
-        } else {
-            handler.call(client, scope, input).await?
-        };
-        Ok(output.envelope(key))
-    }
-
     pub async fn call_in(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
@@ -1147,6 +1142,9 @@ impl Registry {
         let Handler::Read(handler) = op.handler else {
             return Err(Error::WritesNotEnabled);
         };
+        if handler.on_unit() {
+            return Err(Error::ChannelNotAllowed);
+        }
         let reservations = PreviewReservations::default();
         let output = handler
             .call(&TransactionRead(tx, &reservations), scope, input)
@@ -1156,7 +1154,7 @@ impl Registry {
 
     /// Runs read operation `key` on the connection a read handler was handed,
     /// for a read that gathers other owners' reads. The same admission and
-    /// logged capability decision as [`Registry::call`]; it takes no second
+    /// logged capability decision as [`Registry::read`]; it takes no second
     /// connection. Use [`Registry::call_in`] for transaction-required reads.
     pub async fn call_on(
         &self,
@@ -1173,18 +1171,18 @@ impl Registry {
         if handler.requires_transaction() {
             return Err(Error::Backend(bilibi_database::Error::Internal));
         }
+        if handler.on_unit() {
+            return Err(Error::ChannelNotAllowed);
+        }
         Ok(handler.call(client, scope, input).await?.envelope(key))
     }
 
-    /// Runs read operation `key` for `scope` from the pool, as the `/api/v1`,
-    /// MCP and page doors do. The capability check takes a pooled connection
-    /// and returns it; the handler then runs with no connection held here, on
-    /// a client that takes one on first use. A handler whose facade takes
-    /// connections of its own (Grid, Base Search, Base Records) so never
-    /// waits on a pool its own callers have filled.
+    /// Runs read operation `key` for `scope` on the door's unit of work, as
+    /// the `/api/v1`, MCP, page and job doors and walkthroughs do (ADR 36):
+    /// the capability check and the handler share its one connection.
     pub async fn read(
         &self,
-        db: &bilibi_database::Db,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         key: &str,
         input: &Value,
@@ -1198,7 +1196,7 @@ impl Registry {
             return Err(Error::WritesNotEnabled);
         };
         let output = if handler.requires_transaction() {
-            let mut client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let result = transactional_read(&mut **client, handler, scope, input).await;
             if matches!(
                 result,
@@ -1206,15 +1204,11 @@ impl Registry {
                     bilibi_database::Error::UnrecoveredTransaction(_)
                 ))
             ) {
-                drop(bilibi_database::Connection::take(client));
+                db.discard();
             }
             result?
         } else {
-            let client = Pooled {
-                db,
-                connection: tokio::sync::OnceCell::new(),
-            };
-            handler.call(&client, scope, input).await?
+            handler.call_unit(db, scope, input).await?
         };
         Ok(output.envelope(key))
     }
@@ -1240,6 +1234,17 @@ async fn transactional_read(
         .transaction()
         .await
         .map_err(bilibi_database::Error::from)?;
+    match handler.isolation() {
+        tokio_postgres::IsolationLevel::ReadCommitted => {}
+        tokio_postgres::IsolationLevel::RepeatableRead => tx
+            .batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .await
+            .map_err(bilibi_database::Error::from)?,
+        _ => tx
+            .batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(bilibi_database::Error::from)?,
+    }
     let reservations = PreviewReservations::default();
     let output = handler
         .call(&TransactionRead(&tx, &reservations), scope, input)
@@ -1334,12 +1339,12 @@ inventory::submit! { bilibi_module_registry::Module {
         let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
         Ok(Arc::new(Registry::from_catalog(&catalog, services.get("base/settings.store")?)?))
     }},
-    bilibi_module_registry::Service {id:"base/agent_api.plans",factory:|services|Ok(Arc::new(plans::Plans::new(services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),services.get("base/database.mutations")?,services.get("base/agent_api.registry")?,services.get("base/settings.store")?,services.get("base/tenancy.authentication")?)))},
+    bilibi_module_registry::Service {id:"base/agent_api.plans",factory:|services|Ok(Arc::new(plans::Plans::new(services.get("base/database.mutations")?,services.get("base/agent_api.registry")?,services.get("base/settings.store")?,services.get("base/tenancy.authentication")?)))},
     bilibi_module_registry::Service {id:"base/agent_api.reviews",factory:|services|{
-        let reviews = Arc::new(Reviews::new(services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone()));
+        let reviews = Arc::new(Reviews::new());
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(reviews.clone())?;
         Ok(reviews)
     }},
     bilibi_module_registry::Service {id:job::SERVICE,factory:|services|Ok(Arc::new(job::JobContracts::new(services.get("base/agent_api.registry")?)))},
-    bilibi_module_registry::Service {id:page::SERVICE,factory:|services|Ok(Arc::new(page::PageContracts::new(services.get::<bilibi_database::Db>("base/database.pool")?.as_ref().clone(),services.get("base/agent_api.registry")?,services.get("base/agent_api.plans")?,services.get("base/session.sessions")?,&Catalog::discover(&bilibi_module_registry::discover()?)?)?))}],
+    bilibi_module_registry::Service {id:page::SERVICE,factory:|services|Ok(Arc::new(page::PageContracts::new(services.get("base/agent_api.registry")?,services.get("base/agent_api.plans")?,services.get("base/session.sessions")?,&Catalog::discover(&bilibi_module_registry::discover()?)?)?))}],
 } }

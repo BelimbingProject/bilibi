@@ -13,7 +13,6 @@
 //!
 //! `BILIBI_DOCUMENT_DELETE_PROOF=disposable BILIBI_DOCUMENT_DELETE_ROOT=/an/empty/folder
 //! DATABASE_URL=… cargo run -p bilibi-document --example delete-job-proof --locked`
-use bilibi_database::pool;
 use bilibi_document::{Documents, Draft, Upload, SERVICE};
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_queue::{Config, Executor};
@@ -43,6 +42,7 @@ impl Scanner for Clean {
 
 /// Queue's executor in process, as a deployed host runs it.
 fn executor(
+    pool: &bilibi_database_pool::Pool,
     app: &bilibi_web::App,
 ) -> (
     tokio::sync::watch::Sender<bool>,
@@ -51,6 +51,7 @@ fn executor(
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let executor = Executor::from_services(
         &app.services,
+        pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(200),
@@ -80,9 +81,11 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_DOCUMENT_DELETE_PROOF").as_deref() != Ok("disposable") {
         return Err("set BILIBI_DOCUMENT_DELETE_PROOF=disposable and DATABASE_URL to a disposable migrated database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let root = std::path::PathBuf::from(std::env::var("BILIBI_DOCUMENT_DELETE_ROOT")?);
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     // A workplace for the administrator: files can only be kept by someone
     // signed in to a company.
     db.get().await?.batch_execute(
@@ -90,7 +93,7 @@ async fn main() -> Result<()> {
               u AS (UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING",
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35564")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35564")?;
     for (key, folder) in [
         ("artifacts.storage_root", "artifacts"),
         ("media.disks", "media"),
@@ -114,18 +117,23 @@ async fn main() -> Result<()> {
     let documents = app.services.get::<Documents>(SERVICE)?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let scope: Scope = app.security.guard(&login.token).await?;
+    let scope: Scope = app.security.guard(db, &login.token).await?;
     let tenant = scope.tenant();
 
     // Two clean file documents (Media's scan runs on the Queue), then the
     // Queue stops, as if the process did, before they are deleted.
-    let (stop, worker) = executor(&app);
+    let (stop, worker) = executor(&pool, &app);
     let mut filed = Vec::new();
     for name in ["delete-job-gone.txt", "delete-job-held.txt"] {
         let stored = documents
             .store_file(
+                db,
                 &scope,
                 Upload {
                     bytes: b"Delete job proof\n",
@@ -133,10 +141,10 @@ async fn main() -> Result<()> {
                 },
             )
             .await?;
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(&mut client, scope.mutation_context("core.document.create"))
+            .begin(client, scope.mutation_context("core.document.create"))
             .await?;
         let document = documents
             .create(
@@ -155,11 +163,11 @@ async fn main() -> Result<()> {
     let _ = worker.await;
     let mut deleted = Vec::new();
     for (id, file) in filed {
-        let document = documents.get(&scope, id).await?;
-        let mut client = db.get().await?;
+        let document = documents.get(db, &scope, id).await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(&mut client, scope.mutation_context("core.document.delete"))
+            .begin(client, scope.mutation_context("core.document.delete"))
             .await?;
         documents
             .delete(&mut tx, &scope, id, document.version)
@@ -169,9 +177,7 @@ async fn main() -> Result<()> {
     }
     let (gone, gone_file) = deleted[0].clone();
     let (held, held_file) = deleted[1].clone();
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     for (id, file) in &deleted {
         let jobs: i64 = client.query_one(
             "SELECT count(*) FROM base_queue_jobs WHERE tenant_id=$1 AND worker_id='core/document-delete' AND args->>'document'=$2::text AND state='available' AND system_principal='document-deleter'",
@@ -193,7 +199,7 @@ async fn main() -> Result<()> {
             &format!("document {id}: marked as deleting and hidden"),
         )?;
         check(
-            documents.get(&scope, *id).await.is_err(),
+            documents.get(db, &scope, *id).await.is_err(),
             &format!("document {id}: unreadable while deleting"),
         )?;
         let kept: bool = client
@@ -215,7 +221,7 @@ async fn main() -> Result<()> {
     ).await?;
 
     // The process is back: the executor finishes what the deletes started.
-    let (stop, worker) = executor(&app);
+    let (stop, worker) = executor(&pool, &app);
     let mut settled = false;
     for _ in 0..150 {
         let open: i64 = client.query_one(
@@ -260,7 +266,7 @@ async fn main() -> Result<()> {
         &format!("document {gone}: its removal is audited as System · document-deleter"),
     )?;
 
-    let document = documents.get(&scope, held).await;
+    let document = documents.get(db, &scope, held).await;
     check(
         document.as_ref().is_ok_and(|d| d.deleting_at.is_none()),
         &format!("document {held}: shown again, because a hold keeps its file"),

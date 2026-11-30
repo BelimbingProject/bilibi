@@ -12,6 +12,7 @@ use crate::{
     Outcome, Pass, Policy, Run, RunState, WORKER,
 };
 use bilibi_agent_api::Error as ContractError;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_notifications::Notice;
 use bilibi_party_ids::OrganisationId;
@@ -33,7 +34,12 @@ const BATCH: usize = 50;
 pub(crate) struct ImportJob(pub Arc<BulkData>);
 
 impl Handler for ImportJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let (Some(run), Some(pass)) = (
                 args["run"].as_i64(),
@@ -41,7 +47,7 @@ impl Handler for ImportJob {
             ) else {
                 return JobOutcome::Cancel("worker_args_refused");
             };
-            match self.0.work(execution, run, pass).await {
+            match self.0.work(db, execution, run, pass).await {
                 Ok(()) => JobOutcome::Completed,
                 Err(Error::Unauthorized | Error::Forbidden) => JobOutcome::Cancel("actor_refused"),
                 Err(Error::NotFound) => JobOutcome::Cancel("run_missing"),
@@ -263,7 +269,7 @@ impl Work<'_> {
         let answer = match self
             .bulk
             .jobs
-            .read(
+            .read_on(
                 client,
                 self.execution,
                 duplicates.read,
@@ -389,7 +395,7 @@ impl Work<'_> {
         let found = match self
             .bulk
             .jobs
-            .read(client, self.execution, lookup.read, &Value::Object(query))
+            .read_on(client, self.execution, lookup.read, &Value::Object(query))
             .await
         {
             Ok(answer) => match answer["result"].as_array().map(Vec::as_slice) {
@@ -480,13 +486,19 @@ async fn record(
 }
 
 impl BulkData {
-    pub(crate) async fn work(&self, execution: &Execution, id: i64, pass: Pass) -> Result<()> {
+    pub(crate) async fn work(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        id: i64,
+        pass: Pass,
+    ) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?.clone();
         if scope.principal().is_some() {
             return Err(Error::Forbidden);
         }
-        let mut object = self.db.get().await?;
-        let client: &mut tokio_postgres::Client = &mut object;
+        let object = db.get_mut().await?;
+        let client: &mut tokio_postgres::Client = object;
         let run = store::load(&*client, &scope, id, false).await?;
         if !matches!(run.state, RunState::Previewing | RunState::Running)
             || run.pass != Some(pass)

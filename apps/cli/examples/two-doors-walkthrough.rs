@@ -21,7 +21,7 @@
 //! (an empty disposable database) and APP_ORIGIN (`http://127.0.0.1:<free port>`).
 use bilibi_agent::{AgentAccess, Decision, CLIENT_ID};
 use bilibi_axi::{run, Invocation};
-use bilibi_database::pool;
+use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -124,6 +124,7 @@ async fn mcp(addr: &str, token: &str, tool: &str, arguments: Value) -> Outcome<(
 /// Signs a command-line folder in as `account`: the command line starts the
 /// device grant, the account approves its code, the command line collects.
 async fn sign_in(
+    db: &mut Db,
     access: &AgentAccess,
     account: &Scope,
     origin: &str,
@@ -136,7 +137,7 @@ async fn sign_in(
     };
     let (started, _) = cli.json(&["login", origin, "--name", name]).await?;
     let code = started["code"].as_str().ok_or("login printed no code")?;
-    access.decide(account, code, Decision::Approve).await?;
+    access.decide(db, account, code, Decision::Approve).await?;
     let (finished, exit) = cli.json(&["login", "--wait", "20"]).await?;
     if exit != 0 || finished["login"] != "signed in" {
         return Err(format!("the command line did not sign in: {finished}").into());
@@ -146,6 +147,7 @@ async fn sign_in(
 
 /// An MCP-audience access token for `account`, through the same device grant.
 async fn mcp_token(
+    db: &mut Db,
     access: &AgentAccess,
     account: &Scope,
     origin: &str,
@@ -153,13 +155,13 @@ async fn mcp_token(
 ) -> Outcome<String> {
     let resource = format!("{origin}/mcp");
     let start = access
-        .start_device_for(CLIENT_ID, Some(name), Some(&resource), &resource)
+        .start_device_for(db, CLIENT_ID, Some(name), Some(&resource), &resource)
         .await?;
     access
-        .decide(account, &start.user_code, Decision::Approve)
+        .decide(db, account, &start.user_code, Decision::Approve)
         .await?;
     Ok(access
-        .exchange(CLIENT_ID, &start.device_code)
+        .exchange(db, CLIENT_ID, &start.device_code)
         .await?
         .access_token)
 }
@@ -176,14 +178,16 @@ async fn main() -> Outcome {
         .strip_prefix("http://")
         .ok_or("APP_ORIGIN must be http://127.0.0.1:<port> here")?
         .to_owned();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // A Dev copy may issue tokens over loopback HTTP, and asks no 2FA.
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<bilibi_base::authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     // The fixture's administrator works at a desk, as a write needs one.
@@ -196,14 +200,18 @@ async fn main() -> Outcome {
         .await?;
     let admin_login = app
         .user
-        .login("ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
         .await?;
     let viewer_login = app
         .user
-        .login("viewer@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "viewer@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin = app.security.guard(&admin_login.token).await?;
-    let viewer = app.security.guard(&viewer_login.token).await?;
+    let admin = app.security.guard(db, &admin_login.token).await?;
+    let viewer = app.security.guard(db, &viewer_login.token).await?;
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     let router = bilibi_web::staff_router(app.clone());
     tokio::spawn(async move {
@@ -219,6 +227,7 @@ async fn main() -> Outcome {
 
     println!("== sign in: the command line through the device grant, MCP beside it");
     let mut cli = sign_in(
+        db,
         &access,
         &admin,
         &origin,
@@ -226,7 +235,7 @@ async fn main() -> Outcome {
         "two doors: command line",
     )
     .await?;
-    let token = mcp_token(&access, &admin, &origin, "two doors: MCP").await?;
+    let token = mcp_token(db, &access, &admin, &origin, "two doors: MCP").await?;
     println!("ok   both doors hold a connection of the same account");
 
     println!("== the same request through both doors");
@@ -308,6 +317,7 @@ async fn main() -> Outcome {
 
     println!("== a write the account may not make: the same refusal");
     let mut viewer_cli = sign_in(
+        db,
         &access,
         &viewer,
         &origin,
@@ -315,7 +325,7 @@ async fn main() -> Outcome {
         "two doors: viewer command line",
     )
     .await?;
-    let viewer_token = mcp_token(&access, &viewer, &origin, "two doors: viewer MCP").await?;
+    let viewer_token = mcp_token(db, &access, &viewer, &origin, "two doors: viewer MCP").await?;
     let (cli_denied, _) = viewer_cli
         .json(&["plan", write_key, "name=Two Doors Trading", "status=active"])
         .await?;
@@ -373,6 +383,7 @@ async fn main() -> Outcome {
     // The ref names the sign-in it was reviewed under: the same account,
     // signed in again elsewhere, cannot commit under it.
     let mut again = sign_in(
+        db,
         &access,
         &admin,
         &origin,
@@ -471,7 +482,7 @@ async fn main() -> Outcome {
     );
 
     println!("== only a door");
-    let connections = access.list_connections(&admin).await?;
+    let connections = access.list_connections(db, &admin).await?;
     let client = db.get().await?;
     let ours = connections
         .iter()

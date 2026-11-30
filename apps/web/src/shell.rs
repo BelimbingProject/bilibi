@@ -13,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bilibi_base::{authz, menu, tenancy};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::contributions::{Access, Embed, EmbedContext, Viewer, EMBEDS};
 use bilibi_security::Scope;
@@ -100,6 +101,7 @@ pub struct Rendered {
 /// Renders `body` inside the full shell, the chromeless framed root, or as is
 /// for a public page outside a frame.
 pub async fn render(
+    db: &mut Db,
     app: &App,
     scope: Option<&Scope>,
     path: &str,
@@ -109,14 +111,14 @@ pub async fn render(
     topbar_actions: Html,
 ) -> Result<Rendered> {
     let presentation = match scope {
-        Some(scope) => Some(app.user.presentation(scope).await?),
+        Some(scope) => Some(app.user.presentation(db, scope).await?),
         None => None,
     };
     let preferences = presentation
         .as_ref()
         .map_or_else(DisplayPreferences::default, preferences);
     let theme = presentation.as_ref().map_or("system", |p| p.theme);
-    let brand = app.branding.current().await;
+    let brand = app.branding.current(db).await;
     let html = if chrome == PageChrome::Framed {
         Framed {
             body,
@@ -130,7 +132,7 @@ pub async fn render(
         }
         .render()
     } else if let (Some(scope), PageChrome::StandaloneReview) = (scope, chrome) {
-        let client = app.db.get().await?;
+        let client = db.get().await?;
         let instance = bilibi_base::system::Instance::resolve(&app.settings, &**client)
             .await?
             .banner("standalone-instance", "")
@@ -156,6 +158,7 @@ pub async fn render(
             locale: presentation.locale,
         };
         let context = context(
+            db,
             app,
             scope,
             path,
@@ -193,6 +196,7 @@ fn preferences(presentation: &Presentation) -> DisplayPreferences {
 }
 
 async fn context<'a>(
+    db: &'a mut Db,
     app: &'a App,
     scope: &'a Scope,
     path: &str,
@@ -201,7 +205,7 @@ async fn context<'a>(
     display: bilibi_base::datetime::DisplayContext,
     topbar_actions: Html,
 ) -> Result<ShellContext<'a>> {
-    let client = app.db.get().await?;
+    let client = db.get().await?;
     let instance = bilibi_base::system::Instance::resolve(&app.settings, &**client).await?;
     let capabilities = authz::effective_capabilities(&**client, scope).await?;
     // Owner-only items answer the live owner proof, never a capability.
@@ -322,9 +326,9 @@ async fn context<'a>(
     // them would let as many simultaneous renders as the pool holds take every
     // connection and wait on each other for good (every live reply renders
     // the shell), so it goes back to the pool first.
-    drop(client);
+    db.release();
     if platform_operator {
-        adopt_installation_locale(app, scope).await;
+        adopt_installation_locale(db, app, scope).await;
     }
     // A module contributes the bell through the `shell.notifications` embed,
     // the search dialog's records through `shell.search.records` and the
@@ -343,8 +347,8 @@ async fn context<'a>(
             _ => continue,
         };
         let result = read_shell_embed(&slot.id, async {
-            if permits(app, scope, slot.embed.access).await? {
-                render_embed(app, scope, &slot.embed).await.map(Some)
+            if permits(db, scope, slot.embed.access).await? {
+                render_embed(db, app, scope, &slot.embed).await.map(Some)
             } else {
                 Ok(None)
             }
@@ -363,7 +367,7 @@ async fn context<'a>(
         && app
             .services
             .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)?
-            .is_core_administrator(scope)
+            .is_core_administrator(db, scope)
             .await?;
     let pages = crate::page_search::pages(
         app,
@@ -531,8 +535,8 @@ pub fn embeds(app: &App) -> Result<Vec<ShellEmbed>> {
 }
 
 /// The embed's access for an already proven scope: a refusal is `false`.
-async fn permits(app: &App, scope: &Scope, access: Access) -> Result<bool> {
-    let client = app.db.get().await?;
+async fn permits(db: &Db, scope: &Scope, access: Access) -> Result<bool> {
+    let client = db.get().await?;
     let client = &**client;
     let result = match access.base() {
         Access::SignedIn | Access::StepUp { .. } => Ok(()),
@@ -553,21 +557,23 @@ async fn permits(app: &App, scope: &Scope, access: Access) -> Result<bool> {
     }
 }
 
-async fn render_embed(app: &App, scope: &Scope, embed: &Embed) -> Result<Html> {
+async fn render_embed(db: &mut Db, app: &App, scope: &Scope, embed: &Embed) -> Result<Html> {
     let service: Arc<PageService<Scope, Error>> = app.services.get(embed.service)?;
     let empty = HashMap::new();
-    let body = crate::render_fields(
-        app,
-        Some(scope),
-        service.0.render(PageRequest {
-            operation: embed.operation,
-            scope: Some(scope),
-            path: &empty,
-            query: &empty,
-            body: &[],
-            framed: false,
-        }),
-    )
+    let body = crate::render_fields(db, Some(scope), async |db| {
+        service
+            .0
+            .render(PageRequest {
+                db,
+                operation: embed.operation,
+                scope: Some(scope),
+                path: &empty,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await
+    })
     .await?;
     // The owner rendered and escaped it, as for a page body.
     Ok(Html::raw(body.html))
@@ -622,10 +628,14 @@ fn nav_node(
 
 /// The session behind a write of the account's own preferences: same Origin
 /// and CSRF checks as a page write.
-async fn writer(app: &App, headers: &HeaderMap) -> std::result::Result<(String, Scope), HttpError> {
+async fn writer(
+    db: &Db,
+    app: &App,
+    headers: &HeaderMap,
+) -> std::result::Result<(String, Scope), HttpError> {
     origin(app, headers)?;
     let credential = token(headers)?;
-    let scope = app.security.guard(&credential).await?;
+    let scope = app.security.guard(db, &credential).await?;
     if headers.get("x-csrf-token").and_then(|h| h.to_str().ok()) != Some(scope.csrf.as_str()) {
         return Err(Error::Forbidden.into());
     }
@@ -673,7 +683,10 @@ pub async fn save(
     headers: HeaderMap,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
-    let (credential, scope) = writer(&app, &headers).await?;
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let (credential, scope) = writer(db, &app, &headers).await?;
     let preference: Preference = serde_json::from_slice(&body).map_err(|_| Error::Invalid)?;
     if !["theme", "timezone", "locale"].contains(&preference.kind.as_str()) {
         return Err(Error::Invalid.into());
@@ -681,6 +694,7 @@ pub async fn save(
     if let Err(error) = app
         .user
         .save_preference(
+            db,
             &credential,
             &scope.csrf,
             &preference.kind,
@@ -690,7 +704,7 @@ pub async fn save(
     {
         return refusal(error, "invalid_preference");
     }
-    let saved = app.user.presentation(&scope).await?;
+    let saved = app.user.presentation(db, &scope).await?;
     Ok(json_response(
         StatusCode::OK,
         json!({"theme": saved.theme, "mode": saved.mode.as_str(), "timezone": saved.timezone, "locale": saved.locale}),
@@ -722,6 +736,9 @@ pub async fn choose_company(
     peer: Option<axum::extract::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     axum::Form(form): axum::Form<CompanyForm>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     use axum::response::Redirect;
     origin(&app, &headers)?;
     let credential = match token(&headers) {
@@ -752,7 +769,7 @@ pub async fn choose_company(
     };
     match app
         .user
-        .choose_company(&credential, &form.csrf, company, &info)
+        .choose_company(db, &credential, &form.csrf, company, &info)
         .await
     {
         Ok(_) => Ok(Redirect::to(back).into_response()),
@@ -783,6 +800,9 @@ pub async fn choose_tenant(
     peer: Option<axum::extract::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     axum::Form(form): axum::Form<TenantForm>,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     use axum::response::Redirect;
     origin(&app, &headers)?;
     let credential = match token(&headers) {
@@ -803,7 +823,7 @@ pub async fn choose_tenant(
     };
     match app
         .user
-        .choose_tenant(&credential, &form.csrf, form.tenant, &info)
+        .choose_tenant(db, &credential, &form.csrf, form.tenant, &info)
         .await
     {
         Ok(bilibi_user::TenantEntry::Entered(login)) => {
@@ -880,14 +900,18 @@ pub async fn tenant_changed(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> std::result::Result<Response, HttpError> {
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
     let credential = match token(&headers) {
         Ok(credential) => credential,
         Err(Error::Unauthorized) => return Ok(crate::auth::sign_in_redirect(&app, true)),
         Err(error) => return Err(error.into()),
     };
-    let scope = app.security.guard(&credential).await?;
+    let scope = app.security.guard(db, &credential).await?;
     let body = bilibi_ui::tenant_changed(&scope.tenant_name).map_err(|_| Error::Internal)?;
     let rendered = render(
+        db,
         &app,
         Some(&scope),
         TENANT_CHANGED_PATH,
@@ -911,8 +935,11 @@ pub async fn pins(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> std::result::Result<Response, HttpError> {
-    let scope = app.security.guard(&token(&headers)?).await?;
-    let client = app.db.get().await.map_err(Error::from)?;
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let scope = app.security.guard(db, &token(&headers)?).await?;
+    let client = db.get().await.map_err(Error::from)?;
     let served = app.user.pin_routes();
     let pins: Vec<_> = bilibi_user::list_pins(&**client, &scope)
         .await?
@@ -936,7 +963,10 @@ pub async fn toggle_pin(
     headers: HeaderMap,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
-    let (credential, scope) = writer(&app, &headers).await?;
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let (credential, scope) = writer(db, &app, &headers).await?;
     let Ok(toggle) = serde_json::from_slice::<Toggle>(&body) else {
         return Ok(json_response(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -946,6 +976,7 @@ pub async fn toggle_pin(
     match app
         .user
         .toggle_pin(
+            db,
             &credential,
             &scope.csrf,
             &toggle.label,
@@ -990,7 +1021,10 @@ pub async fn reorder_pins(
     headers: HeaderMap,
     body: Bytes,
 ) -> std::result::Result<Response, HttpError> {
-    let (credential, scope) = writer(&app, &headers).await?;
+    // This request's unit of work (ADR 36).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let (credential, scope) = writer(db, &app, &headers).await?;
     let ids = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
         .and_then(|value| match value.get("pins") {
@@ -1005,7 +1039,11 @@ pub async fn reorder_pins(
             json!({"error": "invalid_parameters"}),
         ));
     };
-    match app.user.reorder_pins(&credential, &scope.csrf, &ids).await {
+    match app
+        .user
+        .reorder_pins(db, &credential, &scope.csrf, &ids)
+        .await
+    {
         Ok(pins) => {
             let served = app.user.pin_routes();
             let pins: Vec<_> = pins
@@ -1028,7 +1066,7 @@ static LOCALE_ADOPTED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// and no stored locale adopts them (`Locales::adopt_inferred`), attributed
 /// to that operator. Display path: any refusal or failure leaves the locale
 /// inferred and is tried again on a later page.
-async fn adopt_installation_locale(app: &App, scope: &Scope) {
+async fn adopt_installation_locale(db: &mut Db, app: &App, scope: &Scope) {
     use std::sync::atomic::Ordering;
     if LOCALE_ADOPTED.load(Ordering::Relaxed) {
         return;
@@ -1038,7 +1076,7 @@ async fn adopt_installation_locale(app: &App, scope: &Scope) {
             .services
             .get::<bilibi_base::locale::Locales>("base/locale.locales")?;
         let persisted = {
-            let client = app.db.get().await?;
+            let client = db.get().await?;
             locales
                 .resolve_global(&**client, scope, None)
                 .await?
@@ -1051,16 +1089,16 @@ async fn adopt_installation_locale(app: &App, scope: &Scope) {
         let Some(facts) = app
             .services
             .get::<bilibi_address::AddressService>(bilibi_address::SERVICE)?
-            .platform_operator_bootstrap()
+            .platform_operator_bootstrap(db)
             .await?
         else {
             return Ok(false);
         };
-        let mut client = app.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = app
             .services
             .get::<bilibi_database::MutationBoundary>("base/database.mutations")?
-            .begin(&mut client, scope.mutation_context("locale.adopt"))
+            .begin(client, scope.mutation_context("locale.adopt"))
             .await?;
         let adopted = locales.adopt_inferred(&mut tx, scope, &facts).await?;
         tx.commit().await?;

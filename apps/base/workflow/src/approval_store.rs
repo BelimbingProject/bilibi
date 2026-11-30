@@ -5,6 +5,7 @@ use crate::{
     ActionRequest, ActionResult, ApprovalMode, ApprovalPolicy, ApprovalSeat, ApprovalSelector,
     ApprovalStage, Engine, Load, Operation, StartOptions,
 };
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::{Channel, Scope};
 use serde::{Deserialize, Serialize};
@@ -350,11 +351,12 @@ impl Engine {
     }
     pub async fn approval_policy(
         &self,
+        db: &mut Db,
         scope: &Scope,
         case: &str,
         company: i64,
     ) -> Result<(i64, ApprovalPolicy)> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let sql = client.transaction().await?;
         let result = self.approval_policy_on(&sql, scope, case, company).await?;
         sql.commit().await?;
@@ -863,7 +865,25 @@ pub struct ApprovalHistory {
 impl Engine {
     /// Scan bounded aggregate candidates, then apply the same live eligibility
     /// as a vote. Returned counts describe this page, never hidden candidates.
-    pub async fn my_approvals(&self, scope: &Scope, query: &ApprovalQuery) -> Result<ApprovalPage> {
+    pub async fn my_approvals(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        query: &ApprovalQuery,
+    ) -> Result<ApprovalPage> {
+        let client = db.get_mut().await?;
+        let sql = client.transaction().await?;
+        let page = self.my_approvals_on(&sql, scope, query).await?;
+        sql.commit().await?;
+        Ok(page)
+    }
+    /// [`Self::my_approvals`] in the caller's transaction (ADR 36).
+    pub(crate) async fn my_approvals_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        query: &ApprovalQuery,
+    ) -> Result<ApprovalPage> {
         if !(1..=100).contains(&query.limit) {
             return Err(Error::Invalid);
         }
@@ -872,7 +892,8 @@ impl Engine {
         // At most 500 candidates per call; empty filtered pages still advance.
         for _ in 0..5 {
             let page = self
-                .pending_work(
+                .pending_work_on(
+                    sql,
                     scope,
                     &crate::PendingQuery {
                         limit: 100,
@@ -883,10 +904,8 @@ impl Engine {
                     },
                 )
                 .await?;
-            let mut client = self.db.get().await?;
-            let sql = client.transaction().await?;
-            let scope = self.live(&sql, scope).await?;
-            let ids = self.approval_identities(&sql, &scope).await?;
+            let scope = self.live(sql, scope).await?;
+            let ids = self.approval_identities(sql, &scope).await?;
             for candidate in &page.entries {
                 let cursor = crate::PendingCursor {
                     priority: candidate.item.priority,
@@ -904,7 +923,7 @@ impl Engine {
                 if query.company.is_some_and(|c| c != saved.company) {
                     continue;
                 }
-                match self.approval_item(&sql, &scope, saved, &ids).await {
+                match self.approval_item(sql, &scope, saved, &ids).await {
                     Ok(mut item) => {
                         item.submitted_at = row.get("submitted");
                         if query.overdue
@@ -927,14 +946,12 @@ impl Engine {
                     Err(e) => return Err(e),
                 }
                 if entries.len() >= query.limit as usize {
-                    sql.commit().await?;
                     return Ok(ApprovalPage {
                         entries,
                         next_cursor: next,
                     });
                 }
             }
-            sql.commit().await?;
             next = page.next_cursor;
             if next.is_none() {
                 break;
@@ -1077,8 +1094,13 @@ impl Engine {
             covering_for,
         })
     }
-    pub async fn approval_detail(&self, scope: &Scope, id: i64) -> Result<ApprovalItem> {
-        let mut client = self.db.get().await?;
+    pub async fn approval_detail(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<ApprovalItem> {
+        let client = db.get_mut().await?;
         let sql = client.transaction().await?;
         let item = self.approval_detail_on(&sql, scope, id).await?;
         sql.commit().await?;
@@ -1109,12 +1131,13 @@ impl Engine {
     }
     pub async fn approval_history(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         after: i64,
         limit: i64,
     ) -> Result<ApprovalHistory> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let sql = client.transaction().await?;
         let history = self
             .approval_history_on(&sql, scope, id, after, limit)
@@ -1369,6 +1392,26 @@ impl Engine {
     }
     pub async fn approval_exceptions(
         &self,
+        db: &mut Db,
+        scope: &Scope,
+        after: i64,
+        limit: i64,
+        company: Option<i64>,
+        case_filter: Option<&str>,
+        unreviewed: bool,
+    ) -> Result<(Vec<ApprovalException>, Option<i64>)> {
+        let client = db.get_mut().await?;
+        let sql = client.transaction().await?;
+        let value = self
+            .approval_exceptions_on(&sql, scope, after, limit, company, case_filter, unreviewed)
+            .await?;
+        sql.commit().await?;
+        Ok(value)
+    }
+    /// [`Self::approval_exceptions`] in the caller's transaction (ADR 36).
+    pub(crate) async fn approval_exceptions_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         after: i64,
         limit: i64,
@@ -1379,10 +1422,8 @@ impl Engine {
         if !(1..=100).contains(&limit) || after < 0 {
             return Err(Error::Invalid);
         }
-        let mut client = self.db.get().await?;
-        let sql = client.transaction().await?;
-        let scope = self.live(&sql, scope).await?;
-        let reader_ids = self.approval_identities(&sql, &scope).await?;
+        let scope = self.live(sql, scope).await?;
+        let reader_ids = self.approval_identities(sql, &scope).await?;
         let mut cursor = after;
         let mut entries = Vec::new();
         let mut more = false;
@@ -1399,7 +1440,7 @@ impl Engine {
                 };
                 let subject = match self
                     .load(
-                        &sql,
+                        sql,
                         &scope,
                         self.registry.owned_subject(case.subject)?,
                         row.get("subject_id"),
@@ -1414,7 +1455,7 @@ impl Engine {
                 };
                 let adapter = self.adapter(case.key)?;
                 let mut facts = match adapter
-                    .inspect(&sql, &scope, &subject, ApprovalAccess::Read)
+                    .inspect(sql, &scope, &subject, ApprovalAccess::Read)
                     .await
                 {
                     Ok(facts) => facts,
@@ -1422,7 +1463,7 @@ impl Engine {
                     Err(e) => return Err(e),
                 };
                 match adapter
-                    .authorize_company(&sql, &scope, row.get("company_id"), ApprovalAccess::Read)
+                    .authorize_company(sql, &scope, row.get("company_id"), ApprovalAccess::Read)
                     .await
                 {
                     Ok(()) => {}
@@ -1437,10 +1478,7 @@ impl Engine {
                 if facts.company != row.get::<_, i64>("company_id") {
                     continue;
                 }
-                match self
-                    .prove_subject_identities(&sql, &scope, &mut facts)
-                    .await
-                {
+                match self.prove_subject_identities(sql, &scope, &mut facts).await {
                     Ok(()) => {}
                     Err(Error::Forbidden | Error::NotFound | Error::Unauthorized) => continue,
                     Err(e) => return Err(e),
@@ -1453,14 +1491,14 @@ impl Engine {
                 if let Some(request_id) = row.get::<_, Option<i64>>("request_id") {
                     let approval=request(&sql.query_one("SELECT * FROM base_workflow_approval_requests WHERE tenant_id=$1 AND id=$2",&[&scope.tenant(),&request_id]).await?)?;
                     terminal = approval.state != "awaiting";
-                    participants.extend(&self.excluded(&sql, &scope, &approval).await?);
+                    participants.extend(&self.excluded(sql, &scope, &approval).await?);
                     for vote in sql.query("SELECT identities FROM base_workflow_approval_decisions WHERE tenant_id=$1 AND request_id=$2",&[&scope.tenant(),&request_id]).await? {participants.extend(&serde_json::from_value(vote.get(0)).map_err(|_|Error::Invalid)?);}
                 }
                 entries.push(ApprovalException {
                     reviewable: terminal
                         && !row.get::<_, bool>("reviewed")
                         && !reader_ids.overlaps(&participants)
-                        && bilibi_authz::decide(&*sql, &scope, case.review_capability)
+                        && bilibi_authz::decide(sql, &scope, case.review_capability)
                             .await?
                             .allowed,
                     label: facts.label,
@@ -1485,7 +1523,6 @@ impl Engine {
                     reviewed: row.get("reviewed"),
                 });
                 if entries.len() == limit as usize {
-                    sql.commit().await?;
                     return Ok((entries, Some(cursor)));
                 }
             }
@@ -1493,7 +1530,6 @@ impl Engine {
                 break;
             }
         }
-        sql.commit().await?;
         Ok((entries, more.then_some(cursor)))
     }
     pub async fn review_approval_exception_in(
@@ -1543,16 +1579,16 @@ const PRINCIPAL: &str = "workflow-approval-maintenance";
 impl Engine {
     /// Existing scheduled Workflow maintenance invokes this sweep. It uses a
     /// named, explicitly granted principal, and can only remind or reassign.
-    pub(crate) async fn sweep_approvals(&self, limit: i64) -> Result<()> {
+    pub(crate) async fn sweep_approvals(&self, db: &mut Db, limit: i64) -> Result<()> {
         // The reviewed Queue job owns the durable execution lease. A saved
         // per-tenant keyset cursor bounds each pass and advances past missing
         // owners. A crash resumes later rows; wrapping retries earlier work.
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let tenants=client.query("SELECT DISTINCT tenant_id FROM base_workflow_approval_requests WHERE state='awaiting' ORDER BY tenant_id",&[]).await?;
-        drop(client);
+        db.release();
         for tenant in tenants {
             let tenant: i64 = tenant.get(0);
-            let candidates = match self.approval_maintenance_page(tenant, limit).await {
+            let candidates = match self.approval_maintenance_page(db, tenant, limit).await {
                 Ok(ids) => ids,
                 Err(Error::Forbidden | Error::Unauthorized | Error::NotFound) => {
                     bilibi_module_registry::server_log!(Warning,
@@ -1563,7 +1599,7 @@ impl Engine {
                 Err(e) => return Err(e),
             };
             for id in candidates {
-                match self.maintain_approval(tenant, id).await {
+                match self.maintain_approval(db, tenant, id).await {
                     Ok(()) => {}
                     Err(
                         Error::Forbidden
@@ -1580,16 +1616,21 @@ impl Engine {
         }
         Ok(())
     }
-    async fn approval_maintenance_page(&self, tenant: i64, limit: i64) -> Result<Vec<i64>> {
+    async fn approval_maintenance_page(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        limit: i64,
+    ) -> Result<Vec<i64>> {
         use bilibi_authz::SystemAuthentication;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let system =
             bilibi_authz::SystemScope::rehydrate(&**client, tenant, Some(PRINCIPAL)).await?;
         let scope = self.authentication.for_system(&**client, &system).await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("workflow.approval.scan"),
             )
             .await?;
@@ -1624,16 +1665,16 @@ impl Engine {
         tx.commit().await?;
         Ok(ids)
     }
-    async fn maintain_approval(&self, tenant: i64, id: i64) -> Result<()> {
+    async fn maintain_approval(&self, db: &mut Db, tenant: i64, id: i64) -> Result<()> {
         use bilibi_authz::SystemAuthentication;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let system =
             bilibi_authz::SystemScope::rehydrate(&**client, tenant, Some(PRINCIPAL)).await?;
         let scope = self.authentication.for_system(&**client, &system).await?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("workflow.approval.maintained"),
             )
             .await?;
@@ -1880,6 +1921,25 @@ inventory::submit! {bilibi_module_registry::Contribution::new(bilibi_authz::VOCA
 impl Engine {
     pub async fn approval_delegations(
         &self,
+        db: &mut Db,
+        scope: &Scope,
+        case: &str,
+        company: i64,
+        after: i64,
+        limit: i64,
+    ) -> Result<Vec<Value>> {
+        let client = db.get_mut().await?;
+        let sql = client.transaction().await?;
+        let value = self
+            .approval_delegations_on(&sql, scope, case, company, after, limit)
+            .await?;
+        sql.commit().await?;
+        Ok(value)
+    }
+    /// [`Self::approval_delegations`] in the caller's transaction (ADR 36).
+    pub(crate) async fn approval_delegations_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         case: &str,
         company: i64,
@@ -1889,18 +1949,15 @@ impl Engine {
         if !(1..=100).contains(&limit) || after < 0 {
             return Err(Error::Invalid);
         }
-        let mut client = self.db.get().await?;
-        let sql = client.transaction().await?;
-        let scope = self.live(&sql, scope).await?;
-        self.approval_identities(&sql, &scope).await?;
+        let scope = self.live(sql, scope).await?;
+        self.approval_identities(sql, &scope).await?;
         let declaration = self.approval_case(case)?;
-        bilibi_authz::authorize_key(&*sql, &scope, declaration.delegation_capability).await?;
+        bilibi_authz::authorize_key(sql, &scope, declaration.delegation_capability).await?;
         self.adapter(case)?
-            .authorize_company(&sql, &scope, company, ApprovalAccess::Delegate)
+            .authorize_company(sql, &scope, company, ApprovalAccess::Delegate)
             .await?;
         let rows=sql.query("SELECT id,version,delegate,to_char(starts_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),to_char(ends_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),revoked_at IS NOT NULL FROM base_workflow_approval_delegations WHERE tenant_id=$1 AND company_id=$2 AND case_key=$3 AND grantor=$4 AND id>$5 ORDER BY id LIMIT $6",&[&scope.tenant(),&company,&case,&scope.user(),&after,&limit]).await?;
         let values=rows.iter().map(|r|json!({"id":r.get::<_,i64>(0),"version":r.get::<_,i64>(1),"delegate":r.get::<_,i64>(2),"starts":r.get::<_,String>(3),"ends":r.get::<_,String>(4),"revoked":r.get::<_,bool>(5)})).collect();
-        sql.commit().await?;
         Ok(values)
     }
 }

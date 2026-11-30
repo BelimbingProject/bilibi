@@ -411,13 +411,17 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/media-staging-sweep", 
 pub(crate) struct Sweep {
     pub schedule: Arc<Schedule>,
     pub media: Arc<Media>,
-    pub db: Db,
 }
 impl Handler for Sweep {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
             let swept = async {
-                let client = self.db.get().await.map_err(|_| Error::StorageUnavailable)?;
+                let client = db.get().await.map_err(|_| Error::StorageUnavailable)?;
                 self.media.sweep_staging(&**client).await
             }
             .await;

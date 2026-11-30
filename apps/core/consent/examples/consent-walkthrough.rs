@@ -11,7 +11,8 @@ use bilibi_consent::{
     normalise, Answer, Capture, Channel, Consent, Contact, DecisionInput, Question, Reason,
     Refusal, Source, SuppressionInput, SERVICE as CONSENT,
 };
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_personal_data::Identifier;
 use bilibi_privacy::{ConfirmedRecord, NewRequest, Privacy, RequestKind, RequestView, SERVICE};
@@ -124,14 +125,14 @@ fn code(key: &str, offset: i64) -> String {
     ]);
     format!("{:06}", binary % 1_000_000)
 }
-async fn enroll(app: &bilibi_web::App, scope: &Scope) -> Result<String> {
+async fn enroll(db: &mut Db, app: &bilibi_web::App, scope: &Scope) -> Result<String> {
     let enrollment = app
         .user
-        .begin_two_factor(scope, bilibi_walkthrough_fixture::PASSWORD)
+        .begin_two_factor(db, scope, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|e| format!("begin two-factor: {e:?}"))?;
     app.user
-        .confirm_two_factor(scope, &code(&enrollment.key, -1))
+        .confirm_two_factor(db, scope, &code(&enrollment.key, -1))
         .await
         .map_err(|e| format!("confirm two-factor: {e:?}"))?;
     Ok(enrollment.key)
@@ -287,12 +288,16 @@ async fn main() -> Result<()> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if std::env::args().nth(1).as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
     // Background work, the export's file and consent writes need real desks
     // (ADR 19); tenant 2's manager gets one in its company 100.
@@ -303,40 +308,38 @@ async fn main() -> Result<()> {
         UPDATE users SET person_id=5 WHERE tenant_id=2 AND id=5; \
         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,5,100) ON CONFLICT DO NOTHING; \
         SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35574")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35574")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
-    async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope> {
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(&login.token).await?)
+        Ok(app.security.guard(db, &login.token).await?)
     }
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = db.get_mut().await?;
     // Tenant 2's manager records consent for its own company.
     client
         .batch_execute("INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(2,5,'core.consent.view'),(2,5,'core.consent.record'),(2,5,'core.consent.check') ON CONFLICT DO NOTHING")
         .await?;
-    let admin = login(&app, "admin@example.test").await?;
-    let second = login(&app, "ai@agent.my").await?;
-    let other = login(&app, "manager@other.example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let second = login(db, &app, "ai@agent.my").await?;
+    let other = login(db, &app, "manager@other.example.test").await?;
     let privacy = app.services.get::<Privacy>(SERVICE)?;
     let consent = app.services.get::<Consent>(CONSENT)?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let settings = app.services.get::<Settings>("base/settings.store")?;
-    let second_key = enroll(&app, &second).await?;
-    erasure_approval::publish_rules(&app, &mut client, &admin, 1).await?;
+    let second_key = enroll(db, &app, &second).await?;
+    erasure_approval::publish_rules(db, &app, &admin, 1).await?;
     {
         let mut tx = boundary
             .begin(
-                &mut client,
+                db.get_mut().await?,
                 admin.mutation_context("walkthrough.consent.configure"),
             )
             .await?;
@@ -356,6 +359,7 @@ async fn main() -> Result<()> {
     }
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -368,7 +372,7 @@ async fn main() -> Result<()> {
         write(
             &consent,
             &boundary,
-            &mut client,
+            db.get_mut().await?,
             &admin,
             Write::Decide(DecisionInput {
                 company_id: 1,
@@ -386,7 +390,7 @@ async fn main() -> Result<()> {
         let (_, answer) = write(
             &consent,
             &boundary,
-            &mut client,
+            db.get_mut().await?,
             &admin,
             Write::Check(q.clone(), "manual-grant"),
         )
@@ -398,7 +402,7 @@ async fn main() -> Result<()> {
         write(
             &consent,
             &boundary,
-            &mut client,
+            db.get_mut().await?,
             &admin,
             Write::Suppress(SuppressionInput {
                 company_id: 1,
@@ -412,7 +416,7 @@ async fn main() -> Result<()> {
         let (_, answer) = write(
             &consent,
             &boundary,
-            &mut client,
+            db.get_mut().await?,
             &admin,
             Write::Check(q, "manual-stop"),
         )
@@ -504,7 +508,7 @@ async fn main() -> Result<()> {
         write(
             &consent,
             &boundary,
-            &mut client,
+            db.get_mut().await?,
             scope,
             Write::Decide(input),
         )
@@ -571,7 +575,7 @@ async fn main() -> Result<()> {
             write(
                 &consent,
                 &boundary,
-                &mut client,
+                db.get_mut().await?,
                 scope,
                 Write::Suppress(input),
             )
@@ -583,7 +587,7 @@ async fn main() -> Result<()> {
     write(
         &consent,
         &boundary,
-        &mut client,
+        db.get_mut().await?,
         t1,
         Write::Lift(ids[2], EVIDENCE[7]),
     )
@@ -595,10 +599,17 @@ async fn main() -> Result<()> {
         (None, Some(OTHER), Email, "newsletter-7:kim"),
     ] {
         let q = question(1, contact(person, address), channel);
-        let (_, answer) = write(&consent, &boundary, &mut client, t1, Write::Check(q, key)).await?;
+        let (_, answer) = write(
+            &consent,
+            &boundary,
+            db.get_mut().await?,
+            t1,
+            Write::Check(q, key),
+        )
+        .await?;
         println!("check {key}: {answer:?}");
     }
-    tables(&client, 1).await?;
+    tables(&**db.get_mut().await?, 1).await?;
     let suppressed = Answer::Refused(Refusal::Suppressed);
 
     println!("== access request: person 1, giving {EMAIL} and their phone as 012-345 6789");
@@ -608,7 +619,7 @@ async fn main() -> Result<()> {
     ];
     let access = privacy
         .receive(
-            &mut client,
+            db.get_mut().await?,
             &admin,
             NewRequest {
                 kind: RequestKind::Access,
@@ -619,7 +630,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     let mut confirm = Vec::new();
-    for (store, _, located) in privacy.locate(&admin, access.id).await? {
+    for (store, _, located) in privacy.locate(db, &admin, access.id).await? {
         if store == STORE {
             println!("  located kinds: {:?}", located.kinds);
             for candidate in &located.candidates {
@@ -648,7 +659,7 @@ async fn main() -> Result<()> {
     }
     let access = privacy
         .verify(
-            &mut client,
+            db.get_mut().await?,
             &admin,
             access.id,
             access.version,
@@ -657,12 +668,12 @@ async fn main() -> Result<()> {
         )
         .await?;
     let access = privacy
-        .approve(&mut client, &admin, access.id, access.version)
+        .approve(db.get_mut().await?, &admin, access.id, access.version)
         .await?;
-    let access = settle(&privacy, &client, &admin, access.id).await?;
+    let access = settle(&privacy, &**db.get_mut().await?, &admin, access.id).await?;
     summary(&access);
     let (_, bytes, _) = privacy
-        .request_document(&mut client, &admin, access.id, None)
+        .request_document(db.get_mut().await?, &admin, access.id, None)
         .await?;
     let bundle: Value = {
         use std::io::Read;
@@ -719,7 +730,7 @@ async fn main() -> Result<()> {
     println!("== erasure request: person 1, both addresses confirmed");
     let erasure = privacy
         .receive(
-            &mut client,
+            db.get_mut().await?,
             &admin,
             NewRequest {
                 kind: RequestKind::Erasure,
@@ -731,7 +742,7 @@ async fn main() -> Result<()> {
         .await?;
     let erasure = privacy
         .verify(
-            &mut client,
+            db.get_mut().await?,
             &admin,
             erasure.id,
             erasure.version,
@@ -740,19 +751,19 @@ async fn main() -> Result<()> {
         )
         .await?;
     let decided = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &admin,
         &second.clone().presenting_step_up(&code(&second_key, 0)),
         &erasure,
         true,
     )
     .await?;
-    let erased = settle(&privacy, &client, &admin, decided.id).await?;
+    let erased = settle(&privacy, &**db.get_mut().await?, &admin, decided.id).await?;
     summary(&erased);
     ensure(erased.status == "completed", "the erasure completed")?;
-    tables(&client, 1).await?;
+    tables(&**db.get_mut().await?, 1).await?;
     for needle in EVIDENCE.iter().copied().chain([
         EMAIL,
         PHONE,
@@ -761,11 +772,11 @@ async fn main() -> Result<()> {
         "newsletter-7:person-1",
     ]) {
         ensure(
-            holding(&client, 1, needle).await? == 0,
+            holding(&**db.get_mut().await?, 1, needle).await? == 0,
             &format!("no row of the four tables holds {needle:?}"),
         )?;
     }
-    let audit: i64 = client
+    let audit: i64 = db.get_mut().await?
         .query_one(
             "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type LIKE 'core.consent.%' AND (old_values::text||new_values::text) ILIKE ANY($1)",
             &[&vec![format!("%{EMAIL}%"), format!("%{PHONE}%"), format!("%{}%", EVIDENCE[2])]],
@@ -776,7 +787,7 @@ async fn main() -> Result<()> {
         audit == 0,
         "audit evidence of the erased consent records holds neither address nor evidence",
     )?;
-    let kept: i64 = client
+    let kept: i64 = db.get_mut().await?
         .query_one("SELECT count(*) FROM core_consent_suppressions WHERE tenant_id=1 AND address_hash IS NOT NULL AND lifted_at IS NULL", &[])
         .await?
         .get(0);
@@ -784,7 +795,7 @@ async fn main() -> Result<()> {
         kept == 2,
         "both active address suppressions are kept as keyed hashes",
     )?;
-    let lifted: i64 = client
+    let lifted: i64 = db.get_mut().await?
         .query_one("SELECT count(*) FROM core_consent_suppressions WHERE tenant_id=1 AND lifted_at IS NOT NULL AND address IS NULL AND address_hash IS NULL AND lift_reason='[erased]'", &[])
         .await?
         .get(0);
@@ -792,7 +803,9 @@ async fn main() -> Result<()> {
         lifted == 1,
         "the lifted suppression keeps no address or hash and its reason is erased",
     )?;
-    let envelope: Vec<String> = client
+    let envelope: Vec<String> = db
+        .get_mut()
+        .await?
         .query(
             "SELECT jsonb_object_keys(sealed) FROM core_consent_keys WHERE tenant_id=1",
             &[],
@@ -809,7 +822,7 @@ async fn main() -> Result<()> {
 
     println!("== dispatch checks after the erasure");
     let answer = consent
-        .preview(&admin, &question(1, contact(None, Some(EMAIL)), Email))
+        .preview(db, &admin, &question(1, contact(None, Some(EMAIL)), Email))
         .await
         .map_err(|e| format!("{e:?}"))?;
     println!("  preview {EMAIL}: {answer:?}");
@@ -849,16 +862,27 @@ async fn main() -> Result<()> {
         ),
     ] {
         let q = question(1, contact(None, Some(address)), channel);
-        let (_, answer) = write(&consent, &boundary, &mut client, t1, Write::Check(q, key)).await?;
+        let (_, answer) = write(
+            &consent,
+            &boundary,
+            db.get_mut().await?,
+            t1,
+            Write::Check(q, key),
+        )
+        .await?;
         println!("  check {key}: {answer:?}");
         ensure((answer == suppressed) == expect, message)?;
     }
     ensure(
-        holding(&client, 1, OTHER).await? == 5,
+        holding(&**db.get_mut().await?, 1, OTHER).await? == 5,
         "the other person's decision, current state, suppression and checks are untouched",
     )?;
     let answer = consent
-        .preview(&other, &question(100, contact(None, Some(EMAIL)), Email))
+        .preview(
+            db,
+            &other,
+            &question(100, contact(None, Some(EMAIL)), Email),
+        )
         .await
         .map_err(|e| format!("{e:?}"))?;
     println!("  tenant 2 preview {EMAIL}: {answer:?}");
@@ -867,18 +891,19 @@ async fn main() -> Result<()> {
         "tenant 2 still answers from its own row",
     )?;
     ensure(
-        holding(&client, 2, EMAIL).await? == 3
-            && holding(&client, 2, "Tenant 2 unsubscribe").await? == 1,
+        holding(&**db.get_mut().await?, 2, EMAIL).await? == 3
+            && holding(&**db.get_mut().await?, 2, "Tenant 2 unsubscribe").await? == 1,
         "tenant 2's rows for the same address are untouched",
     )?;
     ensure(
-        client
+        db.get_mut()
+            .await?
             .query_opt("SELECT 1 FROM core_consent_keys WHERE tenant_id=2", &[])
             .await?
             .is_none(),
         "tenant 2 has no key: nothing of it was hashed",
     )?;
-    let log: i64 = client
+    let log: i64 = db.get_mut().await?
         .query_one("SELECT count(*) FROM core_consent_log WHERE tenant_id=1 AND erased_at IS NOT NULL AND address IS NULL AND key='[erased]'", &[])
         .await?
         .get(0);

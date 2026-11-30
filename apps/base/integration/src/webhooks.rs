@@ -62,9 +62,11 @@ pub trait WebhookHandler: Send + Sync {
     /// Authenticate the delivery (signature, credential, freshness) without
     /// business effects. Only `Ok` reaches `handle`.
     fn verify<'a>(&'a self, delivery: &'a Delivery<'a>) -> WebhookFuture<'a, Verified>;
-    /// Act on an authenticated delivery, idempotently. `Err` is a refusal.
+    /// Act on an authenticated delivery, idempotently, on the delivery's unit
+    /// of work (ADR 36). `Err` is a refusal.
     fn handle<'a>(
         &'a self,
+        db: &'a mut bilibi_database::Db,
         delivery: &'a Delivery<'a>,
         verified: Verified,
     ) -> WebhookFuture<'a, ()>;

@@ -5,7 +5,7 @@
 //! shows rejected uploads, derivative and private-tree rules, subject owners
 //! and token refusals, then prints signed stream paths for a running app.
 //! `delete <id>` removes an asset tree in a separate process.
-use bilibi_database::{pool, MutationBoundary, Result as DbResult};
+use bilibi_database::{MutationBoundary, Result as DbResult};
 use bilibi_media::{
     Derivative, Media, NewAsset, Placement, Signer, Subject, SubjectAction, SubjectOwner, Upload,
     SUBJECTS,
@@ -14,7 +14,7 @@ use bilibi_module_registry::{Contribution, Provenance, Services};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 use serde_json::json;
-use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc};
+use std::{os::unix::fs::PermissionsExt, path::Path};
 
 /// Tiny valid 1x1 PNG.
 const PNG: &[u8] = &[
@@ -63,12 +63,23 @@ async fn main() -> DbResult<()> {
     bilibi_core::link();
     let root =
         std::env::var("BILIBI_MEDIA_DEMO_ROOT").map_err(|_| bilibi_database::Error::Invalid)?;
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(
+        &std::env::var("DATABASE_URL").map_err(|_| bilibi_database::Error::Invalid)?,
+    )?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -78,9 +89,7 @@ async fn main() -> DbResult<()> {
     let settings = services.get::<Settings>("base/settings.store")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let actor = authentication
         .authenticate(&**client, 1, 1, "walkthrough".into())
         .await?;

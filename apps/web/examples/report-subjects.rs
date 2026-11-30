@@ -17,7 +17,7 @@ use bilibi_base::reports::{
     Definition, Draft, FilterDef, Format, GroupingDef, Kind, MeasureDef, ReportError, Reports,
     RunInput, RunResult,
 };
-use bilibi_database::{pool, Db, MutationBoundary};
+use bilibi_database::{Db, MutationBoundary};
 use bilibi_grid::{
     Bounds, Field, FieldType, GridContribution, LinkDecl, LinkKind, PageSpec, Source, TableDecl,
 };
@@ -200,12 +200,12 @@ impl Checks {
     }
 }
 
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 
 fn draft(name: &str, kind: Kind, definition: Definition) -> Draft {
@@ -258,10 +258,12 @@ async fn main() -> Result<(), Failure> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db: Db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_web::modules()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     // Ada Manager (1) reads every account. Lee Viewer (2) is the reader whose
     // reach is "mine". Each has a desk in company 1.
     db.get().await?.batch_execute(
@@ -270,17 +272,17 @@ async fn main() -> Result<(), Failure> {
          INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,11,1) ON CONFLICT DO NOTHING; \
          SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));",
     ).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://127.0.0.1:43877")?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43877")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let reports = app.services.get::<Reports>(bilibi_base::reports::SERVICE)?;
     let records = app.services.get::<Records>(bilibi_records::SERVICE)?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
-    let admin = login(&app, "admin@example.test").await?;
-    let manager = login(&app, "manager@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let manager = login(db, &app, "manager@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
     let mut checks = Checks { failed: 0 };
 
     // Northwind was entered twice; the duplicate (2) is Ada's, the record
@@ -307,10 +309,7 @@ async fn main() -> Result<(), Failure> {
         ..Definition::default()
     };
     let write = async |draft: &Draft| -> Result<i64, ReportError> {
-        let mut client = db
-            .get_detached("the walkthrough's own checking connection")
-            .await
-            .map_err(bilibi_database::Error::from)?;
+        let mut client = bilibi_walkthrough_fixture::checking().await?;
         let mut tx = boundary
             .begin(&mut client, manager.mutation_context("reports.create"))
             .await?;
@@ -335,16 +334,16 @@ async fn main() -> Result<(), Failure> {
         },
     ))
     .await?;
-    let run = async |scope: &Scope| -> Result<(Lines, (i64, i64)), Failure> {
+    let run = async |db: &mut Db, scope: &Scope| -> Result<(Lines, (i64, i64)), Failure> {
         let run = reports
-            .run(scope, report, &RunInput::default())
+            .run(db, scope, report, &RunInput::default())
             .await
             .map_err(|e| format!("run: {e:?}"))?;
         Ok(summary(&run.result))
     };
 
     println!("== Merged duplicates count under the survivor");
-    let before = run(&manager).await?;
+    let before = run(db, &manager).await?;
     checks.check(
         "before the merge the duplicate is a line of its own",
         before
@@ -362,9 +361,9 @@ async fn main() -> Result<(), Failure> {
     );
     // The owner's merge: the duplicate is removed and redirected to the
     // survivor in one audited transaction. No case row is rewritten.
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(&mut client, admin.mutation_context("report_subjects.merge"))
+        .begin(client, admin.mutation_context("report_subjects.merge"))
         .await?;
     records
         .redirect(&mut tx, &admin, ACCOUNT, "2", SURVIVOR)
@@ -376,7 +375,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     tx.commit().await?;
-    drop(client);
+    db.release();
     let stored: i64 = db
         .get()
         .await?
@@ -386,7 +385,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await?
         .get(0);
-    let merged = run(&manager).await?;
+    let merged = run(db, &manager).await?;
     checks.check(
         "after the merge both records are one line under the survivor, and the total is unchanged",
         stored == 2
@@ -413,7 +412,7 @@ async fn main() -> Result<(), Failure> {
         ..RunInput::default()
     };
     let behind = reports
-        .run(&manager, report, &drill)
+        .run(db, &manager, report, &drill)
         .await
         .map_err(|e| format!("drill: {e:?}"))?;
     let RunResult::Rows { total, rows, .. } = &behind.result else {
@@ -435,7 +434,7 @@ async fn main() -> Result<(), Failure> {
         let mut older = drill.clone();
         older.drill[0].test = test.into();
         older.drill[0].value = value;
-        let result = reports.run(&manager, report, &older).await?;
+        let result = reports.run(db, &manager, report, &older).await?;
         checks.check(
             "a drill filter saved before the merge still matches the survivor",
             matches!(result.result, RunResult::Rows { total, .. } if total == expected_total),
@@ -443,7 +442,7 @@ async fn main() -> Result<(), Failure> {
         );
     }
     let owner_projection = bilibi_grid::project(
-        &db,
+        db,
         &manager,
         "report_subject_cases",
         &[json!(2)],
@@ -457,7 +456,7 @@ async fn main() -> Result<(), Failure> {
     );
 
     println!("== A reader gets only the rows whose subject they may read");
-    let none = run(&viewer).await?;
+    let none = run(db, &viewer).await?;
     checks.check(
         "a reader with list access but no owner read grant sees only the case without an account",
         none == (expected(&[("-", "-", 1, 70)]), (1, 70)),
@@ -465,6 +464,7 @@ async fn main() -> Result<(), Failure> {
     );
     let readers = match grants
         .create_role(
+            db,
             &admin,
             &NewRole {
                 company_id: Some(1),
@@ -479,10 +479,10 @@ async fn main() -> Result<(), Failure> {
         CreatedRole::Refused(errors) => return Err(format!("create role: {errors:?}").into()),
     };
     grants
-        .set_role_capability(&admin, readers, ACCOUNTS, Some(Reach::Own))
+        .set_role_capability(db, &admin, readers, ACCOUNTS, Some(Reach::Own))
         .await?;
-    grants.assign_role(&admin, 2, readers, true).await?;
-    let own = run(&viewer).await?;
+    grants.assign_role(db, &admin, 2, readers, true).await?;
+    let own = run(db, &viewer).await?;
     checks.check(
         "reach mine: the survivor's line holds every merged case, the account they do not reach is no line, and no line is Restricted",
         own == (
@@ -508,7 +508,7 @@ async fn main() -> Result<(), Failure> {
         format!("{:?} = {plain:?}", own.1),
     );
     let rows = reports
-        .run(&viewer, listed, &RunInput::default())
+        .run(db, &viewer, listed, &RunInput::default())
         .await
         .map_err(|e| format!("rows: {e:?}"))?;
     let RunResult::Rows {
@@ -555,7 +555,7 @@ async fn main() -> Result<(), Failure> {
         ..RunInput::default()
     };
     let answer = reports
-        .run(&viewer, report, &hidden)
+        .run(db, &viewer, report, &hidden)
         .await
         .map_err(|e| format!("hidden: {e:?}"))?;
     checks.check(
@@ -564,7 +564,7 @@ async fn main() -> Result<(), Failure> {
         "0 cases",
     );
     let keys = bilibi_grid::page_keys(
-        &db,
+        db,
         &viewer,
         "report_subject_cases",
         &PageSpec {
@@ -602,25 +602,25 @@ async fn main() -> Result<(), Failure> {
         "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('artifacts.storage_root',0,'global',0,$1,false)",
         &[&json!(artifact_root)],
     ).await?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut client,
-            viewer.mutation_context("reports.prepare_export"),
-        )
+        .begin(client, viewer.mutation_context("reports.prepare_export"))
         .await?;
     let export = reports
         .prepare_export(&mut tx, &viewer, title_only, &BTreeMap::new(), Format::Csv)
         .await?;
     tx.commit().await?;
-    drop(client);
-    let executor =
-        bilibi_queue::Executor::from_services(&app.services, bilibi_queue::Config::default())?;
+    db.release();
+    let executor = bilibi_queue::Executor::from_services(
+        &app.services,
+        &pool,
+        bilibi_queue::Config::default(),
+    )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(executor.run(stopped));
     let prepared = async {
         for _ in 0..60 {
-            let exports = reports.exports(&viewer, Some(title_only)).await?;
+            let exports = reports.exports(db, &viewer, Some(title_only)).await?;
             if let Some(prepared) = exports
                 .into_iter()
                 .find(|entry| entry.id == export && entry.state != "queued")
@@ -638,7 +638,7 @@ async fn main() -> Result<(), Failure> {
     if prepared.state != "ready" {
         return Err(format!("prepare export: {prepared:?}").into());
     }
-    let before = reports.exported(&viewer, export).await?;
+    let before = reports.exported(db, &viewer, export).await?;
     db.get()
         .await?
         .execute(
@@ -646,7 +646,7 @@ async fn main() -> Result<(), Failure> {
             &[&SURVIVOR.parse::<i64>()?],
         )
         .await?;
-    let after = reports.exported(&viewer, export).await?;
+    let after = reports.exported(db, &viewer, export).await?;
     checks.check(
         "a prepared title-only CSV reflects a subject reassignment under the same Own grant",
         before.rows == 5
@@ -656,10 +656,10 @@ async fn main() -> Result<(), Failure> {
         format!("{} rows before, {} rows after", before.rows, after.rows),
     );
 
-    let current = reports.get(&manager, title_only).await?;
-    let mut client = db.get().await?;
+    let current = reports.get(db, &manager, title_only).await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(&mut client, manager.mutation_context("reports.update"))
+        .begin(client, manager.mutation_context("reports.update"))
         .await?;
     reports
         .update(
@@ -678,11 +678,11 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     tx.commit().await?;
-    drop(client);
+    db.release();
     checks.check(
         "an old prepared link refuses the edited report",
         matches!(
-            reports.exported(&viewer, export).await,
+            reports.exported(db, &viewer, export).await,
             Err(ReportError::Refused(_))
         ),
         "definition changed after preparation",
@@ -692,9 +692,9 @@ async fn main() -> Result<(), Failure> {
 
     println!("== Wider reach and other tenants");
     grants
-        .set_role_capability(&admin, readers, ACCOUNTS, Some(Reach::All))
+        .set_role_capability(db, &admin, readers, ACCOUNTS, Some(Reach::All))
         .await?;
-    let all = run(&viewer).await?;
+    let all = run(db, &viewer).await?;
     checks.check(
         "reach all: the reader sees what the manager sees, never another tenant's case",
         all == merged,
@@ -708,7 +708,7 @@ async fn main() -> Result<(), Failure> {
             &[&ACCOUNT],
         )
         .await?;
-    let still = run(&manager).await?;
+    let still = run(db, &manager).await?;
     checks.check(
         "another tenant's merge of the same id is not followed",
         still == merged,
@@ -724,7 +724,9 @@ async fn main() -> Result<(), Failure> {
         },
     ))
     .await?;
-    let linked = reports.run(&viewer, linked, &RunInput::default()).await?;
+    let linked = reports
+        .run(db, &viewer, linked, &RunInput::default())
+        .await?;
     checks.check(
         "a One link keeps the duplicate's original detail after a merge",
         matches!(&linked.result, RunResult::Rows { rows, .. } if rows.iter().any(|(_, cells)| cells == &[json!("Wrong invoice"), json!("2")])),
@@ -732,6 +734,7 @@ async fn main() -> Result<(), Failure> {
     );
     let rejected = reports
         .check(
+            db,
             &manager,
             &draft(
                 "Oversight cases",
@@ -777,7 +780,9 @@ async fn main() -> Result<(), Failure> {
     );
     recent.record_type = "report_subject_text_cases".into();
     let recent = write(&recent).await?;
-    let result = reports.run(&viewer, recent, &RunInput::default()).await?;
+    let result = reports
+        .run(db, &viewer, recent, &RunInput::default())
+        .await?;
     checks.check(
         "recent groups ignore 1,001 historical subject IDs and merge padded text IDs",
         summary(&result.result) == merged,
@@ -785,7 +790,7 @@ async fn main() -> Result<(), Failure> {
     );
     let mut old_spelling = drill.clone();
     old_spelling.drill[0].value = json!("0002");
-    let recent_drill = reports.run(&viewer, recent, &old_spelling).await?;
+    let recent_drill = reports.run(db, &viewer, recent, &old_spelling).await?;
     checks.check(
         "a padded text operand drills into all three survivor cases",
         matches!(recent_drill.result, RunResult::Rows { total: 3, .. }),
@@ -814,7 +819,13 @@ async fn main() -> Result<(), Failure> {
     export_draft.record_type = "report_subject_text_cases".into();
     let export_report = write(&export_draft).await?;
     let file = reports
-        .export(&viewer, export_report, &RunInput::default(), Format::Csv)
+        .export(
+            db,
+            &viewer,
+            export_report,
+            &RunInput::default(),
+            Format::Csv,
+        )
         .await?;
     let csv = String::from_utf8(file.bytes)?;
     checks.check(

@@ -7,20 +7,26 @@
 //! across an upstream change, an Admin1 division moved to another code, 503
 //! and unreachable fallbacks, `force` refusing fallback, a payload with no valid rows, a database failure in a late batch,
 //! the ETag-less cache lifetime and the capability-gated screen entry point.
+use bilibi_database::Db;
 #[path = "support/fixture.rs"]
 mod fixture;
 
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_geonames::{Dataset, Geonames, ImportOptions, ReferenceImport, IMPORT_SERVICE, SERVICE};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Authentication;
 use fixture::{describe_cache, sample, sample_files, zip, Shared};
-use std::sync::Arc;
 
-async fn run(label: &str, importer: &ReferenceImport, options: &ImportOptions, fixture: &Shared) {
+async fn run(
+    db: &mut Db,
+    label: &str,
+    importer: &ReferenceImport,
+    options: &ImportOptions,
+    fixture: &Shared,
+) {
     let before = fixture.lock().unwrap().requests;
     println!("== {label}");
-    match importer.run(options).await {
+    match importer.run(db, options).await {
         Ok(reports) => reports.iter().for_each(|report| println!("  {report}")),
         Err(error) => println!("  refused — {error}"),
     }
@@ -51,12 +57,22 @@ async fn main() -> Result<()> {
     }
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -79,26 +95,27 @@ async fn main() -> Result<()> {
         "fixture http://127.0.0.1:{port}/dump, cache {}",
         cache_dir.display()
     );
-    counts(&db).await?;
+    counts(db).await?;
 
     run(
+        db,
         "first import: every dataset downloads",
         &importer,
         &options,
         &fixture,
     )
     .await;
-    counts(&db).await?;
+    counts(db).await?;
     cache(&options, "countryInfo.txt");
     println!(
         "  MY: {:?}",
-        geo.get_country("MY")
+        geo.get_country(db, "MY")
             .await?
             .map(|c| (c.country, c.capital, c.population))
     );
     println!(
         "  MY Admin1: {:?}",
-        geo.list_admin1("MY")
+        geo.list_admin1(db, "MY")
             .await?
             .iter()
             .map(|a| (a.code.clone(), a.name.clone()))
@@ -106,16 +123,17 @@ async fn main() -> Result<()> {
     );
     println!(
         "  MY cities 'K': {:?}",
-        geo.search_city_names("MY", "K", None).await?
+        geo.search_city_names(db, "MY", "K", None).await?
     );
     println!(
         "  Osaka (impossible date): {:?}",
-        geo.get_city_by_geoname_id(1853909)
+        geo.get_city_by_geoname_id(db, 1853909)
             .await?
             .map(|c| c.modification_date)
     );
 
     run(
+        db,
         "second run: the server confirms every cached file (304)",
         &importer,
         &options,
@@ -151,6 +169,7 @@ async fn main() -> Result<()> {
             .insert("admin1CodesASCII.txt".into(), admin1.into_bytes());
     }
     run(
+        db,
         "upstream changed MY and MY.14: a re-import refreshes facts, keeps local names",
         &importer,
         &options,
@@ -159,13 +178,15 @@ async fn main() -> Result<()> {
     .await;
     println!(
         "  MY: {:?}",
-        geo.get_country("MY")
+        geo.get_country(db, "MY")
             .await?
             .map(|c| (c.country, c.capital, c.population))
     );
     println!(
         "  MY.14: {:?}",
-        geo.get_admin1("MY.14").await?.map(|a| (a.name, a.alt_name))
+        geo.get_admin1(db, "MY.14")
+            .await?
+            .map(|a| (a.name, a.alt_name))
     );
 
     println!("== upstream moves Penang from MY.09 to MY.15, keeping its GeoNames ID");
@@ -178,6 +199,7 @@ async fn main() -> Result<()> {
             .insert("admin1CodesASCII.txt".into(), admin1.into_bytes());
     }
     run(
+        db,
         "a re-import adds the new code; the old code stays and gives up the ID",
         &importer,
         &ImportOptions {
@@ -189,7 +211,7 @@ async fn main() -> Result<()> {
     .await;
     println!(
         "  MY Admin1: {:?}",
-        geo.list_admin1("MY")
+        geo.list_admin1(db, "MY")
             .await?
             .iter()
             .map(|a| (a.code.clone(), a.name.clone(), a.geoname_id))
@@ -198,6 +220,7 @@ async fn main() -> Result<()> {
 
     fixture.lock().unwrap().status = Some(503);
     run(
+        db,
         "the server answers 503: imports continue from the cache",
         &importer,
         &options,
@@ -205,6 +228,7 @@ async fn main() -> Result<()> {
     )
     .await;
     run(
+        db,
         "…but --force refuses to fall back",
         &importer,
         &ImportOptions {
@@ -222,6 +246,7 @@ async fn main() -> Result<()> {
         ..options.clone()
     };
     run(
+        db,
         "the server is unreachable: countries continue from the cache",
         &importer,
         &unreachable,
@@ -236,6 +261,7 @@ async fn main() -> Result<()> {
         b"# maintenance\n# nothing here\n".to_vec(),
     );
     run(
+        db,
         "a payload with no valid rows is refused and the cache restored",
         &importer,
         &ImportOptions {
@@ -246,7 +272,7 @@ async fn main() -> Result<()> {
     )
     .await;
     cache(&options, "countryInfo.txt");
-    counts(&db).await?;
+    counts(db).await?;
 
     println!("== upstream cities: 1,200 valid rows, then one naming an unknown country (row 1,201, third batch)");
     let mut big = String::new();
@@ -262,6 +288,7 @@ async fn main() -> Result<()> {
     );
     cache(&options, "cities15000.zip");
     run(
+        db,
         "the database refuses one row: the whole dataset rolls back",
         &importer,
         &ImportOptions {
@@ -271,7 +298,7 @@ async fn main() -> Result<()> {
         &fixture,
     )
     .await;
-    counts(&db).await?;
+    counts(db).await?;
     cache(&options, "cities15000.zip");
     println!(
         "  extracted entry after failure exists: {}",
@@ -281,6 +308,7 @@ async fn main() -> Result<()> {
     println!("== the server is restored to the sample payloads");
     fixture.lock().unwrap().files = sample_files();
     run(
+        db,
         "the restored cache is revalidated (304) and re-extracted",
         &importer,
         &ImportOptions {
@@ -294,6 +322,7 @@ async fn main() -> Result<()> {
     std::fs::remove_file(options.cache_dir.join("admin1CodesASCII.txt.etag"))
         .map_err(|_| Error::Internal)?;
     run(
+        db,
         "an Admin1 cache without an ETag is trusted for 7 days: no request",
         &importer,
         &ImportOptions {
@@ -304,6 +333,7 @@ async fn main() -> Result<()> {
     )
     .await;
     run(
+        db,
         "…unless forced",
         &importer,
         &ImportOptions {
@@ -317,9 +347,7 @@ async fn main() -> Result<()> {
 
     println!("== the screen entry point checks admin.geonames.update (platform) on every call");
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let client = db.get().await?;
     client.execute("INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING", &[]).await?;
     let admin = authentication
         .authenticate(&**client, 1, 4, "walkthrough".into())
@@ -332,7 +360,7 @@ async fn main() -> Result<()> {
         ..options.clone()
     };
     for (label, scope) in [("operator admin", &admin), ("viewer", &viewer)] {
-        match importer.run_as(scope, &countries).await {
+        match importer.run_as(db, scope, &countries).await {
             Ok(reports) => reports
                 .iter()
                 .for_each(|report| println!("  {label}: {report}")),
@@ -340,7 +368,7 @@ async fn main() -> Result<()> {
         }
     }
 
-    let exchanges: i64 = client
+    let exchanges: i64 = db.get().await?
         .query_one("SELECT count(*) FROM base_integration_exchanges WHERE system='geonames' AND tenant_id IS NULL", &[])
         .await?
         .get(0);

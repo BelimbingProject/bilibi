@@ -10,7 +10,7 @@
 //! BILIBI_SESSION_TOKEN=… cargo run -p bilibi-web --example step-up-reference -- <user id> <role code> assign|remove
 //! ```
 use bilibi_base::{authz::grants::Grants, step_up};
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -25,11 +25,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("the action is assign or remove".into()),
     };
     let user: i64 = user.parse()?;
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:3000")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let app = bilibi_web::App::new(&pool, "http://localhost:3000")?;
     let scope = app
         .security
-        .guard(&std::env::var("BILIBI_SESSION_TOKEN")?)
+        .guard(db, &std::env::var("BILIBI_SESSION_TOKEN")?)
         .await?;
     let role: i64 = db
         .get()
@@ -41,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    match grants.assign_role(&scope, user, role, assigned).await {
+    match grants.assign_role(db, &scope, user, role, assigned).await {
         Ok(()) => println!("ok"),
         Err(Error::StepUpRequired { operation, reason }) => {
             println!("{}", step_up::refusal(operation, reason))

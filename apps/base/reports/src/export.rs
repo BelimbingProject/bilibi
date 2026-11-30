@@ -8,6 +8,7 @@ use crate::{
     RunResult, EXPORT,
 };
 use bilibi_audit::{record_action, Attribution};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -77,14 +78,23 @@ impl Reports {
     /// export as the way on.
     pub async fn export(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         input: &RunInput,
         format: Format,
     ) -> Outcome<File> {
-        let cap = self.export_rows(scope).await?;
-        self.export_within(scope, self.get(scope, id).await?, input, format, cap, false)
-            .await
+        let cap = self.export_rows(db, scope).await?;
+        self.export_within(
+            db,
+            scope,
+            self.get(db, scope, id).await?,
+            input,
+            format,
+            cap,
+            false,
+        )
+        .await
     }
 
     /// Whether the file can be made for this reader now, without making
@@ -93,18 +103,19 @@ impl Reports {
     /// the reader in words, with the CSV beside it, not as a bare 403.
     pub async fn exportable(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         input: &RunInput,
         format: Format,
     ) -> Outcome<()> {
         {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             crate::authorize(&**client, scope, EXPORT).await?;
         }
-        let cap = self.export_rows(scope).await?;
+        let cap = self.export_rows(db, scope).await?;
         let table = self
-            .tabulate(scope, self.get(scope, id).await?, input, cap, false)
+            .tabulate(db, scope, self.get(db, scope, id).await?, input, cap, false)
             .await?;
         render(&table, format).map(|_| ())
     }
@@ -114,6 +125,7 @@ impl Reports {
     /// recipient needs `reports.export` like anyone downloading one.
     pub(crate) async fn export_within(
         &self,
+        db: &mut Db,
         scope: &Scope,
         report: Report,
         input: &RunInput,
@@ -122,13 +134,15 @@ impl Reports {
         background: bool,
     ) -> Outcome<File> {
         {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             crate::authorize(&**client, scope, EXPORT).await?;
         }
         let id = report.id;
-        let table = self.tabulate(scope, report, input, cap, background).await?;
+        let table = self
+            .tabulate(db, scope, report, input, cap, background)
+            .await?;
         let bytes = render(&table, format)?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         record_action(
             &**client,
             &Attribution::from_scope(scope),
@@ -154,6 +168,7 @@ impl Reports {
     /// Runs the report as the reader and lays every line out, within `cap`.
     pub(crate) async fn tabulate(
         &self,
+        db: &mut Db,
         scope: &Scope,
         report: Report,
         input: &RunInput,
@@ -167,7 +182,7 @@ impl Reports {
             ..input.clone()
         };
         let first = self
-            .run_report_for(scope, report.clone(), &input, Some(cap))
+            .run_report_for(db, scope, report.clone(), &input, Some(cap))
             .await?;
         let oversight = first.report.definition.oversight;
         let status = first.oversight_status();
@@ -214,7 +229,7 @@ impl Reports {
                             Some(run) => run,
                             None => {
                                 input.page = page;
-                                self.run_report(scope, report.clone(), &input).await?
+                                self.run_report(db, scope, report.clone(), &input).await?
                             }
                         };
                         if oversight
@@ -352,8 +367,8 @@ impl Reports {
     }
 
     /// The most rows a queued export holds, for the reader's company.
-    pub(crate) async fn queued_rows(&self, scope: &Scope) -> Outcome<usize> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub(crate) async fn queued_rows(&self, db: &Db, scope: &Scope) -> Outcome<usize> {
+        let client = db.get().await.map_err(Error::from)?;
         Ok(self
             .setting(&**client, scope, contributions::QUEUED_ROWS_KEY)
             .await?)

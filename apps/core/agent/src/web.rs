@@ -44,7 +44,6 @@ use tokio_postgres::GenericClient;
 #[derive(Clone)]
 pub struct Pages {
     pub access: Arc<AgentAccess>,
-    pub db: Db,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     /// Reads the instance label and colour for connection setup guidance.
@@ -99,26 +98,30 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let html = match request.operation {
                 "device" => {
-                    DevicePage::open(self.clone(), request.query, scope)
+                    DevicePage::open(request.db, self.clone(), request.query, scope)
                         .await?
-                        .view(scope)
+                        .view(request.db, scope)
                         .await?
                 }
                 "authorize" => {
-                    AuthorizePage::new(self.clone(), request.query, scope)
+                    AuthorizePage::new(request.db, self.clone(), request.query, scope)
                         .await?
-                        .view(scope)
+                        .view(request.db, scope)
                         .await?
                 }
-                "connections" => ConnectionsPage::new(self.clone())?.view(scope).await?,
+                "connections" => {
+                    ConnectionsPage::new(self.clone())?
+                        .view(request.db, scope)
+                        .await?
+                }
                 "review" => {
                     BrowserReviewPage::new(self.clone(), request.path)?
-                        .view(scope)
+                        .view(request.db, scope)
                         .await?
                 }
                 "ai_status" => {
                     crate::ai_status::AiStatus::new(self.clone(), None)
-                        .view(scope)
+                        .view(request.db, scope)
                         .await?
                 }
                 _ => return Err(Error::NotFound),
@@ -134,10 +137,12 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let state: State = match request.operation {
-                "device" => Box::new(DevicePage::open(self.clone(), request.query, scope).await?),
-                "authorize" => {
-                    Box::new(AuthorizePage::new(self.clone(), request.query, scope).await?)
-                }
+                "device" => Box::new(
+                    DevicePage::open(request.db, self.clone(), request.query, scope).await?,
+                ),
+                "authorize" => Box::new(
+                    AuthorizePage::new(request.db, self.clone(), request.query, scope).await?,
+                ),
                 "connections" => Box::new(ConnectionsPage::new(self.clone())?),
                 "review" => Box::new(BrowserReviewPage::new(self.clone(), request.path)?),
                 "ai_status" => Box::new(crate::ai_status::AiStatus::new(
@@ -171,13 +176,13 @@ impl BrowserReviewPage {
         Ok(Self { pages, review })
     }
 
-    async fn html(&self, scope: &Scope, review: &BrowserReview) -> Result<String> {
+    async fn html(&self, db: &Db, scope: &Scope, review: &BrowserReview) -> Result<String> {
         let mut open = review.pending();
         if open {
             match self
                 .pages
                 .access
-                .review_claims(scope, review.connection)
+                .review_claims(db, scope, review.connection)
                 .await
             {
                 Ok(_) => {}
@@ -246,24 +251,25 @@ impl BrowserReviewPage {
         .map_err(|_| Error::Internal)
     }
 
-    async fn view(&self, scope: &Scope) -> Result<String> {
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
         let review = self
             .pages
             .reviews
-            .browser(scope, &self.review)
+            .browser(db, scope, &self.review)
             .await
             .map_err(review_error)?;
-        self.html(scope, &review).await
+        self.html(db, scope, &review).await
     }
 
     async fn event(
         &self,
+        db: &Db,
         scope: &Scope,
         review: &BrowserReview,
         message: Value,
     ) -> Result<LiveBody> {
         Ok(LiveBody {
-            html: self.html(scope, review).await?,
+            html: self.html(db, scope, review).await?,
             events: vec![(
                 "app-frame",
                 json!({"frame":"review-card","message":message}),
@@ -324,11 +330,11 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                 let review = self
                     .pages
                     .reviews
-                    .browser(request.scope, &self.review)
+                    .browser(request.db, request.scope, &self.review)
                     .await
                     .map_err(review_error)?;
                 return Ok(LiveBody {
-                    html: self.html(request.scope, &review).await?,
+                    html: self.html(request.db, request.scope, &review).await?,
                     ..LiveBody::default()
                 });
             };
@@ -343,18 +349,19 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
             let review = self
                 .pages
                 .reviews
-                .browser(request.scope, &self.review)
+                .browser(request.db, request.scope, &self.review)
                 .await
                 .map_err(review_error)?;
             if !review.pending() {
                 return Ok(LiveBody {
-                    html: self.html(request.scope, &review).await?,
+                    html: self.html(request.db, request.scope, &review).await?,
                     ..LiveBody::default()
                 });
             }
             if message.get("method").and_then(Value::as_str) == Some("open") {
                 return self
                     .event(
+                        request.db,
                         request.scope,
                         &review,
                         json!({
@@ -367,7 +374,7 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
             }
             let id = message.get("id").cloned().ok_or(Error::Invalid)?;
             if message.get("method").and_then(Value::as_str) != Some("tools/call") {
-                return self.event(
+                return self.event(request.db,
                     request.scope,
                     &review,
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
@@ -385,7 +392,7 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
             let claims = self
                 .pages
                 .access
-                .review_claims(request.scope, review.connection)
+                .review_claims(request.db, request.scope, review.connection)
                 .await
                 .map_err(oauth_error)?;
             let report = review
@@ -407,18 +414,18 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
             let agent_scope = self
                 .pages
                 .access
-                .seal(&claims, &trace, report.as_ref())
+                .seal(request.db, &claims, &trace, report.as_ref())
                 .await
                 .map_err(oauth_error)?
                 .with_client_identity(client);
             let session = mcp::Session {
-                db: &self.pages.db,
                 scope: &agent_scope,
                 authority: &authority,
                 step_up: &self.pages.step_up,
                 reviews: &self.pages.reviews,
             };
             let result = mcp::card_call(
+                request.db,
                 &self.pages.registry,
                 &self.pages.plans,
                 session,
@@ -427,6 +434,7 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
             )
             .await?;
             self.event(
+                request.db,
                 request.scope,
                 &review,
                 json!({"jsonrpc":"2.0","id":id,"result":result}),
@@ -517,11 +525,12 @@ pub(crate) struct DuplicateView {
     pub(crate) last_used: String,
 }
 pub(crate) async fn duplicates(
+    db: &Db,
     pages: &Pages,
     scope: &Scope,
     name: &str,
 ) -> Result<Vec<ConnectionSummary>> {
-    match pages.access.list_connections(scope).await {
+    match pages.access.list_connections(db, scope).await {
         Ok(rows) => Ok(rows
             .into_iter()
             .filter(|r| r.agent_id == name && r.revoked_at.is_none())
@@ -533,6 +542,7 @@ pub(crate) async fn duplicates(
     }
 }
 pub(crate) async fn duplicate_views(
+    db: &Db,
     pages: &Pages,
     scope: &Scope,
     rows: &[ConnectionSummary],
@@ -541,7 +551,7 @@ pub(crate) async fn duplicate_views(
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let client = pages.db.get().await?;
+    let client = db.get().await?;
     let uses = pages
         .integration
         .own_agent_last_use(&**client, scope)
@@ -647,7 +657,12 @@ fn encode(value: &str) -> String {
 impl AuthorizePage {
     /// The request is validated against its client registration before
     /// consent renders; an invalid one shows an error and never redirects.
-    async fn new(pages: Pages, query: &HashMap<String, String>, scope: &Scope) -> Result<Self> {
+    async fn new(
+        db: &mut Db,
+        pages: Pages,
+        query: &HashMap<String, String>,
+        scope: &Scope,
+    ) -> Result<Self> {
         if query.values().any(|value| value.len() > 2048) {
             return Err(Error::Invalid);
         }
@@ -662,17 +677,17 @@ impl AuthorizePage {
             error: None,
             pages,
         };
-        page.validate().await?;
+        page.validate(db).await?;
         if let Some(request) = &page.request {
-            page.duplicates = duplicates(&page.pages, scope, &request.client_name).await?;
+            page.duplicates = duplicates(db, &page.pages, scope, &request.client_name).await?;
         }
         Ok(page)
     }
-    async fn validate(&mut self) -> Result<()> {
+    async fn validate(&mut self, db: &mut Db) -> Result<()> {
         match self
             .pages
             .access
-            .authorization_request(&self.params, &self.pages.resource())
+            .authorization_request(db, &self.params, &self.pages.resource())
             .await
         {
             Ok(request) => {
@@ -686,11 +701,11 @@ impl AuthorizePage {
         }
         Ok(())
     }
-    async fn view(&self, scope: &Scope) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         let display = self.pages.display(&**client, scope).await?;
-        drop(client);
-        let duplicates = duplicate_views(&self.pages, scope, &self.duplicates, &display).await?;
+        let duplicates =
+            duplicate_views(db, &self.pages, scope, &self.duplicates, &display).await?;
         html(AuthorizeView {
             origin: &self.pages.origin,
             connections: Html::render(&Button {
@@ -755,7 +770,12 @@ impl AuthorizePage {
         }
         format!("{base}?{}", pairs.join("&"))
     }
-    async fn approve(&mut self, scope: &Scope, replace: bool) -> Result<Option<String>> {
+    async fn approve(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        replace: bool,
+    ) -> Result<Option<String>> {
         let Some(request) = self.request.clone() else {
             return Ok(None);
         };
@@ -763,6 +783,7 @@ impl AuthorizePage {
             .pages
             .access
             .authorize_reviewed(
+                db,
                 scope,
                 &self.params,
                 &self.pages.resource(),
@@ -783,11 +804,11 @@ impl AuthorizePage {
         }
     }
     /// Refusal revalidates the registered callback too.
-    async fn deny(&mut self) -> Result<Option<String>> {
+    async fn deny(&mut self, db: &mut Db) -> Result<Option<String>> {
         if self.request.is_none() {
             return Ok(None);
         }
-        self.validate().await?;
+        self.validate(db).await?;
         Ok(self
             .request
             .as_ref()
@@ -808,18 +829,18 @@ impl LiveState<Scope, Error> for AuthorizePage {
                         AuthorizeEvent::Approve { fields } => {
                             if let Some(replace) = replacement(&fields, !self.duplicates.is_empty())
                             {
-                                redirect = self.approve(request.scope, replace).await?
+                                redirect = self.approve(request.db, request.scope, replace).await?
                             } else {
                                 self.error = Some(authorize_message(&OAuthError::InvalidRequest));
                             }
                         }
-                        AuthorizeEvent::Deny => redirect = self.deny().await?,
+                        AuthorizeEvent::Deny => redirect = self.deny(request.db).await?,
                         AuthorizeEvent::Dismiss => self.error = None,
                     }
                 }
             }
             Ok(LiveBody {
-                html: self.view(request.scope).await?,
+                html: self.view(request.db, request.scope).await?,
                 query: self.query.clone(),
                 redirect,
                 ..LiveBody::default()
@@ -959,11 +980,11 @@ impl ConnectionsPage {
         })
     }
     /// Only the person may set up their own connection.
-    async fn setup(&self, scope: &Scope) -> Result<Option<Setup>> {
+    async fn setup(&self, db: &Db, scope: &Scope) -> Result<Option<Setup>> {
         if super::self_service(scope).is_err() {
             return Ok(None);
         }
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let instance = Instance::resolve(&self.pages.settings, &**client).await?;
         Ok(Some(Setup {
             prompt: setup_prompt::prompt(&instance),
@@ -973,8 +994,8 @@ impl ConnectionsPage {
             plugin: super::offers_plugin(scope, &instance.origin),
         }))
     }
-    async fn view(&self, scope: &Scope) -> Result<String> {
-        let (rows, error) = match self.pages.access.list_connections(scope).await {
+    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let (rows, error) = match self.pages.access.list_connections(db, scope).await {
             Ok(rows) => (rows, None),
             Err(error) => {
                 refusal(error)?;
@@ -984,9 +1005,7 @@ impl ConnectionsPage {
                 )
             }
         };
-        // One pooled connection at a time: the facade calls before and after
-        // take their own.
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let display = self.pages.display(&**client, scope).await?;
         let last_use = if error.is_none() {
             self.pages
@@ -996,7 +1015,6 @@ impl ConnectionsPage {
         } else {
             Default::default()
         };
-        drop(client);
         let mut groups = HashSet::new();
         let mut has_earlier = false;
         let rows = rows
@@ -1139,7 +1157,7 @@ impl ConnectionsPage {
             EmptyState::missing("No AI apps connected", "").id("connections-empty")
         }));
         let render = |rendered: askama::Result<Html>| rendered.map_err(|_| Error::Internal);
-        let setup = self.setup(scope).await?;
+        let setup = self.setup(db, scope).await?;
         let prompt = setup.as_ref().map(|setup| setup.prompt.clone());
         let show_setup = prompt.is_some();
         html(ConnectionsView {
@@ -1181,11 +1199,11 @@ impl ConnectionsPage {
             server_name: setup.map(|setup| setup.server_name).unwrap_or_default(),
         })
     }
-    async fn confirm(&mut self, scope: &Scope) -> Result<()> {
+    async fn confirm(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let Some(id) = self.pending.take() else {
             return Ok(());
         };
-        self.flash = Some(match self.pages.access.revoke(scope, id).await {
+        self.flash = Some(match self.pages.access.revoke(db, scope, id).await {
             Ok(()) => Flash {
                 kind: StatusKind::Success,
                 message: "Connection revoked.",
@@ -1202,7 +1220,7 @@ impl ConnectionsPage {
     }
 }
 impl ConnectionsPage {
-    async fn switch(&self, scope: &Scope, id: &str, enable: bool) -> Result<()> {
+    async fn switch(&self, db: &mut Db, scope: &Scope, id: &str, enable: bool) -> Result<()> {
         let id = id
             .parse::<i64>()
             .ok()
@@ -1210,7 +1228,7 @@ impl ConnectionsPage {
             .ok_or(Error::Invalid)?;
         self.pages
             .access
-            .set_enabled(scope, id, enable)
+            .set_enabled(db, scope, id, enable)
             .await
             .map_err(|error| match error {
                 OAuthError::Other(error) => error,
@@ -1244,12 +1262,14 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                             );
                         }
                         ConnectionsEvent::CancelRevoke => self.pending = None,
-                        ConnectionsEvent::ConfirmRevoke => self.confirm(request.scope).await?,
+                        ConnectionsEvent::ConfirmRevoke => {
+                            self.confirm(request.db, request.scope).await?
+                        }
                         ConnectionsEvent::SwitchOn { id } => {
-                            self.switch(request.scope, &id, true).await?;
+                            self.switch(request.db, request.scope, &id, true).await?;
                         }
                         ConnectionsEvent::SwitchOff { id } => {
-                            self.switch(request.scope, &id, false).await?;
+                            self.switch(request.db, request.scope, &id, false).await?;
                         }
                         ConnectionsEvent::ShowEarlier => self.show_earlier = true,
                         ConnectionsEvent::HideEarlier => self.show_earlier = false,
@@ -1258,7 +1278,7 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                 }
             }
             Ok(LiveBody {
-                html: self.view(request.scope).await?,
+                html: self.view(request.db, request.scope).await?,
                 ..LiveBody::default()
             })
         })

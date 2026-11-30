@@ -4,7 +4,7 @@
 //! Chain triggers remain enabled. Run once per fresh database.
 use bilibi_audit::{advance_verification, request_verification, Attribution, AuditLedger};
 use bilibi_audit_views::{Partitions, PARTITIONS_SERVICE, RETENTION_DAYS};
-use bilibi_database::{pool, Error, MutationBoundary};
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_settings::{Settings, Target};
 use serde_json::json;
 use tokio_postgres::Client;
@@ -92,35 +92,43 @@ async fn main() -> Outcome {
     if std::env::var("BILIBI_DISPOSABLE_AUDIT_FIXTURE").as_deref() != Ok("yes") {
         return Err("Set BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes and DATABASE_URL to a disposable migrated database.".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let app = bilibi_web::App::new(
-        db.clone(),
+        &pool,
         &std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:35579".into()),
     )?;
     app.services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let login = app
         .user
-        .login("admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let admin = app.security.guard(&login.token).await?;
+    let admin = app.security.guard(db, &login.token).await?;
     let login = app
         .user
-        .login("staff@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let staff = app.security.guard(&login.token).await?;
+    let staff = app.security.guard(db, &login.token).await?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let settings = app.services.get::<Settings>("base/settings.store")?;
     let partitions = app.services.get::<Partitions>(PARTITIONS_SERVICE)?;
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     client.execute("INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING",&[]).await?;
     check("both ledgers are partitioned",yes(&client,"SELECT count(*)=2 FROM pg_class WHERE oid IN ('base_audit_actions'::regclass,'base_audit_mutations'::regclass) AND relkind='p'").await?)?;
     for month in ["2019-01-01", "2019-02-01", "2019-03-01", "2019-01-01"] {
@@ -203,7 +211,7 @@ async fn main() -> Outcome {
         .await?
         .running()
     {}
-    let mut other = db.get().await?;
+    let other = db.get_mut().await?;
     let holding = other.transaction().await?;
     holding
         .query(
@@ -235,7 +243,7 @@ async fn main() -> Outcome {
         blocked.commit().await.is_err(),
     )?;
     holding.rollback().await?;
-    drop(other);
+    db.release();
     let mut tx = boundary
         .begin(
             &mut client,

@@ -1,6 +1,6 @@
 //! What a reader is handed for one run under one lease, and what it answers.
 use bilibi_authz::SystemScope;
-use bilibi_database::{Error, MutationBoundary, MutationTransaction, Result};
+use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use std::{future::Future, pin::Pin, sync::Arc};
 use tokio::sync::watch;
@@ -10,8 +10,13 @@ pub type ReadFuture<'a> = Pin<Box<dyn Future<Output = Ended> + Send + 'a>>;
 /// `read` holds the connection and handles events until the connection
 /// closes, it fails, or [`Reading::cancelled`] resolves. A takeover may hand a
 /// new owner an event the old one was handling, so effects must be idempotent.
+///
+/// `db` is the reading's unit of work (ADR 36), handed over with no
+/// connection held. Write each event through [`Reading::begin`] on it, then
+/// [`Db::release`] it before waiting for the next event, or the reading keeps
+/// a pooled connection waiting with it.
 pub trait Resident: Send + Sync {
-    fn read<'a>(&'a self, reading: &'a Reading) -> ReadFuture<'a>;
+    fn read<'a>(&'a self, db: &'a mut Db, reading: &'a Reading) -> ReadFuture<'a>;
 }
 pub struct ReaderService(pub Arc<dyn Resident>);
 

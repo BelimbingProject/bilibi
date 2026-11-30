@@ -8,6 +8,7 @@
 use crate::store::Store;
 use crate::{Revision, ScanStatus, WriteResult, REVISION_RECORD};
 use bilibi_authz::SystemScope;
+use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::Notice;
@@ -179,17 +180,17 @@ impl Store<'_> {
     }
 }
 pub(crate) struct ScanJob {
-    pub db: bilibi_database::Db,
     pub documents: std::sync::Arc<crate::Documents>,
 }
 impl bilibi_queue::Handler for ScanJob {
     fn perform<'a>(
         &'a self,
+        db: &'a mut Db,
         execution: &'a bilibi_queue::Execution,
         args: serde_json::Value,
     ) -> bilibi_queue::HandlerFuture<'a> {
         Box::pin(async move {
-            match self.run(execution, &args).await {
+            match self.run(db, execution, &args).await {
                 Ok(true) => bilibi_queue::Outcome::Completed,
                 Ok(false) => bilibi_queue::Outcome::Retry("scan_pending"),
                 Err(
@@ -211,6 +212,7 @@ impl bilibi_queue::Handler for ScanJob {
 impl ScanJob {
     async fn run(
         &self,
+        db: &mut Db,
         execution: &bilibi_queue::Execution,
         args: &serde_json::Value,
     ) -> Result<bool> {
@@ -220,7 +222,7 @@ impl ScanJob {
         }
         let id = args["revision"].as_i64().ok_or(Error::Invalid)?;
         let tenant = scope.tenant();
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let Some(row) = client.query_opt(
             "SELECT f.id,f.company_id,f.subject::text,f.media_public_id,f.content_type FROM core_document_revisions r JOIN core_document_files f ON f.tenant_id=r.tenant_id AND f.id=r.file_id WHERE r.tenant_id=$1 AND r.id=$2 AND r.scan_job_id=$3 AND r.scan_status='pending' AND f.state='attached'",
             &[&tenant,&id,&execution.job_id],
@@ -252,7 +254,7 @@ impl ScanJob {
             let prior = self
                 .documents
                 .artifacts
-                .subject_documents(&client, scope, &crate::files::FILES, &subject)
+                .subject_documents(client, scope, &crate::files::FILES, &subject)
                 .await
                 .map_err(|error| Error::Refused(format!("Artifact recovery failed: {error}")))?;
             if let Some((_, metadata)) = prior.into_iter().find(|(found, metadata)| {
@@ -271,7 +273,7 @@ impl ScanJob {
                     .artifacts
                     .for_owner(scope, company, &crate::files::FILES)
                     .put(
-                        &mut client,
+                        &mut *client,
                         bilibi_artifacts::Reference {
                             subject: subject.clone(),
                             kind: crate::files::FILE_KIND.into(),
@@ -287,7 +289,7 @@ impl ScanJob {
             None
         };
         let mut tx = execution
-            .begin(&mut client, "core.document.scan_settle")
+            .begin(&mut *client, "core.document.scan_settle")
             .await?;
         if status == ScanStatus::Clean {
             self.documents

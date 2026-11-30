@@ -215,7 +215,7 @@ impl Panel {
             ..Card::default()
         })
     }
-    pub(super) async fn view(&mut self, scope: &Scope) -> Result<String> {
+    pub(super) async fn view(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let modal_open = self.attach.is_some() || self.create.is_some();
         let dialog = if let Some(pending) = &self.pending {
             render(ConfirmDialog {
@@ -234,7 +234,7 @@ impl Panel {
         } else if self.attach.is_some() {
             self.attach_modal()?
         } else if self.create.is_some() {
-            self.create_modal(scope).await?
+            self.create_modal(db, scope).await?
         } else {
             Html::EMPTY
         };

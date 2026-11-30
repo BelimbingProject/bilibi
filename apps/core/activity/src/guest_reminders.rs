@@ -61,7 +61,6 @@ inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker {
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: MANAGE }) }
 
 pub(crate) struct GuestReminderJob {
-    pub db: Db,
     pub mailer: Arc<Mailer>,
     pub locales: Arc<bilibi_locale::Locales>,
     pub templates: Arc<bilibi_templates::Templates>,
@@ -70,9 +69,14 @@ pub(crate) struct GuestReminderJob {
     pub authentication: Arc<Authentication>,
 }
 impl Handler for GuestReminderJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
-            match self.run(execution, &args).await {
+            match self.run(db, execution, &args).await {
                 Ok(true) => Outcome::Completed,
                 Ok(false) => Outcome::Retry("guest_reminder_delivery_failed"),
                 // The assignee may no longer see or change the activity.
@@ -93,7 +97,7 @@ impl Handler for GuestReminderJob {
 impl GuestReminderJob {
     /// `Ok(false)` when a message could not be delivered and the job should
     /// try the guests still unreminded again.
-    async fn run(&self, execution: &Execution, args: &Value) -> Result<bool> {
+    async fn run(&self, db: &mut Db, execution: &Execution, args: &Value) -> Result<bool> {
         let scope = execution.scope().ok_or(Error::Unauthorized)?.clone();
         let id = args["activity_id"].as_i64().ok_or(Error::Invalid)?;
         let at: Timestamp = args["at"]
@@ -104,7 +108,7 @@ impl GuestReminderJob {
             .as_i64()
             .and_then(|m| i32::try_from(m).ok())
             .ok_or(Error::Invalid)?;
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let activity = store::get(&**client, &scope, id).await?;
         // A closed activity, or one moved since the reminder was due, is not
         // reminded of: the sweep reminds again at the new time.
@@ -162,6 +166,9 @@ impl GuestReminderJob {
         .await?;
         let mut delivered = true;
         for row in &targets {
+            // Taken again each turn: the mail below returns the connection
+            // while the relay works (ADR 36).
+            let client = db.get_mut().await?;
             let guest: i64 = row.get(0);
             let person = row
                 .get::<_, Option<i64>>(1)
@@ -183,7 +190,7 @@ impl GuestReminderJob {
                 at.as_microsecond()
             );
             if gates().next().is_some()
-                && !allowed(execution, &mut client, &scope, &invitee, &key, guest).await?
+                && !allowed(execution, &mut *client, &scope, &invitee, &key, guest).await?
             {
                 continue;
             }
@@ -194,7 +201,7 @@ impl GuestReminderJob {
             message.reply_to = reply_to.clone();
             if self
                 .mailer
-                .deliver_linked_for(scope.tenant(), &message, activity.join_url.as_deref())
+                .deliver_linked_for(db, scope.tenant(), &message, activity.join_url.as_deref())
                 .await
                 .is_err()
             {
@@ -206,8 +213,9 @@ impl GuestReminderJob {
                 delivered = false;
                 continue;
             }
+            let client = db.get_mut().await?;
             let mut tx = execution
-                .begin(&mut client, "core.activity.guest_reminder")
+                .begin(&mut *client, "core.activity.guest_reminder")
                 .await?;
             let tenant = scope.tenant();
             tx.mutate(move |sql| {

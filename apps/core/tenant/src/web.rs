@@ -108,7 +108,6 @@ fn builtins() -> Vec<BuiltinColumn> {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
-    pub db: Db,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
     pub contracts: Arc<PageContracts>,
@@ -420,16 +419,21 @@ impl TenantsPage {
 
     /// Reopens the Add Tenant dialog an address names (`new=1`) for an actor
     /// who may still create, keeping a draft that is already open.
-    async fn open_from(&mut self, scope: &Scope, query: &HashMap<String, String>) -> Result<()> {
+    async fn open_from(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<()> {
         if query.get(NEW).map(String::as_str) == Some("1")
             && self.create.is_none()
-            && self.create_proof(scope).await?.is_some()
+            && self.create_proof(db, scope).await?.is_some()
         {
             self.create = Some(Draft::default());
         }
         if let Some(id) = params::positive_id(query.get(OWNER).map(String::as_str)) {
             if self.owning.is_none() {
-                if let Ok(draft) = self.owner_dialog(scope, id).await? {
+                if let Ok(draft) = self.owner_dialog(db, scope, id).await? {
                     self.owning = Some(draft);
                 }
             }
@@ -442,16 +446,17 @@ impl TenantsPage {
     /// from the event or the address.
     async fn owner_dialog(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
     ) -> Result<std::result::Result<OwnerDialogDraft, &'static str>> {
-        if self.create_proof(scope).await?.is_none() {
+        if self.create_proof(db, scope).await?.is_none() {
             return Ok(Err(OWNER_DENIED));
         }
         let tenant = match self
             .pages
             .contracts
-            .read(scope, crate::GET, &serde_json::json!({"tenant_id":id}))
+            .read(db, scope, crate::GET, &serde_json::json!({"tenant_id":id}))
             .await
         {
             Ok(value) => value["result"].clone(),
@@ -485,11 +490,11 @@ impl TenantsPage {
 
     /// Whether the actor may create a tenant: operator identity and `CREATE`,
     /// decided by the bound authorizer and logged like any decision.
-    async fn create_proof(&self, scope: &Scope) -> Result<Option<OperatorProof>> {
+    async fn create_proof(&self, db: &Db, scope: &Scope) -> Result<Option<OperatorProof>> {
         match self
             .pages
             .authorization
-            .authorize_operator(scope, bilibi_tenancy::CREATE)
+            .authorize_operator(&**db.get().await?, scope, bilibi_tenancy::CREATE)
             .await
         {
             Ok(proof) => Ok(Some(proof)),
@@ -500,11 +505,11 @@ impl TenantsPage {
 
     /// Whether the actor holds the platform capability `key`, decided by the
     /// bound authorizer and logged like any decision.
-    async fn may(&self, scope: &Scope, key: &str) -> Result<bool> {
+    async fn may(&self, db: &Db, scope: &Scope, key: &str) -> Result<bool> {
         match self
             .pages
             .authorization
-            .authorize_operator(scope, key)
+            .authorize_operator(&**db.get().await?, scope, key)
             .await
         {
             Ok(_) => Ok(true),
@@ -514,8 +519,8 @@ impl TenantsPage {
     }
 
     /// The reader's clock and zone, for the suspension column.
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.pages.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -545,8 +550,8 @@ impl TenantsPage {
         render(InlineEdit { field })
     }
 
-    async fn rename_allowed(&self, scope: &Scope, id: i64) -> Result<bool> {
-        let client = self.pages.db.get().await?;
+    async fn rename_allowed(&self, db: &Db, scope: &Scope, id: i64) -> Result<bool> {
+        let client = db.get().await?;
         match self
             .pages
             .authorization
@@ -564,11 +569,12 @@ impl TenantsPage {
         }
     }
 
-    async fn own_body(&self, scope: &Scope) -> Result<String> {
+    async fn own_body(&self, db: &mut Db, scope: &Scope) -> Result<String> {
         let result = self
             .pages
             .contracts
             .read(
+                db,
                 scope,
                 crate::DETAIL,
                 &serde_json::json!({"tenant_id":scope.tenant()}),
@@ -590,7 +596,7 @@ impl TenantsPage {
                     id,
                     name,
                     tenant["name_version"].as_i64().ok_or(Error::Internal)?,
-                    self.rename_allowed(scope, id).await?,
+                    self.rename_allowed(db, scope, id).await?,
                 )?,
             );
         let mut table = FlexTable::new("own-tenant", columns.flex_columns(), vec![row]);
@@ -821,9 +827,9 @@ impl TenantsPage {
         }))
     }
 
-    async fn body(&mut self, scope: &Scope, rows_changed: bool) -> Result<String> {
-        if !self.may(scope, bilibi_tenancy::LIST).await? {
-            return self.own_body(scope).await;
+    async fn body(&mut self, db: &mut Db, scope: &Scope, rows_changed: bool) -> Result<String> {
+        if !self.may(db, scope, bilibi_tenancy::LIST).await? {
+            return self.own_body(db, scope).await;
         }
         // Preserve the complete directory/parent picker while reading
         // through the bounded search contract in pages of at most 100.
@@ -834,6 +840,7 @@ impl TenantsPage {
                 .pages
                 .contracts
                 .read(
+                    db,
                     scope,
                     LIST,
                     &serde_json::json!({"page":page,"page_size":100}),
@@ -874,15 +881,15 @@ impl TenantsPage {
             }
             page += 1;
         }
-        let can_create = self.create_proof(scope).await?.is_some();
+        let can_create = self.create_proof(db, scope).await?.is_some();
         let may = (
-            self.may(scope, Move::Suspend.capability()).await?,
-            self.may(scope, Move::Reactivate.capability()).await?,
-            self.rename_allowed(scope, scope.tenant()).await?,
+            self.may(db, scope, Move::Suspend.capability()).await?,
+            self.may(db, scope, Move::Reactivate.capability()).await?,
+            self.rename_allowed(db, scope, scope.tenant()).await?,
             can_create,
             self.may(scope, bilibi_tenancy::SETUP).await?,
         );
-        let display = self.display(scope).await?;
+        let display = self.display(db, scope).await?;
         let rows = present(
             &identities,
             self.list.sort_by.as_deref(),
@@ -930,6 +937,7 @@ impl TenantsPage {
     /// One live event. Returns whether the rows changed, so the columns reload.
     async fn event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         value: &serde_json::Value,
@@ -951,7 +959,7 @@ impl TenantsPage {
                     event: "save_field",
                     contract: crate::RENAME,
                 };
-                let read_contract = if self.may(scope, bilibi_tenancy::LIST).await? {
+                let read_contract = if self.may(db, scope, bilibi_tenancy::LIST).await? {
                     crate::GET
                 } else {
                     crate::DETAIL
@@ -961,7 +969,12 @@ impl TenantsPage {
                     let current = match self
                         .pages
                         .contracts
-                        .read(scope, read_contract, &serde_json::json!({"tenant_id":id}))
+                        .read(
+                            db,
+                            scope,
+                            read_contract,
+                            &serde_json::json!({"tenant_id":id}),
+                        )
                         .await
                     {
                         Ok(value) => value,
@@ -979,6 +992,7 @@ impl TenantsPage {
                         .pages
                         .contracts
                         .submit(
+                            db,
                             &call,
                             serde_json::json!({"tenant_id":id,"name":submitted,"version":version}),
                         )
@@ -1049,7 +1063,7 @@ impl TenantsPage {
                 }
             }
             "show_create" => {
-                if self.create_proof(scope).await?.is_some() {
+                if self.create_proof(db, scope).await?.is_some() {
                     self.create = Some(Draft::default());
                 } else {
                     self.flash(StatusKind::Error, DENIED);
@@ -1062,7 +1076,7 @@ impl TenantsPage {
             }
             "request_owner" => {
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
-                match self.owner_dialog(scope, id).await? {
+                match self.owner_dialog(db, scope, id).await? {
                     Ok(draft) => {
                         self.owning = Some(draft);
                         Ok(false)
@@ -1099,7 +1113,7 @@ impl TenantsPage {
                     contract: ADD_OWNER,
                 };
                 let input = serde_json::json!({"tenant_id":draft.id,"owner_email":email});
-                match self.pages.contracts.submit(&call, input).await {
+                match self.pages.contracts.submit(db, &call, input).await {
                     Ok(result) => {
                         let (done, own) = outcome(scope, &draft.name, &result)
                             .unwrap_or_else(|| ("The owner was chosen.".into(), true));
@@ -1154,7 +1168,7 @@ impl TenantsPage {
                     Move::Reactivate
                 };
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
-                if !self.may(scope, change.capability()).await? {
+                if !self.may(db, scope, change.capability()).await? {
                     self.flash(StatusKind::Error, MOVE_DENIED);
                     return Ok(false);
                 }
@@ -1163,7 +1177,7 @@ impl TenantsPage {
                 let result = self
                     .pages
                     .contracts
-                    .read(scope, crate::GET, &serde_json::json!({"tenant_id":id}))
+                    .read(db, scope, crate::GET, &serde_json::json!({"tenant_id":id}))
                     .await;
                 let tenant = match result {
                     Ok(value) => value["result"].clone(),
@@ -1229,7 +1243,7 @@ impl TenantsPage {
                     Move::Suspend => format!("{} is suspended.", draft.name),
                     Move::Reactivate => format!("{} is active again.", draft.name),
                 };
-                match self.pages.contracts.submit(&call, input).await {
+                match self.pages.contracts.submit(db, &call, input).await {
                     Ok(_) => {
                         self.moving = None;
                         self.flash(StatusKind::Success, done);
@@ -1265,7 +1279,7 @@ impl TenantsPage {
                 }
             }
             "create" => {
-                let Some(_) = self.create_proof(scope).await? else {
+                let Some(_) = self.create_proof(db, scope).await? else {
                     self.flash(StatusKind::Error, DENIED);
                     return Ok(false);
                 };
@@ -1323,7 +1337,7 @@ impl TenantsPage {
                     event: "create",
                     contract: CREATE,
                 };
-                match self.pages.contracts.submit(&call, input).await {
+                match self.pages.contracts.submit(db, &call, input).await {
                     Ok(result) => {
                         let (message, own) = match outcome(scope, &draft.name, &result) {
                             Some((done, own)) => (format!("Tenant and companies created. {done}"), own),
@@ -1377,8 +1391,8 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             let mut page = TenantsPage::new(self, request.query)?;
-            page.open_from(scope, request.query).await?;
-            let html = page.body(scope, true).await?;
+            page.open_from(request.db, scope, request.query).await?;
+            let html = page.body(request.db, scope, true).await?;
             Ok(PageBody {
                 html,
                 live: true,
@@ -1393,7 +1407,7 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             let mut page = TenantsPage::new(self, request.query)?;
-            page.open_from(scope, request.query).await?;
+            page.open_from(request.db, scope, request.query).await?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(page);
             Ok(Some(state))
         })
@@ -1408,14 +1422,15 @@ impl LiveState<Scope, Error> for TenantsPage {
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
-                    self.open_from(request.scope, values).await?;
+                    self.open_from(request.db, request.scope, values).await?;
                     true
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             };
-            let html = self.body(request.scope, rows_changed).await?;
+            let html = self.body(request.db, request.scope, rows_changed).await?;
             if std::mem::take(&mut self.reload) {
                 return Ok(LiveBody {
                     redirect: Some("/tenancy/tenants".into()),

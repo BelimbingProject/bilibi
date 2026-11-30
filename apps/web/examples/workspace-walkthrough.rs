@@ -7,7 +7,7 @@ use bilibi_agent_api::{
     Registry, Reviews,
 };
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Db, Error};
+use bilibi_database::{Db, Error};
 use bilibi_step_up::StepUp;
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{PageRequest, PageService};
@@ -44,7 +44,6 @@ impl PlanAuthority for Authority<'_> {
 }
 
 struct Connector<'a> {
-    db: &'a Db,
     scope: &'a Scope,
     authority: &'a Authority<'a>,
     registry: &'a Registry,
@@ -53,14 +52,14 @@ struct Connector<'a> {
     reviews: &'a Reviews,
 }
 impl Connector<'_> {
-    async fn call(&self, name: &str, arguments: Value) -> Result<Value> {
+    async fn call(&self, db: &mut Db, name: &str, arguments: Value) -> Result<Value> {
         let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":name,"arguments":arguments}});
         let result = mcp::dispatch(
+            db,
             self.registry,
             self.plans,
             Some(Session {
-                db: self.db,
                 scope: self.scope,
                 authority: self.authority,
                 step_up: self.step_up,
@@ -77,27 +76,28 @@ impl Connector<'_> {
         }
         Ok(reply["result"]["structuredContent"].clone())
     }
-    async fn read(&self, key: &str) -> Result<Value> {
+    async fn read(&self, db: &mut Db, key: &str) -> Result<Value> {
         let answer = self
-            .call("read", json!({"key":key,"input":{}}))
+            .call(db, "read", json!({"key":key,"input":{}}))
             .await
             .map_err(|error| format!("{key}: {error}"))?;
         Ok(answer["result"].clone())
     }
-    async fn plan(&self, operations: &Value) -> Result<Value> {
-        self.call("plan", json!({"operations":operations})).await
+    async fn plan(&self, db: &mut Db, operations: &Value) -> Result<Value> {
+        self.call(db, "plan", json!({"operations":operations}))
+            .await
     }
-    async fn commit(&self, operations: &Value) -> Result<()> {
-        self.call("commit", json!({"operations":operations}))
+    async fn commit(&self, db: &mut Db, operations: &Value) -> Result<()> {
+        self.call(db, "commit", json!({"operations":operations}))
             .await?;
         Ok(())
     }
-    async fn write(&self, operations: &Value) -> Result<()> {
-        let preview = self.plan(operations).await?;
+    async fn write(&self, db: &mut Db, operations: &Value) -> Result<()> {
+        let preview = self.plan(db, operations).await?;
         if preview["valid"] != true {
             return Err(format!("workspace plan was refused: {}", preview["results"]).into());
         }
-        self.commit(operations).await
+        self.commit(db, operations).await
     }
 }
 
@@ -106,10 +106,12 @@ async fn main() -> Result<()> {
     if std::env::var("BILIBI_WORKSPACE_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_WORKSPACE_DEMO=disposable on a disposable database".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_web::modules()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     {
         // Add the two desks this specimen needs. The common fixture gives the
         // manager a desk but leaves the viewer unlinked and the AI account without one.
@@ -130,32 +132,40 @@ async fn main() -> Result<()> {
             )
             .await?;
     }
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35572")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35572")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let login = app
         .user
-        .login("ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    let browser = app.security.guard(&login.token).await?;
+    let browser = app.security.guard(db, &login.token).await?;
     let viewer = app
         .user
-        .login("viewer@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "viewer@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let viewer = app.security.guard(&viewer.token).await?;
+    let viewer = app.security.guard(db, &viewer.token).await?;
     let manager = app
         .user
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let manager = app.security.guard(&manager.token).await?;
+    let manager = app.security.guard(db, &manager.token).await?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let device = access
-        .start_device(CLIENT_ID, "Workspace walkthrough")
+        .start_device(db, CLIENT_ID, "Workspace walkthrough")
         .await?;
     access
-        .decide(&browser, &device.user_code, Decision::Approve)
+        .decide(db, &browser, &device.user_code, Decision::Approve)
         .await?;
     {
         // Poll immediately in this disposable database without sleeping.
@@ -167,9 +177,11 @@ async fn main() -> Result<()> {
             )
             .await?;
     }
-    let tokens = access.exchange(CLIENT_ID, &device.device_code).await?;
-    let claims = access.authenticate(&tokens.access_token, None).await?;
-    let scope = access.seal(&claims, "workspace-walkthrough", None).await?;
+    let tokens = access.exchange(db, CLIENT_ID, &device.device_code).await?;
+    let claims = access.authenticate(db, &tokens.access_token, None).await?;
+    let scope = access
+        .seal(db, &claims, "workspace-walkthrough", None)
+        .await?;
     let authority = Authority {
         access: &access,
         claims,
@@ -182,7 +194,6 @@ async fn main() -> Result<()> {
         .services
         .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let connector = Connector {
-        db: &db,
         scope: &scope,
         authority: &authority,
         registry: &registry,
@@ -191,37 +202,41 @@ async fn main() -> Result<()> {
         reviews: &reviews,
     };
 
-    let managed = connector.read("base.tiling.manage").await?;
+    let managed = connector.read(db, "base.tiling.manage").await?;
     let company = &managed["company_id"];
     assert_eq!(managed["layouts"], json!([]));
     let tree = "h.5(/companies,/system/sessions)";
     let publish = json!([{"key":"base.tiling.publish","input":{
         "company_id":company,"label":"Service desk","slug":"service-desk","tree":tree,"roles":["viewer"],"version":""
     }}]);
-    assert_eq!(connector.plan(&publish).await?["valid"], true);
+    assert_eq!(connector.plan(db, &publish).await?["valid"], true);
     let mut wrong_slug = publish.clone();
     wrong_slug[0]["input"]["slug"] = json!("service-desk-2");
-    assert_eq!(connector.plan(&wrong_slug).await?["valid"], false);
+    assert_eq!(connector.plan(db, &wrong_slug).await?["valid"], false);
     let mut unserved_tile = publish.clone();
     unserved_tile[0]["input"]["tree"] = json!("h.5(/companies,/workspace-route-typo)");
-    assert_eq!(connector.plan(&unserved_tile).await?["valid"], false);
+    assert_eq!(connector.plan(db, &unserved_tile).await?["valid"], false);
 
     assert_eq!(
-        connector.read("base.tiling.manage").await?["layouts"],
+        connector.read(db, "base.tiling.manage").await?["layouts"],
         json!([])
     );
-    connector.commit(&publish).await?;
-    assert_eq!(connector.plan(&publish).await?["valid"], false);
-    let visible = pages.read(&viewer, "base.tiling.read", &json!({})).await?;
+    connector.commit(db, &publish).await?;
+    assert_eq!(connector.plan(db, &publish).await?["valid"], false);
+    let visible = pages
+        .read(db, &viewer, "base.tiling.read", &json!({}))
+        .await?;
     assert_eq!(visible["result"]["layouts"][0]["tree"], tree);
     assert_eq!(
         visible["result"]["layouts"][0]["url"],
         "/workspace/shared/service-desk"
     );
-    let hidden = pages.read(&manager, "base.tiling.read", &json!({})).await?;
+    let hidden = pages
+        .read(db, &manager, "base.tiling.read", &json!({}))
+        .await?;
     assert_eq!(hidden["result"]["layouts"], json!([]));
     assert!(pages
-        .read(&viewer, "base.tiling.manage", &json!({}))
+        .read(db, &viewer, "base.tiling.manage", &json!({}))
         .await
         .is_err());
     let workspace = app
@@ -232,6 +247,7 @@ async fn main() -> Result<()> {
     let page = workspace
         .0
         .render(PageRequest {
+            db,
             operation: "index",
             scope: Some(&viewer),
             path: &path,
@@ -246,11 +262,11 @@ async fn main() -> Result<()> {
     let unknown = json!([{"key":"base.tiling.publish","input":{
         "company_id":company,"label":"Unknown audience","slug":"unknown-audience","tree":tree,"roles":["not_a_role"],"version":""
     }}]);
-    assert_eq!(connector.plan(&unknown).await?["valid"], false);
+    assert_eq!(connector.plan(db, &unknown).await?["valid"], false);
 
-    let pins = connector.read("core.user.pins.read").await?;
-    let landing = connector.read("core.user.landing.read").await?;
-    let dashboard = connector.read("base.dashboard_agent.read").await?;
+    let pins = connector.read(db, "core.user.pins.read").await?;
+    let landing = connector.read(db, "core.user.landing.read").await?;
+    let dashboard = connector.read(db, "base.dashboard_agent.read").await?;
     let menu = landing["pages"]
         .as_array()
         .ok_or("no landing choices")?
@@ -270,14 +286,14 @@ async fn main() -> Result<()> {
         {"key":"base.dashboard_agent.set","input":{"version":dashboard["grid"]["version"],"region":"grid","entry_ids":[]}},
         {"key":"base.dashboard_agent.set","input":{"version":dashboard["sections"]["version"],"region":"sections","entry_ids":[]}}
     ]);
-    connector.write(&proposed).await?;
-    let pins = connector.read("core.user.pins.read").await?;
-    let landing = connector.read("core.user.landing.read").await?;
-    let dashboard = connector.read("base.dashboard_agent.read").await?;
+    connector.write(db, &proposed).await?;
+    let pins = connector.read(db, "core.user.pins.read").await?;
+    let landing = connector.read(db, "core.user.landing.read").await?;
+    let dashboard = connector.read(db, "base.dashboard_agent.read").await?;
     assert_eq!(pins["pins"][0]["label"], "Service desk");
     assert_eq!(landing["menu_id"], menu["id"]);
     assert_eq!(
-        app.user.landing_route(&login.token).await?,
+        app.user.landing_route(db, &login.token).await?,
         Some("/companies".into())
     );
     assert_eq!(dashboard["grid"]["placed"], json!([]));
@@ -285,24 +301,24 @@ async fn main() -> Result<()> {
     assert_eq!(dashboard["sections"]["customised"], true);
     assert_eq!(
         pages
-            .read(&viewer, "core.user.pins.read", &json!({}))
+            .read(db, &viewer, "core.user.pins.read", &json!({}))
             .await?["result"]["pins"],
         json!([])
     );
     assert_eq!(
         pages
-            .read(&viewer, "core.user.landing.read", &json!({}))
+            .read(db, &viewer, "core.user.landing.read", &json!({}))
             .await?["result"]["menu_id"],
         ""
     );
     assert_eq!(
         pages
-            .read(&viewer, "base.dashboard_agent.read", &json!({}))
+            .read(db, &viewer, "base.dashboard_agent.read", &json!({}))
             .await?["result"]["grid"]["customised"],
         false
     );
 
-    let managed = connector.read("base.tiling.manage").await?;
+    let managed = connector.read(db, "base.tiling.manage").await?;
     let saved = &managed["layouts"][0];
     let restore = json!([
         {"key":"base.tiling.withdraw","input":{"company_id":company,"slug":saved["slug"],"version":saved["version"]}},
@@ -311,21 +327,21 @@ async fn main() -> Result<()> {
         {"key":"base.dashboard_agent.restore","input":{"version":dashboard["grid"]["version"],"region":"grid"}},
         {"key":"base.dashboard_agent.restore","input":{"version":dashboard["sections"]["version"],"region":"sections"}}
     ]);
-    connector.write(&restore).await?;
+    connector.write(db, &restore).await?;
     assert_eq!(
-        connector.read("base.tiling.manage").await?["layouts"],
+        connector.read(db, "base.tiling.manage").await?["layouts"],
         json!([])
     );
     assert_eq!(
-        connector.read("core.user.pins.read").await?["pins"],
+        connector.read(db, "core.user.pins.read").await?["pins"],
         json!([])
     );
     assert_eq!(
-        connector.read("core.user.landing.read").await?["menu_id"],
+        connector.read(db, "core.user.landing.read").await?["menu_id"],
         ""
     );
     assert_eq!(
-        connector.read("base.dashboard_agent.read").await?["grid"]["placed"],
+        connector.read(db, "base.dashboard_agent.read").await?["grid"]["placed"],
         dashboard["grid"]["default"]
     );
     let client = db.get().await?;

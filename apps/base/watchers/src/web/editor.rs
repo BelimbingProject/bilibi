@@ -82,10 +82,14 @@ fn humanise(key: &str) -> String {
         .unwrap_or_default()
 }
 impl Vocab {
-    async fn load(pages: &Pages, scope: &Scope) -> std::result::Result<Self, ContractError> {
+    async fn load(
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+    ) -> std::result::Result<Self, ContractError> {
         let reply = pages
             .contracts
-            .read(scope, "base.watchers.vocabulary", &json!({}))
+            .read(db, scope, "base.watchers.vocabulary", &json!({}))
             .await?;
         let data = reply.get("result").unwrap_or(&reply);
         let triggers = data["triggers"]
@@ -505,6 +509,7 @@ impl Editor {
     /// Applies one editor event. `Open` keeps the editor on screen; the
     /// editor is closed (`*editor = None`) on cancel or after a save.
     pub(super) async fn event(
+        db: &mut Db,
         editor: &mut Option<Editor>,
         pages: &Pages,
         call: Call<'_>,
@@ -515,7 +520,7 @@ impl Editor {
             return Ok(Outcome::Open);
         };
         current.flash = None;
-        let vocab = match Vocab::load(pages, call.scope).await {
+        let vocab = match Vocab::load(db, pages, call.scope).await {
             Ok(vocab) => vocab.observing(&current.trigger, current.observe.as_ref()),
             Err(ContractError::Backend(error)) => return Err(error),
             Err(_) => {
@@ -658,7 +663,7 @@ impl Editor {
                     ..call
                 };
                 current.reviewed = None;
-                match pages.contracts.preview(&call, input).await {
+                match pages.contracts.preview(db, &call, input).await {
                     Ok(reply) => {
                         let first = &reply["results"][0];
                         if first["valid"] == true {
@@ -698,7 +703,7 @@ impl Editor {
                     event: kind,
                     ..call
                 };
-                match pages.contracts.commit(&call, input).await {
+                match pages.contracts.commit(db, &call, input).await {
                     Ok(reply) => {
                         let outer = &reply["results"][0]["result"];
                         let result = if outer["watcher_id"].is_null() {
@@ -1217,8 +1222,8 @@ impl Editor {
         }
     }
 
-    pub(super) async fn dialog(&self, pages: &Pages, scope: &Scope) -> Result<Html> {
-        let vocab = match Vocab::load(pages, scope).await {
+    pub(super) async fn dialog(&self, db: &mut Db, pages: &Pages, scope: &Scope) -> Result<Html> {
+        let vocab = match Vocab::load(db, pages, scope).await {
             Ok(vocab) => vocab.observing(&self.trigger, self.observe.as_ref()),
             Err(ContractError::Backend(error)) => return Err(error),
             Err(_) => return Ok(Html::EMPTY),

@@ -106,7 +106,6 @@ static VALUES_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub lists: Arc<PickLists>,
     pub contracts: Arc<PageContracts>,
 }
@@ -271,9 +270,9 @@ impl Index {
         }
         Ok(())
     }
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         let standing = Standing::load(&**client, scope).await?;
         let search = self.state.search.to_lowercase();
         let mut all = Vec::new();
@@ -499,8 +498,8 @@ impl Values {
     fn value(&self, code: &str) -> Option<&PickValue> {
         self.values.iter().find(|value| value.code == code)
     }
-    async fn reload(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.pages.db.get().await?;
+    async fn reload(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         self.values = self
             .pages
             .lists
@@ -525,11 +524,12 @@ impl Values {
     /// A confirmed or one-click write: its outcome is the page's flash.
     async fn submit(
         &mut self,
+        db: &mut Db,
         call: Call<'_>,
         input: Value,
         done: impl Into<String>,
     ) -> Result<()> {
-        let result = self.pages.contracts.submit(&call, input).await;
+        let result = self.pages.contracts.submit(db, &call, input).await;
         self.flash = Some(match outcome(result)? {
             Ok(()) => (StatusKind::Success, done.into()),
             Err(message) => (StatusKind::Error, message),
@@ -537,7 +537,13 @@ impl Values {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let key = self.list.key;
         self.notice.clear();
@@ -575,6 +581,7 @@ impl Values {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &Self::call(scope, credential, "create", "base.picklists.value.create"),
                         input,
                     )
@@ -665,6 +672,7 @@ impl Values {
                     .pages
                     .contracts
                     .submit(
+                        db,
                         &Self::call(
                             scope,
                             credential,
@@ -712,6 +720,7 @@ impl Values {
                 };
                 codes.swap(at, to);
                 self.submit(
+                    db,
                     Self::call(scope, credential, event, "base.picklists.value.reorder"),
                     json!({"list": key, "codes": codes}),
                     "The order was saved.",
@@ -721,6 +730,7 @@ impl Values {
             "make_default" => {
                 let code = get("key").unwrap_or_default().to_owned();
                 self.submit(
+                    db,
                     Self::call(
                         scope,
                         credential,
@@ -734,6 +744,7 @@ impl Values {
             }
             "clear_default" => {
                 self.submit(
+                    db,
                     Self::call(
                         scope,
                         credential,
@@ -777,6 +788,7 @@ impl Values {
                     return Err(Error::Invalid);
                 }
                 self.submit(
+                    db,
                     Self::call(scope, credential, event, contract),
                     json!({"list": key, "code": value.code, "version": value.version}),
                     done,
@@ -810,17 +822,15 @@ impl Values {
         inline
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        let pages = self.pages.clone();
+    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let list = self.list;
-        let client = pages.db.get().await?;
+        let client = db.get().await?;
         let standing = Standing::load(&**client, scope).await?;
         if !standing.sees(list) {
             return Err(Error::Forbidden);
         }
         let edits = standing.edits(list, home(&**client, scope, list).await?);
-        drop(client);
-        self.reload(scope).await?;
+        self.reload(db, scope).await?;
         let language = self.language().map(str::to_owned);
         let all_status = self.state.filters.get("status").is_some_and(|s| s == "all");
         let search = self.state.search.to_lowercase();
@@ -1031,7 +1041,7 @@ impl Values {
                 confirm_event: "restore",
                 cancel_event: "cancel_confirm",
             })?,
-            (None, Some(draft)) => self.new_dialog(scope, draft).await?,
+            (None, Some(draft)) => self.new_dialog(db, scope, draft).await?,
             (None, None) => Html::EMPTY,
         };
         View {
@@ -1102,10 +1112,10 @@ impl Values {
     /// parent: curation has no chosen ancestor, so a list two levels down
     /// would get no options. When the parent list is itself dependent, each
     /// option names its own parents, so equal labels stay apart.
-    async fn parent_options(&self, scope: &Scope, parent: &str) -> Result<Vec<Choice>> {
+    async fn parent_options(&self, db: &Db, scope: &Scope, parent: &str) -> Result<Vec<Choice>> {
         let lists = &self.pages.lists;
         let parent = lists.list(parent)?;
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let language = lists.language(&**client, scope).await?;
         let above: HashMap<String, String> = match parent.parent {
             Some(grandparent) => lists
@@ -1136,7 +1146,7 @@ impl Values {
             .collect())
     }
 
-    async fn new_dialog(&self, scope: &Scope, draft: &Draft) -> Result<Html> {
+    async fn new_dialog(&self, db: &Db, scope: &Scope, draft: &Draft) -> Result<Html> {
         let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
         let errors = |key: &str| draft.errors.get(key).cloned().unwrap_or_default();
         let mut body = Html::EMPTY;
@@ -1160,7 +1170,7 @@ impl Values {
                 .required(),
         )?);
         if let Some(parent) = self.list.parent {
-            let options = self.parent_options(scope, parent).await?;
+            let options = self.parent_options(db, scope, parent).await?;
             body.push(&render(
                 Field::in_form("value", "parent")
                     .id("picklist-new-parent")
@@ -1235,7 +1245,7 @@ impl LiveState<Scope, Error> for Index {
                 }
                 LiveInput::Event(value) => self.event(value)?,
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -1257,10 +1267,11 @@ impl LiveState<Scope, Error> for Values {
                         .map_err(|_| Error::Internal)?
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.scope, request.credential, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
-            let html = self.render(request.scope).await?;
+            let html = self.render(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
@@ -1297,7 +1308,7 @@ impl Page<Scope, Error> for Pages {
             let (html, title) = match request.operation {
                 "index" => (
                     Index::new(self.clone(), request.query, request.framed)?
-                        .render(scope)
+                        .render(request.db, scope)
                         .await?,
                     None,
                 ),
@@ -1305,7 +1316,7 @@ impl Page<Scope, Error> for Pages {
                     let list = self.list(&request)?;
                     (
                         Values::new(self.clone(), list, request.query)?
-                            .render(scope)
+                            .render(request.db, scope)
                             .await?,
                         Some(list.label.to_owned()),
                     )

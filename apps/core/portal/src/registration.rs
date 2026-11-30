@@ -14,6 +14,7 @@ use crate::{
     MANAGE, REGISTRATION_DAYS_KEY, VIEW,
 };
 use bilibi_authz::authorize_key;
+use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, MutationTransaction, Result};
 use bilibi_mail::{Address, Message};
 use bilibi_party_ids::{AffiliationId, PersonId};
@@ -127,12 +128,12 @@ impl PortalService {
     /// requests for an account; its register page answers 404 otherwise.
     pub async fn registration_site(
         &self,
+        db: &Db,
         site: &bilibi_public::PublicScope,
     ) -> Result<Option<Site>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let found = open_site(&**client, site).await?;
-        drop(client);
-        Ok(self.with_logo(found).await)
+        Ok(self.with_logo(db, found).await)
     }
 
     /// Takes a request for an account and emails its verification link,
@@ -142,13 +143,14 @@ impl PortalService {
     /// replaced. The caller answers the same in every case.
     pub async fn register(
         &self,
+        db: &mut Db,
         public: &bilibi_public::PublicScope,
         name: &str,
         email: &str,
         company: &str,
         sender: &str,
     ) -> std::result::Result<(), RegisterError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let Some(site) = open_site(&**client, public).await? else {
             return Err(RegisterError::Closed);
         };
@@ -190,11 +192,11 @@ impl PortalService {
         let token = new_token()?;
         let hash = digest(&token);
         let tenant = site.tenant;
-        self.purge_expired(&mut client, tenant, &email).await?;
+        self.purge_expired(&mut *client, tenant, &email).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, PRINCIPAL, "core.portal.registration.request"),
             )
             .await?;
@@ -234,19 +236,22 @@ impl PortalService {
             wording["subject"].clone(),
             crate::wording::around_link(&wording, &link),
         );
-        let mailer = self.mailer.clone();
+        let (mailer, background) = (self.mailer.clone(), self.background.clone());
         tx.after_commit(move || {
-            tokio::spawn(async move {
-                if let Err(error) = mailer
-                    .deliver_linked_for(tenant, &message, Some(&link))
-                    .await
-                {
-                    bilibi_module_registry::server_log!(
-                        Warning,
-                        "mail: a registration verification was not delivered: {error}"
-                    );
-                }
-            });
+            background.spawn(
+                "a registration verification email",
+                move |mut db| async move {
+                    if let Err(error) = mailer
+                        .deliver_linked_for(&mut db, tenant, &message, Some(&link))
+                        .await
+                    {
+                        bilibi_module_registry::server_log!(
+                            Warning,
+                            "mail: a registration verification was not delivered: {error}"
+                        );
+                    }
+                },
+            );
         });
         tx.commit().await?;
         Ok(())
@@ -330,13 +335,14 @@ impl PortalService {
     /// open, for its page; unknown, used and expired links are all `false`.
     pub async fn verification_open(
         &self,
+        db: &Db,
         public: &bilibi_public::PublicScope,
         token: &str,
     ) -> Result<bool> {
         if !token_shaped(token) {
             return Ok(false);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         let Some(site) = open_site(&**client, public).await? else {
             return Ok(false);
         };
@@ -351,11 +357,16 @@ impl PortalService {
 
     /// Confirms the address of the request a link names: it then waits for
     /// staff and no longer expires. A link works once.
-    pub async fn verify(&self, public: &bilibi_public::PublicScope, token: &str) -> Result<bool> {
+    pub async fn verify(
+        &self,
+        db: &mut Db,
+        public: &bilibi_public::PublicScope,
+        token: &str,
+    ) -> Result<bool> {
         if !token_shaped(token) {
             return Ok(false);
         }
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let Some(site) = open_site(&**client, public).await? else {
             return Ok(false);
         };
@@ -364,7 +375,7 @@ impl PortalService {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                &mut *client,
                 Context::system(tenant, PRINCIPAL, "core.portal.registration.verify"),
             )
             .await?;

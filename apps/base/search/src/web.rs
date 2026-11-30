@@ -127,7 +127,6 @@ impl Answer {
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
-    db: Db,
     search: Arc<Search>,
     contracts: Arc<PageContracts>,
     display: Arc<DisplayPolicy>,
@@ -136,14 +135,12 @@ pub struct Pages {
 
 impl Pages {
     pub fn new(
-        db: Db,
         search: Arc<Search>,
         contracts: Arc<PageContracts>,
         display: Arc<DisplayPolicy>,
         locales: Arc<Locales>,
     ) -> Self {
         Self {
-            db,
             search,
             contracts,
             display,
@@ -152,10 +149,10 @@ impl Pages {
     }
 
     /// One search through the contract, its answer read back into hits.
-    async fn found(&self, scope: &Scope, input: Value) -> Result<Found> {
+    async fn found(&self, db: &mut Db, scope: &Scope, input: Value) -> Result<Found> {
         let mut reply = self
             .contracts
-            .read(scope, RECORDS, &input)
+            .read(db, scope, RECORDS, &input)
             .await
             .map_err(|error| match error {
                 ContractError::Backend(error) => error,
@@ -167,8 +164,8 @@ impl Pages {
         answer.found(&self.search)
     }
 
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display.display(&**client, scope, None, locale).await
     }
@@ -176,9 +173,9 @@ impl Pages {
     /// The records panel for `query` (none on a first render): what the
     /// search box shows between Pages and Account. A person who may not
     /// search records gets the panel's root, empty and hidden.
-    async fn records(&self, scope: &Scope, query: Option<&str>) -> Result<String> {
+    async fn records(&self, db: &mut Db, scope: &Scope, query: Option<&str>) -> Result<String> {
         let off = || render(SearchRecords::default()).map(|html| html.to_string());
-        let Some(min_chars) = self.search.offered(scope).await? else {
+        let Some(min_chars) = self.search.offered(db, scope).await? else {
             return off();
         };
         // Echo the query as the search box sent it, so it can tell this
@@ -192,7 +189,7 @@ impl Pages {
             Found::default()
         } else {
             match self
-                .found(scope, json!({"q": query, "mode": "suggest"}))
+                .found(db, scope, json!({"q": query, "mode": "suggest"}))
                 .await
             {
                 Ok(found) => found,
@@ -255,14 +252,14 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let html = match request.operation {
-                "records" => self.records(scope, None).await?,
+                "records" => self.records(request.db, scope, None).await?,
                 "results" => {
                     Results::new(self.clone(), request.query, request.framed)?
-                        .view(scope)
+                        .view(request.db, scope)
                         .await?
                         .html
                 }
-                "preferences" => preferences(self, scope, false).await?,
+                "preferences" => preferences(request.db, self, scope, false).await?,
                 _ => return Err(Error::NotFound),
             };
             Ok(PageBody {
@@ -314,13 +311,15 @@ impl LiveState<Scope, Error> for Records {
                 // afresh, so a revoked kind leaves on the next keystroke.
                 LiveInput::Refresh => match self.html.clone() {
                     Some(html) => html,
-                    None => self.pages.records(request.scope, None).await?,
+                    None => self.pages.records(request.db, request.scope, None).await?,
                 },
                 LiveInput::Params(_) => return Err(Error::Invalid),
                 LiveInput::Event(value) => {
                     let RecordsEvent::Query { q } =
                         RecordsEvent::deserialize(value).map_err(|_| Error::Invalid)?;
-                    self.pages.records(request.scope, Some(&q)).await?
+                    self.pages
+                        .records(request.db, request.scope, Some(&q))
+                        .await?
                 }
             };
             self.html = Some(html.clone());
@@ -444,7 +443,7 @@ impl Results {
         Some(self.list.filters["kind"].as_str()).filter(|kind| *kind != "all")
     }
 
-    async fn find(&self, scope: &Scope) -> Result<Found> {
+    async fn find(&self, db: &mut Db, scope: &Scope) -> Result<Found> {
         // A page past the operation's last reads that one; the view then
         // clamps to the real last page.
         let input = json!({
@@ -453,7 +452,7 @@ impl Results {
             "page": self.list.page.min(MAX_PAGE),
             "page_size": self.list.page_size,
         });
-        self.pages.found(scope, input).await
+        self.pages.found(db, scope, input).await
     }
 
     fn row(&self, display: &DisplayContext, hit: &Hit) -> Result<FlexRow> {
@@ -485,16 +484,16 @@ impl Results {
         Ok(row)
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let mut found = self.find(scope).await?;
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        let mut found = self.find(db, scope).await?;
         let total = found.total(self.kind());
         if self
             .list
             .clamp_to_last_page(total.div_ceil(self.list.page_size), true)
         {
-            found = self.find(scope).await?;
+            found = self.find(db, scope).await?;
         }
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let mut body = render(Header {
             title: Html::text("Search"),
             ..Header::default()
@@ -610,7 +609,7 @@ impl LiveState<Scope, Error> for Results {
                     _ => return Err(Error::Invalid),
                 },
             }
-            self.view(request.scope).await
+            self.view(request.db, request.scope).await
         })
     }
 }
@@ -630,8 +629,8 @@ struct PreferencesView {
 
 /// The person's Search tab: a tick for each kind they may search, kept as
 /// they change it.
-async fn preferences(pages: &Pages, scope: &Scope, saved: bool) -> Result<String> {
-    let body = match pages.search.preferences(scope).await {
+async fn preferences(db: &mut Db, pages: &Pages, scope: &Scope, saved: bool) -> Result<String> {
+    let body = match pages.search.preferences(db, scope).await {
         Err(Error::Forbidden) => render(Card {
             id: "search-preferences",
             inner_class: "px-2 py-8",
@@ -719,7 +718,12 @@ impl LiveState<Scope, Error> for Preferences {
                                 .filter(|(_, ticked)| ticked == "true")
                                 .map(|(kind, _)| kind)
                                 .collect();
-                        match self.pages.search.keep(request.scope, &shown).await {
+                        match self
+                            .pages
+                            .search
+                            .keep(request.db, request.scope, &shown)
+                            .await
+                        {
                             Ok(()) => {
                                 self.saved = true;
                                 notice = SAVED.into();
@@ -734,7 +738,7 @@ impl LiveState<Scope, Error> for Preferences {
                 },
             }
             Ok(LiveBody {
-                html: preferences(&self.pages, request.scope, self.saved).await?,
+                html: preferences(request.db, &self.pages, request.scope, self.saved).await?,
                 notice,
                 ..LiveBody::default()
             })

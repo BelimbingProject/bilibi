@@ -41,7 +41,6 @@ fn publish(tx: &mut MutationTransaction<'_>, tenant: i64, affiliation: &Affiliat
 }
 
 pub struct AffiliationService {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     authentication: Arc<Authentication>,
 }
@@ -60,21 +59,26 @@ impl AffiliationService {
         // Keeps the impersonator and agent facet the edge sealed.
         self.authentication.reprove(client, scope).await
     }
-    pub async fn read(&self, scope: &Scope, id: AffiliationId) -> Result<Affiliation> {
-        let client = self.db.get().await?;
+    pub async fn read(&self, db: &Db, scope: &Scope, id: AffiliationId) -> Result<Affiliation> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         identity::read(&**client, &scope, id).await
     }
-    pub async fn search(&self, scope: &Scope, query: &Search) -> Result<Page> {
-        let client = self.db.get().await?;
+    pub async fn search(&self, db: &Db, scope: &Scope, query: &Search) -> Result<Page> {
+        let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
         identity::search(&**client, &scope, query).await
     }
-    pub async fn create(&self, scope: &Scope, input: &AffiliationInput) -> Result<Affiliation> {
-        let mut client = self.db.get().await?;
+    pub async fn create(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        input: &AffiliationInput,
+    ) -> Result<Affiliation> {
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("affiliation.create"))
+            .begin(&mut *client, scope.mutation_context("affiliation.create"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let result = identity::create(&mut tx, &scope, input).await?;
@@ -105,14 +109,15 @@ impl AffiliationService {
     }
     pub async fn update(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: AffiliationId,
         update: &Update,
     ) -> Result<Affiliation> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("affiliation.update"))
+            .begin(&mut *client, scope.mutation_context("affiliation.update"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let result = identity::update(&mut tx, &scope, id, update).await?;
@@ -121,15 +126,16 @@ impl AffiliationService {
     }
     pub async fn end(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: AffiliationId,
         version: i64,
         on: CalendarDate,
     ) -> Result<Affiliation> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("affiliation.end"))
+            .begin(&mut *client, scope.mutation_context("affiliation.end"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let result = identity::end(&mut tx, &scope, id, version, on).await?;
@@ -138,14 +144,15 @@ impl AffiliationService {
     }
     pub async fn unlink(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: AffiliationId,
         version: i64,
     ) -> Result<Affiliation> {
-        let mut client = self.db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context("affiliation.unlink"))
+            .begin(&mut *client, scope.mutation_context("affiliation.unlink"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let result = identity::unlink(&mut tx, &scope, id, version).await?;
@@ -197,16 +204,13 @@ inventory::submit! {
             ("core-affiliation-004-search-trigram", include_str!("../migrations/004-search-trigram.sql"))],
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             CHANGES.set(broadcast::channel(128).0).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate affiliation change sender".into()))?;
-            let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
-            agent_operations::bind(db.clone(), services.get("base/tenancy.parties")?, services.get(bilibi_bulk_data::SERVICE)?)?;
+            agent_operations::bind(services.get("base/tenancy.parties")?, services.get(bilibi_bulk_data::SERVICE)?)?;
             Ok(Arc::new(AffiliationService {
-                db,
                 mutations: services.get("base/database.mutations")?,
                 authentication: services.get("base/tenancy.authentication")?,
             }))
         }}, bilibi_module_registry::Service { id: web::SERVICE, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 affiliations: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 proofs: services.get("base/tenancy.parties")?,

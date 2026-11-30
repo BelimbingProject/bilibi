@@ -1,7 +1,7 @@
 //! Native owner/registered-handler proof on a fresh disposable database.
 //! No test runner: real services, audited transactions and an exhausted pool.
 use bilibi_agent_api::{Definitions, Handler, OperationClient, DEFINITIONS};
-use bilibi_database::{pool, Error, MutationBoundary};
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_person::{DuplicateQuery, PersonInput, PersonKind, PersonService};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, ReadClient, Scope};
 use serde_json::{json, Value};
@@ -94,14 +94,16 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         );
     }
     println!("compiled composition: {:?}", bilibi_web::composition());
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:45483")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:45483")?;
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
@@ -109,28 +111,29 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     let manager = auth.authenticate(&**client, 1, 1, String::new()).await?;
     let viewer = auth.authenticate(&**client, 1, 2, String::new()).await?;
     let other = auth.authenticate(&**client, 2, 5, String::new()).await?;
-    drop(client);
+    db.release();
     let people = app.services.get::<PersonService>(bilibi_person::SERVICE)?;
-    let retired = people.create(&manager, &input("Retired Candidate")).await?;
-    people.retire(&manager, retired.id, retired.version).await?;
+    let retired = people
+        .create(db, &manager, &input("Retired Candidate"))
+        .await?;
+    people
+        .retire(db, &manager, retired.id, retired.version)
+        .await?;
     let foreign = people
-        .create(&other, &input("Transaction Candidate"))
+        .create(db, &other, &input("Transaction Candidate"))
         .await?;
     assert_ne!(foreign.id, retired.id);
     println!("ok: committed owner setup including retired and other-tenant candidates");
 
-    db.resize(1);
-    let mut client = db.get().await?;
-    let before = counts(&client).await?;
+    pool.resize(1);
+    let client = db.get_mut().await?;
+    let before = counts(client).await?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let mut changes = people.subscribe();
     let mut tx = boundary
-        .begin(
-            &mut client,
-            manager.mutation_context("person.duplicates.proof"),
-        )
+        .begin(client, manager.mutation_context("person.duplicates.proof"))
         .await?;
     let created = people
         .create_in(&mut tx, &manager, &input("Transaction Candidate"))
@@ -143,8 +146,8 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     .await??;
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].id, created.id);
-    assert_eq!(db.status().available, 0);
-    assert_eq!(db.status().size, 1);
+    assert_eq!(pool.status().available, 0);
+    assert_eq!(pool.status().size, 1);
     println!("ok: uncommitted owner creation visible on caller transaction with exhausted single-connection pool");
     let value = registered(
         &app,
@@ -318,29 +321,27 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     .is_err());
     println!("ok: direct denial and fresh sealed-Scope reproof see uncommitted policy/account revocation");
     tx.rollback().await?;
-    assert_eq!(counts(&client).await?, before);
+    assert_eq!(counts(client).await?, before);
     assert!(changes.try_recv().is_err());
     assert!(people
         .duplicates_on(&**client, &manager, &q)
         .await?
         .is_empty());
-    drop(client);
-    assert!(people.duplicates(&manager, &q).await?.is_empty());
+    db.release();
+    assert!(people.duplicates(db, &manager, &q).await?.is_empty());
     assert_eq!(
         people
-            .duplicates(&manager, &query("Retired Candidate"))
+            .duplicates(db, &manager, &query("Retired Candidate"))
             .await?[0]
             .id,
         retired.id
     );
     println!("ok: rollback removes Person and audit effects, publishes nothing, restores policy; pooled convenience retained");
-    db.resize(2);
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
+    pool.resize(2);
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let value = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             &manager,
             "core.person.get",
             &json!({"person_id":retired.id}),
@@ -348,8 +349,8 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         .await?;
     assert_eq!(value["result"]["id"], json!(retired.id));
     let value = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             &manager,
             "core.person.list",
             &json!({"search":"Retired Candidate"}),

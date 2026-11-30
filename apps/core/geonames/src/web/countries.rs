@@ -90,18 +90,18 @@ impl Countries {
         })
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let reader = reader(&self.pages, scope).await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let reader = reader(db, &self.pages, scope).await?;
         let mut page = self
             .pages
             .geonames
-            .page_countries(&index_query(&self.list))
+            .page_countries(db, &index_query(&self.list))
             .await?;
         if self.list.clamp_to_last_page(page.total_pages, true) {
             page = self
                 .pages
                 .geonames
-                .page_countries(&index_query(&self.list))
+                .page_countries(db, &index_query(&self.list))
                 .await?;
         }
         // The rows changed: ListColumns forgets an unfinished add box.
@@ -111,7 +111,13 @@ impl Countries {
         Ok(())
     }
 
-    async fn save_name(&mut self, scope: &Scope, id: Option<&str>, value: &str) -> Result<()> {
+    async fn save_name(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        id: Option<&str>,
+        value: &str,
+    ) -> Result<()> {
         let Some(id) = params::positive_id(id) else {
             self.flash.put(StatusKind::Error, NOT_SAVED);
             return Ok(());
@@ -120,7 +126,7 @@ impl Countries {
         match self
             .pages
             .geonames
-            .update_country_name(scope, id, value)
+            .update_country_name(db, scope, id, value)
             .await
         {
             Ok(updated) => {
@@ -157,12 +163,11 @@ impl Countries {
         Ok(())
     }
 
-    pub async fn view(&mut self, scope: &Scope, requery: bool) -> Result<String> {
-        let client = self.pages.db.get().await?;
+    pub async fn view(&mut self, db: &Db, scope: &Scope, requery: bool) -> Result<String> {
+        let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "countries").await?;
-        drop(client);
         if requery || self.shown.is_none() {
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         }
         let shown = self.shown.as_ref().ok_or(Error::Internal)?;
         let can_update = shown.reader.can_update;
@@ -321,7 +326,7 @@ impl LiveState<Scope, Error> for Countries {
                         }
                         Some("update-countries") => {
                             self.update
-                                .start(&self.pages, request.scope, &mut self.flash)
+                                .start(request.db, &self.pages, request.scope, &mut self.flash)
                                 .await?
                         }
                         Some("save-country-name") => {
@@ -329,14 +334,15 @@ impl LiveState<Scope, Error> for Countries {
                             if get("field") != Some("country") || value.len() > 4096 {
                                 return Err(Error::Invalid);
                             }
-                            self.save_name(request.scope, get("id"), value).await?;
+                            self.save_name(request.db, request.scope, get("id"), value)
+                                .await?;
                         }
                         Some("clear-flash") => self.flash.dismiss(get("key")),
                         _ => return Err(Error::Invalid),
                     }
                 }
             }
-            let html = self.view(request.scope, requery).await?;
+            let html = self.view(request.db, request.scope, requery).await?;
             Ok(LiveBody {
                 html,
                 query: query(&self.list, BTreeMap::new()),

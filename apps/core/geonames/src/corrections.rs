@@ -19,6 +19,7 @@
 use crate::{
     importer::ImportFailure, lookup::Geonames, model::PostcodeIndex, normalize_iso, UPDATE,
 };
+use bilibi_database::Db;
 use bilibi_database::{Change, Error};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -191,14 +192,15 @@ impl Geonames {
     /// country. Every field the schema requires must be in the draft.
     pub async fn create_postcode(
         &self,
+        db: &mut Db,
         scope: &Scope,
         draft: &PostcodeDraft,
     ) -> Result<PostcodeIndex, PostcodeWriteError> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("geonames.postcode.create"),
             )
             .await?;
@@ -252,6 +254,7 @@ impl Geonames {
     /// snapshots that row so a refresh can find it again.
     pub async fn update_postcode(
         &self,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         expected_revision: &str,
@@ -260,11 +263,11 @@ impl Geonames {
         if id <= 0 {
             return Err(PostcodeWriteError::NotFound);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .boundary
             .begin(
-                &mut client,
+                &mut *client,
                 scope.mutation_context("geonames.postcode.update"),
             )
             .await?;
@@ -356,8 +359,12 @@ impl Geonames {
 
     /// Checks a draft as `create_postcode` would, without writing: the
     /// form's live validation. Empty means the draft would be accepted.
-    pub async fn check_postcode(&self, draft: &PostcodeDraft) -> Result<Vec<FieldError>, Error> {
-        let client = self.db.get().await?;
+    pub async fn check_postcode(
+        &self,
+        db: &Db,
+        draft: &PostcodeDraft,
+    ) -> Result<Vec<FieldError>, Error> {
+        let client = db.get().await?;
         Ok(validated(&**client, draft, None)
             .await?
             .err()

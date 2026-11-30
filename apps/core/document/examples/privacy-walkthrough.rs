@@ -18,7 +18,8 @@
 //! intact, and leave D alone (#583, #659). Exits non-zero
 //! when a check fails.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::Db;
+use bilibi_database::MutationBoundary;
 use bilibi_document::{Documents, Draft, Reference, RevisionInput, Upload, SERVICE as DOCUMENTS};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_privacy::{HoldTarget, NewRequest, Privacy, RequestKind, RequestView, SERVICE};
@@ -112,14 +113,14 @@ fn code(key: &str, offset: i64) -> String {
     ]);
     format!("{:06}", binary % 1_000_000)
 }
-async fn enroll(app: &bilibi_web::App, scope: &Scope) -> Result<String> {
+async fn enroll(db: &mut Db, app: &bilibi_web::App, scope: &Scope) -> Result<String> {
     let enrollment = app
         .user
-        .begin_two_factor(scope, bilibi_walkthrough_fixture::PASSWORD)
+        .begin_two_factor(db, scope, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|e| format!("begin two-factor: {e:?}"))?;
     app.user
-        .confirm_two_factor(scope, &code(&enrollment.key, -1))
+        .confirm_two_factor(db, scope, &code(&enrollment.key, -1))
         .await
         .map_err(|e| format!("confirm two-factor: {e:?}"))?;
     Ok(enrollment.key)
@@ -163,9 +164,7 @@ async fn prove_pin_commits_while_erasure_waits(
         )
         .await?;
 
-    let mut erase_client = db
-        .get_detached("privacy walkthrough erasure lock race")
-        .await?;
+    let mut erase_client = bilibi_walkthrough_fixture::checking().await?;
     let application = format!("document-erasure-race-{document_id}");
     let wait = tokio::spawn(async move {
         let tx = erase_client.transaction().await?;
@@ -202,7 +201,6 @@ async fn prove_pin_commits_while_erasure_waits(
             )
             .await?
             .is_some();
-        drop(monitor);
         if observed_wait {
             break;
         }
@@ -261,12 +259,16 @@ async fn main() -> Result<()> {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
     bilibi_base::link();
     bilibi_core::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     if std::env::args().nth(1).as_deref() == Some("seed") {
-        return Ok(bilibi_web::seed::production(&db).await?);
+        // The seeds open a unit of their own: this one's connection goes back first.
+        db.release();
+        return Ok(bilibi_web::seed::production(&pool).await?);
     }
     // Background work, the export's file and consent writes need real desks
     // (ADR 19); tenant 2's manager gets one in its company 100.
@@ -277,31 +279,29 @@ async fn main() -> Result<()> {
         UPDATE users SET person_id=5 WHERE tenant_id=2 AND id=5; \
         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,5,100) ON CONFLICT DO NOTHING; \
         SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));").await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35577")?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35577")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
-    async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope> {
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(&login.token).await?)
+        Ok(app.security.guard(db, &login.token).await?)
     }
-    let mut client = db
-        .get_detached("the walkthrough's own checking connection")
-        .await?;
-    let admin = login(&app, "admin@example.test").await?;
-    let second = login(&app, "ai@agent.my").await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let second = login(db, &app, "ai@agent.my").await?;
     let privacy = app.services.get::<Privacy>(SERVICE)?;
     let documents = app.services.get::<Documents>(DOCUMENTS)?;
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     let settings = app.services.get::<Settings>("base/settings.store")?;
-    let second_key = enroll(&app, &second).await?;
-    erasure_approval::publish_rules(&app, &mut client, &admin, 1).await?;
+    let second_key = enroll(db, &app, &second).await?;
+    erasure_approval::publish_rules(db, &app, &admin, 1).await?;
     {
         let mut tx = boundary
             .begin(
@@ -329,6 +329,7 @@ async fn main() -> Result<()> {
         .bind_scanner(std::sync::Arc::new(Clean))?;
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
+        &pool,
         bilibi_base::queue::Config::default(),
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -377,6 +378,7 @@ async fn main() -> Result<()> {
     ] {
         let stored = documents
             .store_file(
+                db,
                 &admin,
                 Upload {
                     bytes: format!("{name}\n").as_bytes(),
@@ -406,7 +408,7 @@ async fn main() -> Result<()> {
         <[_; 9]>::try_from(filed).map_err(|_| "nine documents")?;
     println!("== concurrent pin and erasure lock ordering");
     prove_pin_commits_while_erasure_waits(
-        &db,
+        db,
         &mut client,
         &boundary,
         &documents,
@@ -417,7 +419,7 @@ async fn main() -> Result<()> {
     .await?;
     println!("  ok: person-owned pin committed while erasure waited; fresh check sees it");
     prove_pin_commits_while_erasure_waits(
-        &db,
+        db,
         &mut client,
         &boundary,
         &documents,
@@ -449,6 +451,7 @@ async fn main() -> Result<()> {
     {
         let renewed = documents
             .store_file(
+                db,
                 &admin,
                 Upload {
                     bytes: b"Ada passport scan, renewed\n",
@@ -456,7 +459,7 @@ async fn main() -> Result<()> {
                 },
             )
             .await?;
-        let version = documents.get(&admin, a).await?.version;
+        let version = documents.get(db, &admin, a).await?.version;
         let mut tx = boundary
             .begin(
                 &mut client,
@@ -505,7 +508,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     let mut located = None;
-    for (store, _, found) in privacy.locate(&admin, access.id).await? {
+    for (store, _, found) in privacy.locate(db, &admin, access.id).await? {
         if store == STORE {
             located = Some(found.kinds.iter().map(|k| k.by_person).sum::<i64>());
         }
@@ -630,9 +633,9 @@ async fn main() -> Result<()> {
         )
         .await?;
     let decided = erasure_approval::decide(
+        db,
         &app,
         &privacy,
-        &mut client,
         &admin,
         &second.clone().presenting_step_up(&code(&second_key, 0)),
         &erasure,
@@ -736,24 +739,24 @@ async fn main() -> Result<()> {
         "B keeps its company link and loses the person link",
     )?;
     ensure(
-        documents.get(&admin, b).await?.name == "Ada supplier contract",
+        documents.get(db, &admin, b).await?.name == "Ada supplier contract",
         "B is kept as shared",
     )?;
     ensure(
         documents
-            .get(&admin, c)
+            .get(db, &admin, c)
             .await
             .is_ok_and(|d| d.name == "Ada disputed invoice")
             && links(c).await? == vec!["person".to_owned()],
         "C is kept under its file's legal hold",
     )?;
     ensure(
-        documents.get(&admin, d).await?.name == "Company price list",
+        documents.get(db, &admin, d).await?.name == "Company price list",
         "D is untouched",
     )?;
     ensure(
         documents
-            .get(&admin, g)
+            .get(db, &admin, g)
             .await
             .is_ok_and(|d| d.name == "Ada bank letter")
             && links(g).await? == vec!["person".to_owned()],
@@ -769,7 +772,7 @@ async fn main() -> Result<()> {
         ),
     ] {
         ensure(
-            documents.get(&admin, id).await?.name == expected_name,
+            documents.get(db, &admin, id).await?.name == expected_name,
             "protected document terms remain unchanged",
         )?;
         ensure(

@@ -56,7 +56,6 @@ pub(crate) const WORKSPACE: &str = "/workspace";
 pub(crate) const SHARED_LAYOUTS: &str = "/workspace/shared-layouts";
 
 pub(crate) struct Core {
-    pub(crate) db: Db,
     menu: Arc<Menu>,
     pub(crate) layouts: Arc<Layouts>,
     pub(crate) contracts: Arc<bilibi_agent_api::page::PageContracts>,
@@ -64,13 +63,11 @@ pub(crate) struct Core {
 pub struct Pages(Arc<Core>);
 impl Pages {
     pub fn new(
-        db: Db,
         menu: Arc<Menu>,
         layouts: Arc<Layouts>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
         Self(Arc::new(Core {
-            db,
             menu,
             layouts,
             contracts,
@@ -106,8 +103,8 @@ pub(crate) struct Standing {
 }
 
 impl Core {
-    pub(crate) async fn standing(&self, scope: &Scope) -> Result<Standing> {
-        let client = self.db.get().await?;
+    pub(crate) async fn standing(&self, db: &Db, scope: &Scope) -> Result<Standing> {
+        let client = db.get().await?;
         let capabilities = bilibi_authz::effective_capabilities(&**client, scope).await?;
         let operator = match bilibi_tenancy::prove_operator(&**client, scope).await {
             Ok(_) => true,
@@ -1200,7 +1197,7 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             match request.operation {
                 "index" => {
-                    let standing = self.0.standing(scope).await?;
+                    let standing = self.0.standing(request.db, scope).await?;
                     let workspace =
                         Workspace::load(&self.0, &standing, &merged(&request), request.framed)?;
                     Ok(PageBody {
@@ -1210,8 +1207,13 @@ impl Page<Scope, Error> for Pages {
                     })
                 }
                 "shared_layouts" => {
-                    let page =
-                        crate::shared_web::SharedPage::load(&self.0, scope, request.query).await?;
+                    let page = crate::shared_web::SharedPage::load(
+                        request.db,
+                        &self.0,
+                        scope,
+                        request.query,
+                    )
+                    .await?;
                     Ok(PageBody {
                         html: page.render()?,
                         live: true,
@@ -1227,7 +1229,7 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
                 "index" => {
-                    let standing = self.0.standing(scope).await?;
+                    let standing = self.0.standing(request.db, scope).await?;
                     Box::new(Mounted {
                         core: self.0.clone(),
                         workspace: Workspace::load(
@@ -1240,7 +1242,8 @@ impl Page<Scope, Error> for Pages {
                 }
                 "shared_layouts" => Box::new(crate::shared_web::Mounted::new(
                     self.0.clone(),
-                    crate::shared_web::SharedPage::load(&self.0, scope, request.query).await?,
+                    crate::shared_web::SharedPage::load(request.db, &self.0, scope, request.query)
+                        .await?,
                 )),
                 _ => return Err(Error::NotFound),
             };
@@ -1252,7 +1255,7 @@ impl Page<Scope, Error> for Pages {
 impl LiveState<Scope, Error> for Mounted {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let standing = self.core.standing(request.scope).await?;
+            let standing = self.core.standing(request.db, request.scope).await?;
             let before = self.workspace.flash.clone();
             match request.input {
                 LiveInput::Refresh => {

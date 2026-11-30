@@ -24,6 +24,7 @@ use crate::{
 };
 use askama::Template;
 use bilibi_authz::{authorize_operator, effective_capabilities};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
@@ -157,8 +158,8 @@ impl Panel {
     /// The setting as this actor may see it now; `None` when the actor does
     /// not hold its capability. No decision is logged: an empty anchor is not
     /// an access attempt.
-    async fn shown(&self, scope: &Scope) -> Result<Option<Shown>> {
-        let client = self.core.db.get().await?;
+    async fn shown(&self, db: &Db, scope: &Scope) -> Result<Option<Shown>> {
+        let client = db.get().await?;
         if !effective_capabilities(&**client, scope)
             .await?
             .contains(self.setting.capability)
@@ -185,8 +186,8 @@ impl Panel {
 
     /// Asks the setting's capability again (logged), with operator standing.
     /// `false` leaves the refusal in `notice`.
-    async fn writable(&mut self, scope: &Scope) -> Result<bool> {
-        let client = self.core.db.get().await?;
+    async fn writable(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         match authorize_operator(&**client, scope, self.setting.capability).await {
             Ok(_) => Ok(true),
             Err(Error::Forbidden) => {
@@ -198,23 +199,23 @@ impl Panel {
     }
 
     /// Stores the chosen file and names it in the setting. `true` when saved.
-    async fn save(&mut self, scope: &Scope) -> Result<bool> {
-        if !self.writable(scope).await? {
+    async fn save(&mut self, db: &mut Db, scope: &Scope) -> Result<bool> {
+        if !self.writable(db, scope).await? {
             return Ok(false);
         }
         let Some(file) = self.uploads.consume(IMAGE_UPLOAD).into_iter().next() else {
             self.notice = Some("Choose a PNG, JPEG or WebP image first.");
             return Ok(false);
         };
-        let mut client = self.core.db.get().await?;
-        let asset = match store(&self.core, &mut client, scope, &self.setting.image, file).await {
+        let client = db.get_mut().await?;
+        let asset = match store(&self.core, &mut *client, scope, &self.setting.image, file).await {
             Ok(asset) => asset,
             Err(message) => {
                 self.notice = Some(message);
                 return Ok(false);
             }
         };
-        self.write(&mut client, scope, Some(asset.id)).await
+        self.write(client, scope, Some(asset.id)).await
     }
 
     /// Puts `asset` in the setting, or clears it, asking the capability again
@@ -266,7 +267,7 @@ impl Panel {
         }
     }
 
-    async fn html(&self, scope: &Scope) -> Result<String> {
+    async fn html(&self, db: &Db, scope: &Scope) -> Result<String> {
         let notice = match self.notice {
             Some(message) => render(PanelNotice {
                 id: &format!("{}-notice", self.id),
@@ -277,7 +278,7 @@ impl Panel {
             })?,
             None => Html::EMPTY,
         };
-        let Some(shown) = self.shown(scope).await? else {
+        let Some(shown) = self.shown(db, scope).await? else {
             return View {
                 id: &self.id,
                 notice,
@@ -352,12 +353,12 @@ impl LiveState<Scope, Error> for Panel {
             if let LiveInput::Event(value) = request.input {
                 self.notice = None;
                 let saved = match value.get("type").and_then(Value::as_str) {
-                    Some("save_image_setting") => self.save(request.scope).await?,
+                    Some("save_image_setting") => self.save(request.db, request.scope).await?,
                     Some("remove_image_setting") => {
                         self.uploads.clear(IMAGE_UPLOAD);
-                        if self.writable(request.scope).await? {
-                            let mut client = self.core.db.get().await?;
-                            self.write(&mut client, request.scope, None).await?
+                        if self.writable(request.db, request.scope).await? {
+                            let client = request.db.get_mut().await?;
+                            self.write(&mut *client, request.scope, None).await?
                         } else {
                             false
                         }
@@ -374,7 +375,7 @@ impl LiveState<Scope, Error> for Panel {
                 }
             }
             Ok(LiveBody {
-                html: self.html(request.scope).await?,
+                html: self.html(request.db, request.scope).await?,
                 notice: self.notice.unwrap_or_default().to_owned(),
                 rows: 1,
                 ..LiveBody::default()

@@ -270,10 +270,13 @@ pub(crate) async fn request_in(
     }
     for recipient in recipients {
         if let Some(message) = request_mail(service, &recipient, &account, &company, &time, &url) {
-            let mailer = service.mailer.clone();
+            let (mailer, background) = (service.mailer.clone(), service.background.clone());
             tx.after_commit(move || {
-                tokio::spawn(async move {
-                    if let Err(error) = mailer.deliver_for(recipient.tenant, &message).await {
+                background.spawn("a 2FA reset request email", move |mut db| async move {
+                    if let Err(error) = mailer
+                        .deliver_for(&mut db, recipient.tenant, &message)
+                        .await
+                    {
                         bilibi_module_registry::server_log!(
                             Warning,
                             "mail: 2FA reset request was not delivered: {error}"
@@ -501,8 +504,8 @@ impl WriteHandler for Reset {
             let (account, _) = match client.transaction() {
                 Some(tx) => account(tx, scope, tenant, user).await?,
                 None => {
-                    let pooled = users()?.db.get().await.map_err(Error::from)?;
-                    account(&**pooled, scope, tenant, user).await?
+                    let pooled = client.sql_client().await?;
+                    account(pooled, scope, tenant, user).await?
                 }
             };
             Ok(json!({"tenant_id":tenant,"user_id":user,"account":account.name,"signs_out_everywhere":true,"emails_account":true}).into())
