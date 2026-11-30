@@ -149,7 +149,7 @@ impl Pages {
         request: &PageRequest<'_, Scope>,
     ) -> Result<Option<Box<dyn LiveState<Scope, Error>>>, Error> {
         Ok(Some(match request.operation {
-            "invite" => Box::new(crate::account_ui::Invite::new(self.clone())),
+            "invite" => Box::new(crate::account_ui::Invite::new(self.clone(), request.query)?),
             "detail" => Box::new(crate::account_ui::Detail::new(
                 self.clone(),
                 crate::account_ui::record_id(request.path)?,

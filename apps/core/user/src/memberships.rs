@@ -398,7 +398,7 @@ impl UserService {
                 Some((true, _)) => actor.grant_all,
                 Some((false, capabilities)) => capabilities
                     .iter()
-                    .all(|(key, reach)| actor.reaches(key, *reach)),
+                    .all(|(key, reach)| actor.may_give(key, *reach)),
                 None => false,
             })
             .collect())
@@ -551,6 +551,47 @@ impl UserService {
             });
         });
         Ok(invitation)
+    }
+
+    /// The name, email and preassigned roles of `user`'s open invitation,
+    /// with each role's name, so Invite User can send it again with other
+    /// roles: [`Self::invite_member`] with the same email replaces the open
+    /// invitation. `None` once the person accepted or the invitation was
+    /// revoked.
+    pub async fn pending_member_invitation(
+        &self,
+        scope: &Scope,
+        user: i64,
+    ) -> Result<Option<(InvitationInput, Vec<(i64, String)>)>> {
+        let client = self.db.get().await?;
+        let scope = self.fresh(&**client, scope).await?;
+        bilibi_authz::authorize_key(&**client, &scope, INVITE).await?;
+        let Some(row) = client
+            .query_opt(
+                "SELECT u.name,inv.email FROM users u JOIN user_invitations inv ON inv.tenant_id=u.tenant_id AND inv.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='invited' AND u.deleted_at IS NULL AND inv.accepted_at IS NULL AND inv.revoked_at IS NULL ORDER BY inv.id DESC LIMIT 1",
+                &[&scope.tenant(), &user],
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut named: Vec<(i64, String)> =
+            bilibi_authz::roles::assignments(&**client, &scope, user)
+                .await?
+                .into_iter()
+                .map(|assignment| (assignment.role.id, assignment.role.name))
+                .collect();
+        named.sort_unstable();
+        named.dedup();
+        let roles = named.iter().map(|(id, _)| *id).collect();
+        Ok(Some((
+            InvitationInput {
+                name: row.get(0),
+                email: row.get(1),
+                roles,
+            },
+            named,
+        )))
     }
 
     /// Revokes one open invitation and removes its still-pending tenant

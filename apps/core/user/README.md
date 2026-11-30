@@ -34,7 +34,7 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 | `account(scope, user)` | One account of the tenant with its `AccountLinks`, version and timestamps; `admin.user.view` |
 | `link_person(scope, user, person)` / `unlink(scope, user)` | The account binder's commands; `admin.user.update`. See below |
 | `update_account` / `remove_membership` | Tenant membership administration (`src/accounts.rs`): rename with `admin.user.update`, or remove with `admin.user.delete`. Shared credentials are not an administrator operation. See "Account administration" |
-| `invite_member` / `revoke_member_invitation` / `member_invitation` / `accept_member_invitation` / `accept_new_member_invitation` | Prepare or revoke a tenant account, read the safe facts for its emailed page and accept it with an existing or new sign-in. See "Membership invitations" |
+| `invite_member` / `pending_member_invitation` / `revoke_member_invitation` / `member_invitation` / `accept_member_invitation` / `accept_new_member_invitation` | Prepare or revoke a tenant account, read the safe facts for its emailed page and accept it with an existing or new sign-in. See "Membership invitations" |
 | `update_profile(token, csrf, name, email)` / `landing_pages` / `landing_choice` / `landing_route` | The signed-in account's own profile and landing page; no capability |
 | `send_email_verification(token, csrf)` / `verify_email(link)` | Signed link to the account's current address; clicking proves mailbox control |
 
@@ -54,7 +54,9 @@ Credential storage is reached only through the private sign-in identity owner. T
 
 An administrator with `admin.user.invite` can prepare an account for an email address. The account stays in `invited` state and cannot sign in until its one-time link is accepted.
 
-`invite_member(scope, input)` always follows the same path whether the email address already has a sign-in or is new. It stores only a SHA-256 token digest, replaces any open invitation to the same address in that tenant, preassigns selected roles through Authz's normal escalation and step-up checks, and emails `/accept/{token}` after the transaction commits. The tenant setting `user.invitation_days` controls expiry from 1 to 60 days and defaults to 7. `/users/invite` is the administrator page; `/users` marks pending invitations and can revoke one through `revoke_member_invitation`.
+`invite_member(scope, input)` always follows the same path whether the email address already has a sign-in or is new. It stores only a SHA-256 token digest, replaces any open invitation to the same address in that tenant, preassigns selected roles through Authz's normal escalation and step-up checks, and emails `/accept/{token}` after the transaction commits. The tenant setting `user.invitation_days` controls expiry from 1 to 60 days and defaults to 7. `/users/invite` is the administrator page; `/users` marks pending invitations and can revoke one through `revoke_member_invitation`. An invited row's **Change roles** opens `/users/invite?user=<id>`, filled from that open invitation by `pending_member_invitation` (name, email and preassigned roles); the email is locked, and the form refuses to send, naming the roles, when the invitation carries one the inviter may not give. Sending replaces the open invitation, so the earlier link stops working. An invited account has no page of its own until it accepts.
+
+Tenant Owner holds role administration (`admin.authz.role.*`, `admin.authz.capability.list`), so a customer tenant's first owner finds Users and Roles in the menu and the top-bar search, and the invite form offers every role the owner may give, Tenant Owner included.
 
 Agents reach the same writes through reviewed operations (`src/invitations_agent.rs`, guide `core.user.invitation`), each under `admin.user.invite` unless marked:
 

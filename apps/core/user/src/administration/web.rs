@@ -286,7 +286,7 @@ struct CreatedCell<'a> {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex items-center justify-end">{{ add_to }}{{ reset }}{{ impersonate }}{{ revoke }}{{ delete }}</div>"#,
+    source = r#"<div class="flex items-center justify-end">{{ add_to }}{{ reset }}{{ impersonate }}{{ change_roles }}{{ revoke }}{{ delete }}</div>"#,
     ext = "html"
 )]
 struct Actions {
@@ -295,6 +295,9 @@ struct Actions {
     add_to: Html,
     reset: Html,
     impersonate: Html,
+    /// An invited row's "Change roles": Invite User sends its open invitation
+    /// again with other roles (an invited account has no page of its own yet).
+    change_roles: Html,
     revoke: Html,
     delete: Html,
 }
@@ -537,6 +540,17 @@ impl Index {
         } else {
             Html::EMPTY
         };
+        let change_roles = if grants.invite && pending {
+            let label = format!("Change the roles of {}'s invitation", user.name);
+            render(&IconButton {
+                id: &format!("user-{}-change-roles", user.id),
+                href: &format!("/users/invite?user={}", user.id),
+                title: "Change roles",
+                ..IconButton::new("edit", &label)
+            })?
+        } else {
+            Html::EMPTY
+        };
         let revoke = if grants.invite && pending {
             let label = format!("Revoke {}'s invitation", user.name);
             let id = format!("user-{}-revoke", user.id);
@@ -582,6 +596,7 @@ impl Index {
             add_to,
             reset,
             impersonate,
+            change_roles,
             revoke,
             delete,
         })
