@@ -114,7 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tx.commit().await?;
     let staff: i64 = client
         .query_one(
-            "SELECT id FROM roles WHERE tenant_id=$1 AND code='staff'",
+            "SELECT id FROM roles WHERE tenant_id=$1 AND code='clerk'",
             &[&scope.tenant()],
         )
         .await?

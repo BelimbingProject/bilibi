@@ -105,9 +105,9 @@ pub async fn set_instance_role(db: &Db, role: &str) -> Result<()> {
 }
 
 /// Declares the fixture's `companies.view` and `companies.update`
-/// capabilities and its `manager`, `viewer`, `staff` and grant-all `admin`
-/// roles in the expanding example's own crate. The manager and staff edit,
-/// the viewer reads.
+/// capabilities and its `manager`, `viewer`, `clerk` and grant-all `admin`
+/// roles in the expanding example's own crate. The manager and clerk edit,
+/// the viewer reads. The clerk is not the contributed Staff role (`staff`).
 #[macro_export]
 macro_rules! walkthrough_vocabulary {
     () => {
@@ -118,7 +118,7 @@ macro_rules! walkthrough_vocabulary {
             roles: &[
                 $crate::authz::RoleDefinition { code: "manager", name: "manager", description: "Walkthrough fixture role", grant_all: false, capabilities: &["companies.view", "companies.update"] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &["companies.view"] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &["companies.view", "companies.update"] },
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &["companies.view", "companies.update"] },
                 $crate::authz::RoleDefinition { code: "admin", name: "admin", description: "Walkthrough fixture role", grant_all: true, capabilities: &[] },
             ],
             system_principals: &[],
@@ -128,7 +128,7 @@ macro_rules! walkthrough_vocabulary {
 
 /// What the fixture roles hold in Company, Person, Affiliation, Address, User,
 /// imports, Grid's reference tables and Workflow delivery: the manager administers any
-/// company of the tenant, staff edits, the viewer reads. Only for an example
+/// company of the tenant, the clerk edits, the viewer reads. Only for an example
 /// that links the whole app, since every key must be declared; expand
 /// [`walkthrough_vocabulary!`] beside it.
 #[macro_export]
@@ -148,7 +148,7 @@ macro_rules! walkthrough_module_roles {
                     "admin.import.view", "admin.import.create", "admin.person.import", "admin.person.export", "admin.person.bulk-update", "admin.affiliation.import",
                     "grid.reference.view", "workflow.transition.deliver",
                 ] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "admin.company.view", "admin.company.list", "admin.company.update",
                     "admin.person.list", "admin.person.view", "admin.person.create", "admin.person.update",
                     "admin.affiliation.list", "admin.affiliation.view", "admin.affiliation.create", "admin.affiliation.update",

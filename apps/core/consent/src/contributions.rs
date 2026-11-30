@@ -40,7 +40,9 @@ macro_rules! provenance {
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &VocabularyContribution {
     domains: &["core"], verbs: &["record", "check"],
     capabilities: &[C::tenant(VIEW), C::tenant(RECORD), C::tenant(CHECK), C::tenant(MANAGE)],
-    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: CAPABILITIES }],
+    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: CAPABILITIES },
+        // Suppressions (`view`) and purposes (`manage`) are Administration.
+        RoleDefinition::staff(&[RECORD, CHECK])],
     system_principals: &[],
 }) }
 

@@ -15,6 +15,9 @@ pub const ITEMS: &str = "base/menu.items";
 /// layout's menu, route only to `/portal` pages and need a portal
 /// capability; the staff shell, its search and tile pickers never draw them.
 pub const PORTAL_ROOT: &str = "portal";
+/// The Administration menu root. The Staff role never opens a page under it
+/// (Authz refuses boot otherwise).
+pub const ADMIN_ROOT: &str = "admin";
 
 /// What an item needs before it is shown. `AnyOf` opens a combined page; each
 /// section and write inside still enforces its own capability.
@@ -367,19 +370,26 @@ impl Menu {
     }
     /// Whether item `id` belongs to the portal menu.
     pub fn in_portal(&self, id: &str) -> bool {
+        self.under(id, PORTAL_ROOT)
+    }
+    /// Whether item `id` is `root` or one of its descendants.
+    pub fn under(&self, id: &str, root: &str) -> bool {
         let by_id: BTreeMap<&str, Item> = self
             .items
             .iter()
             .map(|current| (current.item.id, *current))
             .collect();
-        in_portal_tree(&by_id, id)
+        in_tree(&by_id, id, root)
     }
 }
-/// Walks `id`'s ancestors; the parent graph is already proved acyclic.
 fn in_portal_tree(by_id: &BTreeMap<&str, Item>, id: &str) -> bool {
+    in_tree(by_id, id, PORTAL_ROOT)
+}
+/// Walks `id`'s ancestors; the parent graph is already proved acyclic.
+fn in_tree(by_id: &BTreeMap<&str, Item>, id: &str, root: &str) -> bool {
     let mut at = Some(id);
     while let Some(current) = at {
-        if current == PORTAL_ROOT {
+        if current == root {
             return true;
         }
         at = by_id.get(current).and_then(|item| item.item.parent);
@@ -432,7 +442,7 @@ contribute!(
 );
 contribute!(
     "base/menu",
-    MenuItem::container("admin", "Administration")
+    MenuItem::container(ADMIN_ROOT, "Administration")
         .icon("cog-6-tooth")
         .order(900)
 );

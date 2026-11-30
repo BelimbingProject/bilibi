@@ -221,6 +221,7 @@ WALKTHROUGHS=(
   'web|public-actions|apps/web|public-actions-walkthrough|migrate||-'
   'web|scheduled-owner-catalog|apps/web|scheduled-owner-reference|none||catalog'
   'web|optional-capabilities-catalogs|apps/web|optional-capabilities|none||--catalogs'
+  'web|staff-role|apps/web|staff-role|none||-'
   'web|optional-capabilities|apps/web|optional-capabilities|seed|BILIBI_OPTIONAL_PROOF=disposable|-'
   # Only the composition with nothing mounted; the `mounted` group runs the others.
   'web|events-unmounted|apps/web|events-reference|seed||-'

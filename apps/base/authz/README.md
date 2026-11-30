@@ -25,6 +25,8 @@ To extend a contributed system role, contribute the same code, canonical name
 and grant-all flag, with additional capability keys. Capabilities are unioned
 across owners; Authz's built-in definitions retain their canonical metadata
 regardless of the extensions' catalog order.
+**Staff** (`staff`, `bilibi_authz::STAFF_ROLE`) is the everyday role: every installed Domain and the shared business records (companies, contacts, addresses, documents, products, activities, reports, search), and nothing under Administration. Every module, and every Domain or Extension, adds its own everyday keys in its vocabulary contribution with `RoleDefinition::staff(&[..])`, so a new Domain joins Staff the same way and nobody keeps a central list. Boot refuses (`Vocabulary::validate_references`) a Staff key that an item under the Administration menu (`bilibi_menu::ADMIN_ROOT`), the page it links or a page below that page's path asks for, and a Staff key that `tenant_owner` lacks (giving a role needs every permission it grants, so the tenant owner could not give Staff). `cargo run -p bilibi-web --example staff-role` lists what the composed Staff holds and proves both refusals; run it with your Domain mounted. A membership invitation with no role picked gives Staff when the inviter may give it ([Core User](../../core/user/README.md#membership-invitations)).
+
 Deploying a contribution does not change stored role grants automatically:
 
 ```sh
@@ -77,6 +79,8 @@ Decisions record reason and principal kind using the caller's connection; decisi
 inside an owner transaction follow that transaction's commit/rollback.
 
 On **Create role**, select the **Company** the role is for and enter a **Label**, such as Sales Manager. The **Code** follows the label, for example `sales_manager`, until you edit it. Use lowercase letters, digits and underscores for the code. Both the label and the code must be unique across companies in the tenant. You can add a description and select permissions before saving. Search filters the permission list and keeps your selections.
+
+**Copy** on a role's page (custom or system, not a full-access one, for someone who may create roles) opens Create role at `/authz/roles/create?copy=<id>` with that role's permissions selected and the label empty. Saving is the same create, so the copy is an editable custom role that reconciliation never changes: copy Staff into Finance Staff or Sales HOD, then adjust each. Like every created role, the copy grants each permission with `all` reach.
 
 The role and selected permissions are saved in one audited transaction. Initial permissions are granted with `all` reach and use the same authorization and reach checks as a role grant. Creating a role with permissions requires one role-capability step-up check before the write transaction. The create transaction rechecks authorization and grant bounds.
 

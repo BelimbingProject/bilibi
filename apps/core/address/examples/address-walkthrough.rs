@@ -267,7 +267,7 @@ async fn main() -> Result<(), Failure> {
     );
 
     println!("\n== Field restriction (phone) ==");
-    client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'addresses','phone' FROM roles WHERE tenant_id=1 AND code='staff' ON CONFLICT DO NOTHING", &[]).await?;
+    client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'addresses','phone' FROM roles WHERE tenant_id=1 AND code='clerk' ON CONFLICT DO NOTHING", &[]).await?;
     let hidden = addresses.read(&staff, created.id).await?;
     show(
         "staff sees phone",

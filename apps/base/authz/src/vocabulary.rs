@@ -147,6 +147,23 @@ pub struct RoleDefinition {
     pub grant_all: bool,
     pub capabilities: &'static [&'static str],
 }
+/// The code of the contributed Staff role: everyday work in every installed
+/// Domain and the shared business records, and nothing under Administration.
+pub const STAFF_ROLE: &str = "staff";
+impl RoleDefinition {
+    /// Extends the Staff role with a module's everyday capabilities. A key
+    /// that opens a page under Administration refuses boot
+    /// (`Vocabulary::validate_references`).
+    pub const fn staff(capabilities: &'static [&'static str]) -> Self {
+        Self {
+            code: STAFF_ROLE,
+            name: "Staff",
+            description: "Contributed system role; reconciled explicitly",
+            grant_all: false,
+            capabilities,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct SystemPrincipalDefinition {
     pub name: &'static str,
@@ -239,7 +256,7 @@ pub fn segment(key: &str) -> bool {
 pub fn valid_key(key: &str) -> bool {
     key.len() <= 200 && key.split('.').count() >= 2 && key.split('.').all(segment)
 }
-fn invalid(reason: impl Into<String>) -> RegistryError {
+pub(crate) fn invalid(reason: impl Into<String>) -> RegistryError {
     RegistryError::Contribution(reason.into())
 }
 impl Vocabulary {
@@ -698,7 +715,7 @@ impl Vocabulary {
                 check(key)?;
             }
         }
-        Ok(())
+        self.validate_staff(catalog, &menu)
     }
 }
 inventory::submit! { Consumer::new::<VocabularyContribution>(VOCABULARY,"base/authz",|entries| Vocabulary::from_entries(entries).map(|_|())) }
@@ -755,6 +772,10 @@ inventory::submit! { Contribution::new(VOCABULARY,"authz.builtin",Provenance {mo
         RoleDefinition {
             description: "Read-only access to system infrastructure: tables, jobs, cache, schedule, and sessions.",
             ..role("system_viewer", "System Viewer", false, &[])
+        },
+        RoleDefinition {
+            description: "Everyday work in every installed Domain and the shared business records. Nothing under Administration.",
+            ..RoleDefinition::staff(&[])
         }],
     system_principals:&[],
 }) }

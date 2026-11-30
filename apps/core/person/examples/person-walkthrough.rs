@@ -395,7 +395,7 @@ async fn main() -> Result<(), Failure> {
 
     // Restricted contacts must not leak through output, search or duplicate
     // criteria. A staff editor may change identity without clearing the unseen.
-    client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'persons',f FROM roles CROSS JOIN unnest(ARRAY['email','phone']) f WHERE tenant_id=1 AND code IN ('viewer','staff') ON CONFLICT DO NOTHING", &[]).await?;
+    client.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'persons',f FROM roles CROSS JOIN unnest(ARRAY['email','phone']) f WHERE tenant_id=1 AND code IN ('viewer','clerk') ON CONFLICT DO NOTHING", &[]).await?;
     show(
         "viewer redacted read",
         people.read(&viewer, alice.id).await?,

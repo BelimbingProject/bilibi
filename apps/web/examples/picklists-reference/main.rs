@@ -70,7 +70,7 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, Provenance { module: 
         capabilities: &["base.picklists.view", "base.picklists.manage", "reference.cases.manage"] },
         // Staff (in the platform-operator tenant) curate only the
         // installation-wide lists.
-        RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false,
+        RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false,
         capabilities: &["base.picklists.view", "base.picklists.installation.manage"] }],
     system_principals: &[],
 }) }

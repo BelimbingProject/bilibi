@@ -289,6 +289,47 @@ pub async fn grants_of(
         .collect())
 }
 
+/// The listed roles `scope`'s actor may give: one that grants everything
+/// needs a grant-all actor, any other one an actor holding each of its
+/// grants at least as far ([`grants_of`]). Assigning still rechecks this.
+pub async fn grantable(
+    client: &impl GenericClient,
+    scope: &Scope,
+    roles: &[i64],
+) -> Result<std::collections::BTreeSet<i64>> {
+    let grants = grants_of(client, scope, roles).await?;
+    let actor = crate::effective_capabilities_of(client, scope, scope.user()).await?;
+    Ok(grants
+        .into_iter()
+        .filter(|(_, (grant_all, capabilities))| {
+            if *grant_all {
+                actor.grant_all
+            } else {
+                capabilities
+                    .iter()
+                    .all(|(key, reach)| actor.reaches(key, *reach))
+            }
+        })
+        .map(|(id, _)| id)
+        .collect())
+}
+
+/// The id of this tenant's contributed system role `code` (such as
+/// [`crate::STAFF_ROLE`]), once reconciliation has created it.
+pub async fn system_role(
+    client: &impl GenericClient,
+    scope: &Scope,
+    code: &str,
+) -> Result<Option<i64>> {
+    Ok(client
+        .query_opt(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND code=$2 AND is_system",
+            &[&scope.tenant(), &code],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
 /// One role of this tenant. Another tenant's id and a missing id are the same
 /// `None`, so the answer never confirms that a role exists elsewhere.
 pub async fn get(

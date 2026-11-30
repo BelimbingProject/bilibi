@@ -101,10 +101,10 @@ def main():
     gid = group['id']
     group_path = '/Groups/' + gid
     added = patch(group_path, [{'op': 'Add', 'path': 'members', 'value': [{'value': uid}]}])
-    require(added['members'] == [{'value': uid}] and 'staff' in inspect(email)['roles'], 'group membership immediately grants mapped role')
+    require(added['members'] == [{'value': uid}] and 'clerk' in inspect(email)['roles'], 'group membership immediately grants mapped role')
     require(query('Groups', 'displayName eq "scim-operators"', excludedAttributes='members')['Resources'][0].get('members') is None, 'group lookup excluding members')
     removed = patch(group_path, [{'op': 'Remove', 'path': f'members[value eq "{uid}"]'}])
-    require(removed['members'] == [] and 'staff' not in inspect(email)['roles'], 'filtered removal immediately removes mapped role')
+    require(removed['members'] == [] and 'clerk' not in inspect(email)['roles'], 'filtered removal immediately removes mapped role')
     patch(group_path, [{'op': 'add', 'path': 'members', 'value': [{'value': uid}]}])
     require(patch(group_path, [{'op': 'Remove', 'path': 'members', 'value': [{'value': uid}]}])['members'] == [], 'Entra value-list membership removal')
     group['members'] = [{'value': uid}]

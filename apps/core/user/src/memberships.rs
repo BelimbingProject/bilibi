@@ -570,7 +570,25 @@ impl UserService {
                 })
             })
             .await?;
-        for role in &input.roles {
+        // No role picked: Staff, when the inviter may give it, so the
+        // person's first sign-in opens the Domains instead of an empty app.
+        let roles = if input.roles.is_empty() {
+            match bilibi_authz::roles::system_role(tx.sql(), &scope, bilibi_authz::STAFF_ROLE)
+                .await?
+            {
+                Some(staff)
+                    if bilibi_authz::roles::grantable(tx.sql(), &scope, &[staff])
+                        .await?
+                        .contains(&staff) =>
+                {
+                    vec![staff]
+                }
+                _ => Vec::new(),
+            }
+        } else {
+            input.roles.clone()
+        };
+        for role in &roles {
             self.sso_grants
                 .assign_role_with_in(
                     tx,

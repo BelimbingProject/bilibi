@@ -129,6 +129,10 @@ impl Invite {
         drop(client);
         let can_invite = self.pages.allowed(scope, INVITE).await?;
         let roles = self.grantable_roles(scope).await?;
+        // `invite_member` gives Staff when nothing is picked and the inviter may give it.
+        let staff_default = roles
+            .iter()
+            .any(|role| role.is_system && role.code.as_deref() == Some(bilibi_authz::STAFF_ROLE));
         let field = |key: &str, label: &str| {
             let field = Field::in_form("invitation", key)
                 .id(format!("invitation-{key}"))
@@ -162,9 +166,17 @@ impl Invite {
             &MultiSelect::in_form("invitation", "roles")
                 .id("invitation-roles")
                 .label("Roles")
-                .placeholder("No roles preassigned")
+                .placeholder(if staff_default {
+                    "Staff"
+                } else {
+                    "No roles preassigned"
+                })
                 .selection_label(":count role selected|:count roles selected")
-                .hint("Optional. The selected access starts when the invitation is accepted.")
+                .hint(if staff_default {
+                    "Leave empty to give Staff: every Domain, no Administration. Access starts when the invitation is accepted."
+                } else {
+                    "Optional. The selected access starts when the invitation is accepted."
+                })
                 .options(
                     roles
                         .iter()

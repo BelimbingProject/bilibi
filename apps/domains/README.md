@@ -14,6 +14,14 @@ Add `.company_scoped()` to a company page's `MenuItem::page(...)`. Tenant-wide e
 
 The top bar retains the selected desk on every staff page. Tenant-wide pages show it as a plain label. A Domain draws no second company switcher and owns no CSS or JavaScript.
 
+## Staff role
+
+Add your everyday keys to the contributed Staff role, and the same keys to `tenant_owner`.
+
+- In each module's vocabulary contribution, list `RoleDefinition::staff(&[..])` beside its `tenant_owner` role. Staff is how an invited person works in every installed Domain, so leave out only what a person must not do day to day.
+- Never give Staff a key that opens a page under Administration (a connection, an integration or a system page): boot refuses it, and also a Staff key `tenant_owner` lacks ([Authz](../base/authz/README.md)).
+- Check with `cargo run -p bilibi-web --example staff-role` while your Domain is mounted.
+
 ## Upgrading
 
 Add `company_scope` to every route literal, classify each route by the records it actually reads, and update its menu declaration. Import Queue handler, execution and state types directly from `bilibi_queue`; its implementation modules are private. Staff accounts have tenant/person identity and explicit desks, with no account-owned company or affiliation. See the affected Platform module's README for its operation contract.
