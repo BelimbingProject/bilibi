@@ -85,6 +85,6 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     service: "core/geonames.pages",
     contracts: &[],
     pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["save-country-name", "save-admin1-name", "import-postcodes", "save-postcode", "save-postcode-place"],
+        events: &["save-country-name", "save-admin1-name", "import-postcodes", "save-postcode", "save-postcode-place", "update-countries", "update-admin1", "update-postcodes"],
         reason: "ADR 01 follow-up: Geographic reference data corrections and imports.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }
