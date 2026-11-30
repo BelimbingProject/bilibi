@@ -249,7 +249,7 @@ impl ReleaseFiles {
         }
         Ok(())
     }
-    async fn upload(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+    async fn upload(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let files = self.uploads.consume(UPLOAD);
         let Some(file) = files.into_iter().next() else {
             self.say(StatusKind::Info, "Choose a release file first.");
@@ -287,7 +287,7 @@ impl ReleaseFiles {
         }
         Ok(())
     }
-    async fn discard(&mut self, db: &Db, scope: &Scope, bundle: &str) -> Result<()> {
+    async fn discard(&mut self, db: &mut Db, scope: &Scope, bundle: &str) -> Result<()> {
         match self
             .pages
             .software

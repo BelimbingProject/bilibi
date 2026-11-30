@@ -133,7 +133,7 @@ impl Software {
     /// is then gone.
     pub async fn take_upload(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         filename: &str,
         bytes: Vec<u8>,
@@ -141,6 +141,7 @@ impl Software {
     ) -> Result<std::result::Result<Upload, String>> {
         let client = db.get().await?;
         authorize_operator(&**client, scope, MANAGE).await?;
+        db.release();
         let paths = match self.paths() {
             Ok(paths) => paths.clone(),
             Err(why) => return Ok(Err(why)),
@@ -235,12 +236,13 @@ impl Software {
     /// Removes an uploaded release file that will not be installed.
     pub async fn discard_upload(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         bundle: &str,
     ) -> Result<std::result::Result<(), String>> {
         let client = db.get().await?;
         authorize_operator(&**client, scope, MANAGE).await?;
+        db.release();
         let paths = match self.paths() {
             Ok(paths) => paths,
             Err(why) => return Ok(Err(why)),
@@ -332,6 +334,7 @@ impl Software {
         tenant: i64,
         job: &jobs::Job,
     ) -> std::result::Result<bool, String> {
+        db.release();
         let pin = crate::github::Pin::from_request(&job.request["source"])?;
         let paths = self.paths()?.clone();
         let policy = release_proof::Policy::load(&paths)?;
@@ -385,6 +388,7 @@ impl Software {
         )
         .await
         .map_err(db_error)?;
+        db.release();
         // One fresh token for the recheck, download and provenance check.
         let token = self.github_token(&scope, &pin.repository).await?;
         crate::github::recheck(self, &scope, &pin, token.as_deref()).await?;
@@ -400,7 +404,7 @@ impl Software {
             }
         }
         jobs::download_step(
-            &**client,
+            &**db.get().await.map_err(db_error)?,
             tenant,
             job.id,
             "running",
@@ -415,6 +419,7 @@ impl Software {
         )
         .await
         .map_err(db_error)?;
+        db.release();
         let file = tokio::fs::File::create(&part)
             .await
             .map_err(|error| format!("could not write {}: {error}", part.display()))?;
@@ -427,7 +432,7 @@ impl Software {
         // beside the stream (ADR 37); it ends the download when the job was
         // cancelled.
         let ticker = {
-            let db = &*db;
+            let db = &mut *db;
             let counted = counted.clone();
             let name = pin.name.clone();
             let job_id = job.id;
@@ -435,7 +440,7 @@ impl Software {
                 loop {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     let got = counted.load(Ordering::Relaxed);
-                    if let Ok(client) = db.get().await {
+                    let cancelled = if let Ok(client) = db.get().await {
                         let queued = client
                             .query_opt(
                                 "SELECT state = 'queued' FROM base_software_jobs WHERE tenant_id=$1 AND id=$2",
@@ -444,13 +449,21 @@ impl Software {
                             .await
                             .map(|row| row.is_some_and(|row| row.get::<_, bool>(0)));
                         if let Ok(false) = queued {
-                            return;
+                            true
+                        } else {
+                            let _ = jobs::download_step(&**client, tenant, job_id, "running", &json!({
+                                "message": format!("Downloading {name} from GitHub: {} of {}", transport::human(got), transport::human(size)),
+                                "bytes_total": size, "bytes": got,
+                            }))
+                            .await;
+                            false
                         }
-                        let _ = jobs::download_step(&**client, tenant, job_id, "running", &json!({
-                            "message": format!("Downloading {name} from GitHub: {} of {}", transport::human(got), transport::human(size)),
-                            "bytes_total": size, "bytes": got,
-                        }))
-                        .await;
+                    } else {
+                        false
+                    };
+                    db.release();
+                    if cancelled {
+                        return;
                     }
                 }
             }
@@ -470,6 +483,7 @@ impl Software {
             streamed = download => Some(streamed),
             () = ticker => None,
         };
+        db.release();
         drop(sink);
         let Some(streamed) = streamed else {
             return Ok(false);
@@ -526,6 +540,7 @@ impl Software {
         )
         .await
         .map_err(db_error)?;
+        db.release();
         let part_for_check = part.clone();
         let into_for_unpack = into.clone();
         let expected = pin.digest.clone();
