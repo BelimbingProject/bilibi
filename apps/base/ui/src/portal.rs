@@ -32,6 +32,7 @@ pub struct PortalLayout<'a> {
     pub email: &'a str,
     pub csrf: &'a str,
     pub live: bool,
+    pub body_digest: &'a str,
     pub body: &'a str,
 }
 impl PortalLayout<'_> {

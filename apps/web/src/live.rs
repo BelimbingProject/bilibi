@@ -256,6 +256,10 @@ pub trait Side: Send + Sync + 'static {
         token: &str,
     ) -> impl std::future::Future<Output = Result<Self::Context>> + Send;
     fn scope(context: &Self::Context) -> &Scope;
+    /// Whether this page's chrome places the page body directly inside
+    /// `<main id="app-content">` so same-path `params` updates can patch
+    /// `#app-content` without re-rendering the shell.
+    fn supports_body_only(app: &App, path: &str, framed: bool) -> bool;
     /// The page's chrome around a reply's html.
     fn chrome(
         app: &App,
@@ -297,6 +301,12 @@ impl Side for Staff {
     fn scope(context: &Scope) -> &Scope {
         context
     }
+    fn supports_body_only(app: &App, path: &str, framed: bool) -> bool {
+        framed
+            || routes::resolve(app, path).is_ok_and(|(bound, _)| {
+                bound.page.0.chrome(bound.route.operation) != PageChrome::StandaloneReview
+            })
+    }
     async fn chrome(
         app: &App,
         context: &Scope,
@@ -315,7 +325,7 @@ impl Side for Staff {
             } else {
                 bound.page.0.chrome(bound.route.operation)
             },
-            true,
+            crate::shell::LiveMode::Live { body_digest: None },
             html,
             topbar_actions,
         )
@@ -340,6 +350,10 @@ enum Event {
         /// that this address still owes step-up before mounting the prompt.
         #[serde(default)]
         step_up_return: Option<String>,
+        /// Short digest of the server-rendered HTTP body held by the browser on
+        /// initial mount, allowing the server to skip re-rendering the shell.
+        #[serde(default)]
+        body_digest: Option<String>,
     },
     Navigate {
         path: String,
@@ -761,6 +775,12 @@ fn body_digest(body: &LiveBody) -> u64 {
     }
     digest(&parts)
 }
+enum PageReply {
+    Full,
+    InitialMount(Option<String>),
+    BodyOnly,
+}
+
 impl<S: Side> Session<S> {
     /// Whether the browser needs `message`. A panel fragment nobody asked for
     /// that equals what its target already shows is dropped; an unchanged
@@ -862,6 +882,7 @@ impl<S: Side> Session<S> {
         path: String,
         query: HashMap<String, String>,
         step_up_return: Option<String>,
+        body_digest: Option<String>,
     ) -> Result<Vec<Value>> {
         let bound = S::resolve(app, &path)?;
         let params = &bound.params;
@@ -950,7 +971,12 @@ impl<S: Side> Session<S> {
         self.query = query.clone();
         self.address = Some(query);
         self.sync_shell(app, token, &scope).await?;
-        self.update(app, token, "page", LiveInput::Refresh).await
+        let reply = match body_digest.filter(|digest| !digest.is_empty()) {
+            Some(digest) if self.step_up.is_none() => PageReply::InitialMount(Some(digest)),
+            _ => PageReply::Full,
+        };
+        self.update_with_reply(app, token, "page", LiveInput::Refresh, reply)
+            .await
     }
     /// Moves the mounted page to `path` without remounting, when that path is
     /// served by the same service and operation (a shared layout's address under
@@ -1066,6 +1092,17 @@ impl<S: Side> Session<S> {
         target: &str,
         input: LiveInput<'_>,
     ) -> Result<Vec<Value>> {
+        self.update_with_reply(app, token, target, input, PageReply::Full)
+            .await
+    }
+    async fn update_with_reply(
+        &mut self,
+        app: &App,
+        token: &str,
+        target: &str,
+        input: LiveInput<'_>,
+        reply: PageReply,
+    ) -> Result<Vec<Value>> {
         let scope = self.scope(app, token).await?;
         if target == "page" {
             let page = self.page.as_mut().ok_or(Error::Invalid)?;
@@ -1095,9 +1132,53 @@ impl<S: Side> Session<S> {
                 && self.sent.get("page") == Some(&digest);
             let mut messages = Vec::new();
             if !unchanged {
-                messages.push(self.page_message(app, &scope, body).await?);
-                self.sent.clear();
-                self.sent.insert("page".into(), digest);
+                let can_skip_chrome = self.step_up.is_none() && !moved && body.redirect.is_none();
+                match reply {
+                    PageReply::InitialMount(Some(ref client_digest))
+                        if can_skip_chrome
+                            && body.notice.is_empty()
+                            && body.events.is_empty()
+                            && client_digest == &bilibi_ui::body_digest(&body.html) =>
+                    {
+                        let (url, panel_params) = self.finalize_page_url(&mut body)?;
+                        messages.push(json!({
+                            "type": "page",
+                            "target": "app",
+                            "unchanged": true,
+                            "url": url,
+                            "panel_params": panel_params,
+                            "notice": "",
+                            "rows": body.rows,
+                            "redirect": Value::Null,
+                            "events": []
+                        }));
+                        self.sent.insert("page".into(), digest);
+                    }
+                    PageReply::BodyOnly
+                        if can_skip_chrome
+                            && S::supports_body_only(app, &self.path, self.framed) =>
+                    {
+                        let (url, panel_params) = self.finalize_page_url(&mut body)?;
+                        messages.push(json!({
+                            "type": "page",
+                            "target": "app-content",
+                            "body_only": true,
+                            "html": body.html,
+                            "url": url,
+                            "panel_params": panel_params,
+                            "notice": body.notice,
+                            "rows": body.rows,
+                            "redirect": Value::Null,
+                            "events": events(&body.events)
+                        }));
+                        self.sent.insert("page".into(), digest);
+                    }
+                    _ => {
+                        messages.push(self.page_message(app, &scope, body).await?);
+                        self.sent.clear();
+                        self.sent.insert("page".into(), digest);
+                    }
+                }
             }
             messages.extend(fragments);
             return Ok(messages);
@@ -1162,11 +1243,31 @@ impl<S: Side> Session<S> {
         }
         Ok(messages)
     }
+    fn finalize_page_url(&mut self, body: &mut LiveBody) -> Result<(Option<String>, bool)> {
+        let prefixes: Vec<_> = self
+            .panels
+            .values()
+            .map(|p| p.mounted.state.query_prefix())
+            .filter(|prefix| !prefix.is_empty())
+            .collect();
+        if body
+            .query
+            .keys()
+            .any(|key| prefixes.iter().any(|prefix| key.starts_with(prefix)))
+        {
+            return Err(Error::Invalid);
+        }
+        self.query
+            .retain(|key, _| prefixes.iter().any(|prefix| key.starts_with(prefix)));
+        self.query.extend(std::mem::take(&mut body.query));
+        let panel_params = !prefixes.is_empty();
+        Ok((self.url(), panel_params))
+    }
     async fn page_message(
         &mut self,
         app: &App,
         scope: &S::Context,
-        body: LiveBody,
+        mut body: LiveBody,
     ) -> Result<Value> {
         let (path, page_html) = match &self.step_up {
             Some(gate) => {
@@ -1187,24 +1288,7 @@ impl<S: Side> Session<S> {
                 json!({"type":"page", "target":"app", "html":html, "url":Value::Null, "panel_params":false, "notice":body.notice, "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
             );
         }
-        let prefixes: Vec<_> = self
-            .panels
-            .values()
-            .map(|p| p.mounted.state.query_prefix())
-            .filter(|prefix| !prefix.is_empty())
-            .collect();
-        if body
-            .query
-            .keys()
-            .any(|key| prefixes.iter().any(|prefix| key.starts_with(prefix)))
-        {
-            return Err(Error::Invalid);
-        }
-        self.query
-            .retain(|key, _| prefixes.iter().any(|prefix| key.starts_with(prefix)));
-        self.query.extend(body.query);
-        let panel_params = !prefixes.is_empty();
-        let url = self.url();
+        let (url, panel_params) = self.finalize_page_url(&mut body)?;
         Ok(
             json!({"type":"page", "target":"app", "html":html, "url":url, "panel_params":panel_params, "notice":body.notice, "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
         )
@@ -1727,13 +1811,19 @@ impl<S: Side> Session<S> {
                 path,
                 params,
                 step_up_return,
-            } => self.mount(app, token, path, params, step_up_return).await?,
+                body_digest,
+            } => {
+                self.mount(app, token, path, params, step_up_return, body_digest)
+                    .await?
+            }
             Event::Navigate {
                 path,
                 params,
                 step_up_complete,
             } => {
-                let mut messages = self.mount(app, token, path.clone(), params, None).await?;
+                let mut messages = self
+                    .mount(app, token, path.clone(), params, None, None)
+                    .await?;
                 if step_up_complete {
                     if let Some(page) = messages
                         .iter_mut()
@@ -1763,20 +1853,40 @@ impl<S: Side> Session<S> {
                     {
                         // A child query belongs to this record, not another
                         // record served by the same page service/operation.
-                        self.mount(app, token, path, params, None).await?
+                        self.mount(app, token, path, params, None, None).await?
                     }
-                    Some(path) => match self.relocate(app, token, &path).await? {
-                        Some(route_params) => {
-                            let mut params = params;
-                            params.extend(route_params);
-                            self.update(app, token, "page", LiveInput::Params(&params))
+                    Some(path) => {
+                        let same_path = path == self.path;
+                        match self.relocate(app, token, &path).await? {
+                            Some(route_params) => {
+                                let mut params = params;
+                                params.extend(route_params);
+                                let reply = if same_path {
+                                    PageReply::BodyOnly
+                                } else {
+                                    PageReply::Full
+                                };
+                                self.update_with_reply(
+                                    app,
+                                    token,
+                                    "page",
+                                    LiveInput::Params(&params),
+                                    reply,
+                                )
                                 .await?
+                            }
+                            None => self.mount(app, token, path, params, None, None).await?,
                         }
-                        None => self.mount(app, token, path, params, None).await?,
-                    },
+                    }
                     None => {
-                        self.update(app, token, "page", LiveInput::Params(&params))
-                            .await?
+                        self.update_with_reply(
+                            app,
+                            token,
+                            "page",
+                            LiveInput::Params(&params),
+                            PageReply::BodyOnly,
+                        )
+                        .await?
                     }
                 }
             }
@@ -2043,7 +2153,7 @@ pub async fn run<S: Side>(
                 if let Some((destination, return_to)) = session.prompt(&app, &token).await {
                     if let Ok((path, query)) = routes::local_address(&destination) {
                         result = session
-                            .mount(&app, &token, path.to_owned(), query, Some(return_to))
+                            .mount(&app, &token, path.to_owned(), query, Some(return_to), None)
                             .await;
                     }
                 }

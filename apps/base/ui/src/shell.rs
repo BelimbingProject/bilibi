@@ -331,6 +331,7 @@ pub struct BuildTime {
 pub struct AppShell<'a> {
     pub context: &'a ShellContext<'a>,
     pub live: bool,
+    pub body_digest: &'a str,
     pub body: &'a str,
 }
 
@@ -339,6 +340,7 @@ pub struct AppShell<'a> {
 pub struct Framed<'a> {
     pub body: &'a str,
     pub live: bool,
+    pub body_digest: &'a str,
     pub tenant_id: i64,
     pub user_id: i64,
     /// The company the page was rendered under (`data-company-id`), as the
@@ -359,6 +361,7 @@ pub struct StandaloneReview<'a> {
     pub brand: &'a crate::Brand,
     pub instance: &'a Html,
     pub live: bool,
+    pub body_digest: &'a str,
     pub tenant_id: i64,
     pub user_id: i64,
     pub company_id: Option<i64>,

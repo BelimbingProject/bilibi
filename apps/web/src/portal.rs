@@ -169,7 +169,7 @@ async fn step_up_page(
         &site,
         logo.as_deref(),
         uri.path(),
-        true,
+        crate::shell::LiveMode::Live { body_digest: None },
         gate.as_str(),
     )
     .await?;
@@ -224,6 +224,9 @@ impl live::Side for Portal {
     fn scope(context: &PortalScope) -> &bilibi_security::Scope {
         context.scope()
     }
+    fn supports_body_only(_app: &App, _path: &str, _framed: bool) -> bool {
+        true
+    }
     async fn chrome(
         app: &App,
         context: &PortalScope,
@@ -232,7 +235,16 @@ impl live::Side for Portal {
         html: &str,
     ) -> Result<String> {
         let (site, logo) = site_brand(app, context).await?;
-        layout(app, context, &site, logo.as_deref(), path, true, html).await
+        layout(
+            app,
+            context,
+            &site,
+            logo.as_deref(),
+            path,
+            crate::shell::LiveMode::Live { body_digest: None },
+            html,
+        )
+        .await
     }
     async fn prompt(app: &App, context: &PortalScope, back: &str) -> Option<String> {
         app.step_up
@@ -363,13 +375,20 @@ pub async fn dispatch(
         .or_else(|| bound.page.0.title(bound.route.operation))
         .unwrap_or("Bilibi");
     let (site, logo) = site_brand(&app, &portal).await?;
+    let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
     let html = layout(
         &app,
         &portal,
         &site,
         logo.as_deref(),
         uri.path(),
-        page.live,
+        if page.live {
+            crate::shell::LiveMode::Live {
+                body_digest: body_digest.as_deref(),
+            }
+        } else {
+            crate::shell::LiveMode::Static
+        },
         &page.html,
     )
     .await?;
@@ -418,9 +437,13 @@ async fn layout(
     title: &str,
     logo: Option<&str>,
     path: &str,
-    live: bool,
+    live: crate::shell::LiveMode<'_>,
     body: &str,
 ) -> Result<String> {
+    let (live, body_digest) = match live {
+        crate::shell::LiveMode::Static => (false, ""),
+        crate::shell::LiveMode::Live { body_digest } => (true, body_digest.unwrap_or("")),
+    };
     let scope = portal.scope();
     let capabilities = {
         let client = app.db.get().await.map_err(Error::from)?;
@@ -455,6 +478,7 @@ async fn layout(
         email: &scope.email,
         csrf: &scope.csrf,
         live,
+        body_digest,
         body,
     })
     .map(|html| html.as_str().to_owned())

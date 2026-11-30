@@ -17,8 +17,10 @@
 //     data-* attributes are patched, like phx-update="ignore").
 //   * Busy state. The control that raised an intent carries aria-busy until its
 //     reply arrives (the aria-busy mirror); a `data-working` label is
-//     restored by ui.js at the same moment. Page-level round trips (mount,
-//     navigate, params, Back) show the topbar loading bar after 300ms.
+//     restored by ui.js at the same moment. Page-level round trips after the
+//     initial page load (navigate, params, Back) show the topbar loading bar
+//     after 300ms; the initial mount leaves it hidden because the HTTP page is
+//     already on screen.
 //   * Reconnect with backoff. A dropped socket reconnects, remounts the current
 //     URL into the existing DOM and then sends the intents raised meanwhile.
 //     A drop the first reconnects repair (two seconds) is not announced, and
@@ -91,9 +93,16 @@
     params: Object.fromEntries(prompt.searchParams),
     step_up_return: returnTo,
   });
-  const mountIntent = () => {
+  const mountIntent = (initial = false) => {
     const gate = document.querySelector(gateSelector);
-    if (!gate?.dataset.stepUpPrompt || shown !== address()) return addressIntent();
+    if (!gate?.dataset.stepUpPrompt || shown !== address()) {
+      const intent = addressIntent();
+      if (initial) {
+        const digest = document.getElementById('app')?.dataset.bodyDigest;
+        if (digest) intent.body_digest = digest;
+      }
+      return intent;
+    }
     return promptIntent(new URL(gate.dataset.stepUpPrompt, location.href), gate.dataset.stepUpReturn);
   };
 
@@ -128,7 +137,7 @@
     // The mount at the current URL goes first; intents raised before the socket
     // was open (or while it was down) follow it in the order they were raised.
     const held = queued.splice(0);
-    enqueue(mountIntent(), {loading: !resumed, navigation: !resumed});
+    enqueue(mountIntent(!resumed), {loading: false, navigation: !resumed});
     if (document.hidden) reportVisibility();
     // Hooks that carry work across the drop (resumable uploads) send it now,
     // right behind the remount, which the server answers first.
@@ -382,7 +391,21 @@
           released = true;
         }
       }
-      if (released || draftReleased || message.flash || message.html !== lastHTML) {
+      if (message.unchanged) {
+        const anchor = options.anchor && document.getElementById(options.anchor);
+        if (anchor) anchor.scrollIntoView();
+      } else if (message.body_only) {
+        const main = document.getElementById('app-content');
+        if (main) {
+          const next = main.cloneNode(false);
+          next.innerHTML = message.html;
+          patchElement(main, next, {
+            ...options, flash: message.flash, pageUrl: message.url || address(),
+            stepUpComplete: entry?.intent.step_up_complete,
+          });
+          lastHTML = null;
+        }
+      } else if (released || draftReleased || message.flash || message.html !== lastHTML) {
         patch(document.getElementById('app'), message.html, {
           ...options, flash: message.flash, pageUrl: message.url || address(),
           stepUpComplete: entry?.intent.step_up_complete,
@@ -460,6 +483,11 @@
     template.innerHTML = html;
     const next = template.content.firstElementChild;
     if (!next) return;
+    patchElement(root, next, options);
+  }
+
+  function patchElement(root, next, options) {
+    if (!root || !next) return;
     if (options.pageUrl) {
       const gate = next.querySelector(gateSelector);
       if (gate) {
