@@ -80,6 +80,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     println!("Settings editor reference listening at {origin}");
+    db.release();
     axum::serve(
         listener,
         bilibi_web::staff_router(bilibi_web::App::new(&pool, &origin)?),

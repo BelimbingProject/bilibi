@@ -242,6 +242,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     println!("Inline reference listening at {origin}/inline-reference");
+    db.release();
     axum::serve(
         listener,
         bilibi_web::staff_router(bilibi_web::App::new(&pool, &origin)?),

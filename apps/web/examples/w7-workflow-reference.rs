@@ -35,6 +35,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     println!("Workflow reference listening at {origin}/workflow/reference/1");
+    db.release();
     axum::serve(
         listener,
         bilibi_web::staff_router(bilibi_web::App::new(&pool, &origin)?),

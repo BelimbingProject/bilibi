@@ -291,6 +291,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     println!("Download reference listening at {origin}");
+    db.release();
     axum::serve(listener, bilibi_web::staff_router(app))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

@@ -435,6 +435,7 @@ async fn main() -> std::result::Result<std::process::ExitCode, Error> {
         .await
         .map_err(|_| Error::Internal)?;
     println!("Portal reference listening at {origin}");
+    db.release();
     axum::serve(listener, bilibi_web::public_router(app))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

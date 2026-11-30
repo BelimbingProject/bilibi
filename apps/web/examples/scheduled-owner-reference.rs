@@ -409,6 +409,7 @@ async fn main() -> Result<()> {
         &pool,
         schedule::scheduler::Config::default(),
     )?;
+    db.release();
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(executor.run(stopped.clone()));
     let ticker = tokio::spawn(scheduler.run(stopped));

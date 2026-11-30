@@ -503,6 +503,7 @@ async fn main() -> Result<(), Failure> {
     sql.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('artifacts.storage_root',0,'global',0,$1,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO NOTHING", &[&json!(root)]).await?;
     let (stop, worker) = start(&pool, &app, 3)?;
     if std::env::args().any(|arg| arg == "--serve") {
+        db.release();
         let listener = tokio::net::TcpListener::bind(std::env::var("BIND_ADDR")?).await?;
         println!("reference application ready");
         axum::serve(listener, bilibi_web::staff_router(app))

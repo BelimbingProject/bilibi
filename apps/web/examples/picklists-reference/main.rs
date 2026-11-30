@@ -715,6 +715,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 &[],
             )
             .await?;
+        db.release();
         let listener = tokio::net::TcpListener::bind(bind).await?;
         println!("Pick-lists reference listening at {origin}/admin/picklists and {origin}/reference/cases");
         axum::serve(listener, bilibi_web::staff_router(app))

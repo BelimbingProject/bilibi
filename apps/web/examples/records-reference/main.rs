@@ -1349,6 +1349,7 @@ async fn main() -> Outcome {
     served.abort();
 
     if let Ok(bind) = std::env::var("BIND_ADDR") {
+        db.release();
         let listener = tokio::net::TcpListener::bind(bind).await?;
         println!("Records reference listening at {origin}/reference/notes");
         axum::serve(listener, bilibi_web::staff_router(app))

@@ -461,6 +461,7 @@ async fn serve(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
             );
         }
     }
+    db.release();
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let running = tokio::spawn(executor(pool, &setup.services)?.run(stopped));
     tokio::spawn(control_server(
