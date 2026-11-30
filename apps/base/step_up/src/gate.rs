@@ -426,7 +426,7 @@ impl StepUp {
     /// provider for destinations that read through its owner's facade.
     async fn provider_enrolled(&self, provider: &dyn Provider, scope: &Scope) -> Result<bool> {
         let unit = self.connection();
-        let client = unit.get().await?;
+        let client = unit.try_get().await?;
         provider
             .enrolled(
                 &**client,
@@ -445,7 +445,7 @@ impl StepUp {
         for (method, provider) in self.providers()? {
             let available = {
                 let unit = self.connection();
-                let client = unit.get().await?;
+                let client = unit.try_get().await?;
                 provider
                     .available(
                         &**client,
@@ -576,7 +576,7 @@ impl StepUp {
         match self.enforcement.get() {
             Some(policy) => {
                 let unit = self.connection();
-                let client = unit.get().await?;
+                let client = unit.try_get().await?;
                 policy.enforced(client).await
             }
             None => Ok(true),
@@ -871,7 +871,7 @@ impl StepUp {
     /// holder, after the holder's code was accepted.
     async fn open_agent_window(&self, scope: &Scope, connection: i64) -> Result<()> {
         let unit = self.connection();
-        let client = unit.get().await?;
+        let client = unit.try_get().await?;
         client
             .execute(
                 "DELETE FROM base_step_up_agent_windows WHERE tenant_id=$1 AND checked_at<now()-interval '1 day'",
@@ -896,7 +896,7 @@ impl StepUp {
         extend: bool,
     ) -> Result<WindowState> {
         let unit = self.connection();
-        let client = unit.get().await?;
+        let client = unit.try_get().await?;
         let row = client
             .query_opt(
                 "SELECT checked_at>now()-make_interval(secs => $5::double precision), used_at>now()-make_interval(secs => $4::double precision) FROM base_step_up_agent_windows WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3",
@@ -956,7 +956,7 @@ impl StepUp {
             }
         }
         let unit = self.connection();
-        let client = unit.get().await?;
+        let client = unit.try_get().await?;
         record_action(
             &**client,
             &Attribution::from_scope(scope),
@@ -976,7 +976,7 @@ impl StepUp {
 
     async fn stored(&self, scope: &Scope) -> Result<(Map<String, Value>, Map<String, Value>)> {
         let unit = self.connection();
-        let client = unit.get().await?;
+        let client = unit.try_get().await?;
         self.stored_on(&**client, scope).await
     }
 
@@ -1025,7 +1025,7 @@ impl StepUp {
     /// The tenant's web window after the installation limits.
     pub async fn window(&self, scope: &Scope) -> Result<Window> {
         let unit = self.connection();
-        let client = unit.get().await?;
+        let client = unit.try_get().await?;
         let int = |value: Value| value.as_i64().ok_or(Error::Internal);
         let tenant_window = int(self
             .settings

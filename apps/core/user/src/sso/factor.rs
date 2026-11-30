@@ -51,6 +51,7 @@ impl Provider for Factor {
                 .0
                 .independent
                 .open("an SSO step-up challenge outlives the caller's rollback");
+            unit.try_get().await?;
             let client = unit.get_mut().await?;
             let mut tx = self
                 .0
@@ -109,6 +110,7 @@ impl Provider for Factor {
                 .0
                 .independent
                 .open("a spent SSO step-up proof outlives the caller's rollback");
+            unit.try_get().await?;
             let client = unit.get_mut().await?;
             let mut tx = self
                 .0

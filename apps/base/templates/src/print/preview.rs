@@ -112,10 +112,17 @@ impl Previews {
         let options = PdfOptions::default()
             .expires_in_days(1)
             .template_version(contract.version);
-        let stored = self
-            .artifacts
-            .for_owner(scope, company, &OWNER)
-            .render_inline_document(client, reference, document, &options)
+        let owned = self.artifacts.for_owner(scope, company, &OWNER);
+        let prepared = owned
+            .prepare_inline_document(client, &reference, document, &options)
+            .await
+            .map_err(render_error)?;
+        unit.release();
+        let bytes = Artifacts::print_prepared(prepared).await.map_err(render_error)?;
+        unit.try_get().await?;
+        let client = unit.get_mut().await?;
+        let stored = owned
+            .persist_pdf(client, reference, &bytes, &options)
             .await
             .map_err(render_error)?;
         Ok(StagedPreview {
@@ -141,17 +148,16 @@ impl Previews {
     /// One layout's PDF with sample facts, rendered for this request and not kept.
     async fn sample(
         &self,
-        client: &tokio_postgres::Client,
+        db: &mut Db,
         contract: &PrintContract,
         language: &str,
         layout: &str,
     ) -> Result<FileBody> {
+        let client = db.get().await?;
         let document = self.document(client, contract, language, layout).await?;
-        let bytes = self
-            .artifacts
-            .print_document(client, document)
-            .await
-            .map_err(render_error)?;
+        let prepared = self.artifacts.prepare_document(client, document).await.map_err(render_error)?;
+        db.release();
+        let bytes = Artifacts::print_prepared(prepared).await.map_err(render_error)?;
         Ok(pdf(bytes))
     }
 
@@ -219,7 +225,7 @@ impl Download<Scope, Error> for Previews {
                         .templates
                         .print_revision(&**client, request.scope, revision)
                         .await?;
-                    self.sample(client, contract, &language, &layout).await
+                    self.sample(request.db, contract, &language, &layout).await
                 }
                 "standard" => {
                     let key = request.path.get("key").ok_or(Error::NotFound)?;
@@ -231,7 +237,7 @@ impl Download<Scope, Error> for Previews {
                     let packaged = contract
                         .packaged(contract.base_language, None)
                         .map_err(|problem| Error::refused(problem.to_string()))?;
-                    self.sample(client, contract, &packaged.language, &packaged.layout)
+                    self.sample(request.db, contract, &packaged.language, &packaged.layout)
                         .await
                 }
                 _ => Err(Error::NotFound),

@@ -68,6 +68,10 @@ pub struct InlineDocument {
     html: String,
     paper: PdfPaper,
 }
+pub struct PreparedInlineDocument {
+    config: engine::Config,
+    html: String,
+}
 
 impl InlineDocument {
     pub fn new(html: String, paper: PdfPaper) -> Self {
@@ -276,12 +280,35 @@ impl Artifacts {
         client: &Client,
         document: InlineDocument,
     ) -> Result<Vec<u8>> {
-        let config = self.pdf_config(client, Some(document.paper)).await?;
-        print_html(&config, document.html).await
+        Self::print_prepared(self.prepare_document(client, document).await?).await
+    }
+    pub async fn prepare_document(
+        &self,
+        client: &Client,
+        document: InlineDocument,
+    ) -> Result<PreparedInlineDocument> {
+        Ok(PreparedInlineDocument {
+            config: self.pdf_config(client, Some(document.paper)).await?,
+            html: document.html,
+        })
+    }
+    pub async fn print_prepared(document: PreparedInlineDocument) -> Result<Vec<u8>> {
+        print_html(&document.config, document.html).await
     }
 }
 
 impl<O: Owner> Owned<'_, O> {
+    pub async fn prepare_inline_document(
+        &self,
+        client: &Client,
+        reference: &Reference,
+        document: InlineDocument,
+        options: &PdfOptions,
+    ) -> Result<PreparedInlineDocument> {
+        options.validate()?;
+        self.authorize(client, Operation::Create, Some(reference)).await?;
+        self.store.prepare_document(client, document).await
+    }
     /// Print a complete business layout through the same offline renderer as
     /// `render_inline`. The owner authorizes its source before building the
     /// document. Artifacts rechecks create authority before Chromium and publication.
@@ -292,10 +319,8 @@ impl<O: Owner> Owned<'_, O> {
         document: InlineDocument,
         options: &PdfOptions,
     ) -> Result<PdfArtifact> {
-        options.validate()?;
-        self.authorize(&*client, Operation::Create, Some(&reference))
-            .await?;
-        let bytes = self.store.print_document(client, document).await?;
+        let prepared = self.prepare_inline_document(client, &reference, document, options).await?;
+        let bytes = Artifacts::print_prepared(prepared).await?;
         self.persist_pdf(client, reference, &bytes, options).await
     }
 }

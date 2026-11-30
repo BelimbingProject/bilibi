@@ -325,6 +325,13 @@ async fn main() -> Result<()> {
     ready.await?;
     assert_eq!(pool.independent_status().available, 0);
     assert_eq!(pool.independent_status().max_size, 1);
+    db.get().await?;
+    let step_up = app.services.get::<bilibi_base::step_up::StepUp>("base/step_up.gate")?;
+    let step_result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        step_up.required(&manager, "base.privacy.field.reveal"),
+    ).await?;
+    assert!(matches!(step_result, Err(Error::Pool(_))));
     let input = json!({
         "key":contract::KEY,"language":"en","company_id":1,
         "layout":contract::EN.replace("Production sheet","Private draft sample"),
@@ -336,6 +343,7 @@ async fn main() -> Result<()> {
     assert!(matches!(refused, Err(bilibi_agent_api::Error::Backend(Error::Pool(_)))), "unexpected preview result: {refused:?}");
     let _ = release.send(());
     holder.await??;
+    step_up.required(&manager, "base.privacy.field.reveal").await?;
     let draft = contracts
         .read(
             db,

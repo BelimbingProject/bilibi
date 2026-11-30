@@ -36,7 +36,7 @@ impl SessionProvider for Authenticator {
             let unit = self.0.independent.open(
                 "session proof is consumed independently so it survives the caller's rollback",
             );
-            let client = unit.get().await?;
+            let client = unit.try_get().await?;
             Ok(match proof {
                 SessionProof::Window {
                     window_seconds,
@@ -85,6 +85,7 @@ impl Provider for Authenticator {
     fn start<'a>(&'a self, scope: &'a Scope, _purpose: Purpose<'a>) -> ProofFuture<'a, Challenge> {
         Box::pin(async move {
             let unit = self.0.independent.open(STEP_UP_CONNECTION);
+            unit.try_get().await?;
             Ok(Challenge {
                 availability: if self.0.two_factor_status(&unit, scope).await?.enabled {
                     Availability::Ready
@@ -141,6 +142,7 @@ impl Provider for Authenticator {
                 channel: purpose.channel.as_str(),
             };
             let mut unit = self.0.independent.open(STEP_UP_CONNECTION);
+            unit.try_get().await?;
             let client = unit.get_mut().await?;
             let outcome = match self.0.prove(client, scope, code).await {
                 Ok(step) => self.0.consume(client, scope, step, spend).await,

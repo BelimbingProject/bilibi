@@ -26,7 +26,7 @@ use bilibi_queue::Queue;
 use bilibi_settings::Settings;
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 pub use render::{
-    HtmlFuture, HtmlOwner, InlineDocument, PdfPaper, Served, RENDER_HEADERS, RENDER_ROUTE,
+    HtmlFuture, HtmlOwner, InlineDocument, PdfPaper, PreparedInlineDocument, Served, RENDER_HEADERS, RENDER_ROUTE,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
