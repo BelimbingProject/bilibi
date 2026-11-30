@@ -1187,7 +1187,7 @@ impl Registry {
         let Handler::Read(handler) = op.handler else {
             return Err(Error::WritesNotEnabled);
         };
-        if handler.requires_transaction() {
+        if handler.requires_transaction() && client.transaction().is_none() {
             return Err(Error::Backend(bilibi_database::Error::Internal));
         }
         if handler.on_unit() {
