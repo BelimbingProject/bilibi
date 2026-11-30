@@ -1,6 +1,7 @@
 //! The unit of work's database (ADR 37), errors, the migration runner and
 //! transactional mutation capture. The process pool itself lives in
 //! `bilibi-database-pool`, which only hosts depend on.
+mod notifications;
 pub mod page_write;
 pub mod seeds;
 pub mod timing;
@@ -19,6 +20,7 @@ use std::collections::BTreeSet;
 /// crate itself (ADR 37: only `bilibi-database` and `bilibi-database-pool`
 /// may, `scripts/db-hosts.py`).
 pub use deadpool_postgres::{ClientWrapper, PoolError, Transaction as UnitTransaction};
+pub use notifications::{Notice, Notifications, Subscription, NOTIFICATIONS};
 #[doc(hidden)]
 pub use unit::host;
 pub use unit::{Background, Db, Independent};
