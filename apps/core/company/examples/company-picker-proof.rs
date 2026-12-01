@@ -180,6 +180,14 @@ async fn main() -> Result<(), Error> {
         listed(&html) == 0,
         listed(&html),
     );
+    send(
+        db,
+        &mut detail,
+        &manager,
+        token,
+        Some(json!({"type":"change_parent"})),
+    )
+    .await?;
     let html = send(
         db,
         &mut detail,
