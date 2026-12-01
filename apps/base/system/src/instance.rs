@@ -440,7 +440,9 @@ impl Instance {
             id,
             tone: self.colour.status(),
             role: self.role.env_value(),
+            role_label: self.role.label(),
             label: &self.label,
+            origin: &self.origin,
             message: self.role.consequence(),
             class,
         })

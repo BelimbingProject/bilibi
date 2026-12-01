@@ -48,12 +48,16 @@
 {% endmacro %}
 
 {#- Which installation a review or confirmation acts on, at its top
-    (src/instance.rs). Shown for Dev and Staging; Production is the default
-    state and renders nothing. -#}
+    (src/instance.rs). Production uses plain text. -#}
 {% macro instance_banner(banner) %}
-{% if banner.role != "production" %}
-<div{% if !banner.id.is_empty() %} id="{{ banner.id }}"{% endif %} role="note" aria-label="Server identity" data-instance="{{ banner.role }}" class="flex items-start gap-3 rounded-lg border-2 px-3 py-2.5 text-sm {{ banner.tone.surface_class() }}{% if !banner.class.is_empty() %} {{ banner.class }}{% endif %}">{% call c::icon(name=banner.tone.icon(), class="mt-0.5 size-5 shrink-0") %}{% endcall %}<div class="min-w-0"><p class="break-words text-base font-semibold uppercase tracking-wide">{{ banner.label }}</p><p>{{ banner.message }}</p></div></div>
-{% endif %}
+<div{% if !banner.id.is_empty() %} id="{{ banner.id }}"{% endif %} role="note" aria-label="Server identity" data-instance="{{ banner.role }}" class="text-sm{% if banner.role != "production" %} flex items-start gap-3 rounded-lg border-2 px-3 py-2.5 {{ banner.tone.surface_class() }}{% endif %}{% if !banner.class.is_empty() %} {{ banner.class }}{% endif %}">
+{% if banner.role != "production" %}{% call c::icon(name=banner.tone.icon(), class="mt-0.5 size-5 shrink-0") %}{% endcall %}{% endif %}
+<div class="min-w-0 break-words">
+<p class="font-semibold{% if banner.role != "production" %} text-base uppercase tracking-wide{% endif %}">{{ banner.label }}{% if banner.label != banner.role_label %} ({{ banner.role_label }}){% endif %}</p>
+<p>{{ banner.origin }}</p>
+{% if banner.role != "production" && !banner.message.is_empty() %}<p>{{ banner.message }}</p>{% endif %}
+</div>
+</div>
 {% endmacro %}
 
 {#- An inline status alert. -#}

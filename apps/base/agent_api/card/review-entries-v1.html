@@ -352,7 +352,8 @@ function banner(instance) {
   state.data.instance=clone(instance);
   const prod=instance.production||instance.environment==='production';
   $('role').hidden=prod;$('notice').hidden=prod;
-  $('instance').textContent=instance.label;$('role').textContent=instance.role;$('origin').textContent=instance.origin;$('notice').textContent=instance.notice;
+  $('instance').textContent=prod&&instance.label!==instance.role?instance.label+' ('+instance.role+')':instance.label;
+  $('role').textContent=instance.role;$('origin').textContent=instance.origin;$('notice').textContent=instance.notice;
   $('banner').className=prod?'production':instance.environment==='staging'?'staging':'';
 }
 async function opened(answer) {

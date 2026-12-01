@@ -14,8 +14,8 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    BuiltinColumn, Card, FlexRow, FlexTable, Header, Html, ListColumns, StatusbarCopy,
-    StatusbarTag, TableEmpty,
+    BuiltinColumn, Card, FlexRow, FlexTable, Header, Html, ListColumns, StatusbarCopy, StatusbarTag,
+    TableEmpty,
 };
 use futures_util::FutureExt;
 use std::{collections::HashMap, sync::Arc};
@@ -102,7 +102,7 @@ fn copy_payload(
         lines.push("Availability: partial (some diagnostic providers could not be loaded)".into());
     }
     lines.push(String::new());
-    for (index, row) in rows.iter().take(ROW_LIMIT).enumerate() {
+    for (index, row) in rows.iter().enumerate() {
         let first = jiff::Timestamp::try_from(row.first_seen).map_err(|_| Error::Internal)?;
         let last = jiff::Timestamp::try_from(row.last_seen).map_err(|_| Error::Internal)?;
         let first_text = display.render(
@@ -126,12 +126,6 @@ fn copy_payload(
             first_text.text,
             last_text.iso,
             last_text.text,
-        ));
-    }
-    if rows.len() > ROW_LIMIT {
-        lines.push(format!(
-            "(+{} more groups not shown)",
-            rows.len() - ROW_LIMIT
         ));
     }
     Ok(lines.join("\n"))

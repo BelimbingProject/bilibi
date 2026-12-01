@@ -65,14 +65,14 @@
 <main id="app-content" class="min-h-0 min-w-0 flex-1 overflow-y-auto px-1 py-2 sm:px-4 sm:py-1">{{ body|safe }}</main>
 </div>
 <footer id="app-statusbar" class="relative flex h-6 shrink-0 items-center justify-between gap-1 border-t border-line bg-surface px-2 text-xs text-ink-subtle sm:gap-3 sm:px-4">
-<div class="flex min-w-0 flex-1 items-center gap-1 sm:gap-3">
+<div class="flex min-w-0 grow items-center gap-1 sm:flex-1 sm:gap-3">
 {{ context.diagnostics|safe }}
-<div class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden py-0.5 sm:gap-3">
+<div class="flex w-0 min-w-0 grow items-center gap-1 overflow-hidden py-0.5 sm:gap-3">
 <span id="app-mode" data-live-ignore hidden role="status" aria-live="polite" class="min-w-0 truncate rounded-sm bg-brand-surface px-1.5 font-medium text-brand-ink"></span>{{ context.instance_status|safe }}{% if let Some(address) = context.listen_address %}<span id="app-listen" class="min-w-0 truncate tabular-nums">{{ address }}</span>{% endif %}{% if context.operator_company_missing %}<a href="/setup/platform-operator" id="app-operator-company-missing" class="inline-flex min-w-0 items-center gap-1 truncate font-medium text-danger hover:underline">{% call ui::icon(name=bilibi_ui::Icons::shell("warning"), class="size-3.5 shrink-0") %}{% endcall %}<span class="truncate">Operator company not set</span></a>{% endif %}
 </div>
 </div>
 {{ context.ai|safe }}
-<div id="app-versions" class="flex min-w-0 max-w-[20%] items-center justify-end sm:max-w-none sm:flex-1">
+<div id="app-versions" class="flex min-w-0 items-center justify-end sm:flex-1">
 {% if let Some(version) = context.version %}
 <span class="group min-w-0 tabular-nums">
 {% if context.can_view_software %}<a id="app-version" href="/system/software" aria-describedby="app-version-tooltip" class="block truncate rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong">{% call version_text(version) %}{% endcall %}</a>{% else %}<span id="app-version" tabindex="0" aria-describedby="app-version-tooltip" class="block truncate">{% call version_text(version) %}{% endcall %}</span>{% endif %}
