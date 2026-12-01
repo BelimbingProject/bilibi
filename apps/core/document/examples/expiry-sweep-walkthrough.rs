@@ -11,10 +11,7 @@ use bilibi_document::{
 };
 use bilibi_picklists::{PickLists, ValueUpdate, SERVICE as PICKLISTS_SERVICE};
 use bilibi_queue::{Config as QueueConfig, Executor};
-use bilibi_schedule::{
-    scheduler::{Config as SchedulerConfig, Scheduler},
-    Reach, Schedule, EXECUTE, PRINCIPAL as SCHEDULE_PRINCIPAL, TENANT_RUN,
-};
+use bilibi_schedule::{Reach, Schedule, EXECUTE, PRINCIPAL as SCHEDULE_PRINCIPAL, TENANT_RUN};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -40,14 +37,10 @@ macro_rules! write {
     }};
 }
 
-async fn wait_for_occurrence(
-    db: &mut Db,
-    scheduler: &Scheduler,
-    occurrence_id: i64,
-    tenant: i64,
-) -> Result<String> {
+async fn wait_for_occurrence(db: &mut Db, occurrence_id: i64, tenant: i64) -> Result<String> {
+    // The queue worker completes the manual run; polling the scheduler here
+    // can start an overlapping hourly occurrence and skip this run.
     for _ in 0..150 {
-        let _ = scheduler.poll(db, Timestamp::now()).await?;
         db.release();
         let row = db
             .get()
@@ -361,7 +354,6 @@ async fn main() -> Result<()> {
         )?
         .run(stopped),
     );
-    let scheduler = Scheduler::new(&pool, schedule.clone(), SchedulerConfig::default())?;
 
     let sweep_started = Timestamp::now();
     let claim1 = {
@@ -372,8 +364,8 @@ async fn main() -> Result<()> {
             .map_err(|r| format!("run_now refused: {}", r.as_str()))?
     };
     db.release();
-    let t1_status = wait_for_occurrence(db, &scheduler, claim1.occurrence_id, 1).await?;
-    let t2_status = wait_for_occurrence(db, &scheduler, claim1.occurrence_id, 2).await?;
+    let t1_status = wait_for_occurrence(db, claim1.occurrence_id, 1).await?;
+    let t2_status = wait_for_occurrence(db, claim1.occurrence_id, 2).await?;
     let sweep_finished = Timestamp::now();
     if t1_status != "succeeded" || t2_status != "not_granted" {
         return Err(format!("unexpected fan-out outcomes: t1={t1_status}, t2={t2_status}").into());
@@ -456,7 +448,7 @@ async fn main() -> Result<()> {
             .map_err(|r| format!("second run_now refused: {}", r.as_str()))?
     };
     db.release();
-    let t1_status2 = wait_for_occurrence(db, &scheduler, claim2.occurrence_id, 1).await?;
+    let t1_status2 = wait_for_occurrence(db, claim2.occurrence_id, 1).await?;
     if t1_status2 != "succeeded" {
         return Err(format!("second run failed: {t1_status2}").into());
     }
@@ -490,7 +482,7 @@ async fn main() -> Result<()> {
             .map_err(|r| format!("tenant 2 run_now_for_tenant refused: {}", r.as_str()))?
     };
     db.release();
-    let t2_manual = wait_for_occurrence(db, &scheduler, claim_t2.occurrence_id, 2).await?;
+    let t2_manual = wait_for_occurrence(db, claim_t2.occurrence_id, 2).await?;
     if t2_manual != "succeeded" {
         return Err(format!("tenant 2 manual run failed: {t2_manual}").into());
     }

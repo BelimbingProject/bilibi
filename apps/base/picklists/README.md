@@ -94,7 +94,7 @@ Starting values go in by code: a missing code is inserted, an existing one is le
 | A module adds values later | It contributes the next seed version. |
 
 - Each seed inserts the missing codes of every linked list, so running one module's seed never harms another's lists.
-- Each list is reconciled under its list lock and within the 500-value cap: a run that would pass the cap is refused whole and changes nothing, naming the tenant, the list and the codes it could not add. Values are never deleted and retired ones count, so a full list cannot take new starting values: the release that declares them drops those codes or reuses existing ones, then `seed-production` runs again.
+- Each list is reconciled under its list lock and within the 500-value cap: except for the opted-in value below, a run that would pass the cap is refused whole and changes nothing, naming the tenant, the list and the codes it could not add. Values are never deleted and retired ones count, so a full list cannot take new starting values: the release that declares them drops those codes or reuses existing ones, then `seed-production` runs again.
 - An explicitly opted-in starting value may be skipped with a warning when an existing tenant's list is already full. Provisioning still refuses a full list. The document status `expired` value is the only opted-in value.
 - A targeted `reconcile-locked:<list key>` production seed restores retired locked codes and adds missing locked codes under the same cap rule. It preserves labels and ordering.
 - `base/picklists` contributes no seed of its own: it declares no list.
