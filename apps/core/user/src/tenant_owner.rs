@@ -9,7 +9,7 @@ use bilibi_audit::{record_action, Attribution};
 use bilibi_company::{NewCompany, ProvisionOutcome};
 use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, MutationTransaction, Result};
-use bilibi_mail::{Address, Message};
+use bilibi_mail::{Address, BrandedRender, Message};
 use bilibi_person::{validate_person, PersonInput, PersonKind};
 use bilibi_tenancy::tenant_name_lock;
 use serde_json::json;
@@ -139,12 +139,16 @@ impl UserService {
         let raw_token = token()?;
         let token_hash = digest(&raw_token);
         self.mailer.ready(db).await?;
-        // Closed afterwards, never pooled: the setup changes session state.
-        db.mark_session_state();
-        let client: &mut tokio_postgres::Client = db.get_mut().await.map_err(Error::from)?;
-        let (tenant, invitation, rendered) = {
+        if matches!(target, TenantOwnerTarget::Reissue { tenant } if tenant <= 0) {
+            return Err(Error::Invalid.into());
+        }
+        let mut committed = None;
+        for attempt in 0..2 {
+            let loaded_brand = self.mailer.load_brand(db).await;
+            let client: &mut tokio_postgres::Client = db.get_mut().await.map_err(Error::from)?;
             let sql = client.transaction().await?;
-            let (tenant, created) = match target {
+            self.mailer.ready_on(sql.client()).await?;
+            let (tenant, created) = match &target {
                 TenantOwnerTarget::Create { name, company } => {
                     let name = name.trim();
                     sql.execute(
@@ -174,11 +178,10 @@ impl UserService {
                         }
                     }
                 }
-                TenantOwnerTarget::Reissue { tenant } if tenant > 0 => (tenant, None),
-                TenantOwnerTarget::Reissue { .. } => return Err(Error::Invalid.into()),
+                TenantOwnerTarget::Reissue { tenant } => (*tenant, None),
             };
             sql.execute(
-                "SELECT pg_advisory_lock(hashtextextended($1,0))",
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
                 &[&tenant_owner_lock(tenant)],
             )
             .await?;
@@ -210,7 +213,18 @@ impl UserService {
                 pending.as_ref().ok_or(Error::Internal)?.get(4)
             };
             let message = owner_message(&name, &email, tenant_name, origin, &raw_token, days)?;
-            let rendered = self.mailer.render_on(sql.client(), &message).await?;
+            let rendered = match self
+                .mailer
+                .render_with_brand_on(sql.client(), &message, &loaded_brand, attempt == 0)
+                .await?
+            {
+                BrandedRender::Ready(rendered) => rendered,
+                BrandedRender::ReloadLogo => {
+                    drop(sql);
+                    db.release();
+                    continue;
+                }
+            };
             let mut tx = self.mutations.adopt_deployment(
                 sql,
                 Context::system(tenant, TENANT_OWNER_PRINCIPAL, TENANT_OWNER_ACTION),
@@ -225,6 +239,9 @@ impl UserService {
                 if email_taken(tx.sql(), &email, None).await? {
                     return Err(FirstTenantOwnerError::DedicatedSignIn);
                 }
+                let email = email.clone();
+                let name = name.clone();
+                let token_hash = token_hash.clone();
                 let invitation = tx.mutate(move |sql| {
                     Box::pin(async move {
                         sql.execute(
@@ -262,9 +279,9 @@ impl UserService {
                         &mut tx,
                         OwnerGrant::Deployment,
                         (tenant, created.ok_or(Error::Internal)?.1),
-                        name,
-                        email,
-                        token_hash,
+                        name.clone(),
+                        email.clone(),
+                        token_hash.clone(),
                         days,
                     )
                     .await?,
@@ -287,8 +304,10 @@ impl UserService {
             )
             .await?;
             tx.commit().await?;
-            (tenant, invitation, rendered)
-        };
+            committed = Some((tenant, invitation, rendered));
+            break;
+        }
+        let (tenant, invitation, rendered) = committed.ok_or(Error::Internal)?;
         self.mailer
             .deliver_rendered(db, rendered)
             .await

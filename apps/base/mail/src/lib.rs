@@ -80,6 +80,25 @@ pub trait Transport: Send + Sync {
     fn describe(&self) -> String;
 }
 
+/// Installation branding artwork loaded outside any database checkout, paired
+/// with the logo identity it came from so a later transaction can verify
+/// whether that logo is still active without reading disk.
+#[derive(Default)]
+pub struct LoadedBrand {
+    logo_key: Option<String>,
+    logo: Option<Attachment>,
+}
+
+/// Outcome of [`Mailer::render_with_brand_on`].
+pub enum BrandedRender {
+    /// Rendered on the caller's connection using live settings and matching
+    /// (or absent) branding artwork without disk I/O.
+    Ready(Rendered),
+    /// A different readable logo became active since [`Mailer::load_brand`];
+    /// release the transaction/connection and reload off-connection to include it.
+    ReloadLogo,
+}
+
 pub struct Mailer {
     sender: Address,
     transport: Arc<dyn Transport>,
@@ -114,6 +133,15 @@ impl Mailer {
     /// this is `Error::Config` naming `MAIL_HOST`. A standalone mailer (built
     /// with `new` or `from_env`, not the registered service) reads no role.
     pub async fn ready(&self, db: &Db) -> Result<()> {
+        if self.transport.dev_mailbox().is_none() || self.settings.is_none() {
+            return Ok(());
+        }
+        let unavailable = || Error::Config("the instance role is unavailable".into());
+        let client = db.get().await.map_err(|_| unavailable())?;
+        self.ready_on(client).await
+    }
+    /// [`Mailer::ready`] on the caller's connection or transaction.
+    pub async fn ready_on(&self, client: &tokio_postgres::Client) -> Result<()> {
         if self.transport.dev_mailbox().is_none() {
             return Ok(());
         }
@@ -121,9 +149,8 @@ impl Mailer {
             return Ok(());
         };
         let unavailable = || Error::Config("the instance role is unavailable".into());
-        let client = db.get().await.map_err(|_| unavailable())?;
         let role = settings
-            .get_global(&**client, INSTANCE_ROLE)
+            .get_global(client, INSTANCE_ROLE)
             .await
             .ok()
             .and_then(|value| value.as_str().map(str::to_owned))
@@ -187,16 +214,66 @@ impl Mailer {
         db.release();
         Self::render_message(message, &from, limits, brand, None).await
     }
-    /// [`Mailer::render`] on the caller's connection or transaction, so a
-    /// write can render the mail it will send without another connection.
-    pub async fn render_on(
+    /// Reads the installation's active branding logo off the pooled connection
+    /// so a later transaction can render branded mail with
+    /// [`Mailer::render_with_brand_on`] without holding a connection or locks
+    /// across disk I/O.
+    pub async fn load_brand(&self, db: &mut Db) -> LoadedBrand {
+        if self.settings.is_none() {
+            return LoadedBrand::default();
+        }
+        let Some(source) = self.brand.get() else {
+            return LoadedBrand::default();
+        };
+        let prepared = match db.get().await {
+            Ok(client) => source.current(client).await,
+            Err(_) => return LoadedBrand::default(),
+        };
+        db.release();
+        let logo_key = prepared.logo_key.clone();
+        let logo = prepared.finish().await.logo;
+        LoadedBrand { logo_key, logo }
+    }
+
+    /// Renders `message` on the caller's connection or transaction using
+    /// branding artwork previously loaded off-connection by [`Mailer::load_brand`].
+    /// Re-reads live installation sender, limits, display name, accent and logo
+    /// standing on `client` without disk I/O. When `reload_on_logo_change` is
+    /// `true` and a different readable logo is now active, returns
+    /// [`BrandedRender::ReloadLogo`] so the caller can release its transaction
+    /// and reload off-connection; otherwise omits stale logo bytes.
+    pub async fn render_with_brand_on(
         &self,
         client: &tokio_postgres::Client,
         message: &Message,
-    ) -> Result<Rendered> {
+        loaded: &LoadedBrand,
+        reload_on_logo_change: bool,
+    ) -> Result<BrandedRender> {
         let from = self.sender(client).await;
-        let (limits, brand) = self.prepare_message(client, message).await?;
-        Self::render_message(message, &from, limits, brand, None).await
+        let limits = self.limits_on(client).await?;
+        if self.settings.is_none() || message.html.is_some() {
+            return Ok(BrandedRender::Ready(render(message, &from, limits)?));
+        }
+        let current = match self.brand.get() {
+            Some(source) => source.current(client).await,
+            None => PreparedBrand::default(),
+        };
+        let logo = match current.logo_key {
+            None => None,
+            Some(ref key) if loaded.logo_key.as_deref() == Some(key.as_str()) => {
+                loaded.logo.clone()
+            }
+            Some(_) if reload_on_logo_change => return Ok(BrandedRender::ReloadLogo),
+            Some(_) => None,
+        };
+        let brand = MailBrand {
+            name: current.name,
+            accent: current.accent,
+            logo,
+        };
+        Ok(BrandedRender::Ready(branded::render(
+            message, &from, limits, &brand, None,
+        )?))
     }
 
     async fn prepare_message(

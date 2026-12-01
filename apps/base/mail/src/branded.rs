@@ -19,6 +19,10 @@ pub type LogoFuture = Pin<Box<dyn Future<Output = Option<Attachment>> + Send>>;
 pub struct PreparedBrand {
     pub name: String,
     pub accent: Accent,
+    /// Stable identity of the selected readable logo asset, used when artwork
+    /// is loaded off-connection before a transaction checks that the same logo
+    /// is still active.
+    pub logo_key: Option<String>,
     pub logo: Option<LogoFuture>,
 }
 impl PreparedBrand {
