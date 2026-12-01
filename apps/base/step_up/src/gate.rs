@@ -911,14 +911,24 @@ impl StepUp {
                 if browser == WindowState::Holds {
                     browser
                 } else {
-                    let confirmed = self
-                        .consume_agent_fresh(
+                    let confirmed = if mode == Mode::EveryTime {
+                        self.consume_agent_fresh(
                             scope,
                             agent.connection(),
                             declared.operation.key,
                             extend,
                         )
-                        .await?;
+                        .await?
+                    } else {
+                        self.agent_window(
+                            scope,
+                            agent.connection(),
+                            window_seconds,
+                            cap_seconds,
+                            extend,
+                        )
+                        .await?
+                    };
                     if confirmed == WindowState::Holds {
                         confirmed
                     } else {

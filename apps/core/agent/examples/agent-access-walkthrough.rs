@@ -19,6 +19,58 @@ use serde_json::json;
 use std::time::{Duration, Instant, SystemTime};
 use tokio_postgres::{Client, Transaction};
 
+struct WalkthroughFactor;
+impl bilibi_step_up::Provider for WalkthroughFactor {
+    fn enrolled<'a>(
+        &'a self,
+        _: &'a dyn bilibi_tenancy::ProofClient,
+        account: bilibi_step_up::FactorAccount,
+    ) -> ProofFuture<'a, bool> {
+        Box::pin(async move { Ok(account.tenant() == 1 && account.user() == 1) })
+    }
+    fn start<'a>(
+        &'a self,
+        _: &'a Scope,
+        _: bilibi_step_up::Purpose<'a>,
+    ) -> ProofFuture<'a, bilibi_step_up::Challenge> {
+        Box::pin(async {
+            Ok(bilibi_step_up::Challenge {
+                availability: bilibi_step_up::Availability::Ready,
+                masked_destination: None,
+                retry_after_seconds: None,
+            })
+        })
+    }
+    fn spend<'a>(
+        &'a self,
+        _: &'a Scope,
+        code: &'a str,
+        _: bilibi_step_up::Purpose<'a>,
+    ) -> ProofFuture<'a, bilibi_step_up::Spent> {
+        Box::pin(async move {
+            Ok(if code == "123456" {
+                bilibi_step_up::Spent::Accepted
+            } else {
+                bilibi_step_up::Spent::Rejected
+            })
+        })
+    }
+    fn prompt<'a>(&'a self, _: &'a Scope, _: &'a str) -> ProofFuture<'a, String> {
+        Box::pin(async { Ok("/walkthrough".into()) })
+    }
+    fn setup<'a>(&'a self, _: &'a Scope, _: &'a str) -> ProofFuture<'a, String> {
+        Box::pin(async { Ok("/walkthrough".into()) })
+    }
+    fn lifecycle<'a>(
+        &'a self,
+        _: &'a Transaction<'_>,
+        _: bilibi_step_up::FactorAccount,
+        _: bilibi_step_up::Lifecycle,
+    ) -> ProofFuture<'a, Vec<bilibi_database::Change>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
 struct AgentPlan<'a> {
     grants: &'a AgentAccess,
     claims: &'a AgentClaims,
@@ -391,6 +443,55 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Internal.into());
     }
     println!("Full access shares the browser's live and expired 2FA window: true");
+    step_up.register(
+        bilibi_step_up::Method::new("walkthrough.factor", "Walkthrough factor"),
+        std::sync::Arc::new(WalkthroughFactor),
+    )?;
+    let direct_code = full_scope
+        .clone()
+        .presenting_step_up("walkthrough.factor:123456");
+    step_up
+        .require(&direct_code, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    db.get().await?.execute("DELETE FROM base_step_up_agent_windows WHERE tenant_id=1 AND user_id=1 AND connection_id=$1", &[&connection_id]).await?;
+    db.release();
+    let confirmation = actor
+        .clone()
+        .presenting_step_up("walkthrough.factor:123456");
+    step_up
+        .confirm_for_connection(
+            &confirmation,
+            connection_id,
+            bilibi_user::SIGN_IN,
+            "walkthrough",
+        )
+        .await?;
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    db.get().await?.execute("UPDATE base_settings SET value=$1 WHERE key='step_up.policy' AND tenant_id=1 AND scope_type='tenant' AND scope_id=1", &[&json!({(bilibi_user::SIGN_IN): "every_time"})]).await?;
+    db.release();
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    if !matches!(
+        step_up
+            .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+            .await,
+        Err(Error::StepUpRequired {
+            reason: "every_time",
+            ..
+        })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    println!("Direct and browser confirmations open a sliding window; every-time proof is single-use: true");
     db.get()
         .await?
         .execute(

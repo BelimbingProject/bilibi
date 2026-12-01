@@ -66,8 +66,9 @@ A tenant-setup scope (the platform operator on another tenant's setup, `Scope::s
 | Channel | Proof | Window |
 |---|---|---|
 | Web (browser session) | The chosen method's `Provider::prompt`, floated over placeholders at the requested page address | On the session row. Ends on sign-out, termination, expiry or an impersonation switch |
-| Agent (`/api/v1`, `/mcp`) | Browser confirmation at `/ai/confirm/{id}` (preferred), or wire `step_up_code` sent with the commit (review cards and CLI) | Full access uses the holding browser session’s proof for the same account; lower levels use a separate connection window |
+| Agent (`/api/v1`, `/mcp`) | Browser confirmation at `/ai/confirm/{id}` (preferred), or wire `step_up_code` sent with the commit (review cards and CLI) | Full access uses the holding browser session’s proof for the same account or the connection window opened by a confirmation; lower levels use the connection window |
 
+- **Working in another tenant:** Full access may ask for 2FA once even when you have a browser window open in that tenant. After you confirm, the connection has a sliding window there.
 - **Customers.** A customer's portal session proves the same way: the window is on its session row, and the prompt and setup are the portal's pages (`apps/core/portal/README.md`, "Second sign-in step"). An owner writes nothing different for a customer: declare the operation and call `require` with the customer's scope.
 - **Window:** sliding. Each protected action inside it restarts it. The cap counts from the check and wins.
 - **Ask every time:** each action needs its own check. One browser check made within 5 minutes covers one such action. At Full access the agent can use the holding browser session’s fresh check; any agent can instead supply a fresh `step_up_code` or use a browser confirmation at `/ai/confirm/{id}` (`confirm_for_connection`), which leaves a single-use 5-minute check for that exact operation key.
