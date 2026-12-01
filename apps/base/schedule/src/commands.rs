@@ -287,7 +287,7 @@ impl Schedule {
         now: Timestamp,
     ) -> Result<std::result::Result<Claimed, Refusal>> {
         authorize_operator(&*client, scope, EXECUTE).await?;
-        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
+        let _ = self.definitions.get(key).ok_or(Error::NotFound)?;
         let name = scope.user_name.trim();
         let triggered_by = TriggeredBy {
             user_id: scope.user(),
@@ -304,15 +304,7 @@ impl Schedule {
             )
             .await?;
         if claim == Err(Refusal::Overlap) {
-            if let Err(error) = occurrence::record_skipped(
-                &*client,
-                item,
-                occurrence::micros(now),
-                Trigger::Manual,
-                Some(&triggered_by),
-            )
-            .await
-            {
+            if let Err(error) = self.record_manual_overlap(&*client, scope, key, now).await {
                 bilibi_module_registry::server_log!(
                     Error,
                     "schedule overlap history recording unavailable: key={key} {error}"
@@ -320,6 +312,32 @@ impl Schedule {
             }
         }
         Ok(claim)
+    }
+
+    /// Records a refused manual overlap as best-effort run history.
+    pub async fn record_manual_overlap(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        key: &str,
+        now: Timestamp,
+    ) -> Result<()> {
+        authorize_operator(client, scope, EXECUTE).await?;
+        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
+        let name = scope.user_name.trim();
+        let triggered_by = TriggeredBy {
+            user_id: scope.user(),
+            name: (!name.is_empty()).then(|| name.chars().take(255).collect()),
+        };
+        occurrence::record_skipped(
+            client,
+            item,
+            occurrence::micros(now),
+            Trigger::Manual,
+            Some(&triggered_by),
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn claim(

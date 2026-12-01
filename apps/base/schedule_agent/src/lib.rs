@@ -82,11 +82,35 @@ impl ScheduleWriter for PageWriter {
                 event,
                 contract,
             };
-            self.0
-                .submit(request.db, &call, input)
-                .await
-                .map(|_| ())
-                .map_err(reads::map_page_error)
+            let key = input.get("key").and_then(Value::as_str).map(str::to_owned);
+            let result = self.0.submit(request.db, &call, input).await;
+            if contract == TASK_RUN_NOW
+                && matches!(&result, Err(bilibi_agent_api::Error::InvalidInput(fields)) if fields.get("key").is_some_and(|messages| messages.iter().any(|message| message == bilibi_schedule::Refusal::Overlap.message())))
+            {
+                if let Some(key) = key {
+                    let recorded = async {
+                        let client = request.db.get().await.map_err(Error::from)?;
+                        bound()?
+                            .schedule
+                            .record_manual_overlap(
+                                &**client,
+                                request.scope,
+                                &key,
+                                jiff::Timestamp::now(),
+                            )
+                            .await?;
+                        Ok::<(), bilibi_agent_api::Error>(())
+                    }
+                    .await;
+                    if let Err(error) = recorded {
+                        bilibi_module_registry::server_log!(
+                            Error,
+                            "schedule overlap history recording unavailable: key={key} {error}"
+                        );
+                    }
+                }
+            }
+            result.map(|_| ()).map_err(reads::map_page_error)
         })
     }
 }
@@ -269,7 +293,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/schedule_agent", prove
             summary: "Enable, pause, run, time-shift, and configure retention for scheduled tasks, plus grant system-principal automation access.",
             keywords: &["schedule", "automation", "scheduler", "system principal", "enable", "pause", "run"],
             capability: VIEW,
-            body: "Read base.schedule_agent.task.list first to see every installed task, its review state, pause state, timing_version, fingerprint, execution_principal, and execution_capabilities. Enabling a task (base.schedule_agent.task.enable) records review for its current fingerprint, but scheduled runs still require system-principal permissions in Automation access (requires 2FA step-up in Staging/Production): (1) in the operator tenant, grant scheduler admin.system.schedule.execute (via base.authz_agent.automation_consent.set with kind=schedule, granted=true) and admin.tenancy.tenant.list (via base.authz_agent.system_principal.set) for each-tenant fan-outs; (2) for any task whose execution_principal is not scheduler (or in each target tenant), grant that principal admin.schedule.tenant-work.execute (or admin.system.schedule.execute in the operator tenant) and every capability listed in execution_capabilities via base.authz_agent.system_principal.set. Use base.schedule_agent.task.pause, .resume, .disable, .run_now, .set_time, .reset_time, and base.schedule_agent.retention.set for ongoing schedule management, and base.schedule_agent.run.list to inspect run outcomes.",
+            body: "Read base.schedule_agent.task.list first to see every installed task, its review state, pause state, timing_version, fingerprint, execution_principal, and execution_capabilities. Enabling a task (base.schedule_agent.task.enable) requires the fingerprint from task.list and records review for that fingerprint, but scheduled runs still require system-principal permissions in Automation access (requires 2FA step-up in Staging/Production): (1) in the operator tenant, grant scheduler admin.system.schedule.execute (via base.authz_agent.automation_consent.set with kind=schedule, granted=true) and admin.tenancy.tenant.list (via base.authz_agent.system_principal.set) for each-tenant fan-outs; (2) for any task whose execution_principal is not scheduler (or in each target tenant), grant that principal admin.schedule.tenant-work.execute (or admin.system.schedule.execute in the operator tenant) and every capability listed in execution_capabilities via base.authz_agent.system_principal.set. Use base.schedule_agent.task.pause, .resume, .disable, .run_now, .set_time, .reset_time, and base.schedule_agent.retention.set for ongoing schedule management, and base.schedule_agent.run.list to inspect run outcomes.",
         },
         Guide {
             key: "base.schedule_agent.tenant",

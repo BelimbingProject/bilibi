@@ -23,6 +23,8 @@
 | `base.schedule_agent.task.reset_time` | `admin.system.schedule.manage` | `Schedule::reset_time_in` |
 | `base.schedule_agent.retention.set` | `admin.system.schedule.manage` | `board::set_keep_days_in` |
 
+Enable requires the fingerprint returned by `task.list`; a changed definition refuses the reviewed write. Run-now previews include `active_overlap` and a warning when work is already active. The browser records a refused operator overlap as skipped history. An AI commit refused by an overlap, including one arising after preview, rolls back without recording a skipped run.
+
 ## Automation access for scheduled work
 
 Enabling a scheduled task only approves its definition fingerprint; scheduled work runs only where the tenant has granted automation access (`base/authz_agent`):

@@ -77,11 +77,12 @@ fn definition<'a>(bound: &'a Bound, key: &str) -> bilibi_agent_api::Result<&'a R
         .ok_or(bilibi_agent_api::Error::NotFound)
 }
 
-fn optional_fingerprint(input: &Value) -> Option<&str> {
-    match input.get("fingerprint") {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(value.as_str().unwrap_or_default()),
-    }
+fn required_fingerprint(input: &Value) -> bilibi_agent_api::Result<&str> {
+    input
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| invalid("fingerprint", "must be the fingerprint from task.list"))
 }
 
 async fn find_task(
@@ -147,7 +148,7 @@ async fn preview(
             authorize_operator(client, scope, MANAGE).await?;
             let key = required_key(input)?;
             let item = definition(bound, &key)?;
-            if optional_fingerprint(input).is_some_and(|fp| fp != item.fingerprint()) {
+            if required_fingerprint(input)? != item.fingerprint() {
                 return Err(Error::Conflict.into());
             }
             let task = find_task(bound, client, scope, &key).await?;
@@ -220,21 +221,24 @@ async fn preview(
             let key = required_key(input)?;
             let item = definition(bound, &key)?;
             check_eligibility(bound.schedule.eligibility(client, &key).await?)?;
-            if bound.schedule.has_active_overlap(client, &key).await? {
-                return Err(invalid("key", Refusal::Overlap.message()));
-            }
+            let active_overlap = bound.schedule.has_active_overlap(client, &key).await?;
             let fans_out = item.definition().reach == Reach::EachTenant;
             if fans_out {
                 SystemScope::rehydrate(client, scope.tenant(), Some(PRINCIPAL)).await?;
             }
-            Ok(json!({
+            let mut facts = json!({
+                "active_overlap": active_overlap,
                 "summary": format!("Queue one manual run of “{}” ({})", item.definition().name, item.key()),
                 "key": item.key(),
                 "name": item.definition().name,
                 "reach": item.definition().reach.as_str(),
                 "fans_out": fans_out,
                 "execution_principal": item.execution_principal(),
-            }))
+            });
+            if active_overlap {
+                facts["warning"] = json!(Refusal::Overlap.message());
+            }
+            Ok(facts)
         }
         Write::TenantRunNow => {
             authorize_key(client, scope, TENANT_RUN).await?;
@@ -247,19 +251,21 @@ async fn preview(
                 return Err(Error::Forbidden.into());
             }
             check_eligibility(bound.schedule.eligibility(client, &key).await?)?;
-            if bound
+            let active_overlap = bound
                 .schedule
                 .has_active_tenant_overlap(client, &key, scope.tenant())
-                .await?
-            {
-                return Err(invalid("key", Refusal::Overlap.message()));
-            }
-            Ok(json!({
+                .await?;
+            let mut facts = json!({
+                "active_overlap": active_overlap,
                 "summary": format!("Queue one manual run of “{}” ({}) for this tenant", item.definition().name, item.key()),
                 "key": item.key(),
                 "name": item.definition().name,
                 "tenant_id": scope.tenant(),
-            }))
+            });
+            if active_overlap {
+                facts["warning"] = json!(Refusal::Overlap.message());
+            }
+            Ok(facts)
         }
         Write::SetTime => {
             authorize_operator(client, scope, MANAGE).await?;
@@ -340,7 +346,7 @@ async fn commit(
             let key = required_key(input)?;
             let item = definition(bound, &key)?;
             let expected = if enabled {
-                optional_fingerprint(input)
+                Some(required_fingerprint(input)?)
             } else {
                 None
             };

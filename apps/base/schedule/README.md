@@ -149,6 +149,8 @@ later occurrence is refused with `Overlap` and recorded once as a `skipped` run
 until the earlier job succeeds, is cancelled or exhausts its retries. Refusals
 write nothing.
 
+Browser operator run-now overlap refusals record skipped manual history after the shared transaction ends. AI run-now overlap refusals roll back their transaction without a skipped run, including when an overlap arises after preview.
+
 `base_schedule_runs` is best-effort operational evidence (running, succeeded,
 failed, skipped; trigger and who asked for a manual run); recording failure is
 logged and never changes the owner's outcome. An attempt whose process died or whose end could not be written would stay `running` for ever, so every reconcile pass (`occurrence::reconcile`, each poll) turns an attempt row that nothing runs any more into `failed` with the excerpt `abandoned`: a later attempt of the same job exists, or its occurrence (a tenant's run: that tenant's run row) is already settled. A pass walks the unfinished occurrences and tenant runs oldest first in batches of 300, past the ones whose job is still alive (up to 40 batches), so a backlog of waiting runs does not keep a later run whose job ended from settling. Its reads are indexed (`base-schedule-005-reconcile-indexes`), and the watermark is read with one index probe per key. `Schedule::runs` reads it

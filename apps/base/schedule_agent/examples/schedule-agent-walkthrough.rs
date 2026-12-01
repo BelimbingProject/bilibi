@@ -255,6 +255,13 @@ async fn main() -> Result<()> {
     );
 
     println!("== 2. Operator enable + stale fingerprint refusal");
+    let missing = op
+        .plan(
+            db,
+            &json!([{ "key": bilibi_schedule_agent::TASK_ENABLE, "input": { "key": SCHEDULE_TASK } }]),
+        )
+        .await?;
+    assert_eq!(missing["valid"], false);
     let stale = op
         .plan(
             db,
