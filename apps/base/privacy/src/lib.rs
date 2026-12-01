@@ -34,8 +34,8 @@ pub use retention::{
 pub use runner::{FINISH_WORKER, STORE_WORKER};
 
 use bilibi_authz::{
-    CapabilityDefinition, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
-    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition, StandingGrant, SystemPrincipalDefinition, VocabularyContribution,
+    STANDING_GRANTS, VOCABULARY,
 };
 use bilibi_database::{Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{
@@ -236,13 +236,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/privacy.vocabulary", pr
         CapabilityDefinition::tenant(FIELD_REVEAL), CapabilityDefinition::tenant(REQUEST_FAIL),
         CapabilityDefinition::portal(PORTAL_REQUEST),
     ],
-    roles: &[RoleDefinition {
-        code: "portal_customer",
-        name: "Portal customer",
-        description: "Every customer an invitation admits: self-service personal-data requests",
-        grant_all: false,
-        capabilities: &[PORTAL_REQUEST],
-    }],
+    roles: &[],
     system_principals: &[SystemPrincipalDefinition { name: MONITOR, capabilities: &[REQUEST_FAIL, TRANSITION_DELIVER] }],
 }) }
 /// Workflow's key for delivering a transition event at once (its outbox job

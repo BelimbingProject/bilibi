@@ -80,11 +80,11 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 
 | Call | Needs | Does |
 | --- | --- | --- |
-| `portal_requests(client, portal, limit)` | `privacy.request.portal.manage` | Lists the customer's own open and recent requests (`PortalRequestSummary`, newest first, `limit` 1–100). Omits staff actors, notes, refusal reasons, store progress, and internal errors |
-| `portal_submit(client, portal, kind, identifiers)` / `portal_submit_in(tx, portal, kind, identifiers)` | `privacy.request.portal.manage` | Re-seals `PortalScope`, requires a customer `MutationTransaction` (`actor_role = customer`), derives `person` solely from `PortalScope::person()`, and files under the tenant's primary company |
+| `portal_requests(client, portal, limit)` | `privacy.request.portal.manage` | Lists the customer's own open requests first, then requests closed in the last 90 days. Each group is newest first (`PortalRequestSummary`, `limit` 1–100). Omits staff actors, notes, refusal reasons, store progress, and internal errors |
+| `portal_submit(client, portal, kind)` / `portal_submit_in(tx, portal, kind)` | `privacy.request.portal.manage` | Re-seals `PortalScope`, requires a customer `MutationTransaction` (`actor_role = customer`), derives `person` solely from `PortalScope::person()`, and files under the tenant's primary company |
 
 - **Duplicate and rate limits:** serialized per `(tenant, person)` with an advisory transaction lock. Refuses (`Error::Refused`) a second open request of the same `RequestKind`, and refuses once the customer has submitted `privacy.portal.max_requests_per_day` (default 3, tenant/global setting, 1–50) self-service requests in the last 24 hours.
-- **Workflow and approval unchanged:** portal submissions start in `received` (`source = 'portal'`) and follow the normal `received → verified → approved → running → completed` flow with staff verification and independent 2FA erasure approval. Due-date handler notices never route to a portal customer (`source = 'portal'`).
+- **Workflow and approval unchanged:** portal submissions start in `received` (`source = 'portal'`) and follow the normal `received → verified → approved → running → completed` flow with staff verification and independent 2FA erasure approval. Staff handlers receive due-date notices. While a portal request is unclaimed, notices go to staff with `privacy.request.receive`.
 
 ## Documents
 

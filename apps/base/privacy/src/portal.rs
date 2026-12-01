@@ -7,10 +7,9 @@
 //! Requests enter the normal `received -> verified -> approved -> running ->
 //! completed` Workflow flow with full staff verification and independent 2FA
 //! erasure approval intact.
-use crate::requests::{self, evidence, load, DUE_DEFAULT, REQUEST_KIND, TIME};
+use crate::requests::{evidence, load, DUE_DEFAULT, REQUEST_KIND, TIME};
 use crate::{Privacy, RequestKind, DUE_DAYS};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_personal_data::Identifier;
 use bilibi_settings::Target;
 use bilibi_tenancy::{PortalScope, Scope};
 use serde::Serialize;
@@ -89,7 +88,8 @@ fn check_customer_context(tx: &MutationTransaction<'_>, scope: &Scope) -> Result
 
 impl Privacy {
     /// Lists the signed-in customer's own open and recent personal-data
-    /// requests, newest first. `limit` must be 1–100.
+    /// requests. Open requests come first, then requests closed in the last
+    /// 90 days. Each group is newest first. `limit` must be 1–100.
     pub async fn portal_requests(
         &self,
         client: &(impl GenericClient + Sync),
@@ -108,7 +108,9 @@ impl Privacy {
              to_char(completed_at AT TIME ZONE 'UTC',{TIME}) AS completed_at \
              FROM base_privacy_requests \
              WHERE tenant_id=$1 AND person_id=$2 \
-             ORDER BY received_at DESC, id DESC LIMIT $3"
+             AND (status NOT IN ('completed','refused') \
+               OR coalesce(completed_at,refused_at) >= clock_timestamp() - interval '90 days') \
+             ORDER BY (status NOT IN ('completed','refused')) DESC, received_at DESC, id DESC LIMIT $3"
         );
         let rows = client.query(&sql, &[&tenant, &person, &limit]).await?;
         let mut out = Vec::with_capacity(rows.len());
@@ -132,7 +134,6 @@ impl Privacy {
         client: &mut Client,
         portal: &PortalScope,
         kind: RequestKind,
-        identifiers: &[Identifier],
     ) -> Result<PortalRequestSummary> {
         let mut tx = self
             .boundary
@@ -141,9 +142,7 @@ impl Privacy {
                 portal.mutation_context("privacy.request.portal_submit"),
             )
             .await?;
-        let created = self
-            .portal_submit_in(&mut tx, portal, kind, identifiers)
-            .await?;
+        let created = self.portal_submit_in(&mut tx, portal, kind).await?;
         tx.commit().await?;
         Ok(created)
     }
@@ -161,12 +160,17 @@ impl Privacy {
         tx: &mut MutationTransaction<'_>,
         portal: &PortalScope,
         kind: RequestKind,
-        identifiers: &[Identifier],
     ) -> Result<PortalRequestSummary> {
+        check_customer_context(tx, portal.scope())?;
+        let (tenant, person) = (portal.scope().tenant(), portal.person().get());
+        tx.sql()
+            .execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('privacy-portal-submit-' || $1::bigint::text || '-' || $2::bigint::text, 0))",
+                &[&tenant, &person],
+            )
+            .await?;
         let portal = live(self, tx.sql(), portal).await?;
         let scope = portal.scope();
-        check_customer_context(tx, scope)?;
-        let identifiers = requests::identifiers(identifiers)?;
         self.parties
             .person(tx.sql(), scope, portal.person())
             .await?;
@@ -185,63 +189,46 @@ impl Privacy {
             .as_i64()
             .filter(|limit| (1..=PORTAL_DAILY_LIMIT_MAX).contains(limit))
             .unwrap_or(PORTAL_DAILY_LIMIT_DEFAULT);
-        let (tenant, user) = (scope.tenant(), scope.user());
-        let (kind_str, person, company_id) = (kind.as_str(), portal.person().get(), company.get());
-        let list = serde_json::to_value(&identifiers).map_err(|_| Error::Internal)?;
+        let (kind_str, company_id, user) = (kind.as_str(), company.get(), scope.user());
+        let duplicate = tx
+            .sql()
+            .query_opt(
+                "SELECT 1 FROM base_privacy_requests \
+                 WHERE tenant_id=$1 AND person_id=$2 AND kind=$3 \
+                 AND status NOT IN ('completed','refused') LIMIT 1",
+                &[&tenant, &person, &kind_str],
+            )
+            .await?
+            .is_some();
+        if duplicate {
+            return Err(Error::Refused(
+                "You already have an open request of this type.".into(),
+            ));
+        }
+        let recent: i64 = tx
+            .sql()
+            .query_one(
+                "SELECT count(*) FROM base_privacy_requests \
+                 WHERE tenant_id=$1 AND person_id=$2 AND source='portal' \
+                 AND received_at >= clock_timestamp() - interval '24 hours'",
+                &[&tenant, &person],
+            )
+            .await?
+            .get(0);
+        if recent >= daily_limit {
+            return Err(Error::Refused(
+                "Too many personal-data requests submitted in the last 24 hours. Please try again later.".into(),
+            ));
+        }
         tx.mutate(move |sql| {
             Box::pin(async move {
-                // Serialize self-service submissions per (tenant, person) so
-                // concurrent requests cannot bypass duplicate or daily limits.
-                sql.execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended('privacy-portal-submit-' || $1::bigint::text || '-' || $2::bigint::text, 0))",
-                    &[&tenant, &person],
-                )
-                .await?;
-                let duplicate = sql
-                    .query_opt(
-                        "SELECT 1 FROM base_privacy_requests \
-                         WHERE tenant_id=$1 AND person_id=$2 AND kind=$3 \
-                         AND status NOT IN ('completed','refused') LIMIT 1",
-                        &[&tenant, &person, &kind_str],
-                    )
-                    .await?
-                    .is_some();
-                if duplicate {
-                    return Err(Error::Refused(
-                        "You already have an open request of this type.".into(),
-                    ));
-                }
-                let recent: i64 = sql
-                    .query_one(
-                        "SELECT count(*) FROM base_privacy_requests \
-                         WHERE tenant_id=$1 AND person_id=$2 AND source='portal' \
-                         AND received_at >= clock_timestamp() - interval '24 hours'",
-                        &[&tenant, &person],
-                    )
-                    .await?
-                    .get(0);
-                if recent >= daily_limit {
-                    return Err(Error::Refused(
-                        "Too many personal-data requests submitted in the last 24 hours. Please try again later.".into(),
-                    ));
-                }
-                let impersonator: Option<i64> = None;
                 let id: i64 = sql
                     .query_one(
                         "INSERT INTO base_privacy_requests(\
-                         tenant_id,kind,person_id,identifiers,company_id,received_by,received_impersonator,due_at,source\
-                         ) VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+make_interval(days => $8::int),'portal') \
+                         tenant_id,kind,person_id,company_id,received_by,due_at,source\
+                         ) VALUES($1,$2,$3,$4,$5,clock_timestamp()+make_interval(days => $6::int),'portal') \
                          RETURNING id",
-                        &[
-                            &tenant,
-                            &kind_str,
-                            &person,
-                            &list,
-                            &company_id,
-                            &user,
-                            &impersonator,
-                            &days,
-                        ],
+                        &[&tenant, &kind_str, &person, &company_id, &user, &days],
                     )
                     .await?
                     .get(0);

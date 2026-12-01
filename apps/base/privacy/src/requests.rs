@@ -304,7 +304,7 @@ fn text(value: &str) -> Result<String> {
     }
     Ok(value.to_owned())
 }
-pub(crate) fn identifiers(list: &[Identifier]) -> Result<Vec<Identifier>> {
+fn identifiers(list: &[Identifier]) -> Result<Vec<Identifier>> {
     if list.len() > MAX_IDENTIFIERS {
         return Err(Error::Invalid);
     }

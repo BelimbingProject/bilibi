@@ -6,7 +6,7 @@
 //! lock, so a request closed meanwhile gets no notice, and its handlers who
 //! are still active accounts are told once. The due instant is shown in the
 //! request's company zone, named, and in UTC.
-use crate::{requests::REQUEST_KIND, retention::tenants, Privacy};
+use crate::{requests::REQUEST_KIND, retention::tenants, Privacy, REQUEST_RECEIVE};
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
@@ -16,7 +16,7 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
 use bilibi_schedule::Schedule;
 use bilibi_settings::Target;
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::{AccountKind, Authentication, Scope};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio_postgres::Client;
@@ -137,12 +137,37 @@ impl DueJob {
         };
         let source: String = row.get(0);
         let receiver: Option<i64> = if source == "portal" { None } else { row.get(1) };
-        let handlers: Vec<i64> = [receiver, row.get(2), row.get(3)]
+        let mut handlers: Vec<i64> = [receiver, row.get(2), row.get(3)]
             .into_iter()
             .flatten()
             .collect();
-        let recipients = self.notifications.eligible(&tx, &handlers).await?;
-        if recipients.is_empty() {
+        if source == "portal" && handlers.is_empty() {
+            handlers = bilibi_authz::holders(
+                tx.sql(),
+                tenant,
+                REQUEST_RECEIVE,
+                bilibi_notifications::MAX_RECIPIENTS as i64,
+            )
+            .await?;
+        }
+        let mut recipients = self.notifications.eligible(&tx, &handlers).await?;
+        if source == "portal" {
+            let mut staff = Vec::new();
+            for user in recipients {
+                if self
+                    .authentication
+                    .authenticate(tx.sql(), tenant, user, String::new())
+                    .await
+                    .is_ok_and(|account| account.actor().kind() == AccountKind::Staff)
+                {
+                    staff.push(user);
+                }
+            }
+            if staff.is_empty() {
+                return tx.commit().await;
+            }
+            recipients = staff;
+        } else if recipients.is_empty() {
             return tx.rollback().await;
         }
         let company = OrganisationId::new(row.get(4)).map_err(|_| Error::Internal)?;

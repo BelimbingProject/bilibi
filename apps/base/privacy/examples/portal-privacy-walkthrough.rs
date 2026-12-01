@@ -22,13 +22,18 @@ use bilibi_authz::grants::Grants;
 use bilibi_core::user::NewCustomer;
 use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_party_ids::PersonId;
-use bilibi_personal_data::Identifier;
 use bilibi_privacy::{
-    Privacy, RequestKind, PORTAL_DAILY_LIMIT, PORTAL_REQUEST, REQUEST_RECEIVE, SERVICE,
+    Privacy, RequestKind, PORTAL_DAILY_LIMIT, PORTAL_REQUEST, SERVICE, STEP_UP_ERASURE,
 };
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, PortalScope, Scope};
 use serde_json::json;
+use std::time::Duration;
+
+#[path = "support/authenticator.rs"]
+mod authenticator;
+#[path = "support/erasure.rs"]
+pub mod erasure_approval;
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -107,7 +112,7 @@ async fn main() -> AnyResult<()> {
         .batch_execute(
             "INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human') ON CONFLICT DO NOTHING; \
              UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
-             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1) ON CONFLICT DO NOTHING; \
+             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1),(1,3,1) ON CONFLICT DO NOTHING; \
              SELECT setval(pg_get_serial_sequence('persons','id'), GREATEST((SELECT max(id) FROM persons), 1000));",
         )
         .await?;
@@ -174,7 +179,7 @@ async fn main() -> AnyResult<()> {
             .await?;
         assert!(matches!(
             privacy
-                .portal_submit_in(&mut tx, &c1, RequestKind::Access, &[])
+                .portal_submit_in(&mut tx, &c1, RequestKind::Access)
                 .await,
             Err(Error::Forbidden)
         ));
@@ -218,7 +223,7 @@ async fn main() -> AnyResult<()> {
             .await?;
         assert!(matches!(
             privacy
-                .portal_submit_in(&mut tx, &c1, RequestKind::Access, &[])
+                .portal_submit_in(&mut tx, &c1, RequestKind::Access)
                 .await,
             Err(Error::Forbidden)
         ));
@@ -228,14 +233,20 @@ async fn main() -> AnyResult<()> {
     // 3. Customer 1 submits an Access request; audited as customer and filed under primary company 1.
     let access_req = {
         let client = db.get_mut().await?;
-        privacy
-            .portal_submit(
-                client,
-                &c1,
-                RequestKind::Access,
-                &[Identifier::Email("Privacy.C1@Example.TEST".into())],
-            )
-            .await?
+        let mut tx = boundary
+            .begin(client, c1.mutation_context("privacy.request.portal_submit"))
+            .await?;
+        let request = privacy
+            .portal_submit_in(&mut tx, &c1, RequestKind::Access)
+            .await?;
+        assert!(matches!(
+            privacy
+                .portal_submit_in(&mut tx, &c1, RequestKind::Access)
+                .await,
+            Err(Error::Refused(_))
+        ));
+        tx.commit().await?;
+        request
     };
     assert_eq!(access_req.kind, RequestKind::Access);
     assert_eq!(access_req.status, "received");
@@ -246,7 +257,7 @@ async fn main() -> AnyResult<()> {
         let client = db.get().await?;
         let row = client
             .query_one(
-                "SELECT person_id, company_id, received_by, source FROM base_privacy_requests WHERE id=$1",
+                "SELECT person_id, company_id, received_by, source, identifiers FROM base_privacy_requests WHERE tenant_id=1 AND id=$1",
                 &[&access_req.id],
             )
             .await?;
@@ -254,6 +265,7 @@ async fn main() -> AnyResult<()> {
         assert_eq!(row.get::<_, i64>(1), 1);
         assert_eq!(row.get::<_, i64>(2), c1_user);
         assert_eq!(row.get::<_, String>(3), "portal");
+        assert_eq!(row.get::<_, serde_json::Value>(4), json!([]));
 
         let audit = client
             .query_one(
@@ -273,19 +285,10 @@ async fn main() -> AnyResult<()> {
     println!("ok   portal_submit files under primary company and audits as customer");
 
     // 4. Duplicate open request of same kind refused; different kind allowed; cross-person isolated.
-    {
-        let client = db.get_mut().await?;
-        assert!(matches!(
-            privacy
-                .portal_submit(client, &c1, RequestKind::Access, &[])
-                .await,
-            Err(Error::Refused(_))
-        ));
-    }
     let erasure_req = {
         let client = db.get_mut().await?;
         privacy
-            .portal_submit(client, &c1, RequestKind::Erasure, &[])
+            .portal_submit(client, &c1, RequestKind::Erasure)
             .await?
     };
     assert_eq!(erasure_req.kind, RequestKind::Erasure);
@@ -322,57 +325,237 @@ async fn main() -> AnyResult<()> {
             .await?;
         tx.commit().await?;
     }
-    {
+    let erasure_req = {
         let client = db.get_mut().await?;
+        for id in [access_req.id, erasure_req.id] {
+            privacy
+                .refuse(client, &admin, id, 0, "Withdrawn by the person")
+                .await?;
+        }
+        client
+            .execute(
+                "UPDATE base_privacy_requests SET received_at=clock_timestamp()-interval '25 hours' WHERE tenant_id=1 AND id=$1",
+                &[&access_req.id],
+            )
+            .await?;
+        client
+            .execute(
+                "UPDATE base_privacy_requests SET received_at=clock_timestamp()-interval '23 hours' WHERE tenant_id=1 AND id=$1",
+                &[&erasure_req.id],
+            )
+            .await?;
+        let mut tx = boundary
+            .begin(client, c1.mutation_context("privacy.request.portal_submit"))
+            .await?;
+        let request = privacy
+            .portal_submit_in(&mut tx, &c1, RequestKind::Erasure)
+            .await?;
         assert!(matches!(
             privacy
-                .portal_submit(client, &c1, RequestKind::Portability, &[])
+                .portal_submit_in(&mut tx, &c1, RequestKind::Portability)
                 .await,
             Err(Error::Refused(_))
         ));
-        // Customer 2 still has their own separate quota.
+        tx.commit().await?;
         let c2_req = privacy
-            .portal_submit(client, &c2, RequestKind::Portability, &[])
+            .portal_submit(client, &c2, RequestKind::Portability)
             .await?;
         assert_eq!(c2_req.kind, RequestKind::Portability);
-    }
-    println!("ok   rolling 24-hour per-customer rate limit enforced");
 
-    // 6. Staff verifies Customer 1's portal-submitted Erasure request; customer cannot verify or approve.
-    {
-        let client = db.get().await?;
-        assert!(
-            bilibi_authz::authorize_key(&**client, c1.scope(), REQUEST_RECEIVE)
-                .await
-                .is_err()
+        client
+            .execute(
+                "UPDATE base_privacy_requests SET received_at=clock_timestamp()-interval '92 days',refused_at=clock_timestamp()-interval '91 days' WHERE tenant_id=1 AND id=$1",
+                &[&access_req.id],
+            )
+            .await?;
+        client
+            .execute(
+                "UPDATE base_privacy_requests SET received_at=clock_timestamp()-interval '92 days',due_at=clock_timestamp()+interval '1 day' WHERE tenant_id=1 AND id=$1",
+                &[&request.id],
+            )
+            .await?;
+        let list = privacy.portal_requests(&**client, &c1, 20).await?;
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, request.id);
+        assert_eq!(list[1].status, "refused");
+        assert_eq!(
+            privacy.portal_requests(&**client, &c1, 1).await?[0].id,
+            request.id
         );
-    }
+        request
+    };
+    println!("ok   rolling quota, transaction refusals, and open-first recent status");
+
+    let admin_key = authenticator::enroll(db, &app, &admin).await?;
+    check_due_notice(
+        db,
+        &app,
+        &pool,
+        &admin
+            .clone()
+            .presenting_step_up(&authenticator::code(&admin_key, 0)),
+        erasure_req.id,
+        c1_user,
+    )
+    .await?;
+
     let verified = {
         let client = db.get_mut().await?;
+        let verify_as_customer = privacy
+            .verify(
+                client,
+                c1.scope(),
+                erasure_req.id,
+                0,
+                "Customer statement",
+                &[],
+            )
+            .await;
+        assert!(matches!(
+            verify_as_customer,
+            Err(Error::Forbidden | Error::NotFound)
+        ));
         privacy
             .verify(
                 client,
                 &admin,
                 erasure_req.id,
                 0,
-                "Confirmed customer identity via signed portal session and photo ID",
+                "Confirmed customer identity",
                 &[],
             )
             .await?
     };
     assert_eq!(verified.status, "verified");
-    // Customer sees updated status ("verified") in portal_requests without staff notes.
-    {
-        let client = db.get().await?;
-        let c1_list = privacy.portal_requests(&**client, &c1, 20).await?;
-        let e = c1_list
-            .iter()
-            .find(|r| r.id == erasure_req.id)
-            .ok_or("erasure missing from portal_requests")?;
-        assert_eq!(e.status, "verified");
-    }
-    println!(
-        "ok   portal submission enters staff verification workflow with customer exclusion intact"
+    assert_eq!(
+        privacy.portal_requests(&**db.get().await?, &c1, 1).await?[0].status,
+        "verified"
     );
+
+    let second_login = app
+        .user
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    let second = app.security.guard(db, &second_login.token).await?;
+    erasure_approval::publish_rules(db, &app, &admin, 1).await?;
+    let sent = privacy
+        .submit_erasure(db.get_mut().await?, &admin, verified.id, verified.version)
+        .await?;
+    assert!(sent.approval_awaiting);
+    assert!(erasure_approval::vote(db, &app, c1.scope(), &sent, true)
+        .await
+        .is_err());
+    assert!(erasure_approval::vote(
+        db,
+        &app,
+        &admin
+            .clone()
+            .presenting_step_up(&authenticator::code(&admin_key, 1)),
+        &sent,
+        true,
+    )
+    .await
+    .is_err());
+    assert!(matches!(
+        erasure_approval::vote(db, &app, &second, &sent, true).await,
+        Err(Error::StepUpRequired {
+            operation: STEP_UP_ERASURE,
+            ..
+        })
+    ));
+    let second_key = authenticator::enroll(db, &app, &second).await?;
+    erasure_approval::vote(
+        db,
+        &app,
+        &second
+            .clone()
+            .presenting_step_up(&authenticator::code(&second_key, 0)),
+        &sent,
+        true,
+    )
+    .await?;
+    let client = db.get().await?;
+    let approved = privacy.request(&**client, &admin, sent.id).await?;
+    assert_eq!(approved.status, "running");
+    assert_eq!(approved.approved_by, Some(second.user()));
+    println!(
+        "ok   customers and verifiers cannot approve erasure, independent approval requires 2FA"
+    );
+    Ok(())
+}
+
+async fn check_due_notice(
+    db: &mut Db,
+    app: &bilibi_web::App,
+    pool: &bilibi_database_pool::Pool,
+    admin: &Scope,
+    request: i64,
+    customer: i64,
+) -> AnyResult<()> {
+    use bilibi_base::{queue, schedule};
+
+    let schedule = app
+        .services
+        .get::<schedule::Schedule>("base/schedule.store")?;
+    schedule
+        .review(
+            db.get_mut().await?,
+            admin,
+            bilibi_privacy::DUE_SCHEDULE,
+            true,
+        )
+        .await?;
+    app.services
+        .get::<Grants>("base/authz.grants")?
+        .set_system(
+            db,
+            admin,
+            schedule::PRINCIPAL,
+            schedule::EXECUTE,
+            Some(true),
+        )
+        .await?;
+    let claimed = schedule
+        .run_now(
+            db.get_mut().await?,
+            admin,
+            bilibi_privacy::DUE_SCHEDULE,
+            jiff::Timestamp::now(),
+        )
+        .await?
+        .map_err(|refusal| format!("due scan was not queued: {refusal:?}"))?;
+
+    let executor = queue::Executor::from_services(&app.services, pool, queue::Config::default())?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let workers = tokio::spawn(executor.run(stopped));
+    let client = db.get().await?;
+    let mut succeeded = false;
+    for _ in 0..120 {
+        let status: Option<String> = client
+            .query_opt(
+                "SELECT status FROM base_schedule_runs WHERE job_id=$1 ORDER BY id DESC LIMIT 1",
+                &[&claimed.job.id()],
+            )
+            .await?
+            .map(|row| row.get(0));
+        if status.as_deref() == Some("succeeded") {
+            succeeded = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    stop.send(true)?;
+    workers.await??;
+    assert!(succeeded, "due schedule did not succeed");
+    let url = format!("/privacy/requests/{request}");
+    let recipients: Vec<i64> = client
+        .query("SELECT user_id FROM notifications WHERE tenant_id=$1 AND type='privacy.request' AND url=$2", &[&admin.tenant(), &url])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(recipients.contains(&admin.user()));
+    assert!(!recipients.contains(&customer));
+    println!("ok   unclaimed portal request notifies staff intake and excludes the customer");
     Ok(())
 }
