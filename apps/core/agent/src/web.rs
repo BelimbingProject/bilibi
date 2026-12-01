@@ -1340,39 +1340,40 @@ impl ConnectionsPage {
             server_name: setup.map(|setup| setup.server_name).unwrap_or_default(),
         })
     }
-    async fn confirm(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+    async fn confirm(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         let Some(id) = self.pending.take() else {
             return Ok(());
         };
-        self.flash = Some(match self.pages.access.revoke(db, scope, id).await {
-            Ok(()) => Flash {
-                kind: StatusKind::Success,
-                message: "Connection revoked.",
-            },
-            Err(error) => {
-                refusal(error)?;
-                Flash {
+        self.flash = Some(
+            match crate::connections_ops::revoke_from_page(db, scope, credential, id).await {
+                Ok(()) => Flash {
+                    kind: StatusKind::Success,
+                    message: "Connection revoked.",
+                },
+                Err(Error::NotFound) => Flash {
                     kind: StatusKind::Error,
                     message: "Connection was not revoked. It may already be revoked.",
-                }
-            }
-        });
+                },
+                Err(error) => return Err(error),
+            },
+        );
         Ok(())
     }
 }
+fn parse_connection_id(id: &str) -> Result<i64> {
+    id.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or(Error::Invalid)
+}
 impl ConnectionsPage {
-    async fn switch(&self, db: &mut Db, scope: &Scope, id: &str, enable: bool) -> Result<()> {
-        let id = id
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or(Error::Invalid)?;
+    async fn switch_on(&self, db: &mut Db, scope: &Scope, id: &str) -> Result<()> {
         self.pages
             .access
-            .set_enabled(db, scope, id, enable)
+            .set_enabled(db, scope, parse_connection_id(id)?, true)
             .await
-            .map_err(|error| match error {
-                OAuthError::Other(error) => error,
+            .map_err(|e| match e {
+                OAuthError::Other(e) => e,
                 _ => Error::Forbidden,
             })
     }
@@ -1396,29 +1397,28 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                             );
                         }
                         ConnectionsEvent::Revoke { id } => {
-                            self.pending = Some(
-                                id.parse::<i64>()
-                                    .ok()
-                                    .filter(|id| *id > 0)
-                                    .ok_or(Error::Invalid)?,
-                            );
+                            self.pending = Some(parse_connection_id(&id)?);
                         }
                         ConnectionsEvent::CancelRevoke => self.pending = None,
                         ConnectionsEvent::ConfirmRevoke => {
-                            self.confirm(request.db, request.scope).await?
+                            self.confirm(request.db, request.scope, request.credential)
+                                .await?
                         }
                         ConnectionsEvent::SwitchOn { id } => {
-                            self.switch(request.db, request.scope, &id, true).await?;
+                            self.switch_on(request.db, request.scope, &id).await?;
                         }
                         ConnectionsEvent::SwitchOff { id } => {
-                            self.switch(request.db, request.scope, &id, false).await?;
+                            let id = parse_connection_id(&id)?;
+                            crate::connections_ops::switch_off_from_page(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                id,
+                            )
+                            .await?;
                         }
                         ConnectionsEvent::Permission { id } => {
-                            let id = id
-                                .parse::<i64>()
-                                .ok()
-                                .filter(|id| *id > 0)
-                                .ok_or(Error::Invalid)?;
+                            let id = parse_connection_id(&id)?;
                             let app = self
                                 .pages
                                 .access
