@@ -12,17 +12,26 @@ pub(crate) struct PendingPermission {
     pub app: String,
     pub level: String,
     pub error: Option<String>,
+    pub working_available: bool,
 }
 impl PendingPermission {
-    pub(crate) fn open(id: i64, app: String, current: AgentPermission) -> Self {
+    pub(crate) fn open(
+        id: i64,
+        app: String,
+        current: AgentPermission,
+        working_available: bool,
+    ) -> Self {
         Self {
             id,
             app,
             level: current.code().to_owned(),
             error: None,
+            working_available,
         }
     }
 }
+
+pub(crate) const UNAVAILABLE: &str = "AI cannot act in this tenant now. If access returns before the connection resets, the stored permission applies again unless you lower it.";
 
 pub(crate) enum ConfirmOutcome {
     Applied,
@@ -108,7 +117,7 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
         id: &id,
         form_id: &form_id,
         title: format!("Permissions for {}", pending.app),
-        description: "Raising the level opens a Bilibi page where you confirm once with 2FA. Lowering the level needs no 2FA. Actions that always need 2FA still ask for it.",
+        description: if pending.working_available { "Raising the level opens a Bilibi page where you confirm once with 2FA. Lowering the level needs no 2FA. Actions that always need 2FA still ask for it." } else { UNAVAILABLE },
         error,
         choices,
         actions,

@@ -1147,9 +1147,16 @@ impl ConnectionsPage {
                         let state = if row.enabled { "On" } else { "Off" };
                         // A connection moved by `core.agent.tenant.switch`
                         // still answers to this page's switch and Revoke.
-                        match &row.working_in {
-                            Some(tenant) => format!("{state} · Working in {tenant}"),
-                            None => state.to_owned(),
+                        if !row.working_available && row.enabled {
+                            format!(
+                                "Unavailable · {}",
+                                crate::save_without_asking_ui::UNAVAILABLE
+                            )
+                        } else {
+                            match &row.working_in {
+                                Some(tenant) => format!("{state} · Working in {tenant}"),
+                                None => state.to_owned(),
+                            }
                         }
                     },
                     seen: row
@@ -1422,11 +1429,11 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .map_err(oauth_error)?
                                 .into_iter()
                                 .find(|row| row.id == id && row.revoked_at.is_none())
-                                .map(|row| (row.label, row.permission))
+                                .map(|row| (row.label, row.permission, row.working_available))
                                 .ok_or(Error::NotFound)?;
                             self.pending_permission =
                                 Some(crate::save_without_asking_ui::PendingPermission::open(
-                                    id, app.0, app.1,
+                                    id, app.0, app.1, app.2,
                                 ));
                         }
                         ConnectionsEvent::CancelPermission => self.pending_permission = None,

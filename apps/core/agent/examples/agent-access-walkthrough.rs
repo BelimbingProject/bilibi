@@ -707,8 +707,70 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[&connection_id],
         )
         .await?;
+    let unavailable = grants
+        .list_connections(db, &actor)
+        .await?
+        .into_iter()
+        .find(|row| row.id == connection_id)
+        .ok_or(Error::Internal)?;
+    if unavailable.working_available
+        || unavailable.permission != bilibi_tenancy::AgentPermission::Full
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='active',deleted_at=NULL WHERE tenant_id=2 AND id=9001",
+            &[],
+        )
+        .await?;
+    let restored = grants
+        .list_connections(db, &actor)
+        .await?
+        .into_iter()
+        .find(|row| row.id == connection_id)
+        .ok_or(Error::Internal)?;
+    if !restored.working_available || restored.permission != bilibi_tenancy::AgentPermission::Full {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=2 AND id=9001",
+            &[],
+        )
+        .await?;
     let pages = services.get::<bilibi_ui::page::PageService<Scope, Error>>("core/agent.pages")?;
     let empty = std::collections::HashMap::new();
+    let mut status = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "ai_status",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let status_view = status
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Refresh,
+            db,
+        })
+        .await?;
+    if !status_view.html.contains("Full access")
+        || !status_view
+            .html
+            .contains("AI cannot act in this tenant now")
+    {
+        return Err(Error::Internal.into());
+    }
     let mut page = pages
         .0
         .mount(bilibi_ui::page::PageRequest {
@@ -725,13 +787,19 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let open = json!({"type":"permission", "id":connection_id.to_string()});
     let lower = json!({"type":"confirm_permission", "level":"review"});
     let raise = json!({"type":"confirm_permission", "level":"full"});
-    page.update(bilibi_ui::page::LiveRequest {
-        scope: &actor,
-        credential: "walkthrough-1-1",
-        input: bilibi_ui::page::LiveInput::Event(&open),
-        db,
-    })
-    .await?;
+    let chooser = page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&open),
+            db,
+        })
+        .await?;
+    if !chooser.html.contains("Full access")
+        || !chooser.html.contains("AI cannot act in this tenant now")
+    {
+        return Err(Error::Internal.into());
+    }
     page.update(bilibi_ui::page::LiveRequest {
         scope: &actor,
         credential: "walkthrough-1-1",

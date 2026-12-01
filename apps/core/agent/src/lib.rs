@@ -222,6 +222,7 @@ pub struct ConnectionSummary {
     pub approved_client: String,
     pub enabled: bool,
     pub permission: bilibi_tenancy::AgentPermission,
+    pub working_available: bool,
     pub revoked_at: Option<SystemTime>,
     pub end_reason: Option<String>,
     pub created_at: SystemTime,
@@ -1378,23 +1379,40 @@ impl AgentAccess {
                 None => false,
             };
             let permission_code: String = row.get(12);
-            let stored_permission = permission_from_code(&permission_code)?;
-            let permission = match row
+            let permission = permission_from_code(&permission_code)?;
+            let working_available = match row
                 .get::<_, Option<i64>>(13)
                 .zip(row.get::<_, Option<i64>>(14))
             {
-                Some((tenant, user)) => match self
-                    .users
-                    .acting_scope(&**client, scope, tenant, user)
-                    .await
-                {
-                    Ok(_) => stored_permission,
-                    Err(
-                        Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid,
-                    ) => bilibi_tenancy::AgentPermission::Review,
-                    Err(error) => return Err(error.into()),
-                },
-                None => stored_permission,
+                Some((tenant, user)) => {
+                    let admitted = match session.as_deref() {
+                        Some(session) => self
+                            .sessions
+                            .authority_of(&**client, scope.tenant(), scope.user(), session)
+                            .await?
+                            .is_some_and(|authority| authority.admits_tenant(tenant)),
+                        None => false,
+                    };
+                    if admitted {
+                        match self
+                            .users
+                            .acting_scope(&**client, scope, tenant, user)
+                            .await
+                        {
+                            Ok(_) => true,
+                            Err(
+                                Error::Unauthorized
+                                | Error::Forbidden
+                                | Error::NotFound
+                                | Error::Invalid,
+                            ) => false,
+                            Err(error) => return Err(error.into()),
+                        }
+                    } else {
+                        false
+                    }
+                }
+                None => true,
             };
             summaries.push(ConnectionSummary {
                 id: row.get(0),
@@ -1409,6 +1427,7 @@ impl AgentAccess {
                 approved_client: bilibi_session::client_name(Some(&row.get::<_, String>(9))),
                 enabled,
                 permission,
+                working_available,
                 working_in: row.get(11),
             });
         }

@@ -54,6 +54,7 @@ struct ConnectionView {
     /// The other tenant it works in, by name; `None` in the person's own.
     working_in: Option<String>,
     enabled: bool,
+    working_available: bool,
     toggle: Html,
     permission: &'static str,
     permission_control: Html,
@@ -196,6 +197,7 @@ impl AiStatus {
                     approved_client: row.approved_client.clone(),
                     working_in: row.working_in.clone(),
                     enabled,
+                    working_available: row.working_available,
                     toggle: Html::render(&Toggle {
                         on: enabled,
                         label: &format!("{} connection", row.label),
@@ -237,12 +239,18 @@ impl AiStatus {
         let enabled = connections.iter().any(|connection| connection.enabled);
         let any_direct_save = connections.iter().any(|connection| {
             connection.enabled
+                && connection.working_available
                 && connection.permission != bilibi_tenancy::AgentPermission::Review.label()
         });
         let tag_title = if !own_account {
             "AI apps are connected from your own account".to_owned()
         } else if any_direct_save {
             "An AI Connect app can save without review. Open to manage permissions.".to_owned()
+        } else if connections
+            .iter()
+            .any(|connection| connection.enabled && !connection.working_available)
+        {
+            crate::save_without_asking_ui::UNAVAILABLE.to_owned()
         } else if !enabled {
             "AI is off. Open to switch on a connection.".to_owned()
         } else {
@@ -487,11 +495,11 @@ impl LiveState<Scope, Error> for AiStatus {
                                 })?
                                 .into_iter()
                                 .find(|row| row.id == id && row.revoked_at.is_none())
-                                .map(|row| (row.label, row.permission))
+                                .map(|row| (row.label, row.permission, row.working_available))
                                 .ok_or(Error::NotFound)?;
                             self.pending_permission =
                                 Some(crate::save_without_asking_ui::PendingPermission::open(
-                                    id, app.0, app.1,
+                                    id, app.0, app.1, app.2,
                                 ));
                         }
                         "cancel_permission" => self.pending_permission = None,
