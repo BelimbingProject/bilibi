@@ -1,25 +1,19 @@
-//! Manual postcode walkthrough against an explicitly supplied disposable,
-//! migrated database. No test harness or assertions; prints each outcome.
-//!
-//! Serves the checked-in `sample/` payloads from a local GeoNames stand-in
-//! and runs the importer with Malaysia's postcodes opted in, then the
-//! operator corrections: the capability gate, a created row, a refused draft,
-//! an inline place-name correction, a stale revision, a refresh that keeps
-//! both corrections, an upstream change that appears beside the operator's
-//! record, a no-valid-rows payload with the cache restored, a country not
-//! imported, a malformed `--postcodes`, and the audit trail of the sidecar.
+//! Postcode import and correction walkthrough against a disposable, migrated database.
+//! See the running proof section of `README.md` for setup and coverage.
 use bilibi_database::Db;
 #[path = "support/fixture.rs"]
 mod fixture;
 
 use bilibi_database::{Error, Result};
+use bilibi_database_pool::{pool_with, Pool, PoolLimits};
 use bilibi_geonames::{
-    Dataset, Geonames, ImportOptions, IndexQuery, PostcodeDraft, PostcodeWriteError,
-    ReferenceImport, IMPORT_SERVICE, SERVICE,
+    Dataset, DownloadStatus, Geonames, ImportError, ImportFailure, ImportOptions, IndexQuery,
+    PostcodeDraft, PostcodeWriteError, ReferenceImport, Target, IMPORT_SERVICE, SERVICE, UPDATE,
 };
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
-use fixture::{describe_cache, sample, zip, Shared};
+use fixture::{describe_cache, sample, zip, Pause, Shared};
+use std::{sync::Arc, time::Duration};
 
 async fn run(
     db: &mut Db,
@@ -85,15 +79,26 @@ fn outcome(
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    fixture::walkthrough_runtime()
+        .map_err(|_| Error::Internal)?
+        .block_on(walkthrough())
+}
+
+async fn walkthrough() -> Result<()> {
     if std::env::var("BILIBI_DISPOSABLE_GEONAMES_DEMO").as_deref() != Ok("yes") {
         return Err(Error::Invalid);
     }
     bilibi_base::link();
     bilibi_core::link();
-    let pool =
-        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool = pool_with(
+        &std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?,
+        PoolLimits {
+            size: 1,
+            wait: Duration::from_secs(2),
+            independent: 2,
+        },
+    )?;
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
@@ -420,6 +425,321 @@ async fn main() -> Result<()> {
         .await?
         .get(0);
     println!("  reference-table writes audited: {reference_writes}");
+    db.release();
+    slow_work_proof(&pool, &importer, &geo, &admin, &only_my, &fixture).await?;
     let _ = std::fs::remove_dir_all(&cache_dir);
     Ok(())
+}
+
+async fn wait_for_pause<T>(
+    pause: &Pause,
+    task: &mut tokio::task::JoinHandle<T>,
+) -> std::result::Result<(), Error> {
+    let entered = pause.entered.notified();
+    tokio::pin!(entered);
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(5), &mut entered) => {
+            result.map_err(|_| Error::Internal)
+        }
+        finished = &mut *task => {
+            let _ = finished;
+            Err(Error::Internal)
+        }
+    }
+}
+
+async fn slow_work_proof(
+    pool: &Pool,
+    importer: &Arc<ReferenceImport>,
+    geo: &Arc<Geonames>,
+    admin: &Scope,
+    only_my: &ImportOptions,
+    fixture: &Shared,
+) -> Result<()> {
+    println!("== 1-slot pool postcode slow-work proofs");
+
+    println!("  stage: cached-postcodes-read-off-connection");
+    let cached_dir = only_my.cache_dir.join("cached-only");
+    std::fs::create_dir_all(&cached_dir).map_err(|_| Error::Internal)?;
+    let mut cached = sample("MY.txt");
+    cached.extend_from_slice(b"\nMY\t50998\tCached Place\n");
+    let payload = cached_dir.join("MY.txt");
+    std::fs::write(cached_dir.join("MY.zip"), zip("MY.txt", &cached))
+        .map_err(|_| Error::Internal)?;
+    std::fs::write(&payload, cached).map_err(|_| Error::Internal)?;
+    let cached_options = ImportOptions {
+        cache_dir: cached_dir.clone(),
+        ..only_my.clone()
+    };
+    let requests_before = fixture.lock().unwrap().requests;
+    let mut import_db = pool.open();
+    let reports = fixture::while_cached_read_waits(
+        &payload,
+        importer.run(&mut import_db, &cached_options),
+        async {
+            let other = pool.open();
+            assert!(geo.lookup_postcode(&other, "MY", "50998").await?.is_empty());
+            Ok(())
+        },
+    )
+    .await?
+    .expect("valid cached data must import");
+    assert_eq!(reports[0].download, DownloadStatus::Fresh);
+    assert_eq!(fixture.lock().unwrap().requests, requests_before);
+    let mut check_db = pool.open();
+    assert!(geo
+        .lookup_postcode(&check_db, "MY", "50998")
+        .await?
+        .iter()
+        .any(|row| row.place_name == "Cached Place"));
+    check_db.release();
+    let _ = std::fs::remove_dir_all(&cached_dir);
+
+    println!("  stage: paused-postcodes-concurrent-correction");
+    fixture
+        .lock()
+        .unwrap()
+        .files
+        .insert("MY.zip".into(), zip("MY.txt", &sample("MY.txt")));
+    let force_my = ImportOptions {
+        force: true,
+        ..only_my.clone()
+    };
+    let pause = Pause::default();
+    fixture.lock().unwrap().pause = Some(pause.clone());
+    let imp = importer.clone();
+    let scope = admin.clone();
+    let opts = force_my.clone();
+    let mut import_db = pool.open();
+    let mut task = tokio::spawn(async move {
+        imp.import_as(
+            &mut import_db,
+            &scope,
+            Target::Postcodes("MY".into()),
+            &opts,
+        )
+        .await
+    });
+    wait_for_pause(&pause, &mut task).await?;
+    {
+        let mut other = pool.open();
+        let existing = geo.lookup_postcode(&other, "MY", "50000").await?;
+        assert!(
+            !existing.is_empty(),
+            "1-slot pool must serve lookups while postcode download is paused"
+        );
+        let concurrent = PostcodeDraft {
+            country_iso: Some("MY".into()),
+            postcode: Some("50499".into()),
+            place_name: Some("Concurrent Hills".into()),
+            admin1_code: Some("MY.14".into()),
+            ..PostcodeDraft::default()
+        };
+        geo.create_postcode(&mut other, admin, &concurrent)
+            .await
+            .map_err(|_| Error::Internal)?;
+    }
+    pause.release.notify_one();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .map_err(|_| Error::Internal)?
+        .map_err(|_| Error::Internal)?;
+    assert!(
+        outcome.is_ok(),
+        "postcode refresh must succeed with concurrent correction: {outcome:?}"
+    );
+    let preserved = geo.lookup_postcode(&check_db, "MY", "50499").await?;
+    assert!(
+        preserved.iter().any(|p| p.place_name == "Concurrent Hills"),
+        "concurrent operator correction must survive postcode refresh"
+    );
+
+    println!("  stage: paused-postcodes-country-deleted");
+    check_db
+        .get()
+        .await?
+        .execute(
+            "INSERT INTO geonames_countries(iso,iso3,iso_numeric,country,continent) \
+             VALUES('QQ','QQQ','999','Temp Country','AS') ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    check_db.release();
+    fixture
+        .lock()
+        .unwrap()
+        .files
+        .insert("QQ.zip".into(), zip("QQ.txt", b"QQ\t10000\tTemp Place\n"));
+    let pause = Pause::default();
+    fixture.lock().unwrap().pause = Some(pause.clone());
+    let imp = importer.clone();
+    let scope = admin.clone();
+    let opts = force_my.clone();
+    let mut import_db = pool.open();
+    let mut task = tokio::spawn(async move {
+        imp.import_as(
+            &mut import_db,
+            &scope,
+            Target::Postcodes("QQ".into()),
+            &opts,
+        )
+        .await
+    });
+    wait_for_pause(&pause, &mut task).await?;
+    {
+        let other = pool.open();
+        other
+            .get()
+            .await?
+            .execute("DELETE FROM geonames_countries WHERE iso='QQ'", &[])
+            .await?;
+    }
+    pause.release.notify_one();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .map_err(|_| Error::Internal)?
+        .map_err(|_| Error::Internal)?;
+    assert!(
+        matches!(
+            outcome,
+            Err(ImportError::Import(
+                Target::Postcodes(ref iso),
+                ImportFailure::CountryNotFound(ref missing)
+            )) if iso == "QQ" && missing == "QQ"
+        ),
+        "country deleted during pause must fail cleanly in final tx: {outcome:?}"
+    );
+
+    println!("  stage: postcode-tail-failure-rollback");
+    let before = postcode_snapshot(&check_db).await?;
+    check_db.release();
+    let cache_paths = ["MY.zip", "MY.zip.etag", "MY.txt"].map(|file| only_my.cache_dir.join(file));
+    let before_cache = cache_paths
+        .each_ref()
+        .map(|path| std::fs::read(path).unwrap());
+    let padding = "x".repeat(32 * 1024);
+    let mut spillover = String::new();
+    for n in 0..520 {
+        spillover.push_str(&format!(
+            "MY\t{n:05}\tNew Place\t\t\t\t\t\t\t\t\t\t{padding}\n"
+        ));
+    }
+    spillover.push_str(&"x".repeat(128 * 1024));
+    fixture
+        .lock()
+        .unwrap()
+        .files
+        .insert("MY.zip".into(), zip("MY.txt", spillover.as_bytes()));
+    let mut import_db = pool.open();
+    let outcome = importer
+        .import_as(
+            &mut import_db,
+            admin,
+            Target::Postcodes("MY".into()),
+            &force_my,
+        )
+        .await;
+    assert!(
+        matches!(
+            outcome,
+            Err(ImportError::Import(
+                Target::Postcodes(_),
+                ImportFailure::Read(_)
+            ))
+        ),
+        "an oversized line in the streamed tail must fail the import: {outcome:?}"
+    );
+    assert_eq!(postcode_snapshot(&check_db).await?, before);
+    check_db.release();
+    assert_eq!(
+        cache_paths
+            .each_ref()
+            .map(|path| std::fs::read(path).unwrap()),
+        before_cache
+    );
+
+    println!("  stage: paused-postcodes-revoked-permission");
+    let log_before = fixture::decision_count(&check_db, false).await?;
+    check_db.release();
+    fixture.lock().unwrap().files.insert(
+        "MY.zip".into(),
+        zip("MY.txt", b"MY\t50999\tRevoked Place\n"),
+    );
+    let pause = Pause::default();
+    fixture.lock().unwrap().pause = Some(pause.clone());
+    let imp = importer.clone();
+    let scope = admin.clone();
+    let opts = force_my.clone();
+    let mut import_db = pool.open();
+    let mut task = tokio::spawn(async move {
+        imp.import_as(
+            &mut import_db,
+            &scope,
+            Target::Postcodes("MY".into()),
+            &opts,
+        )
+        .await
+    });
+    wait_for_pause(&pause, &mut task).await?;
+    {
+        let other = pool.open();
+        other
+            .get()
+            .await?
+            .execute(
+                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) \
+                 VALUES(1,4,$1,false,'all')",
+                &[&UPDATE],
+            )
+            .await?;
+    }
+    pause.release.notify_one();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .map_err(|_| Error::Internal)?
+        .map_err(|_| Error::Internal)?;
+    assert!(
+        matches!(outcome, Err(ImportError::Access(Error::Forbidden))),
+        "revoking permission during postcode pause must refuse before commit: {outcome:?}"
+    );
+    assert_eq!(
+        fixture::decision_count(&check_db, false).await?,
+        log_before + 1
+    );
+    assert_eq!(
+        cache_paths
+            .each_ref()
+            .map(|path| std::fs::read(path).unwrap()),
+        before_cache
+    );
+    assert!(geo
+        .lookup_postcode(&check_db, "MY", "50999")
+        .await?
+        .is_empty());
+    assert!(geo
+        .lookup_postcode(&check_db, "MY", "50499")
+        .await?
+        .iter()
+        .any(|p| p.place_name == "Concurrent Hills"));
+    check_db
+        .get()
+        .await?
+        .execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=4 AND capability=$1",
+            &[&UPDATE],
+        )
+        .await?;
+    println!("  all 1-slot pool postcode slow-work proofs passed");
+    Ok(())
+}
+
+async fn postcode_snapshot(db: &Db) -> Result<serde_json::Value> {
+    let row = db.get().await?.query_one(
+        "SELECT jsonb_build_object(
+            'rows', (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM geonames_postcodes p WHERE country_iso='MY'),
+            'corrections', (SELECT jsonb_agg(to_jsonb(o) ORDER BY id) FROM geonames_postcode_overrides o WHERE country_iso='MY')
+        )",
+        &[],
+    ).await?;
+    Ok(row.get(0))
 }
