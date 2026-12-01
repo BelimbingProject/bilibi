@@ -1,7 +1,9 @@
-//! The operator page (`core/currency.pages`): `/currencies`, one page with
-//! two tabs. Base currency (the default) holds the tenant's base currency and
-//! each company's own; Exchange rates (`?tab=rates`, `rates.rs`) holds the
-//! dated rates, edited in place, and the currency conversion calculator.
+//! The operator page and embeds (`core/currency.pages`): `/currencies`, one
+//! page with two tabs, plus the optional Display currency panel contributed to
+//! `/settings/appearance` (`display_panel.rs`). Base currency (the default)
+//! holds the tenant's base currency and each company's own; Exchange rates
+//! (`?tab=rates`, `rates.rs`) holds the dated rates, edited in place, and the
+//! currency conversion calculator.
 //! Nothing is switched on: a currency becomes used the first time it is a
 //! base, in a rate or on a record, and every currency control lists the used
 //! ones first.

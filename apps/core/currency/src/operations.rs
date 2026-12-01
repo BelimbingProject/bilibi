@@ -1,6 +1,7 @@
 //! The currency operations agents may call (`core.currency.*`): thin adapters
 //! over the `Currencies` facade with the sealed scope the registry proved.
-//! Reads list the catalog and the rates and convert an amount; every write is
+//! Reads list the catalog and the rates, convert an amount and read the
+//! signed-in account's preferred display currency; every write is
 //! a reviewed safe write whose preview shares the facade's checks without
 //! locking or writing and whose commit writes through the plan's audited
 //! transaction (`base/agent_api` owns review, replay and the outer commit).
@@ -312,6 +313,9 @@ impl Write {
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/currency"
+    }
+    fn requires_work_company(&self) -> bool {
+        !matches!(self, Self::Display)
     }
     fn preview<'a>(
         &'a self,

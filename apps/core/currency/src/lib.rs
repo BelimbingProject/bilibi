@@ -34,7 +34,8 @@ use std::sync::Arc;
 
 /// The registry service of the facade.
 pub const SERVICE: &str = "core/currency.currencies";
-/// The Currencies page (two tabs: base currency, exchange rates).
+/// The Currencies page (two tabs: base currency, exchange rates) and the
+/// Appearance display-currency embed.
 pub(crate) const PAGES: &str = "core/currency.pages";
 
 /// See the currency list, the rates and the conversion.

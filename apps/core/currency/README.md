@@ -12,7 +12,7 @@ The one currency list, the currencies each tenant has used, a base currency, dat
 | Convert an amount | `currencies.convert(client, scope, &Request::new(amount, "USD", "MYR", date))` |
 | Convert to the base currency | `currencies.convert_to_base(client, scope, amount, "USD", date)` |
 | The base currency | `currencies.base(client, scope, company)` |
-| The viewer's preferred display currency | `currencies.display_currency(client, scope)` (`None` when unset or for a system principal) |
+| The viewer's preferred display currency | `currencies.display_currency(client, scope)` (`None` when unset or for a system principal or setup operator) |
 | Convert an amount for read-only display | `currencies.convert_to_display(client, scope, amount, "USD", today)` (`None` when unset; `Some(Err(Refusal::NoRate { .. }))` when no current rate exists) |
 
 Never keep a free-text currency code, your own minor-units list or your own rate table. Never store `f64`: amounts are `rust_decimal::Decimal` (re-exported as `bilibi_currency::Decimal`), and JSON carries them as strings.
@@ -33,7 +33,7 @@ Never keep a free-text currency code, your own minor-units list or your own rate
 ## Preferred display currency
 
 - Setting `currency.display` (`DISPLAY_KEY`, user scope). `null` until set, so pages fall back to each record's currency or the reporting currency.
-- A signed-in person chooses or clears it in the optional **Display currency** panel that `core/currency` contributes to **My settings › Appearance** (`/settings/appearance`, `settings.appearance` embed, so `core/user` keeps no dependency on `core/currency` per ADR 25), restores the default on **My settings › Customisations**, or calls `core.currency.display.read` and `core.currency.display.set` (`SIGNED_IN`). Any current ISO 4217 currency is accepted; withdrawn and unknown codes are refused, impersonation and system principals are refused on write, and the preference does not mark the currency used by the tenant.
+- A signed-in person chooses or clears it in the optional **Display currency** panel that `core/currency` contributes to **My settings › Appearance** (`/settings/appearance`, `settings.appearance` embed, so `core/user` keeps no dependency on `core/currency` per ADR 25), restores the default on **My settings › Customisations**, or calls `core.currency.display.read` and `core.currency.display.set` (`SIGNED_IN`, no work company required; optional `version` from `.read` rejects stale writes). Any current ISO 4217 currency is accepted; withdrawn and unknown codes are refused, impersonation, system principals and setup operators are refused on write, and the preference does not mark the currency used by the tenant.
 - Domains read `currencies.display_currency(client, scope)` or call `currencies.convert_to_display(client, scope, amount, from, today)` on their caller's connection to show live-rate amounts beside each record's stored currency without changing stored amounts or historical rates. Fall back cleanly when the result is `None` (unset) or `Some(Err(Refusal::NoRate { .. }))` (no recent rate).
 
 ## Rates
@@ -56,11 +56,11 @@ Never keep a free-text currency code, your own minor-units list or your own rate
 
 | Capability | Gives |
 | --- | --- |
-| `admin.currency.view` | The pages, `catalog`, `rates` and the read operations |
+| `admin.currency.view` | `/currencies`, `catalog`, `rates`, and `core.currency.list`, `.rates.list` and `.convert` |
 | `admin.currency.manage` | Choose the base currency, the `currency.rates.max_age_days` editor |
 | `admin.currency.rates.manage` | Add, change and delete rates |
 
-All three are tenant capabilities contributed to `tenant_owner`. `current`, `choices`, `combobox`, `get`, `check`, `rate` and `convert` need only the sealed scope, since the calling module authorises its own operation. Every write rechecks its capability inside its transaction, and every statement carries the tenant predicate.
+All three are tenant capabilities contributed to `tenant_owner`. `current`, `choices`, `combobox`, `get`, `check`, `rate`, `convert`, `display_currency` and `convert_to_display` need only the sealed scope, since the calling module authorises its own operation; the personal display-currency panel and `core.currency.display.read`/`.set` need only a signed-in account (`SIGNED_IN`) and refuse impersonation, system principals and setup operators on write. Every write rechecks its authority inside its transaction, and every statement carries the tenant predicate.
 
 ## Pages and agents
 
@@ -77,4 +77,4 @@ On a disposable database, run `migrate` and `seed-production` first, then:
 BILIBI_CURRENCY_DEMO=disposable cargo run -p bilibi-currency --example currency-walkthrough --locked
 ```
 
-It prints a person without the capability refused, the base and rates marking currencies used, each conversion path, rounding at 0 and 3 places, stale and missing rates, a second tenant keeping its own, and `check` marking a new currency used while refusing a withdrawn or unknown code.
+It prints a person without the capability refused, the base and rates marking currencies used, each conversion path, rounding at 0 and 3 places, stale and missing rates, a second tenant keeping its own, `check` marking a new currency used while refusing a withdrawn or unknown code, and the per-account preferred display currency flow (default unset, `core.currency.display.read`/`.set`, stale version conflict, withdrawn/unknown refusal, not marking used, per-account isolation, `NoRate` fallback, live-rate conversion and clearing).
