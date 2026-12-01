@@ -144,29 +144,24 @@ impl Detail {
             .and_then(|v| v.parse::<i64>().ok())
             .ok_or(Error::Invalid)?;
         let mut patch = json!({});
-        patch[field] = if (field == "related_document_id" || field == "related_revision_id")
-            && !submitted.trim().is_empty()
-        {
-            match submitted.trim().parse::<i64>() {
+        patch[field] = match (field, submitted.trim()) {
+            ("related_document_id" | "related_revision_id", "") => Value::Null,
+            ("related_document_id", id) => match id.parse::<i64>() {
                 Ok(id) if id > 0 => json!(id),
                 _ => {
                     self.statuses.put(
                         field,
-                        CommitStatus::Error(if field == "related_document_id" {
-                            "Related document needs a positive document ID.".into()
-                        } else {
-                            "Related revision needs a positive revision ID.".into()
-                        }),
+                        CommitStatus::Error(
+                            "Related document needs a positive document ID.".into(),
+                        ),
                     );
                     return Ok(());
                 }
+            },
+            ("related_revision_id", id) => {
+                id.parse::<i64>().map_or_else(|_| json!(id), |id| json!(id))
             }
-        } else if (field == "related_document_id" || field == "related_revision_id")
-            && submitted.trim().is_empty()
-        {
-            Value::Null
-        } else {
-            json!(submitted)
+            _ => json!(submitted),
         };
         if field == "related_document_id" && !patch[field].is_null() {
             let current = self.pages.documents.get(db, scope, self.id).await?;
