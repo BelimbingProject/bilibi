@@ -655,6 +655,12 @@ impl Plans {
                 settings_url: crate::settings_url(&instance),
             });
         }
+        if save_without_review
+            && scope.agent().map(|agent| agent.permission())
+                != identity.scope.agent().map(|agent| agent.permission())
+        {
+            return Err(bilibi_database::Error::Conflict.into());
+        }
         if review == CommitReview::Standard && !save_without_review && live_auto_save {
             return Err(bilibi_database::Error::Conflict.into());
         }
@@ -724,6 +730,13 @@ impl Plans {
             return Err(Error::ReviewRequired {
                 settings_url: crate::settings_url(&instance),
             });
+        }
+        if save_without_review
+            && !reducing_permission
+            && scope.agent().map(|agent| agent.permission())
+                != final_identity.scope.agent().map(|agent| agent.permission())
+        {
+            return Err(bilibi_database::Error::Conflict.into());
         }
         let final_scope = if let Some(company) = work_scope.current_company() {
             self.workplace_proof(tx.sql(), async {
