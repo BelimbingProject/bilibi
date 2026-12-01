@@ -178,10 +178,15 @@ impl Schedule {
         let overlap_key = format!("tenant:{key}:{tenant}");
         let rows = client
             .query(
-                "SELECT job_id FROM base_schedule_tenant_runs WHERE finished_at IS NULL AND (($1 AND overlap_key=$2) OR (tenant_id=$3 AND key=$4 AND trigger='manual'))",
+                "SELECT job_id, run_order FROM (SELECT job_id, overlap_key, trigger, row_number() OVER (ORDER BY created_at,id) AS run_order FROM base_schedule_tenant_runs WHERE finished_at IS NULL AND tenant_id=$3 AND key=$4) runs WHERE ($1 AND overlap_key=$2) OR trigger='manual'",
                 &[&(item.definition.overlap == Overlap::Forbid), &overlap_key, &tenant, &key],
             )
             .await?;
+        if rows.iter().any(|row| {
+            row.get::<_, i64>(1) > occurrence::RECONCILE_BATCH * occurrence::RECONCILE_PAGES as i64
+        }) {
+            return Ok(true);
+        }
         let job_ids: Vec<i64> = rows
             .iter()
             .filter_map(|row| row.get::<_, Option<i64>>(0))

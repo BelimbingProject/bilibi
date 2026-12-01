@@ -30,7 +30,7 @@ Enable requires the fingerprint returned by `task.list`; a changed definition re
 Enabling a scheduled task only approves its definition fingerprint; scheduled work runs only where the tenant has granted automation access (`base/authz_agent`):
 
 - `base.authz_agent.automation_consent.list` / `.set` (`kind: "schedule"`, `granted: true`) grants the shared `scheduler` principal `admin.system.schedule.execute` in the operator tenant or `admin.schedule.tenant-work.execute` in another tenant.
-- `base.authz_agent.system_principal.list` / `.set` grants `scheduler` `admin.tenancy.tenant.list` in the operator tenant (required for each-tenant fan-outs), and grants any task-specific `execution_principal` its schedule key plus every capability listed in `execution_capabilities`.
+- `base.authz_agent.system_principal.list` / `.set` grants `scheduler` `admin.tenancy.tenant.list` in the operator tenant (required for each-tenant fan-outs), and grants each task-specific `execution_principal` `admin.schedule.tenant-work.execute` in a tenant or `admin.system.schedule.execute` in the operator tenant, plus every capability listed in `execution_capabilities`.
 
 Both automation-access writes enforce Base Step-up (`base.authz.system_principal.set`), returning a `/ai/confirm/{id}` link in Staging and Production so the person enters their 2FA code in Bilibi.
 
