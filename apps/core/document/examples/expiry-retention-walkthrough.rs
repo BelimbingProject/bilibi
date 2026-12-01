@@ -12,18 +12,19 @@
 //!
 //! `BILIBI_DOCUMENT_EXPIRY_RETENTION=disposable BILIBI_DOCUMENT_EXPIRY_RETENTION_ROOT=... DATABASE_URL=...
 //! cargo run -p bilibi-document --example expiry-retention-walkthrough --locked`
+use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::Db;
 use bilibi_datetime::TIMEZONE_KEY;
 use bilibi_document::{
-    Documents, Draft, Filter, MergeSource, Patch, RevisionInput, ScanStatus, Source, Upload,
-    WriteError, RETENTION_DAYS, RETENTION_FROM_EXPIRY, SERVICE,
+    Documents, Draft, Filter, MergeSource, Patch, Reference, RevisionInput, ScanStatus, Source,
+    Upload, WriteError, RETENTION_DAYS, RETENTION_FROM_EXPIRY, SERVICE,
 };
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{Config, Executor};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, Span, Timestamp, Zoned};
+use jiff::{civil::Date, Timestamp, Zoned};
 use serde_json::json;
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
@@ -139,7 +140,7 @@ impl Harness {
                 "SELECT extract(epoch from a.retain_until)::bigint AS retain_epoch,
                         extract(epoch from a.expires_at)::bigint AS expires_epoch
                  FROM core_document_revisions r
-                 JOIN base_artifacts a ON a.public_id = r.artifact_id
+                 JOIN base_artifacts a ON a.tenant_id=r.tenant_id AND a.public_id=r.artifact_id
                  WHERE r.tenant_id=$1 AND r.document_id=$2
                  ORDER BY r.revision DESC
                  LIMIT 1",
@@ -156,7 +157,7 @@ impl Harness {
             .query(
                 "SELECT r.revision, extract(epoch from a.retain_until)::bigint AS retain_epoch
                  FROM core_document_revisions r
-                 JOIN base_artifacts a ON a.public_id = r.artifact_id
+                 JOIN base_artifacts a ON a.tenant_id=r.tenant_id AND a.public_id=r.artifact_id
                  WHERE r.tenant_id=$1 AND r.document_id=$2
                  ORDER BY r.revision",
                 &[&self.scope.tenant(), &doc_id],
@@ -167,12 +168,6 @@ impl Harness {
             .map(|r| (r.get("revision"), r.get("retain_epoch")))
             .collect())
     }
-}
-
-fn expected_epoch(expires_on: Date, days: i64, zone: &str) -> Result<i64> {
-    let end_date = expires_on.checked_add(Span::new().days(days + 1))?;
-    let instant = end_date.at(0, 0, 0, 0).in_tz(zone)?.timestamp();
-    Ok(instant.as_second())
 }
 
 #[tokio::main]
@@ -273,24 +268,31 @@ async fn main() -> Result<()> {
     };
 
     let today = Zoned::now().in_tz(zone)?.date();
-    let exp_10 = today.checked_add(Span::new().days(10))?;
-    let exp_60 = today.checked_add(Span::new().days(60))?;
-    let exp_5 = today.checked_add(Span::new().days(5))?;
-    let exp_past = today.checked_sub(Span::new().days(60))?;
+    let year = today.year() + 1;
+    let early_expiry = Date::new(year, 4, 15)?;
+    let extended_expiry = Date::new(year, 6, 30)?;
+    let shorter_expiry = Date::new(year, 4, 1)?;
+    let past_year = today.year() - 1;
+    let exp_past = Date::new(past_year, 10, 31)?;
+    let past_end = format!("{past_year}-12-01T16:00:00Z")
+        .parse::<Timestamp>()?
+        .as_second();
 
     // 1. Document with future expires_on uses (expires_on + 30 days + 1 day) at 00:00 in company TZ.
     let art1 = h.upload_clean(db, &pool, "one.txt", "doc one").await?;
     let doc1 = h
-        .create_file_doc(db, "Expiry-anchored doc", art1, Some(exp_10))
+        .create_file_doc(db, "Expiry-anchored doc", art1, Some(early_expiry))
         .await?;
     let (r1, e1) = h.latest_retention(db, doc1.id).await?;
-    let want_10 = expected_epoch(exp_10, 30, zone)?;
+    let early_end = format!("{year}-05-15T16:00:00Z")
+        .parse::<Timestamp>()?
+        .as_second();
     h.check(
-        r1 == Some(want_10) && e1.is_none(),
+        r1 == Some(early_end) && e1.is_none(),
         "future expires_on sets retain_until to expires_on + 30d in company TZ",
     );
 
-    // 2. Extending expires_on to +60d extends retain_until and writes retention_extended ledger event.
+    // 2. Moving expires_on to June 30 extends retain_until and writes retention_extended ledger event.
     let doc1_ext = {
         let client = db.get_mut().await?;
         let mut tx = h
@@ -306,7 +308,7 @@ async fn main() -> Result<()> {
                 doc1.id,
                 doc1.version,
                 &Patch {
-                    expires_on: Some(Some(exp_60)),
+                    expires_on: Some(Some(extended_expiry)),
                     ..Patch::default()
                 },
             )
@@ -316,9 +318,11 @@ async fn main() -> Result<()> {
         d
     };
     let (r1_ext, _) = h.latest_retention(db, doc1.id).await?;
-    let want_60 = expected_epoch(exp_60, 30, zone)?;
+    let extended_end = format!("{year}-07-30T16:00:00Z")
+        .parse::<Timestamp>()?
+        .as_second();
     h.check(
-        r1_ext == Some(want_60),
+        r1_ext == Some(extended_end),
         "extending expires_on extends retain_until to new expiry + 30d",
     );
     let ext_events: i64 = db
@@ -349,6 +353,15 @@ async fn main() -> Result<()> {
                 h.scope.mutation_context("core.document.proof.lower"),
             )
             .await?;
+        settings
+            .put(
+                &mut tx,
+                &h.scope,
+                Target::Tenant,
+                RETENTION_DAYS,
+                json!(365),
+            )
+            .await?;
         let d = h
             .documents
             .update(
@@ -357,7 +370,7 @@ async fn main() -> Result<()> {
                 doc1.id,
                 doc1_ext.version,
                 &Patch {
-                    expires_on: Some(Some(exp_5)),
+                    expires_on: Some(Some(shorter_expiry)),
                     ..Patch::default()
                 },
             )
@@ -374,6 +387,9 @@ async fn main() -> Result<()> {
                 client,
                 h.scope.mutation_context("core.document.proof.clear"),
             )
+            .await?;
+        settings
+            .put(&mut tx, &h.scope, Target::Tenant, RETENTION_DAYS, json!(30))
             .await?;
         let d = h
             .documents
@@ -393,15 +409,15 @@ async fn main() -> Result<()> {
     };
     let (r1_after_clear, _) = h.latest_retention(db, doc1.id).await?;
     h.check(
-        r1_after_clear == Some(want_60) && doc1_clr.expires_on.is_none(),
+        r1_after_clear == Some(extended_end) && doc1_clr.expires_on.is_none(),
         "lowering or clearing expires_on leaves existing irreversible retain_until intact",
     );
 
-    // 4. Document without expires_on uses attachment + 30d, then extends when later given exp_60.
+    // 4. Document without expires_on uses attachment + 30d, then extends when later given extended_expiry.
     let before_attach = Timestamp::now().as_second();
     let art2 = h.upload_clean(db, &pool, "two.txt", "doc two").await?;
     let doc2 = h
-        .create_file_doc(db, "Unexpired fallback doc", art2, None)
+        .create_file_doc(db, "Unexpired fallback doc", art2.clone(), None)
         .await?;
     let (r2_attach, _) = h.latest_retention(db, doc2.id).await?;
     h.check(
@@ -429,7 +445,7 @@ async fn main() -> Result<()> {
                 doc2.id,
                 doc2.version,
                 &Patch {
-                    expires_on: Some(Some(exp_60)),
+                    expires_on: Some(Some(extended_expiry)),
                     ..Patch::default()
                 },
             )
@@ -439,7 +455,7 @@ async fn main() -> Result<()> {
     };
     let (r2_later, _) = h.latest_retention(db, doc2.id).await?;
     h.check(
-        r2_later == Some(want_60),
+        r2_later == Some(extended_end),
         "setting later expires_on extends an initially un-expiring document's revision",
     );
 
@@ -461,7 +477,7 @@ async fn main() -> Result<()> {
                 doc2.id,
                 doc2_ext.version,
                 &RevisionInput {
-                    artifact_id: Some(art2_r2),
+                    artifact_id: Some(art2_r2.clone()),
                     change_log: "second revision".into(),
                     ..RevisionInput::default()
                 },
@@ -471,7 +487,7 @@ async fn main() -> Result<()> {
     }
     let rev_retentions = h.revision_retentions(db, doc2.id).await?;
     h.check(
-        rev_retentions == vec![(1, Some(want_60)), (2, Some(want_60))],
+        rev_retentions == vec![(1, Some(extended_end)), (2, Some(extended_end))],
         "add_revision captures the document's expiry-anchored retain_until",
     );
 
@@ -496,11 +512,13 @@ async fn main() -> Result<()> {
             db,
             "Pending scan doc",
             art_pending.artifact_id,
-            Some(exp_10),
+            Some(early_expiry),
         )
         .await?;
-    let exp_90 = today.checked_add(Span::new().days(90))?;
-    let want_90 = expected_epoch(exp_90, 30, zone)?;
+    let pending_expiry = Date::new(year, 8, 31)?;
+    let pending_end = format!("{year}-09-30T16:00:00Z")
+        .parse::<Timestamp>()?
+        .as_second();
     {
         let client = db.get_mut().await?;
         let mut tx = h
@@ -518,13 +536,35 @@ async fn main() -> Result<()> {
                 doc_pending.id,
                 doc_pending.version,
                 &Patch {
-                    expires_on: Some(Some(exp_90)),
+                    expires_on: Some(Some(pending_expiry)),
                     ..Patch::default()
                 },
             )
             .await?;
         tx.commit().await?;
     }
+    let mut undated = Vec::new();
+    for (name, age) in [("delayed.txt", 12_i32), ("elapsed.txt", 40_i32)] {
+        let file = h
+            .documents
+            .store_file(
+                db,
+                &h.scope,
+                Upload {
+                    file_name: name,
+                    bytes: name.as_bytes(),
+                },
+            )
+            .await?;
+        let doc = h.create_file_doc(db, name, file.artifact_id, None).await?;
+        let attached: i64 = db.get().await?.query_one(
+            "UPDATE core_document_revisions SET created_at=date_trunc('second',now()) - $3::integer * interval '1 day'
+             WHERE tenant_id=$1 AND document_id=$2 RETURNING extract(epoch FROM created_at)::bigint",
+            &[&h.scope.tenant(), &doc.id, &age],
+        ).await?.get(0);
+        undated.push((doc.id, attached + 30 * 86_400));
+    }
+
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(
         Executor::from_services(
@@ -539,16 +579,16 @@ async fn main() -> Result<()> {
         .run(stopped),
     );
     for _ in 0..80 {
-        let status: String = db
+        let clean: i64 = db
             .get()
             .await?
             .query_one(
-                "SELECT scan_status FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2",
-                &[&h.scope.tenant(), &doc_pending.id],
+                "SELECT count(*) FROM core_document_revisions WHERE tenant_id=$1 AND document_id=ANY($2) AND scan_status='clean'",
+                &[&h.scope.tenant(), &vec![doc_pending.id, undated[0].0, undated[1].0]],
             )
             .await?
             .get(0);
-        if status == "clean" {
+        if clean == 3 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -557,16 +597,32 @@ async fn main() -> Result<()> {
     worker.await??;
     let (r_settled, _) = h.latest_retention(db, doc_pending.id).await?;
     h.check(
-        r_settled == Some(want_90),
+        r_settled == Some(pending_end),
         "pending scan settled via Executor applies document's updated expires_on",
     );
 
+    let (delayed_bound, _) = h.latest_retention(db, undated[0].0).await?;
+    h.check(
+        delayed_bound == Some(undated[0].1),
+        "a delayed scan without an expiry date counts retention from attachment",
+    );
+    let (elapsed_bound, elapsed_expiry) = h.latest_retention(db, undated[1].0).await?;
+    h.check(
+        elapsed_bound.is_none() && elapsed_expiry.is_none(),
+        "a scan settling after the attachment-based window keeps the file for review",
+    );
+
     // 7. Merge extends moved clean source revision to survivor's expiry-anchored retain_until.
-    let exp_120 = today.checked_add(Span::new().days(120))?;
-    let want_120 = expected_epoch(exp_120, 30, zone)?;
+    let survivor_expiry = Date::new(year, 10, 31)?;
+    let survivor_end = format!("{year}-11-30T16:00:00Z")
+        .parse::<Timestamp>()?
+        .as_second();
+    let moved_end = format!("{year}-12-01T16:00:00Z")
+        .parse::<Timestamp>()?
+        .as_second();
     let art_surv = h.upload_clean(db, &pool, "surv.txt", "survivor").await?;
     let doc_surv = h
-        .create_file_doc(db, "Merge survivor", art_surv, Some(exp_120))
+        .create_file_doc(db, "Merge survivor", art_surv, Some(survivor_expiry))
         .await?;
     let art_src = h
         .upload_clean(db, &pool, "src.txt", "source unretained")
@@ -591,7 +647,7 @@ async fn main() -> Result<()> {
             .mutations
             .begin(
                 client2,
-                h.scope.mutation_context("core.document.proof.ret30"),
+                h.scope.mutation_context("core.document.proof.ret31"),
             )
             .await?;
         settings
@@ -600,7 +656,7 @@ async fn main() -> Result<()> {
                 &h.scope,
                 Target::Tenant,
                 RETENTION_DAYS,
-                json!(30),
+                json!(31),
             )
             .await?;
         tx2.commit().await?;
@@ -634,8 +690,8 @@ async fn main() -> Result<()> {
     }
     let merged_retentions = h.revision_retentions(db, doc_surv.id).await?;
     h.check(
-        merged_retentions == vec![(1, Some(want_120)), (2, Some(want_120))],
-        "merging extends moved clean source revision to survivor's expiry-anchored retain_until",
+        merged_retentions == vec![(1, Some(survivor_end)), (2, Some(moved_end))],
+        "merging applies 31 days to the moved file and preserves the survivor file’s 30-day bound",
     );
 
     // 8. Already-past expiry-anchored window attaches via keep_in (no future retain_until, no expires_at).
@@ -652,6 +708,7 @@ async fn main() -> Result<()> {
     );
 
     // 9. Active retained doc refuses deletion; aging makes it Retention due (manual delete only, never auto-purged).
+    let current = h.documents.get(db, &h.scope, doc2.id).await?;
     let refused_del = {
         let client = db.get_mut().await?;
         let mut tx = h
@@ -663,12 +720,25 @@ async fn main() -> Result<()> {
             )
             .await?;
         h.documents
-            .delete(&mut tx, &h.scope, doc2_ext.id, doc2_ext.version + 1)
+            .delete(&mut tx, &h.scope, current.id, current.version)
             .await
     };
     h.check(
         matches!(refused_del, Err(WriteError::Retained)),
         "active expiry-retained document refuses deletion with Retained",
+    );
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(
+        Executor::from_services(
+            &h.app.services,
+            &pool,
+            Config {
+                concurrency: 2,
+                poll_interval: Duration::from_millis(50),
+                ..Config::default()
+            },
+        )?
+        .run(stopped),
     );
     {
         let client = db.get_mut().await?;
@@ -680,7 +750,7 @@ async fn main() -> Result<()> {
         tx.execute(
             "UPDATE base_artifacts a SET retain_until = clock_timestamp() - interval '1 day'
              FROM core_document_revisions r
-             WHERE r.tenant_id=$1 AND r.document_id=$2 AND a.public_id=r.artifact_id",
+             WHERE r.tenant_id=$1 AND r.document_id=$2 AND a.tenant_id=r.tenant_id AND a.public_id=r.artifact_id",
             &[&h.scope.tenant(), &doc2.id],
         )
         .await?;
@@ -690,59 +760,108 @@ async fn main() -> Result<()> {
         .await?;
         tx.commit().await?;
     }
-    let due = h
-        .documents
-        .list(
-            db,
-            &h.scope,
-            &Filter {
-                retention_due: true,
-                page: 1,
-                page_size: 50,
-                ..Filter::default()
-            },
-        )
-        .await?;
+    let filter = Filter {
+        retention_due: true,
+        page: 1,
+        page_size: 50,
+        ..Filter::default()
+    };
+    let due = h.documents.list(db, &h.scope, &filter).await?;
+    let due_epoch = |id| {
+        due.retention_due_at
+            .get(&id)
+            .copied()
+            .map(Timestamp::try_from)
+            .transpose()
+            .map(|time| time.map(|time| time.as_second()))
+    };
     h.check(
-        due.entries.iter().any(|d| d.id == doc2.id)
-            && !due.entries.iter().any(|d| d.id == doc_surv.id),
-        "aged document appears in Show > Retention due without automatic purge",
+        due_epoch(doc_past.id)? == Some(past_end)
+            && due_epoch(undated[1].0)? == Some(undated[1].1 + 86_400)
+            && !due.retention_due_at.contains_key(&undated[0].0),
+        "Retention due reports elapsed expiry and attachment windows for files kept without a bound",
     );
     {
-        let client = db.get_mut().await?;
         let mut tx = h
             .app
             .mutations
             .begin(
-                client,
-                h.scope.mutation_context("core.document.proof.delok"),
+                db.get_mut().await?,
+                h.scope.mutation_context("core.document.protect_revision"),
             )
             .await?;
         h.documents
-            .delete(&mut tx, &h.scope, doc2.id, doc2_ext.version + 1)
+            .protect_revision(
+                &mut tx,
+                &h.scope,
+                doc_past.id,
+                1,
+                &Reference::new("company", "1"),
+                "Preserve the company evidence",
+            )
             .await?;
         tx.commit().await?;
     }
-    let gone = h.documents.get(db, &h.scope, doc2.id).await;
-    let due_after = h
-        .documents
-        .list(
-            db,
-            &h.scope,
-            &Filter {
-                retention_due: true,
-                page: 1,
-                page_size: 50,
-                ..Filter::default()
-            },
+    let pages = h
+        .app
+        .services
+        .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let scope = h.scope.clone();
+    let call = Call {
+        scope: &scope,
+        credential: &login.token,
+        service: "core/document.pages",
+        event: "delete",
+        contract: "core.document.delete",
+    };
+    let input = json!({"id": doc2.id, "version": current.version});
+    pages.preview(db, &call, input.clone()).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let due = h.documents.list(db, &h.scope, &filter).await?;
+    h.check(
+        due.retention_due_at.contains_key(&doc2.id)
+            && !due.retention_due_at.contains_key(&doc_past.id)
+            && !due.retention_due_at.contains_key(&doc_surv.id),
+        "the worker leaves the aged document in Retention due until confirmation and the list excludes pinned and retained documents",
+    );
+    pages.commit(db, &call, input).await?;
+    let mut completed = false;
+    for _ in 0..80 {
+        completed = db.get().await?.query_one(
+            "SELECT EXISTS (SELECT 1 FROM base_queue_jobs WHERE tenant_id=$1
+                AND worker_id='core/document-delete' AND args->>'document'=$2 AND state='completed')",
+            &[&h.scope.tenant(), &doc2.id.to_string()],
+        ).await?.get(0);
+        if completed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    stop.send(true)?;
+    worker.await??;
+    let tenant = h.scope.tenant();
+    let evidence = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT NOT EXISTS (SELECT 1 FROM core_documents WHERE tenant_id=$1 AND id=$2),
+            (SELECT count(*) FROM base_artifacts WHERE tenant_id=$1 AND public_id=ANY($3)
+             AND deleted_at IS NOT NULL AND purged_at IS NOT NULL),
+            EXISTS (SELECT 1 FROM base_audit_mutations WHERE tenant_id=$1
+                AND auditable_type='core.document.document' AND auditable_id=$2::bigint::text
+                AND actor_type='user' AND actor_id=$4 AND event='updated'
+                AND (new_values->>'deleting')::boolean)",
+            &[&tenant, &doc2.id, &vec![art2, art2_r2], &h.scope.user()],
         )
         .await?;
+    let removed: bool = evidence.get(0);
+    let purged: i64 = evidence.get(1);
+    let audited: bool = evidence.get(2);
+    let due_after = h.documents.list(db, &h.scope, &filter).await?;
     h.check(
-        matches!(
-            gone,
-            Err(bilibi_database::Error::Forbidden | bilibi_database::Error::NotFound)
-        ) && !due_after.entries.iter().any(|d| d.id == doc2.id),
-        "manual-review deletion removes the due document from view and Retention due",
+        completed && removed && purged == 2 && audited
+            && !due_after.retention_due_at.contains_key(&doc2.id),
+        "confirmed deletion records the manager, completes the job, and removes the document and both files",
     );
 
     if h.failures > 0 {

@@ -691,6 +691,7 @@ impl Store<'_> {
             }
         }
         let before = check.survivor.clone();
+        let previous_revision = before.revision;
         let sources_in = check.sources.clone();
         let (document, revisions, added_links) = tx
             .mutate(move |sql| {
@@ -914,7 +915,8 @@ impl Store<'_> {
                 .redirect(tx, scope, RECORD, &id.to_string(), &document.id.to_string())
                 .await?;
         }
-        self.extend_expiry_retention(tx, scope, &document).await?;
+        self.extend_expiry_retention(tx, scope, &document, previous_revision)
+            .await?;
         Ok(Merged {
             survivor: document,
             removed: source_ids,

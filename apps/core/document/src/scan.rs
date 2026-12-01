@@ -327,10 +327,10 @@ impl ScanJob {
             .begin(&mut *client, "core.document.scan_settle")
             .await?;
         if status == ScanStatus::Clean {
-            let expires_on: Option<String> = tx
+            let Some(row) = tx
                 .sql()
                 .query_opt(
-                    "SELECT d.expires_on::text AS expires_on
+                    "SELECT d.expires_on::text AS expires_on,r.created_at
                      FROM core_documents d
                      JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id
                      WHERE r.tenant_id=$1 AND r.id=$2 AND r.scan_job_id=$3 AND r.scan_status='pending'
@@ -338,7 +338,10 @@ impl ScanJob {
                     &[&tenant, &id, &execution.job_id],
                 )
                 .await?
-                .and_then(|row| row.get("expires_on"));
+            else {
+                return Ok(true);
+            };
+            let expires_on: Option<String> = row.get("expires_on");
             let expires_on = crate::store::date(expires_on.as_deref())?;
             self.documents
                 .store()
@@ -348,6 +351,7 @@ impl ScanJob {
                     company.get(),
                     artifact.as_deref(),
                     expires_on,
+                    row.get("created_at"),
                 )
                 .await
                 .map_err(|error| Error::Refused(error.to_string()))?;

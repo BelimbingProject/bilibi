@@ -264,7 +264,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_DAYS, provenance!(
     }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_FROM_EXPIRY, provenance!(), &Setting::Definition(Definition {
-    value_type: ValueType::Boolean, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(false),
+    value_type: ValueType::Boolean, scopes: &[ScopeKind::Tenant], default: || json!(false),
     nullable: false, encrypted: false, minimum: None, maximum: None, validator: None,
     editor: Some(Editor {
         group: "Documents",
