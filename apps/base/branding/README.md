@@ -23,7 +23,7 @@ Three installation (global) settings hold the brand. Nothing set means Bilibi's 
 | Place | With a brand | Without |
 | --- | --- | --- |
 | Staff sign-in, recovery, invitation, 2FA and review cards | Available logo and configured name | The Bilibi wordmark |
-| Workspace top bar | Available logo and configured name, linked to the dashboard | The Bilibi wordmark |
+| Workspace sidebar header | Available logo and configured name, linked to the dashboard | The Bilibi wordmark |
 | Browser tab | "page · name", the available logo, an accent-coloured icon for a custom name, or the default icon | "page · Bilibi", the Bilibi mark |
 | Staff error pages outside debug diagnostics | The same logo and name | The Bilibi wordmark |
 | Malware scan page subtitle | The configured name | "Bilibi" |
@@ -42,7 +42,7 @@ Set the name and logo independently. A name alone draws a text wordmark. An avai
 | Inspection | The **Brand** rows of **Administration → Customisations** let branding managers inspect changed settings, including an unavailable logo |
 
 - Changing it needs `admin.system.branding.manage`, a platform capability: only the platform operator's administrators hold it. `base.branding.get` is open to every signed-in person, as the brand is on the sign-in page; `can_manage` says whether the caller may change it.
-- **The Brand page is the one place a person changes the brand.** A name or accent change calls `base.branding.set` or `base.branding.restore`. The logo control is the [settings editor's image panel](../settings_editor/README.md#image-setting-on-its-owners-page) for `branding.logo`: it stores the chosen image in Media and names it in the setting, and `admin.system.branding.manage` alone opens it. System Settings has no brand row. Each save shows one "Saved." message and reloads, so the top bar, tab and accent show the brand just saved. Page search finds the page by its name, its help line, "Name and logo" and "Accent colour".
+- **The Brand page is the one place a person changes the brand.** A name or accent change calls `base.branding.set` or `base.branding.restore`. The logo control is the [settings editor's image panel](../settings_editor/README.md#image-setting-on-its-owners-page) for `branding.logo`: it stores the chosen image in Media and names it in the setting, and `admin.system.branding.manage` alone opens it. System Settings has no brand row. Each save shows one "Saved." message and reloads, so the sidebar, tab and accent show the brand just saved. Page search finds the page by its name, its help line, "Name and logo" and "Accent colour".
 - An agent names a logo already stored in Media; it cannot send image bytes. The image must be the operator workspace's own and must have passed its file check.
 - A replaced logo's file stays in Media until an operator removes it.
 - The Company customisations rows show no change time: the three settings carry no revision of their own. The audit log has each change (kind `base/settings`).
