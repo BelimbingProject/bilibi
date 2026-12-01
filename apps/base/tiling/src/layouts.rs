@@ -128,27 +128,35 @@ impl Layouts {
 
     // ---- The company's shared layouts ---------------------------------
 
-    /// Every layout published for the actor's company.
+    /// Every layout published for the actor's company, or empty when the
+    /// session has no current workplace.
     pub async fn shared(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Vec<Entry>> {
+        let Some(company) = scope.current_company() else {
+            return Ok(Vec::new());
+        };
         let value = self
             .settings
-            .get(client, scope, shared_target(scope)?, SHARED)
+            .get(client, scope, Target::Company(company), SHARED)
             .await?
             .value;
         Ok(entries(&value))
     }
 
     /// The shared layouts the actor may see: those for the whole company and
-    /// those limited to a role the actor holds.
+    /// those limited to a role the actor holds, or empty without a current
+    /// workplace.
     pub async fn shared_visible(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Vec<Entry>> {
+        if scope.current_company().is_none() {
+            return Ok(Vec::new());
+        }
         let held = role_codes(client, scope).await?;
         Ok(self
             .shared(client, scope)

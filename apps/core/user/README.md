@@ -212,7 +212,7 @@ Agents use `core.user.landing.read` for the reachable menu pages and current cho
 - Name commits through `update_account`, which carries the row's
   `version` (migration `008-accounts.sql`): a stale draft is refused rather
   than applied over another operator's save. The refusal is worded on the fact.
-- Person is an inline choice: `link_person` assigns it and `unlink` removes it. A changed Person ends the account's sessions. The same **Desks** panel used on the person's record appears on the account record.
+- Person is an inline choice: `link_person` assigns it and `unlink` removes it. A changed Person ends the account's sessions. The same **Desks** panel used on the person's record appears on the account record; holders of `admin.user.view` and `admin.company.view` can view a linked staff account's desks there even without `core.person.view`.
 - Roles & Permissions panel over Authz: assignments in a shared flexible table, including their company, purpose, current state and [validity dates](../../base/authz/README.md#company-and-engagement-assignments) under **Valid from** and **Valid until**; a Roles picker with optional company/date bounds, filtered by the escalation guard (a role is
   grantable only by an actor holding everything it grants;
   `bilibi_authz::roles::grants_of`), the Effective Permissions disclosure

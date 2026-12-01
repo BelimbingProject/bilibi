@@ -11,6 +11,7 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="shared-workspaces-page") %}
 {% call ui::header(subtitle=crate::shared_web::DESCRIPTION) %}Shared workspaces{% endcall %}
+{%- if has_company %}
 {%- if tree.is_empty() %}
 <a id="shared-workspace-start" href="/workspace" class="inline-block text-sm text-link underline">Open a workspace to share its current tiles</a>
 {%- else %}
@@ -20,6 +21,7 @@
 {% call form::multi_select(control=roles) %}{% endcall %}
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="shared-workspace-publish", button_type="submit") %}Publish{% endcall %}
 </form>
+{%- endif %}
 {%- endif %}
 {% call ui::card(inner_class="p-0") %}{{ table }}{% endcall %}
 {% endcall %}

@@ -11,9 +11,9 @@ use bilibi_datetime::DisplayContext;
 use bilibi_party_ids::PersonId;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::*, Button, ButtonVariant, Card, Choice, CommitStates, CommitStatus, Fact, Facts, Field,
-    Fold, Form, Html, IconButton, InlineForm, InputKind, NoticeKind, PanelNotice, RadioGroup,
-    SectionHeading,
+    page::*, Button, ButtonVariant, Card, Choice, CommitStates, CommitStatus, EmptyState, Fact,
+    Facts, Field, Fold, Form, Html, IconButton, InlineForm, InputKind, NoticeKind, PanelNotice,
+    RadioGroup, SectionHeading,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -113,6 +113,14 @@ impl Panel {
                     self.statuses.clear_saved();
                     self.statuses
                         .put(&key, CommitStatus::Error(FORBIDDEN.into()));
+                    return Ok(());
+                }
+                if scope.current_company().is_none() {
+                    self.notice = Some((
+                        NoticeKind::Error,
+                        "No current workplace. Choose a desk in the top bar to record consent."
+                            .into(),
+                    ));
                     return Ok(());
                 }
                 // Nothing is preselected: a save records what the operator
@@ -217,7 +225,15 @@ impl Panel {
                     ));
                     return Ok(());
                 }
-                let company = scope.current_company().ok_or(Error::Forbidden)?.get();
+                let Some(company) = scope.current_company() else {
+                    self.notice = Some((
+                        NoticeKind::Error,
+                        "No current workplace. Choose a desk in the top bar to lift suppressions."
+                            .into(),
+                    ));
+                    return Ok(());
+                };
+                let company = company.get();
                 let suppression = self
                     .pages
                     .consent
@@ -549,9 +565,59 @@ impl Panel {
         Ok(html)
     }
 
+    fn no_desk(&self) -> Result<LiveBody> {
+        let heading_id = format!("{}-heading", self.anchor);
+        let mut top = render(SectionHeading {
+            title: "Consent",
+            id: &heading_id,
+            ..SectionHeading::default()
+        })?;
+        if let Some((kind, message)) = &self.notice {
+            top.push(&render(PanelNotice {
+                id: &format!("{}-notice", self.anchor),
+                kind: *kind,
+                dismiss_event: "dismiss_notice",
+                body: Html::text(message),
+                ..PanelNotice::default()
+            })?);
+        }
+        let empty = render(
+            EmptyState::missing(
+                "No current workplace.",
+                "Choose a desk in the top bar to see consent here.",
+            )
+            .id(format!("{}-no-desk", self.anchor)),
+        )?;
+        let content = render(Stack {
+            parts: vec![top, empty],
+        })?;
+        let card = render(Card {
+            id: &format!("{}-card", self.anchor),
+            inner_class: "p-5 sm:p-6",
+            role: "region",
+            labelledby: &heading_id,
+            body: content,
+            ..Card::default()
+        })?;
+        Ok(LiveBody {
+            html: render(PanelTemplate {
+                anchor: &self.anchor,
+                card,
+                dialog: Html::default(),
+            })?
+            .to_string(),
+            ..LiveBody::default()
+        })
+    }
+
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         let consent = &self.pages.consent;
-        let company = scope.current_company().ok_or(Error::Forbidden)?.get();
+        let Some(company) = scope.current_company() else {
+            self.draft = None;
+            self.lift = None;
+            return self.no_desk();
+        };
+        let company = company.get();
         let standing = consent.for_person(db, scope, company, self.person).await?;
         let versions = consent
             .history(db, scope, company, self.person, None, None)
