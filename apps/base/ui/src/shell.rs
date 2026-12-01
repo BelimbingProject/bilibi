@@ -118,12 +118,20 @@ pub struct TenantChoice {
 }
 
 /// The tenant switcher is shown only when an ordinary session has more than
-/// one live membership. Impersonated sessions receive an empty list.
-pub fn tenant_bar(current: &str, tenants: &[TenantChoice], csrf: &str) -> askama::Result<Html> {
+/// one live membership. Impersonated sessions receive an empty list. The host
+/// supplies `csrf` for the form and `path` as the active page address to carry
+/// across the switch.
+pub fn tenant_bar(
+    current: &str,
+    tenants: &[TenantChoice],
+    csrf: &str,
+    path: &str,
+) -> askama::Result<Html> {
     Html::render(&TenantBar {
         current,
         tenants,
         csrf,
+        path,
     })
 }
 
@@ -133,18 +141,7 @@ struct TenantBar<'a> {
     current: &'a str,
     tenants: &'a [TenantChoice],
     csrf: &'a str,
-}
-
-/// A stale tab lands here after another tab moved the browser session. The
-/// old record address is deliberately discarded across the tenant boundary.
-pub fn tenant_changed(tenant: &str) -> askama::Result<Html> {
-    Html::render(&TenantChanged { tenant })
-}
-
-#[derive(Template)]
-#[template(path = "tenant_changed.html")]
-struct TenantChanged<'a> {
-    tenant: &'a str,
+    path: &'a str,
 }
 
 /// Past this many companies the switcher adds a type-to-find box.

@@ -95,9 +95,11 @@ impl Default for Policy {
 #[derive(Clone, Debug)]
 pub struct Terminated {
     pub id: String,
-    /// A safe replacement address for a session deliberately moved to a
-    /// different tenant. Ordinary endings return through the page they held.
-    pub redirect: Option<&'static str>,
+    /// The session ended because the browser moved to another tenant: its
+    /// pages reconnect once the replacement cookie is in place and resolve
+    /// their active page against the new tenant. Ordinary endings return
+    /// through the page they held.
+    pub tenant_switch: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialRevocationReason {
@@ -1032,16 +1034,20 @@ impl Sessions {
     /// Publishes terminations the caller already committed.
     pub fn announce(&self, ids: Vec<String>) {
         for id in ids {
-            let _ = self.terminations.send(Terminated { id, redirect: None });
+            let _ = self.terminations.send(Terminated {
+                id,
+                tenant_switch: false,
+            });
         }
     }
     /// Closes live pages of the session `token` opened, whose bearer was
-    /// rotated while moving tenants. They must never reload their record
-    /// address in the new tenant.
+    /// rotated while moving tenants. Each page reconnects with the
+    /// replacement cookie, and the host resolves its active page against the
+    /// new tenant, falling back to `/dashboard` when it is unavailable there.
     pub fn announce_tenant_switch(&self, token: &str) {
         let _ = self.terminations.send(Terminated {
             id: session_id(token),
-            redirect: Some("/session/tenant-changed"),
+            tenant_switch: true,
         });
     }
     /// The host subscribes once per live socket and closes the socket whose
