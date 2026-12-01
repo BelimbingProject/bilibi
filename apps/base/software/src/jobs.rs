@@ -79,7 +79,7 @@ impl Job {
 
 pub(crate) async fn watermark(client: &(impl GenericClient + Sync)) -> Result<Value> {
     let row = client.query_one(
-        "SELECT COALESCE(jsonb_agg(to_jsonb(j) ORDER BY j.id), '[]'::jsonb) FROM (SELECT id, state, finished_at, settled_at FROM base_software_jobs ORDER BY id DESC LIMIT 1) j",
+        "SELECT COALESCE(jsonb_agg(to_jsonb(j) ORDER BY j.id), '[]'::jsonb) FROM (SELECT id, kind, state, finished_at, settled_at FROM base_software_jobs ORDER BY id DESC LIMIT 1) j",
         &[],
     ).await?;
     Ok(row.get(0))

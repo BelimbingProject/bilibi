@@ -17,6 +17,7 @@ use tokio_postgres::GenericClient;
 #[derive(Deserialize, Serialize)]
 struct PreparedInstall {
     watermark: Value,
+    disk_unchanged: bool,
     has_paths: bool,
     policy: std::result::Result<release_proof::Policy, String>,
     replay: std::result::Result<Option<release_proof::Replay>, String>,
@@ -30,11 +31,13 @@ struct PreparedInstall {
 #[derive(Deserialize, Serialize)]
 struct PreparedTrust {
     watermark: Value,
+    disk_unchanged: bool,
     has_paths: bool,
     current: std::result::Result<Value, String>,
     installer_activation: std::result::Result<(), String>,
 }
 
+#[derive(Serialize)]
 struct InstallDiskFacts {
     has_paths: bool,
     policy: std::result::Result<release_proof::Policy, String>,
@@ -128,7 +131,14 @@ impl Software {
             }
             _ => None,
         };
+        let paths = self.paths.clone();
+        let fresh = tokio::task::spawn_blocking(move || read_install_disk(paths.as_ref()))
+            .await
+            .map_err(|_| Error::Internal)?;
+        let disk_unchanged = serde_json::to_value(&disk).map_err(|_| Error::Internal)?
+            == serde_json::to_value(&fresh).map_err(|_| Error::Internal)?;
         let prepared = PreparedInstall {
+            disk_unchanged,
             watermark,
             has_paths: disk.has_paths,
             policy: disk.policy,
@@ -198,26 +208,7 @@ impl Software {
         client: &(impl GenericClient + Sync),
         prepared: &PreparedInstall,
     ) -> SoftwareResult<()> {
-        let disk = read_install_disk(self.paths.as_ref());
-        let current = json!([
-            disk.has_paths,
-            disk.policy,
-            disk.replay,
-            disk.uploads,
-            disk.running_sha256,
-            disk.local_release,
-            disk.installer_activation
-        ]);
-        let previous = json!([
-            prepared.has_paths,
-            prepared.policy,
-            prepared.replay,
-            prepared.uploads,
-            prepared.running_sha256,
-            prepared.local_release,
-            prepared.installer_activation
-        ]);
-        if jobs::watermark(client).await? != prepared.watermark || current != previous {
+        if !prepared.disk_unchanged || jobs::watermark(client).await? != prepared.watermark {
             return Err(SoftwareError::field(
                 "release",
                 "The release or trust settings changed, review again.",
@@ -295,12 +286,14 @@ impl Software {
         let prepared = tokio::task::spawn_blocking(move || match paths.as_ref() {
             Some(paths) => PreparedTrust {
                 watermark: watermark.clone(),
+                disk_unchanged: true,
                 has_paths: true,
                 current: release_proof::facts(paths),
                 installer_activation: paths.require_installer_activation(),
             },
             None => PreparedTrust {
                 watermark,
+                disk_unchanged: true,
                 has_paths: false,
                 current: Err("This program is not running from an installed instance.".into()),
                 installer_activation: Err(
@@ -310,6 +303,22 @@ impl Software {
         })
         .await
         .map_err(|_| Error::Internal)?;
+        let paths = self.paths.clone();
+        let (current, activation) = tokio::task::spawn_blocking(move || match paths.as_ref() {
+            Some(paths) => (
+                release_proof::facts(paths),
+                paths.require_installer_activation(),
+            ),
+            None => (
+                Err("This program is not running from an installed instance.".into()),
+                Err("This program is not running from an installed instance.".into()),
+            ),
+        })
+        .await
+        .map_err(|_| Error::Internal)?;
+        let mut prepared = prepared;
+        prepared.disk_unchanged =
+            current == prepared.current && activation == prepared.installer_activation;
         serde_json::to_value(prepared).map_err(|_| Error::Internal)
     }
 
@@ -368,14 +377,7 @@ impl Software {
         client: &(impl GenericClient + Sync),
         prepared: &PreparedTrust,
     ) -> SoftwareResult<()> {
-        let current = self
-            .paths
-            .as_ref()
-            .map(release_proof::facts)
-            .unwrap_or_else(|| {
-                Err("This program is not running from an installed instance.".into())
-            });
-        if jobs::watermark(client).await? != prepared.watermark || current != prepared.current {
+        if !prepared.disk_unchanged || jobs::watermark(client).await? != prepared.watermark {
             return Err(SoftwareError::field(
                 "trust",
                 "The release or trust settings changed, review again.",

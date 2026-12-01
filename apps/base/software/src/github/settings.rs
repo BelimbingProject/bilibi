@@ -1,7 +1,9 @@
 //! GitHub release-list settings review and mutation, with disk policy and App
 //! identity prepared outside the database transaction (ADR 38).
 use super::{app, Saved, REFRESH_MINUTES};
-use crate::{release_proof, review::Review, Software, SoftwareError, SoftwareResult, STEP_UP};
+use crate::{
+    jobs, release_proof, review::Review, Software, SoftwareError, SoftwareResult, STEP_UP,
+};
 use bilibi_authz::authorize_operator;
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_settings::{Settings, Target};
@@ -12,6 +14,7 @@ use tokio_postgres::GenericClient;
 
 #[derive(Deserialize, Serialize)]
 struct PreparedGithub {
+    watermark: Value,
     policy: std::result::Result<Option<(String, i64)>, String>,
     app: Option<String>,
 }
@@ -19,10 +22,11 @@ struct PreparedGithub {
 impl Software {
     /// Read disk policy and GitHub App identity outside any database checkout.
     pub(crate) async fn prepare_github(&self, db: &mut Db, scope: &Scope) -> Result<Value> {
-        {
+        let watermark = {
             let client = db.get().await?;
             authorize_operator(&**client, scope, crate::MANAGE).await?;
-        }
+            jobs::watermark(&**client).await?
+        };
         db.release();
         let paths = self.paths.clone();
         let prepared = tokio::task::spawn_blocking(move || {
@@ -35,7 +39,11 @@ impl Software {
                 .ok()
                 .flatten()
                 .map(|app| app.client_id);
-            PreparedGithub { policy, app }
+            PreparedGithub {
+                watermark,
+                policy,
+                app,
+            }
         })
         .await
         .map_err(|_| Error::Internal)?;
@@ -56,6 +64,12 @@ impl Software {
             Some(value) => serde_json::from_value(value.clone()).map_err(|_| Error::Internal)?,
             None => return Err(Error::Internal.into()),
         };
+        if jobs::watermark(client).await? != prepared.watermark {
+            return Err(SoftwareError::field(
+                "github",
+                "The release or trust settings changed, review again.",
+            ));
+        }
         let policy = prepared.policy.map_err(Error::refused)?;
         let refresh_minutes = self.github_refresh_minutes(client).await?;
         let saved = Saved {

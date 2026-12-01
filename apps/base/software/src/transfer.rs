@@ -106,7 +106,7 @@ impl Software {
                     disk.local_release,
                     disk.uploads
                 ]);
-                let github = match disk.policy.clone() {
+                let mut github = match disk.policy.clone() {
                     Some(policy) => {
                         self.github_listing_prepared(
                             Some(scope),
@@ -146,6 +146,8 @@ impl Software {
                             "The release or trust settings changed, review again.",
                         ));
                     }
+                    github["refresh_minutes"] =
+                        json!(self.github_refresh_minutes(&**client).await?);
                     self.installed_asset_from_local(&**client, scope, disk.local_release.as_ref())
                         .await?
                 };
