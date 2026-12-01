@@ -2162,8 +2162,16 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
             issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
         },
         bilibi_module_registry::contributions::Pending::HumanOnly {
-            events: &["lookup", "approve", "deny", "switch_on", "app-frame"],
-            reason: "Connection consent, switch-on and review card decisions belong to the person.",
+            events: &[
+                "lookup",
+                "approve",
+                "deny",
+                "switch_on",
+                "app-frame",
+                "confirm",
+                "cancel",
+            ],
+            reason: "Connection consent, switch-on, 2FA confirmation and review card decisions belong to the person.",
         },
     ]),
 }) }
