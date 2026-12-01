@@ -336,11 +336,3 @@ settings_section!(
     "Time zone display",
     "timezone"
 );
-settings_section!(
-    DISPLAY_CURRENCY,
-    "appearance",
-    "appearance-display-currency",
-    "Display currency",
-    "currency",
-    "money"
-);

@@ -2324,7 +2324,6 @@ dependencies = [
  "bilibi-base",
  "bilibi-company",
  "bilibi-core",
- "bilibi-currency",
  "bilibi-dashboard",
  "bilibi-database",
  "bilibi-database-pool",

@@ -138,6 +138,7 @@ pub struct Pages {
     pub locales: Arc<bilibi_locale::Locales>,
     pub grants: Arc<bilibi_authz::grants::Grants>,
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    pub appearance_panels: Vec<appearance::AppearancePanel>,
 }
 
 impl Pages {
@@ -240,7 +241,9 @@ impl Page<Scope, Error> for Pages {
                     title: None,
                 }),
                 "appearance" if request.query.is_empty() => {
-                    let stored = Stored::load(request.db, &self.users, scope).await?;
+                    let stored =
+                        Stored::load(request.db, &self.users, scope, &self.appearance_panels)
+                            .await?;
                     Ok(PageBody {
                         html: appearance::render(&stored, FlashMap::default())?,
                         live: true,
@@ -274,10 +277,12 @@ impl Page<Scope, Error> for Pages {
                 }),
                 "appearance" if request.query.is_empty() => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
-                    let stored = Stored::load(request.db, &self.users, scope).await?;
+                    let stored =
+                        Stored::load(request.db, &self.users, scope, &self.appearance_panels)
+                            .await?;
                     Box::new(AppearancePage::new(
                         self.users.clone(),
-                        self.contracts.clone(),
+                        self.appearance_panels.clone(),
                         stored,
                         scope,
                     ))

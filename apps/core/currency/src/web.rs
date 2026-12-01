@@ -10,6 +10,7 @@
 //! (`PageContracts::submit`), which recheck the capability in their own
 //! transaction. A control the person may not use is hidden; a refused event is
 //! a flash on the page, a refused inline edit an outcome on its field.
+mod display_panel;
 mod rates;
 
 use crate::{
@@ -711,6 +712,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
                 "currencies" => Box::new(CurrencyPage::new(self.clone(), request.query)?),
+                "appearance_display" => display_panel::mount(self.clone(), &request)?,
                 _ => return Ok(None),
             };
             Ok(Some(state))

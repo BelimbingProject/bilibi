@@ -21,8 +21,8 @@ pub use rust_decimal::Decimal;
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{
     contributions::{
-        Access, Method, PageWrites, Pending, Route, Seed, SeedAction, SeedMode, PAGE_WRITES,
-        ROUTES, SEEDS,
+        Access, Embed, EmbedContext, Method, PageWrites, Pending, Route, Seed, SeedAction,
+        SeedMode, EMBEDS, PAGE_WRITES, ROUTES, SEEDS,
     },
     Contribution, Layer, Module, Provenance, Service,
 };
@@ -169,6 +169,14 @@ inventory::submit! { Contribution::new(ROUTES, "core/currency.currencies", prove
     access: Access::Capability(VIEW), framed: true,
 }) }
 
+inventory::submit! { Contribution::new(EMBEDS, "core/currency.appearance-display", provenance!(), &Embed {
+    slot: "settings.appearance",
+    context: EmbedContext::Record { kind: "settings.appearance" },
+    service: PAGES,
+    operation: "appearance_display",
+    access: Access::SignedIn,
+}) }
+
 // Every write goes through the contracts agents call.
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
     service: PAGES,
@@ -176,6 +184,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
         ("save_base", "core.currency.base.set"),
         ("use_suggestion", "core.currency.base.set"),
         ("save_company_base", "core.currency.base.set"),
+        ("save_display_currency", DISPLAY_SET),
         ("create_rate", "core.currency.rates.set"),
         ("save_rate", "core.currency.rates.set"),
         ("delete_rate", "core.currency.rates.delete"),

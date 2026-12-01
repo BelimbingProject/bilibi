@@ -61,18 +61,36 @@ impl Currencies {
         ))
     }
 
-    async fn check_display_currency(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        code: Option<&str>,
-    ) -> Result<Checked<Option<Currency>>> {
+    pub(crate) fn require_display_writer(scope: &Scope) -> Result<()> {
         if scope.impersonator().is_some()
             || scope.principal().is_some()
             || scope.setup_operator().is_some()
         {
             return Err(Error::Forbidden);
         }
+        Ok(())
+    }
+
+    pub(crate) async fn lock_display_currency(
+        tx: &MutationTransaction<'_>,
+        scope: &Scope,
+    ) -> Result<()> {
+        tx.sql()
+            .execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('core-currency-display-' || $1::text || ':' || $2::text, 0))",
+                &[&scope.tenant().to_string(), &scope.user().to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn check_display_currency(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        code: Option<&str>,
+    ) -> Result<Checked<Option<Currency>>> {
+        Self::require_display_writer(scope)?;
         let Some(code) = code else {
             return Ok(Ok(None));
         };

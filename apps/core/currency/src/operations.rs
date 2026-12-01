@@ -252,6 +252,7 @@ impl Write {
                 json!({"summary": match &base { Some(base) => format!("Make {} {whose} base currency", base.label()), None => format!("Clear {whose} base currency") }, "base": base.map(|currency| currency.to_json())})
             }
             Self::Display => {
+                Currencies::require_display_writer(scope).map_err(found)?;
                 let before = currencies
                     .display_currency(client, scope)
                     .await
@@ -349,6 +350,10 @@ impl WriteHandler for Write {
                     json!({"base": base.map(|currency| currency.to_json())})
                 }
                 Self::Display => {
+                    Currencies::require_display_writer(scope).map_err(found)?;
+                    Currencies::lock_display_currency(tx, scope)
+                        .await
+                        .map_err(found)?;
                     let before = currencies
                         .display_currency(tx.sql(), scope)
                         .await

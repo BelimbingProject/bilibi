@@ -33,7 +33,7 @@ Never keep a free-text currency code, your own minor-units list or your own rate
 ## Preferred display currency
 
 - Setting `currency.display` (`DISPLAY_KEY`, user scope). `null` until set, so pages fall back to each record's currency or the reporting currency.
-- A signed-in person chooses or clears it on **My settings › Appearance** (`/settings/appearance`), restores the default on **My settings › Customisations**, or calls `core.currency.display.read` and `core.currency.display.set` (`SIGNED_IN`). Any current ISO 4217 currency is accepted; withdrawn and unknown codes are refused, impersonation and system principals are refused on write, and the preference does not mark the currency used by the tenant.
+- A signed-in person chooses or clears it in the optional **Display currency** panel that `core/currency` contributes to **My settings › Appearance** (`/settings/appearance`, `settings.appearance` embed, so `core/user` keeps no dependency on `core/currency` per ADR 25), restores the default on **My settings › Customisations**, or calls `core.currency.display.read` and `core.currency.display.set` (`SIGNED_IN`). Any current ISO 4217 currency is accepted; withdrawn and unknown codes are refused, impersonation and system principals are refused on write, and the preference does not mark the currency used by the tenant.
 - Domains read `currencies.display_currency(client, scope)` or call `currencies.convert_to_display(client, scope, amount, from, today)` on their caller's connection to show live-rate amounts beside each record's stored currency without changing stored amounts or historical rates. Fall back cleanly when the result is `None` (unset) or `Some(Err(Refusal::NoRate { .. }))` (no recent rate).
 
 ## Rates
@@ -67,7 +67,7 @@ All three are tenant capabilities contributed to `tenant_owner`. `current`, `cho
 - `/currencies`: one page, one menu item, two tabs kept in the address.
   - **Base currency** (the default): the tenant's base currency and each company's own, chosen in place from every current currency, the used ones first.
   - **Exchange rates** (`?tab=rates`): the rates, edited in place, a dialog to add one, the row's delete icon that opens a confirm, and a currency conversion calculator: two rows of an amount and its currency that answer each other through the same `convert` modules use, with the rate's date and source on one line and "Add this rate" when none is recent enough. The tab's guidance says how long a rate applies and the oldest rate a conversion uses. The date fields start as today in the reader's display zone; in browser-local display mode they start empty, because only the browser knows the day.
-- Operations: `core.currency.list`, `.rates.list`, `.convert` and `.display.read` (reads), and the reviewed writes `.base.set`, `.display.set`, `.rates.set` and `.rates.delete`. The Currencies and My settings › Appearance pages call these same contracts (`PageWrites`).
+- Operations: `core.currency.list`, `.rates.list`, `.convert` and `.display.read` (reads), and the reviewed writes `.base.set`, `.display.set`, `.rates.set` and `.rates.delete`. The Currencies page and the Appearance display-currency panel call these same contracts (`core/currency.pages` `PageWrites`).
 
 ## Runtime check
 

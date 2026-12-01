@@ -459,8 +459,8 @@ async fn main() -> Result<(), Error> {
     let display_call = Call {
         scope: &viewer,
         credential: &viewer_token,
-        service: "core/user.pages",
-        event: "save",
+        service: "core/currency.pages",
+        event: "save_display_currency",
         contract: DISPLAY_SET,
     };
     // Withdrawn and unknown codes are refused.
