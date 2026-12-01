@@ -31,6 +31,14 @@ pub(crate) enum ConfirmOutcome {
     Gone,
 }
 
+pub(crate) fn consequence(level: AgentPermission) -> &'static str {
+    match level {
+        AgentPermission::Review => "AI prepares each change for you to review before saving.",
+        AgentPermission::SkipReview => "AI saves changes directly. Separate AI Connect 2FA prompts still apply.",
+        AgentPermission::Full => "AI saves changes directly and does not add AI Connect 2FA prompts. Actions that require 2FA in Bilibi still require it through AI.",
+    }
+}
+
 #[derive(Template)]
 #[template(path = "save_without_asking_modal.html")]
 struct ModalView<'a> {
@@ -58,9 +66,18 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
         format!("{prefix}-permission"),
         "level",
         vec![
-            Choice::new("Ask before saving", "review"),
-            Choice::new("Save without asking", "skip_review"),
-            Choice::new("Full access", "full"),
+            Choice::new(
+                AgentPermission::Review.label(),
+                AgentPermission::Review.code(),
+            )
+            .detail(consequence(AgentPermission::Review)),
+            Choice::new(
+                AgentPermission::SkipReview.label(),
+                AgentPermission::SkipReview.code(),
+            )
+            .detail(consequence(AgentPermission::SkipReview)),
+            Choice::new(AgentPermission::Full.label(), AgentPermission::Full.code())
+                .detail(consequence(AgentPermission::Full)),
         ],
     );
     group.label = "Permissions".into();

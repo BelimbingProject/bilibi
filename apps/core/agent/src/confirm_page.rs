@@ -48,6 +48,7 @@ struct ConfirmView<'a> {
     app_name: &'a str,
     is_permission: bool,
     permission_label: &'a str,
+    permission_consequence: &'static str,
     operation_label: String,
     step_up_tenant_name: Option<&'a str>,
     status: &'a str,
@@ -91,6 +92,9 @@ impl ConfirmPage {
         let permission_label = conf
             .requested_permission
             .map_or("", bilibi_tenancy::AgentPermission::label);
+        let permission_consequence = conf
+            .requested_permission
+            .map_or("", crate::save_without_asking_ui::consequence);
         let operation_label = self
             .pages
             .step_up
@@ -210,6 +214,7 @@ impl ConfirmPage {
             app_name: &conf.app_name,
             is_permission,
             permission_label,
+            permission_consequence,
             operation_label,
             step_up_tenant_name: conf.step_up_tenant_name.as_deref(),
             status: &conf.status,

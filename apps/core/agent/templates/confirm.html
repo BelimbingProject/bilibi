@@ -18,7 +18,7 @@
 {% endif %}
 {% endcall %}
 {% if is_permission %}
-<p class="text-sm text-ink-muted">Enter your 2FA code to raise this permission. Actions that always need 2FA still ask for it.</p>
+<p class="text-sm text-ink-muted">{{ permission_consequence }}</p>
 {% else %}
 <p class="text-sm text-ink-muted">Entering your 2FA code confirms this action and opens your 2FA window for this AI connection.</p>
 {% endif %}
