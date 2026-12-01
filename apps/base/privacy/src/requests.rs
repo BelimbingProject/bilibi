@@ -143,7 +143,7 @@ pub struct ConfirmedRecord {
     pub id: String,
 }
 
-const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
+pub(crate) const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 fn columns() -> String {
     format!(
         "id,kind,person_id,identifiers,company_id,status,version,received_by,\
@@ -304,7 +304,7 @@ fn text(value: &str) -> Result<String> {
     }
     Ok(value.to_owned())
 }
-fn identifiers(list: &[Identifier]) -> Result<Vec<Identifier>> {
+pub(crate) fn identifiers(list: &[Identifier]) -> Result<Vec<Identifier>> {
     if list.len() > MAX_IDENTIFIERS {
         return Err(Error::Invalid);
     }
@@ -773,14 +773,7 @@ impl Privacy {
         self.parties
             .organisation(tx.sql(), scope, new.company)
             .await?;
-        let days = self
-            .settings
-            .get(tx.sql(), scope, bilibi_settings::Target::Tenant, DUE_DAYS)
-            .await?
-            .value
-            .as_i64()
-            .filter(|days| (1..=365).contains(days))
-            .unwrap_or(DUE_DEFAULT);
+        let days = crate::portal::due_days(&self.settings, tx.sql(), scope).await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let impersonator = scope.impersonator().map(|operator| operator.user());
         let list = serde_json::to_value(&identifiers).map_err(|_| Error::Internal)?;
@@ -791,7 +784,7 @@ impl Privacy {
                     .query_one(
                         "INSERT INTO base_privacy_requests(tenant_id,kind,person_id,identifiers,company_id,received_by,received_impersonator,due_at) \
                          VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+make_interval(days => $8::int)) RETURNING id",
-                        &[&tenant, &kind, &person, &list, &company, &user, &impersonator, &(days as i32)],
+                        &[&tenant, &kind, &person, &list, &company, &user, &impersonator, &days],
                     )
                     .await?
                     .get(0);

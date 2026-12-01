@@ -124,7 +124,7 @@ impl DueJob {
         let Some(row) = tx
             .sql()
             .query_opt(
-                "SELECT received_by,verified_by,approved_by,company_id,\
+                "SELECT source,received_by,verified_by,approved_by,company_id,\
                  to_char(due_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM base_privacy_requests \
                  WHERE tenant_id=$1 AND id=$2 AND due_notified_at IS NULL AND status NOT IN ('completed','refused') \
                  AND due_at <= clock_timestamp() + make_interval(days => $3::integer) FOR UPDATE",
@@ -135,7 +135,9 @@ impl DueJob {
             // Closed, notified or no longer near since the page was read.
             return tx.rollback().await;
         };
-        let handlers: Vec<i64> = [row.get::<_, Option<i64>>(0), row.get(1), row.get(2)]
+        let source: String = row.get(0);
+        let receiver: Option<i64> = if source == "portal" { None } else { row.get(1) };
+        let handlers: Vec<i64> = [receiver, row.get(2), row.get(3)]
             .into_iter()
             .flatten()
             .collect();
@@ -143,8 +145,8 @@ impl DueJob {
         if recipients.is_empty() {
             return tx.rollback().await;
         }
-        let company = OrganisationId::new(row.get(3)).map_err(|_| Error::Internal)?;
-        let due: String = row.get(4);
+        let company = OrganisationId::new(row.get(4)).map_err(|_| Error::Internal)?;
+        let due: String = row.get(5);
         let instant: jiff::Timestamp = due.parse().map_err(|_| Error::Internal)?;
         let timezone = self
             .privacy
