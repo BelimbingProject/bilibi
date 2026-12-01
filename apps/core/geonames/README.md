@@ -37,13 +37,7 @@ for a screen, which checks `admin.geonames.update` on the sealed scope first;
 country as it runs. A run reports one `DatasetReport` per `Target` (a dataset
 or one country's postcodes), in that order.
 
-- **Streaming, atomic per dataset.** Files are read line by line and written in
-  500-row `unnest` upserts inside one transaction. A database failure in any
-  batch rolls the whole dataset back (`ImportFailure::Database`); a file with no
-  valid row is refused (`NoValidRows`) so a truncated payload never passes for
-  an empty import. Blank, comment and malformed lines, and rows the schema
-  would refuse, are counted as skipped. The run stops at the first failing
-  dataset; datasets before it stay committed.
+- **Bounded off-connection prefetch, atomic per dataset.** Downloads, archive extraction, cache backups and cached-file parsing release the pooled database connection. The importer prefetches and parses 500-row batches off-connection up to its bounded memory budget (16 MiB of valid lines / 100 batches), then opens one transaction to write them (and streams any remaining tail in 500-row chunks inside that same transaction so memory stays bounded on million-row files). Scoped screen imports (`run_as`, `import_as`) re-check `admin.geonames.update` inside the write transaction before modifying any row. A read or database failure in any batch rolls the whole dataset back (`ImportFailure::Read` / `ImportFailure::Database`); a file with no valid row is refused (`NoValidRows`) before checking out a database connection, so a truncated payload never passes for an empty import. Blank, comment and malformed lines, and rows the schema would refuse, are counted as skipped. The run stops at the first failing dataset; datasets before it stay committed.
 - **Local names survive.** A re-import refreshes every upstream fact but never
   replaces a country's `country` or an Admin1 `name`.
 - **A moved Admin1 code.** When upstream gives a division a new code, the import adds the new code. The old code's row stays, for the records that name it, and gives up its GeoNames ID.

@@ -1,9 +1,13 @@
 //! GeoNames file import.
 //!
 //! Policy: each dataset import is atomic. The file is read line by line and
-//! written in batches of `BATCH` rows, all inside one transaction; a database
-//! failure in any batch rolls the whole dataset back. A file with no valid row
-//! is refused, so a truncated or malformed payload never passes for a
+//! parsed into `BATCH`-row batches off the pooled database connection up to a
+//! bounded prefetch budget (`PREFETCH_MAX_BYTES` / `PREFETCH_MAX_BATCHES`),
+//! then written in one transaction; any remainder beyond that budget streams
+//! in `BATCH`-row chunks inside the same transaction so memory stays bounded
+//! and a late read or database failure rolls the whole dataset back. A file
+//! with no valid row is refused before any write (and without a database
+//! checkout), so a truncated or malformed payload never passes for a
 //! successful empty import. A row the schema would refuse (bad ISO code,
 //! out-of-range coordinate, over-long text) is skipped, not fatal.
 //!
@@ -15,13 +19,22 @@
 //! gives up its GeoNames ID. Postcodes have no upstream identity, so a
 //! country's rows are replaced wholesale and the operator's corrections
 //! (`corrections`) are materialized again before the transaction commits.
-use crate::{corrections, normalize_iso};
+use crate::{corrections, normalize_iso, UPDATE};
 use bilibi_database::Db;
+use bilibi_tenancy::Scope;
 use std::{collections::HashMap, future::Future, hash::Hash, path::Path};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_postgres::Transaction;
 
 const BATCH: usize = 500;
+/// Maximum raw bytes of valid lines prefetched off-connection before opening
+/// the write transaction. Covers `countryInfo.txt`, `admin1CodesASCII.txt`,
+/// `cities15000.txt` and typical country postcode files completely off the
+/// pooled connection while bounding memory on million-row files.
+const PREFETCH_MAX_BYTES: usize = 16 << 20;
+/// Maximum prefetched batches buffered off-connection, bounding memory even
+/// when lines are short.
+const PREFETCH_MAX_BATCHES: usize = 100;
 
 /// Valid rows written and lines skipped (blank, comment, malformed).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -55,6 +68,22 @@ impl From<tokio_postgres::Error> for ImportFailure {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum ImporterError {
+    Import(ImportFailure),
+    Access(bilibi_database::Error),
+}
+impl From<ImportFailure> for ImporterError {
+    fn from(error: ImportFailure) -> Self {
+        Self::Import(error)
+    }
+}
+impl From<tokio_postgres::Error> for ImporterError {
+    fn from(error: tokio_postgres::Error) -> Self {
+        Self::Import(ImportFailure::from(error))
+    }
+}
+
 /// One parsed upstream row and how a batch of them is written.
 pub(crate) trait Rows: Sized + Send + Sync {
     /// What a parser needs besides the line (the expected country for a
@@ -73,14 +102,26 @@ pub(crate) trait Rows: Sized + Send + Sync {
     ) -> impl Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a;
 }
 
-pub(crate) async fn countries(db: &mut Db, path: &Path) -> Result<Counts, ImportFailure> {
-    atomic_import::<Country>(db, path, &()).await
+pub(crate) async fn countries(
+    db: &mut Db,
+    scope: Option<&Scope>,
+    path: &Path,
+) -> Result<Counts, ImporterError> {
+    atomic_import::<Country>(db, scope, path, &()).await
 }
-pub(crate) async fn admin1(db: &mut Db, path: &Path) -> Result<Counts, ImportFailure> {
-    atomic_import::<Admin1>(db, path, &()).await
+pub(crate) async fn admin1(
+    db: &mut Db,
+    scope: Option<&Scope>,
+    path: &Path,
+) -> Result<Counts, ImporterError> {
+    atomic_import::<Admin1>(db, scope, path, &()).await
 }
-pub(crate) async fn cities(db: &mut Db, path: &Path) -> Result<Counts, ImportFailure> {
-    atomic_import::<City>(db, path, &()).await
+pub(crate) async fn cities(
+    db: &mut Db,
+    scope: Option<&Scope>,
+    path: &Path,
+) -> Result<Counts, ImporterError> {
+    atomic_import::<City>(db, scope, path, &()).await
 }
 
 /// Replaces one country's postcodes with the file's rows, then materializes
@@ -89,23 +130,38 @@ pub(crate) async fn cities(db: &mut Db, path: &Path) -> Result<Counts, ImportFai
 /// country are skipped.
 pub(crate) async fn postcodes(
     db: &mut Db,
+    scope: Option<&Scope>,
     country_iso: &str,
     path: &Path,
-) -> Result<Counts, ImportFailure> {
+) -> Result<Counts, ImporterError> {
     let iso = normalize_iso(country_iso)
         .ok_or_else(|| ImportFailure::InvalidCountryIso(country_iso.into()))?;
+    db.release();
     let mut lines = open(path).await?;
+    let prefetched = prefetch::<Postcode>(&mut lines, &iso).await?;
+    if prefetched.eof && prefetched.batches.is_empty() {
+        return Err(ImportFailure::NoValidRows.into());
+    }
+    let remaining = (!prefetched.eof).then_some(lines);
     let client = db
         .get_mut()
         .await
         .map_err(|error| ImportFailure::Database(error.to_string()))?;
     let tx = client.transaction().await?;
+    if let Some(scope) = scope {
+        bilibi_authz::authorize_key(&*tx, scope, UPDATE)
+            .await
+            .map_err(ImporterError::Access)?;
+    }
     if tx
-        .query_opt("SELECT 1 FROM geonames_countries WHERE iso=$1", &[&iso])
+        .query_opt(
+            "SELECT 1 FROM geonames_countries WHERE iso=$1 FOR SHARE",
+            &[&iso],
+        )
         .await?
         .is_none()
     {
-        return Err(ImportFailure::CountryNotFound(iso));
+        return Err(ImportFailure::CountryNotFound(iso).into());
     }
     corrections::lock_country(&tx, &iso).await?;
     tx.execute(
@@ -113,44 +169,148 @@ pub(crate) async fn postcodes(
         &[&iso],
     )
     .await?;
-    let counts = stream::<Postcode>(&tx, &mut lines, &iso).await?;
+    let counts = write_all(&tx, prefetched, remaining, &iso).await?;
     // Dropping the transaction rolls it back: the old rows are still there.
     if counts.imported == 0 {
-        return Err(ImportFailure::NoValidRows);
+        return Err(ImportFailure::NoValidRows.into());
     }
     corrections::reapply_country(&tx, &iso).await?;
     tx.commit().await?;
+    db.release();
     Ok(counts)
 }
 
 async fn atomic_import<R: Rows>(
     db: &mut Db,
+    scope: Option<&Scope>,
     path: &Path,
     context: &R::Context,
-) -> Result<Counts, ImportFailure> {
+) -> Result<Counts, ImporterError> {
+    db.release();
     let mut lines = open(path).await?;
+    let prefetched = prefetch::<R>(&mut lines, context).await?;
+    if prefetched.eof && prefetched.batches.is_empty() {
+        return Err(ImportFailure::NoValidRows.into());
+    }
+    let remaining = (!prefetched.eof).then_some(lines);
     let client = db
         .get_mut()
         .await
         .map_err(|error| ImportFailure::Database(error.to_string()))?;
     let tx = client.transaction().await?;
-    let counts = stream::<R>(&tx, &mut lines, context).await?;
+    if let Some(scope) = scope {
+        bilibi_authz::authorize_key(&*tx, scope, UPDATE)
+            .await
+            .map_err(ImporterError::Access)?;
+    }
+    let counts = write_all(&tx, prefetched, remaining, context).await?;
     // Dropping the transaction rolls it back: nothing is half-imported.
     if counts.imported == 0 {
-        return Err(ImportFailure::NoValidRows);
+        return Err(ImportFailure::NoValidRows.into());
     }
     tx.commit().await?;
+    db.release();
     Ok(counts)
 }
 
+struct Prefetched<R> {
+    batches: Vec<Vec<R>>,
+    skipped: u64,
+    eof: bool,
+}
+
 async fn open(path: &Path) -> Result<BufReader<tokio::fs::File>, ImportFailure> {
-    if !path.is_file() {
-        return Err(ImportFailure::FileNotFound(path.display().to_string()));
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(ImportFailure::FileNotFound(path.display().to_string())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ImportFailure::FileNotFound(path.display().to_string()));
+        }
+        Err(error) => return Err(ImportFailure::Read(error.to_string())),
     }
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|error| ImportFailure::Read(error.to_string()))?;
-    Ok(BufReader::new(file))
+    Ok(BufReader::with_capacity(64 * 1024, file))
+}
+
+/// Reads and parses batches off the database connection until EOF or the
+/// bounded prefetch budget is reached.
+async fn prefetch<R: Rows>(
+    lines: &mut BufReader<tokio::fs::File>,
+    context: &R::Context,
+) -> Result<Prefetched<R>, ImportFailure> {
+    let mut batches = Vec::new();
+    let mut batch = Vec::with_capacity(BATCH);
+    let mut skipped = 0u64;
+    let mut retained_bytes = 0usize;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = lines
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|error| ImportFailure::Read(error.to_string()))?;
+        if read == 0 {
+            if !batch.is_empty() {
+                batches.push(batch);
+            }
+            return Ok(Prefetched {
+                batches,
+                skipped,
+                eof: true,
+            });
+        }
+        match std::str::from_utf8(&line)
+            .ok()
+            .and_then(fields)
+            .and_then(|f| R::parse(context, &f))
+        {
+            Some(row) => {
+                retained_bytes = retained_bytes.saturating_add(read);
+                batch.push(row);
+            }
+            None => skipped += 1,
+        }
+        if batch.len() == BATCH {
+            batches.push(std::mem::replace(&mut batch, Vec::with_capacity(BATCH)));
+            if batches.len() >= PREFETCH_MAX_BATCHES || retained_bytes >= PREFETCH_MAX_BYTES {
+                return Ok(Prefetched {
+                    batches,
+                    skipped,
+                    eof: false,
+                });
+            }
+        } else if retained_bytes >= PREFETCH_MAX_BYTES && !batch.is_empty() {
+            batches.push(batch);
+            return Ok(Prefetched {
+                batches,
+                skipped,
+                eof: false,
+            });
+        }
+    }
+}
+
+async fn write_all<R: Rows>(
+    tx: &Transaction<'_>,
+    prefetched: Prefetched<R>,
+    remaining: Option<BufReader<tokio::fs::File>>,
+    context: &R::Context,
+) -> Result<Counts, ImportFailure> {
+    let mut counts = Counts {
+        imported: 0,
+        skipped: prefetched.skipped,
+    };
+    for mut batch in prefetched.batches {
+        counts.imported += persist(tx, &mut batch).await?;
+    }
+    if let Some(mut lines) = remaining {
+        let tail = stream::<R>(tx, &mut lines, context).await?;
+        counts.imported += tail.imported;
+        counts.skipped += tail.skipped;
+    }
+    Ok(counts)
 }
 
 /// Reads every line and writes the valid rows in batches inside `tx`.

@@ -20,11 +20,19 @@ use std::{
 
 const SAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sample");
 
+#[derive(Clone, Default)]
+pub struct Pause {
+    pub entered: Arc<tokio::sync::Notify>,
+    pub release: Arc<tokio::sync::Notify>,
+}
+
 #[derive(Default)]
 pub struct Fixture {
     pub files: HashMap<String, Vec<u8>>,
     /// Answer every request with this status instead of a file.
     pub status: Option<u16>,
+    /// One-shot pause gate taken by the next HTTP request before replying.
+    pub pause: Option<Pause>,
     pub requests: usize,
 }
 pub type Shared = Arc<Mutex<Fixture>>;
@@ -40,8 +48,19 @@ async fn serve(
     UrlPath(name): UrlPath<String>,
     headers: HeaderMap,
 ) -> Response {
-    let mut fixture = fixture.lock().unwrap();
-    fixture.requests += 1;
+    let pause = {
+        let mut fixture = fixture.lock().unwrap();
+        fixture.requests += 1;
+        fixture.pause.take()
+    };
+    if let Some(pause) = pause {
+        let released = pause.release.notified();
+        tokio::pin!(released);
+        released.as_mut().enable();
+        pause.entered.notify_one();
+        released.await;
+    }
+    let fixture = fixture.lock().unwrap();
     if let Some(status) = fixture.status {
         return StatusCode::from_u16(status).unwrap().into_response();
     }

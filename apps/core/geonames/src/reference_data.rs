@@ -12,7 +12,7 @@
 //! from a few rows to millions, so nothing imports them unasked.
 use crate::{
     download::{self, DownloadFailure, DownloadStatus, Downloaded, Request},
-    importer::{self, ImportFailure},
+    importer::{self, ImportFailure, ImporterError},
     normalize_iso, UPDATE,
 };
 use bilibi_database::Db;
@@ -264,11 +264,34 @@ impl ReferenceImport {
         db: &mut Db,
         options: &ImportOptions,
     ) -> Result<Vec<DatasetReport>, ImportError> {
+        self.run_with(db, None, options).await
+    }
+
+    /// A screen's import: the actor must hold `admin.geonames.update` (a
+    /// platform capability) before each target downloads and again inside each
+    /// target's write transaction.
+    pub async fn run_as(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        options: &ImportOptions,
+    ) -> Result<Vec<DatasetReport>, ImportError> {
+        self.authorize(db, scope).await?;
+        db.release();
+        self.run_with(db, Some(scope), options).await
+    }
+
+    async fn run_with(
+        &self,
+        db: &mut Db,
+        scope: Option<&Scope>,
+        options: &ImportOptions,
+    ) -> Result<Vec<DatasetReport>, ImportError> {
         let mut reports = Vec::new();
         for dataset in Dataset::ALL {
             if options.datasets.contains(&dataset) {
                 reports.push(
-                    self.download_and_import(db, Target::Dataset(dataset), options)
+                    self.download_and_import(db, scope, Target::Dataset(dataset), options)
                         .await?,
                 );
             }
@@ -277,23 +300,11 @@ impl ReferenceImport {
             let iso =
                 normalize_iso(iso).ok_or_else(|| ImportError::InvalidCountryIso(iso.clone()))?;
             reports.push(
-                self.download_and_import(db, Target::Postcodes(iso), options)
+                self.download_and_import(db, scope, Target::Postcodes(iso), options)
                     .await?,
             );
         }
         Ok(reports)
-    }
-
-    /// A screen's import: the actor must hold `admin.geonames.update` (a
-    /// platform capability) at the moment of the call.
-    pub async fn run_as(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        options: &ImportOptions,
-    ) -> Result<Vec<DatasetReport>, ImportError> {
-        self.authorize(db, scope).await?;
-        self.run(db, options).await
     }
 
     /// One target of a screen's import, checked like `run_as`. A screen that
@@ -308,8 +319,8 @@ impl ReferenceImport {
         target: Target,
         options: &ImportOptions,
     ) -> Result<DatasetReport, ImportError> {
-        self.authorize(db, scope).await?;
-        self.download_and_import(db, target, options).await
+        self.download_and_import(db, Some(scope), target, options)
+            .await
     }
 
     async fn authorize(&self, db: &Db, scope: &Scope) -> Result<(), ImportError> {
@@ -321,18 +332,29 @@ impl ReferenceImport {
     async fn download_and_import(
         &self,
         db: &mut Db,
+        scope: Option<&Scope>,
         target: Target,
         options: &ImportOptions,
     ) -> Result<DatasetReport, ImportError> {
         let (filename, entry) = target.file();
         let destination = options.cache_dir.join(filename);
         let extracted = entry.as_ref().map(|entry| options.cache_dir.join(entry));
+        if let Some(scope) = scope {
+            self.authorize(db, scope).await?;
+        }
         db.release();
         let backup = Backup::take(&destination)
             .await
             .map_err(|error| ImportError::Download(target.clone(), error))?;
         let result = self
-            .attempt(db, &target, options, &destination, extracted.as_deref())
+            .attempt(
+                db,
+                scope,
+                &target,
+                options,
+                &destination,
+                extracted.as_deref(),
+            )
             .await;
         db.release();
         match &result {
@@ -350,6 +372,7 @@ impl ReferenceImport {
     async fn attempt(
         &self,
         db: &mut Db,
+        scope: Option<&Scope>,
         target: &Target,
         options: &ImportOptions,
         destination: &Path,
@@ -378,12 +401,15 @@ impl ReferenceImport {
             _ => destination.to_path_buf(),
         };
         let counts = match target {
-            Target::Dataset(Dataset::Countries) => importer::countries(db, &path).await,
-            Target::Dataset(Dataset::Admin1) => importer::admin1(db, &path).await,
-            Target::Dataset(Dataset::Cities) => importer::cities(db, &path).await,
-            Target::Postcodes(iso) => importer::postcodes(db, iso, &path).await,
+            Target::Dataset(Dataset::Countries) => importer::countries(db, scope, &path).await,
+            Target::Dataset(Dataset::Admin1) => importer::admin1(db, scope, &path).await,
+            Target::Dataset(Dataset::Cities) => importer::cities(db, scope, &path).await,
+            Target::Postcodes(iso) => importer::postcodes(db, scope, iso, &path).await,
         }
-        .map_err(|error| ImportError::Import(target.clone(), error))?;
+        .map_err(|error| match error {
+            ImporterError::Import(failure) => ImportError::Import(target.clone(), failure),
+            ImporterError::Access(error) => ImportError::Access(error),
+        })?;
         Ok(DatasetReport {
             target: target.clone(),
             imported: counts.imported,
@@ -392,6 +418,12 @@ impl ReferenceImport {
             cached_at: downloaded.cached_at,
         })
     }
+}
+
+async fn is_file(path: &Path) -> bool {
+    tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|metadata| metadata.is_file())
 }
 
 /// Reuses an extraction only when the archive itself came from cache; a new
@@ -403,7 +435,7 @@ async fn extract(
     target: &Path,
     downloaded: &Downloaded,
 ) -> Result<(), String> {
-    if downloaded.cached() && target.is_file() {
+    if downloaded.cached() && is_file(target).await {
         return Ok(());
     }
     let _ = tokio::fs::remove_file(target).await;
@@ -453,7 +485,7 @@ impl Backup {
                 .map_err(|error| DownloadFailure::Io(error.to_string()))?;
         }
         for (path, copy) in &pairs {
-            if path.is_file() {
+            if is_file(path).await {
                 tokio::fs::copy(path, copy)
                     .await
                     .map_err(|error| DownloadFailure::Io(error.to_string()))?;
@@ -464,7 +496,7 @@ impl Backup {
     /// Puts the known-good files back; a file that had no copy is removed.
     async fn restore(self) {
         for (path, copy) in &self.pairs {
-            if copy.is_file() {
+            if is_file(copy).await {
                 let _ = tokio::fs::rename(copy, path).await;
             } else {
                 let _ = tokio::fs::remove_file(path).await;
