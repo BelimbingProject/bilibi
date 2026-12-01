@@ -65,8 +65,7 @@ A contract declares:
 - **Step-up protects sensitive actions** (section 4), for agents and humans alike. A capability alone is not the guard on a sensitive action.
 - **Some actions remain human-only.** Impersonation would break the audit trail because the actor would no longer be the person who granted the connection. Consent, review decisions and certain credential actions also require the person to act directly. Other parity gaps are temporary and tracked in [issue 1011](https://github.com/BelimbingProject/bilibi/issues/1011); the [browser action inventory](../../../apps/base/agent_api/README.md#browser-action-inventory) classifies each exception.
 - **Reads and searches are first-class.** Search, describe, guide and read are contracts too. They are cheap, fresh and capability-filtered.
-- **Writes are dry run, then commit.** The client shows the owner review and waits for the person's explicit approval before submitting the unchanged operations. [Agent API owns the plan and rollback contract](../../../apps/base/agent_api/README.md#reviewed-safe-writes).
-- **Operating rule: a human is present for every agent write and approves it in the harness.** The human enforces this rule. Bilibi does not technically verify the approval: the same agent credential can preview and commit (`apps/base/agent_api/src/plans.rs`). Bilibi's enforced controls are authorization (the capability check) and the tenant's step-up policy (2FA, section 4, `apps/base/step_up/README.md`).
+- **Writes are dry run, then commit.** The connection's permission determines whether the person reviews each write or the agent may save directly. [Agent API owns the plan and rollback contract](../../../apps/base/agent_api/README.md#reviewed-safe-writes); [ADR 37](37-save-without-asking-on-ai-connections.md) owns the permission choices.
 - **Accountability.** The person the agent acts for is accountable for each write it commits. The audit trail names that person as the actor.
 - **Audit evidence is append-only.** Every change leaves an audit record that cannot be altered. Each module defines its own correction behaviour. Financial and other evidentiary records (ledger entries, posted documents) are corrected by reversal: a new, dated, audited record that reverses or replaces the old one. Ordinary master data may be deleted, with the change audited. Today's code already deletes some master data and keeps the old value in a `Change` (for example department delete, `apps/core/company/src/departments.rs`).
 - **Tenant and actor come from the credential**, never from input.
@@ -98,7 +97,7 @@ A contract declares:
 
 ### 5. Prompt injection is deferred
 
-Protection against hostile content in documents an agent reads is **deliberately deferred to the agentic design**. It stays an open item. The operating rule (a human approves every agent write) is not a Bilibi control, and no control here is claimed to prevent prompt injection. Results carry an untrusted-content notice, grants are revocable and every call is logged, which help detection and cleanup only.
+Protection against hostile content in documents an agent reads is **deliberately deferred to the agentic design**. It stays an open item. Human review depends on the connection's permission, and no control here is claimed to prevent prompt injection. Results carry an untrusted-content notice, grants are revocable and every call is logged, which help detection and cleanup only.
 
 ## Status of each door today
 
