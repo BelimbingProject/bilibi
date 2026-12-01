@@ -79,6 +79,7 @@ WALKTHROUGHS=(
   'base|restore-failure|apps/installer|restore-failure-walkthrough|none|RESTORE_FAILURE_ROOT=@/restore-failure|-'
   'base|legacy-recovery|apps/installer|legacy-recovery|none||-'
   'base|release-proof|apps/base/software|release-proof-walkthrough|none||-'
+  'web|software-slow-work|apps/web|software-slow-work-walkthrough|seed|BILIBI_INSTANCE_DIR=@/proof BILIBI_SETTINGS_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|-'
   'web|print-customisations|apps/web|print-customisations-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts BILIBI_PDF_CHROMIUM=@chromium|-'
   'base|print-contract|apps/base/templates|print-contract-walkthrough|none||-'
   'base|report-periods|apps/base/datetime|report-periods|none||-'

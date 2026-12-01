@@ -31,23 +31,67 @@ impl Software {
     /// Select the terminal's exact stable release asset before install review.
     pub async fn terminal_update(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         wanted: Option<&str>,
     ) -> Result<(Value, Value)> {
-        let client = db.get().await?;
-        crate::authorize_operator(&**client, scope, crate::VIEW).await?;
-        let paths = self.paths().map_err(Error::refused)?;
-        let policy = crate::release_proof::Policy::load(paths).map_err(Error::refused)?;
+        let (refresh_minutes, watermark) = {
+            let client = db.get().await?;
+            crate::authorize_operator(&**client, scope, crate::VIEW).await?;
+            (
+                self.github_refresh_minutes(&**client).await?,
+                crate::jobs::watermark(&**client).await?,
+            )
+        };
+        db.release();
+        let paths = self.paths().map_err(Error::refused)?.clone();
+        let paths_for_policy = paths.clone();
+        let (policy, record) = tokio::task::spawn_blocking(move || {
+            Ok::<_, String>((
+                crate::release_proof::Policy::load(&paths_for_policy)?,
+                read_release_record(&paths_for_policy),
+            ))
+        })
+        .await
+        .map_err(|_| Error::Internal)?
+        .map_err(Error::refused)?;
         if version(&policy.minimum_tag).is_none() {
             return Err(Error::refused(
                 "Terminal updates require a stable setup release source.",
             ));
         }
         let listing = self
-            .github_listing(&**client, Some(scope), true, false, &policy)
-            .await?;
-        let asset = select(paths, &listing, wanted).map_err(Error::refused)?;
+            .github_listing_prepared(Some(scope), refresh_minutes, true, false, &policy)
+            .await;
+        let listing_for_select = listing.clone();
+        let select_paths = paths.clone();
+        let wanted_owned = wanted.map(str::to_owned);
+        let selected = tokio::task::spawn_blocking(move || {
+            select(&select_paths, &listing_for_select, wanted_owned.as_deref())
+        })
+        .await
+        .map_err(|_| Error::Internal)?;
+        let fresh = tokio::task::spawn_blocking(move || {
+            (
+                crate::release_proof::Policy::load(&paths),
+                read_release_record(&paths),
+            )
+        })
+        .await
+        .map_err(|_| Error::Internal)?;
+        {
+            let client = db.get().await?;
+            crate::authorize_operator(&**client, scope, crate::VIEW).await?;
+            if json!(fresh) != json!((Ok::<_, String>(policy), record))
+                || crate::jobs::watermark(&**client).await? != watermark
+            {
+                return Err(Error::refused(
+                    "The release or trust settings changed, review again.",
+                ));
+            }
+        }
+        db.release();
+        let asset = selected.map_err(Error::refused)?;
         Ok((listing, asset))
     }
 }
@@ -115,15 +159,22 @@ fn select(
     }
 }
 
-pub(super) fn discover(paths: Option<&Paths>, listing: &Value) -> Value {
-    let Some(paths) = paths else {
-        return json!({"state":"source_checkout"});
-    };
-    let record = paths
+pub(super) fn read_release_record(paths: &Paths) -> Option<Value> {
+    paths
         .current()
         .and_then(|n| fs::read(paths.release(n).join("release.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    let setup = &record.as_ref().unwrap_or(&Value::Null)["setup"];
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+}
+
+pub(super) fn discover_with_record(
+    has_paths: bool,
+    record: Option<&Value>,
+    listing: &Value,
+) -> Value {
+    if !has_paths {
+        return json!({"state":"source_checkout"});
+    }
+    let setup = &record.unwrap_or(&Value::Null)["setup"];
     let current = setup["tag"]
         .as_str()
         .and_then(crate::release_proof::tag_order);

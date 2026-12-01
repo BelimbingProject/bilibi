@@ -2,7 +2,7 @@
 use crate::{bound, SoftwareError, CARD_URI, MANAGE, STEP_UP, VIEW};
 use bilibi_agent_api::{
     App, Channels, Definitions, Error as AgentError, Guide, Handler, Operation, OperationClient,
-    OperationFuture, ReadHandler, WriteHandler, APPS, DEFINITIONS,
+    OperationFuture, PrepareFuture, ReadHandler, WriteHandler, APPS, DEFINITIONS,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_module_registry::{Contribution, Provenance};
@@ -74,22 +74,63 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/software"
     }
+    fn prepares_preview(&self) -> bool {
+        matches!(self, Self::Install | Self::Github | Self::Trust)
+    }
+    fn prepare_preview<'a>(
+        &'a self,
+        db: &'a mut bilibi_database::Db,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> PrepareFuture<'a> {
+        Box::pin(async move {
+            let software = bound()?;
+            let prepared = match self {
+                Self::Install => Some(software.prepare_install(db, scope, input).await?),
+                Self::Github => Some(software.prepare_github(db, scope).await?),
+                Self::Trust => Some(software.prepare_trust(db, scope).await?),
+                Self::Undo | Self::Go | Self::Cancel => None,
+            };
+            Ok(prepared)
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
+        self.preview_prepared(client, scope, input, None)
+    }
+    fn preview_prepared<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
         Box::pin(async move {
             let software = bound()?;
             let sql = client.sql_client().await?;
             let mut review = match self {
-                Self::Install => software.review_install(sql, scope, input).await?,
+                Self::Install => {
+                    software
+                        .review_install_prepared(sql, scope, input, prepared)
+                        .await?
+                }
                 Self::Undo => software.review_undo(sql, scope, input).await?,
                 Self::Go => software.review_go(sql, scope, input).await?,
                 Self::Cancel => software.review_cancel(sql, scope, input).await?,
-                Self::Github => software.review_github(sql, scope, input).await?,
-                Self::Trust => software.review_trust(sql, scope, input).await?,
+                Self::Github => {
+                    software
+                        .review_github_prepared(sql, scope, input, prepared)
+                        .await?
+                }
+                Self::Trust => {
+                    software
+                        .review_trust_prepared(sql, scope, input, prepared)
+                        .await?
+                }
             };
             if !matches!(self, Self::Cancel) {
                 let methods = software.step_up.enrolled_methods(scope).await?;
@@ -113,15 +154,36 @@ impl WriteHandler for Write {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
+        self.commit_prepared(tx, scope, input, None)
+    }
+    fn commit_prepared<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+        prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
         Box::pin(async move {
             let software = bound()?;
             let value = match self {
-                Self::Install => software.install_in(tx, scope, input).await?,
+                Self::Install => {
+                    software
+                        .install_in_prepared(tx, scope, input, prepared)
+                        .await?
+                }
                 Self::Undo => software.undo_in(tx, scope, input).await?,
                 Self::Go => software.go_in(tx, scope, input).await?,
                 Self::Cancel => software.cancel_in(tx, scope, input).await?,
-                Self::Github => software.github_in(tx, scope, input).await?,
-                Self::Trust => software.trust_in(tx, scope, input).await?,
+                Self::Github => {
+                    software
+                        .github_in_prepared(tx, scope, input, prepared)
+                        .await?
+                }
+                Self::Trust => {
+                    software
+                        .trust_in_prepared(tx, scope, input, prepared)
+                        .await?
+                }
             };
             Ok(value.into())
         })

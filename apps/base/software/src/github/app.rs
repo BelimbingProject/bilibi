@@ -44,6 +44,13 @@ fn file(paths: Option<&Paths>) -> Option<PathBuf> {
     Some(paths?.dir.parent()?.join(FILE))
 }
 
+/// Async wrapper around [`load`] so disk reads never block the async runtime.
+pub(crate) async fn load_async(paths: Option<Paths>) -> Result<Option<App>, String> {
+    tokio::task::spawn_blocking(move || load(paths.as_ref()))
+        .await
+        .map_err(|_| "This server's GitHub App could not be read.".to_owned())?
+}
+
 /// This server's App, `None` when there is none (for example a developer run
 /// or a server reading a public repository anonymously).
 pub(crate) fn load(paths: Option<&Paths>) -> Result<Option<App>, String> {

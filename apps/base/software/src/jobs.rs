@@ -77,6 +77,14 @@ impl Job {
     }
 }
 
+pub(crate) async fn watermark(client: &(impl GenericClient + Sync)) -> Result<Value> {
+    let row = client.query_one(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(j) ORDER BY j.id), '[]'::jsonb) FROM (SELECT id, kind, state, finished_at, settled_at FROM base_software_jobs ORDER BY id DESC LIMIT 1) j",
+        &[],
+    ).await?;
+    Ok(row.get(0))
+}
+
 /// One step of a job in the order it runs.
 #[derive(Clone, Debug)]
 pub struct Step {
@@ -423,6 +431,7 @@ pub async fn queue(
     tenant: i64,
     user: i64,
     new: NewJob,
+    expected_watermark: Option<Value>,
 ) -> Result<Job> {
     tx.mutate(move |sql| {
         Box::pin(async move {
@@ -431,6 +440,11 @@ pub async fn queue(
                 &[],
             )
             .await?;
+            if let Some(expected) = expected_watermark {
+                if watermark(sql).await? != expected {
+                    return Err(Error::refused("The release or trust settings changed, review again."));
+                }
+            }
             let busy = sql
                 .query_opt(
                     "SELECT id FROM base_software_jobs WHERE tenant_id=$1 AND state IN ('queued','running') LIMIT 1",

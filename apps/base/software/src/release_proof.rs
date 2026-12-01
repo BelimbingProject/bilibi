@@ -46,15 +46,15 @@ pub struct Policy {
     pub fingerprint: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Replay {
+pub(crate) struct Replay {
     version: u8,
     /// One highest admitted release per channel, named `setup` or `nightly`.
     highest: HashMap<String, Admitted>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Admitted {
     tag: String,
@@ -426,10 +426,10 @@ impl Policy {
 /// Refuse a tag at or below this channel's highest admitted one. The replay
 /// record keeps one highest tag and digest per channel, so a nightly and a
 /// setup release never raise or lower each other's floor.
-pub fn check_replay(paths: &Paths, tag: &str) -> Result<(), String> {
+pub(crate) fn check_replay_loaded(replay: Option<&Replay>, tag: &str) -> Result<(), String> {
     let (channel, wanted) =
         tag_order(tag).ok_or_else(|| format!("The release tag must be {TAG_FORMS}."))?;
-    let Some(replay) = load_replay(paths)? else {
+    let Some(replay) = replay else {
         return Ok(());
     };
     let Some(highest) = replay.highest(channel) else {
@@ -442,6 +442,11 @@ pub fn check_replay(paths: &Paths, tag: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+pub fn check_replay(paths: &Paths, tag: &str) -> Result<(), String> {
+    let replay = load_replay(paths)?;
+    check_replay_loaded(replay.as_ref(), tag)
 }
 
 pub fn facts(paths: &Paths) -> Result<Value, String> {
@@ -471,7 +476,7 @@ fn facts_with_policy(paths: &Paths, policy: &Policy) -> Result<Value, String> {
     Ok(facts)
 }
 
-fn load_replay(paths: &Paths) -> Result<Option<Replay>, String> {
+pub(crate) fn load_replay(paths: &Paths) -> Result<Option<Replay>, String> {
     let path = replay_path(paths);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
