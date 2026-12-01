@@ -355,7 +355,7 @@ inventory::submit! {
         }},
         bilibi_module_registry::Service{id:"core/user.sso-pages",factory:|services|Ok(std::sync::Arc::new(bilibi_ui::page::PageService(std::sync::Arc::new(sso::web::Pages{users:services.get("core/user.accounts")?,contracts:services.get(bilibi_agent_api::page::SERVICE)?}))))},
         bilibi_module_registry::Service {id:"core/user.pages",factory:|services| {
-            Ok(std::sync::Arc::new(bilibi_ui::page::PageService(std::sync::Arc::new(web::Pages {users:services.get("core/user.accounts")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,grants:services.get("base/authz.grants")?,contracts:services.get(bilibi_agent_api::page::SERVICE)?}))))
+            Ok(std::sync::Arc::new(bilibi_ui::page::PageService(std::sync::Arc::new(web::Pages {users:services.get("core/user.accounts")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,grants:services.get("base/authz.grants")?,contracts:services.get(bilibi_agent_api::page::SERVICE)?,appearance_panels:appearance::panels()?}))))
         }}, bilibi_module_registry::Service {id:account_ui::PROFILE_SERVICE,factory:|services| {
             Ok(services.get::<bilibi_ui::page::PageService<bilibi_security::Scope, Error>>("core/user.pages")?)
         }}, bilibi_module_registry::Service {id:administration::SERVICE,factory:administration::service}],

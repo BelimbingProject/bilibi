@@ -906,6 +906,7 @@ dependencies = [
  "bilibi-database",
  "bilibi-database-pool",
  "bilibi-datetime",
+ "bilibi-labels",
  "bilibi-locale",
  "bilibi-menu",
  "bilibi-module-registry",
@@ -920,6 +921,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
  "tokio-postgres",
 ]

@@ -3,6 +3,7 @@
 //! conversion every module shares. A Domain may depend on Core but never on
 //! another Domain, so a list kept in one Domain could not be shared.
 //! Contract: `README.md`; decision: ADR 08.
+mod display;
 mod facade;
 mod operations;
 mod web;
@@ -14,13 +15,14 @@ pub use facade::{
 /// Civil dates in this API are `jiff::civil::Date`; this saves a caller the
 /// extra dependency edge.
 pub use jiff::civil::Date;
+pub use operations::{DISPLAY_READ, DISPLAY_SET};
 pub use rust_decimal::Decimal;
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{
     contributions::{
-        Access, Method, PageWrites, Pending, Route, Seed, SeedAction, SeedMode, PAGE_WRITES,
-        ROUTES, SEEDS,
+        Access, Embed, EmbedContext, Method, PageWrites, Pending, Route, Seed, SeedAction,
+        SeedMode, EMBEDS, PAGE_WRITES, ROUTES, SEEDS,
     },
     Contribution, Layer, Module, Provenance, Service,
 };
@@ -32,7 +34,8 @@ use std::sync::Arc;
 
 /// The registry service of the facade.
 pub const SERVICE: &str = "core/currency.currencies";
-/// The Currencies page (two tabs: base currency, exchange rates).
+/// The Currencies page (two tabs: base currency, exchange rates) and the
+/// Appearance display-currency embed.
 pub(crate) const PAGES: &str = "core/currency.pages";
 
 /// See the currency list, the rates and the conversion.
@@ -45,6 +48,9 @@ pub const RATES_MANAGE: &str = "admin.currency.rates.manage";
 /// The base currency's setting: a code, for the tenant or one company; null
 /// until set.
 pub const BASE_KEY: &str = "currency.base";
+/// The signed-in account's preferred display currency: a code, or null to
+/// follow the record or reporting currency.
+pub const DISPLAY_KEY: &str = "currency.display";
 /// How old a rate may be and still be used, in days; 0 means no limit.
 pub const MAX_AGE_KEY: &str = "currency.rates.max_age_days";
 
@@ -78,7 +84,7 @@ macro_rules! provenance {
 inventory::submit! {
     Module {
         id: "core/currency", layer: Layer::Core,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/settings", "base/ui", "base/agent_api", "base/menu", "base/party_ids", "core/address", "core/company", "base/datetime", "base/locale"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/settings", "base/ui", "base/agent_api", "base/labels", "base/menu", "base/party_ids", "core/address", "core/company", "base/datetime", "base/locale"],
         migrations: &[MIGRATION, MIGRATION_COMMON_NAMES, MIGRATION_USED],
         services: &[
             Service { id: SERVICE, factory: |services| {
@@ -145,6 +151,14 @@ inventory::submit! { Contribution::new(DEFINITIONS, BASE_KEY, provenance!(), &Se
     validator: Some(Validator { accepts: code_or_null, message: "Use a three-letter currency code such as MYR." }),
     editor: None,
 })) }
+// My settings › Appearance and `core.currency.display.set` are the UI for an
+// account's preferred display currency: they refuse withdrawn codes.
+inventory::submit! { Contribution::new(DEFINITIONS, DISPLAY_KEY, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::String, scopes: &[ScopeKind::User], default: || Value::Null, nullable: true, encrypted: false,
+    minimum: None, maximum: None,
+    validator: Some(Validator { accepts: code_or_null, message: "Use a three-letter currency code such as MYR." }),
+    editor: None,
+})) }
 inventory::submit! { Contribution::new(DEFINITIONS, MAX_AGE_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Tenant], default: || json!(7), nullable: false, encrypted: false,
     minimum: Some(0.0), maximum: Some(3650.0), validator: None,
@@ -156,6 +170,14 @@ inventory::submit! { Contribution::new(ROUTES, "core/currency.currencies", prove
     access: Access::Capability(VIEW), framed: true,
 }) }
 
+inventory::submit! { Contribution::new(EMBEDS, "core/currency.appearance-display", provenance!(), &Embed {
+    slot: "settings.appearance",
+    context: EmbedContext::Record { kind: "settings.appearance" },
+    service: PAGES,
+    operation: "appearance_display",
+    access: Access::SignedIn,
+}) }
+
 // Every write goes through the contracts agents call.
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
     service: PAGES,
@@ -163,6 +185,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
         ("save_base", "core.currency.base.set"),
         ("use_suggestion", "core.currency.base.set"),
         ("save_company_base", "core.currency.base.set"),
+        ("save_display_currency", DISPLAY_SET),
         ("create_rate", "core.currency.rates.set"),
         ("save_rate", "core.currency.rates.set"),
         ("delete_rate", "core.currency.rates.delete"),
