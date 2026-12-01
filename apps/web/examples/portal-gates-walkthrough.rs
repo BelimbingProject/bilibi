@@ -71,6 +71,7 @@ const CUSTOMER_COOKIE: &str = "__Host-bilibi_customer";
 static FIRST_REQUIRED: AtomicBool = AtomicBool::new(true);
 static SECOND_REQUIRED: AtomicBool = AtomicBool::new(true);
 static CHECK_CALLS: AtomicUsize = AtomicUsize::new(0);
+static FACTOR_LOOKUP_FAILS: AtomicBool = AtomicBool::new(false);
 
 macro_rules! provenance {
     () => {
@@ -102,6 +103,20 @@ static SECOND_GATE_CHECK: FlagGate = FlagGate(&SECOND_REQUIRED);
 struct FixtureFactor;
 
 impl Provider for FixtureFactor {
+    fn portal_routes(&self) -> &'static [&'static str] {
+        &[FACTOR_PROMPT, FACTOR_SETUP]
+    }
+
+    fn available<'a>(&'a self, _: &'a dyn ProofClient, _: FactorAccount) -> ProofFuture<'a, bool> {
+        Box::pin(async {
+            if FACTOR_LOOKUP_FAILS.load(Ordering::SeqCst) {
+                Err(Error::Internal)
+            } else {
+                Ok(true)
+            }
+        })
+    }
+
     fn enrolled<'a>(&'a self, _: &'a dyn ProofClient, _: FactorAccount) -> ProofFuture<'a, bool> {
         Box::pin(async { Ok(false) })
     }
@@ -646,6 +661,7 @@ async fn main() -> Result<std::process::ExitCode> {
 
     // 2. Both gates required: /portal, /portal/account, /portal/documents and
     //    the nested second gate all redirect to gate-first with safe return.
+    FACTOR_LOOKUP_FAILS.store(true, Ordering::SeqCst);
     for (req_path, expected_loc) in [
         ("/portal", "/portal/onboarding-first?return=%2Fportal"),
         (
@@ -699,6 +715,7 @@ async fn main() -> Result<std::process::ExitCode> {
             "location for {req_path}"
         );
     }
+    FACTOR_LOOKUP_FAILS.store(false, Ordering::SeqCst);
     println!("ok   pending gate redirects portal routes with safe return");
 
     // 3. Exempt routes stay reachable without redirect loops.
@@ -722,6 +739,36 @@ async fn main() -> Result<std::process::ExitCode> {
         .await?;
         assert_eq!(status, 200, "exempt route {exempt} must stay reachable");
     }
+    let (status, _, chooser) = http_req(
+        public_port,
+        public_host,
+        "GET",
+        "/portal/account/two-factor/confirm?return=%2Fportal%2Fonboarding-first",
+        Some((CUSTOMER_COOKIE, &customer_token)),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, 200);
+    let setup = chooser
+        .split("href=\"")
+        .filter_map(|tail| tail.split_once('"').map(|(href, _)| href))
+        .find(|href| *href == FACTOR_SETUP)
+        .expect("the 2FA chooser offers the configured security key setup");
+    let (status, _, _) = http_req(
+        public_port,
+        public_host,
+        "GET",
+        setup,
+        Some((CUSTOMER_COOKIE, &customer_token)),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        status, 200,
+        "the chooser's factor setup opens during onboarding"
+    );
     println!("ok   gate route, 2FA and credential recovery stay reachable");
 
     // 4. Live socket mount on a gated page reloads into the gate.
@@ -731,6 +778,7 @@ async fn main() -> Result<std::process::ExitCode> {
             "/portal/onboarding-first?return=%2Fportal%2Fdocuments",
         ),
         ("/portal/gate-fixture/fixture-token", FIRST_PATH),
+        ("/portal/%67ate-fixture/fixture-token", FIRST_PATH),
         (
             PROTECTED_PATH,
             "/portal/onboarding-first?return=%2Fportal%2Fonboarding-first%2Fprotected",

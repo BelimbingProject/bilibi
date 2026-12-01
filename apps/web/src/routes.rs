@@ -1119,7 +1119,7 @@ fn resolve_in<T: Clone>(
         .ok_or(Error::NotFound)
 }
 
-fn decode_segment(segment: &str) -> Result<String> {
+pub(crate) fn decode_segment(segment: &str) -> Result<String> {
     let mut bytes = Vec::with_capacity(segment.len());
     let mut input = segment.bytes();
     while let Some(byte) = input.next() {

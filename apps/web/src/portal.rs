@@ -74,23 +74,23 @@ async fn admit(
     http: bool,
 ) -> Result<Admission> {
     let key = check_access(db, app, access, portal).await?;
-    let return_path = address.split_once('?').map_or(address, |(path, _)| path);
-    let return_to = (!crate::credential_path(&app.credential_paths, path)
-        && (return_path == path || !crate::credential_path(&app.credential_paths, return_path)))
-    .then_some(address);
-    let onboarding = bilibi_portal::evaluate_portal_gates(
-        &app.portal_gates,
-        db,
-        &app.services,
-        portal,
-        path,
-        return_to,
-    )
-    .await;
-    let destination = match onboarding {
-        Ok(None) => None,
-        pending if !is_factor_route(app, portal, path).await? => pending?,
-        _ => None,
+    let destination = if app.portal_gates.is_empty() || is_factor_route(app, path) {
+        None
+    } else {
+        let return_path = address.split_once('?').map_or(address, |(path, _)| path);
+        let return_to = (!crate::credential_path(&app.credential_paths, path)
+            && (return_path == path
+                || !crate::credential_path(&app.credential_paths, return_path)))
+        .then_some(address);
+        bilibi_portal::evaluate_portal_gates(
+            &app.portal_gates,
+            db,
+            &app.services,
+            portal,
+            path,
+            return_to,
+        )
+        .await?
     };
     if let Some(destination) = destination {
         if key != bilibi_portal::PORTAL_ACCOUNT {
@@ -107,16 +107,16 @@ async fn admit(
     }
 }
 
-async fn is_factor_route(app: &App, portal: &PortalScope, path: &str) -> Result<bool> {
-    let matches_path = |destination| {
-        routes::local_address(destination).is_ok_and(|(candidate, _)| candidate == path)
-    };
-    Ok(app
-        .step_up
-        .methods(portal.scope(), "")
-        .await?
-        .iter()
-        .any(|method| matches_path(&method.prompt) || matches_path(&method.setup)))
+fn is_factor_route(app: &App, path: &str) -> bool {
+    let declared = &app.portal_factor_routes;
+    if path.contains('%') && !declared.is_empty() {
+        let decoded = path
+            .split('/')
+            .map(routes::decode_segment)
+            .collect::<Result<Vec<_>>>();
+        return decoded.is_ok_and(|segments| declared.contains(&segments.join("/").as_str()));
+    }
+    declared.contains(&path)
 }
 
 async fn check_access(

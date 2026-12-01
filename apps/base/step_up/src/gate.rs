@@ -171,6 +171,10 @@ pub trait Provider: Send + Sync {
         Box::pin(async { Ok(true) })
     }
 
+    fn portal_routes(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn enrolled<'a>(
         &'a self,
         sql: &'a dyn ProofClient,
@@ -316,6 +320,16 @@ impl StepUp {
         providers.insert(method.id, (method, provider));
         Ok(())
     }
+    pub fn portal_factor_routes(&self) -> Result<Vec<&'static str>> {
+        Ok(self
+            .providers
+            .read()
+            .map_err(|_| Error::Internal)?
+            .values()
+            .flat_map(|(_, provider)| provider.portal_routes().iter().copied())
+            .collect())
+    }
+
     pub fn bind_session(
         &self,
         provider: Arc<dyn SessionProvider>,
