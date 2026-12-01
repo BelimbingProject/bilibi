@@ -517,7 +517,8 @@ impl Software {
         new: jobs::NewJob,
         review: &Review,
     ) -> SoftwareResult<Value> {
-        self.queue_checked(tx, scope, new, review, false).await
+        self.queue_checked(tx, scope, new, review, false, None)
+            .await
     }
 
     pub(crate) async fn queue_checked(
@@ -527,6 +528,7 @@ impl Software {
         new: jobs::NewJob,
         review: &Review,
         activation_checked: bool,
+        expected_watermark: Option<Value>,
     ) -> SoftwareResult<Value> {
         let kind = new.kind;
         let waits_for_download = new.steps.iter().any(|step| step.key == "download");
@@ -541,7 +543,7 @@ impl Software {
                 .require_installer_activation()
                 .map_err(|message| SoftwareError::field("installer", &message))?;
         }
-        let job = jobs::queue(tx, scope.tenant(), scope.user(), new).await?;
+        let job = jobs::queue(tx, scope.tenant(), scope.user(), new, expected_watermark).await?;
         if !waits_for_download {
             let job_id = job.id;
             tx.after_commit(move || {

@@ -73,21 +73,29 @@ impl Software {
         force: bool,
         prerelease: bool,
     ) -> Result<Value> {
-        let (instance, refresh_minutes, watermark) = {
+        let (refresh_minutes, watermark) = {
             let client = db.get().await?;
             authorize_operator(&**client, scope, VIEW).await?;
-            let instance = Instance::resolve(&self.settings, &**client).await?;
             let refresh_minutes = self.github_refresh_minutes(&**client).await?;
-            (instance, refresh_minutes, jobs::watermark(&**client).await?)
+            (refresh_minutes, jobs::watermark(&**client).await?)
         };
-        let (uploads, trust, mut github, update, installed) = match self.paths.clone() {
+        let (uploads, trust, mut github, update, installed, instance) = match self.paths.clone() {
             None => {
                 let github = json!({
                     "available": false,
                     "message": "This server has no release folder.",
                 });
                 let update = crate::update::discover_with_record(false, None, &github);
-                (Vec::new(), Value::Null, github, update, Value::Null)
+                let client = db.get().await?;
+                let instance = Instance::resolve(&self.settings, &**client).await?;
+                (
+                    Vec::new(),
+                    Value::Null,
+                    github,
+                    update,
+                    Value::Null,
+                    instance,
+                )
             }
             Some(paths) => {
                 // Release the database connection before reading release trust,
@@ -138,7 +146,7 @@ impl Software {
                     fresh.local_release,
                     fresh.uploads
                 ]);
-                let installed = {
+                let (installed, instance) = {
                     let client = db.get().await?;
                     authorize_operator(&**client, scope, VIEW).await?;
                     if before != after || jobs::watermark(&**client).await? != watermark {
@@ -148,11 +156,23 @@ impl Software {
                     }
                     github["refresh_minutes"] =
                         json!(self.github_refresh_minutes(&**client).await?);
-                    self.installed_asset_from_local(&**client, scope, disk.local_release.as_ref())
-                        .await?
+                    let installed = self
+                        .installed_asset_from_local(&**client, scope, disk.local_release.as_ref())
+                        .await?;
+                    (
+                        installed,
+                        Instance::resolve(&self.settings, &**client).await?,
+                    )
                 };
                 db.release();
-                (disk.uploads, disk.trust, github, update, installed)
+                (
+                    disk.uploads,
+                    disk.trust,
+                    github,
+                    update,
+                    installed,
+                    instance,
+                )
             }
         };
         let repository_id = github["repository_id"].clone();

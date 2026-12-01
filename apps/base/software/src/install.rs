@@ -200,7 +200,8 @@ impl Software {
             switch: review.switch.clone(),
             steps,
         };
-        self.queue_checked(tx, scope, new, &review, true).await
+        self.queue_checked(tx, scope, new, &review, true, Some(prepared.watermark))
+            .await
     }
 
     async fn check_install_snapshot(
@@ -369,7 +370,8 @@ impl Software {
             switch: "auto".into(),
             steps: jobs::trust_steps(),
         };
-        self.queue_checked(tx, scope, new, &review, true).await
+        self.queue_checked(tx, scope, new, &review, true, Some(prepared.watermark))
+            .await
     }
 
     async fn check_trust_snapshot(

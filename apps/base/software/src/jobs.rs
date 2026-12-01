@@ -431,6 +431,7 @@ pub async fn queue(
     tenant: i64,
     user: i64,
     new: NewJob,
+    expected_watermark: Option<Value>,
 ) -> Result<Job> {
     tx.mutate(move |sql| {
         Box::pin(async move {
@@ -439,6 +440,11 @@ pub async fn queue(
                 &[],
             )
             .await?;
+            if let Some(expected) = expected_watermark {
+                if watermark(sql).await? != expected {
+                    return Err(Error::refused("The release or trust settings changed, review again."));
+                }
+            }
             let busy = sql
                 .query_opt(
                     "SELECT id FROM base_software_jobs WHERE tenant_id=$1 AND state IN ('queued','running') LIMIT 1",
