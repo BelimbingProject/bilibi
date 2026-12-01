@@ -147,7 +147,7 @@ the loser sees `AlreadyClaimed`. `Overlap::Forbid` sets `overlap_key` on the
 unfinished occurrence (a partial unique index: one active lease per key); a
 later occurrence is refused with `Overlap` and recorded once as a `skipped` run
 until the earlier job succeeds, is cancelled or exhausts its retries. Refusals
-write nothing.
+create no occurrence or job.
 
 Browser operator run-now overlap refusals record skipped manual history after the shared transaction ends. AI run-now overlap refusals roll back their transaction without a skipped run, including when an overlap arises after preview.
 

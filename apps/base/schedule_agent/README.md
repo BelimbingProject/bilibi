@@ -2,7 +2,7 @@
 
 **Use it for:** operation contracts for Schedule reads, task enable/disable/pause/resume/run-now/timing/retention writes, and connecting `/system/schedule` to `base/agent_api`.
 
-**Not for:** schedule definitions, recurrence, occurrence claims, or execution (use [`base/schedule`](../schedule/README.md)), or system-principal capability grants (use [`base/authz_agent`](../authz_agent/README.md)).
+**Not for:** schedule definitions, recurrence, occurrence claims, or execution (use `base/schedule`), or system-principal capability grants (use `base/authz_agent`).
 
 `base/schedule` sits below `base/session` and `base/agent_api`, so these contracts live one module above both, just as `base/dashboard_agent` sits above `base/dashboard`. Both `/system/schedule` and AI Connect (`/mcp`, `/api/v1`) call the same owner facade methods (`Schedule::review_in`, `suppress_in`, `resume_in`, `run_now_in`, `run_now_for_tenant_in`, `set_time_in`, `reset_time_in`, `set_keep_days_in`) under one `PageContracts` / `Plans` transaction.
 
@@ -23,7 +23,7 @@
 | `base.schedule_agent.task.reset_time` | `admin.system.schedule.manage` | `Schedule::reset_time_in` |
 | `base.schedule_agent.retention.set` | `admin.system.schedule.manage` | `board::set_keep_days_in` |
 
-Enable requires the fingerprint returned by `task.list`; a changed definition refuses the reviewed write. Run-now previews include `active_overlap` and a warning when work is already active. The browser records a refused operator overlap as skipped history. An AI commit refused by an overlap, including one arising after preview, rolls back without recording a skipped run.
+Enable requires the fingerprint returned by `task.list`; a changed definition refuses the reviewed write. Run-now previews include `active_overlap` and a warning when work is already active. For overlap history, see [Schedule](../schedule/README.md#claims-coalescing-and-overlap).
 
 ## Automation access for scheduled work
 
