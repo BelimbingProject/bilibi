@@ -820,6 +820,9 @@
   // twice within 500ms are sent once.
   const changeTimers = new WeakMap();
   const changeSent = new WeakMap();
+  document.addEventListener('bilibi:cancel-change', (event) => {
+    clearTimeout(changeTimers.get(event.detail));
+  });
   // A control inside a mounted panel names no data-target of its own: the
   // panel's root carries it, as for bilibi:event below.
   function ownerTarget(el) {

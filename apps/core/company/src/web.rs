@@ -533,28 +533,34 @@ impl CompanyPage {
     async fn search_parents(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.parent_hits = if self.parent_query.trim().is_empty() {
             if self.operation == "detail" && self.parent_changing {
-                let client = db.get().await?;
-                match bilibi_authz::authorize_key(&**client, scope, crate::VIEW).await {
-                    Ok(()) => client
+                let references = {
+                    let client = db.get().await?;
+                    client
                         .query(
-                            "SELECT id, name FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND status <> 'archived' AND ($2::bigint IS NULL OR id <> $2) ORDER BY name, id LIMIT 20",
+                            "SELECT id FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND status <> 'archived' AND ($2::bigint IS NULL OR id <> $2) ORDER BY name, id LIMIT 20",
                             &[&scope.tenant(), &self.id],
                         )
                         .await?
                         .into_iter()
                         .map(|row| {
                             let id: i64 = row.get(0);
-                            bilibi_records::Hit {
-                                kind: "company".into(),
-                                id: id.to_string(),
-                                label: row.get(1),
-                                path: Some(format!("/companies/{id}")),
-                            }
+                            bilibi_records::Reference::new("company", id.to_string())
                         })
-                        .collect(),
-                    Err(Error::Forbidden) => Vec::new(),
-                    Err(error) => return Err(error),
-                }
+                        .collect::<Vec<_>>()
+                };
+                self.records
+                    .resolve(db, scope, &references)
+                    .await?
+                    .into_iter()
+                    .filter_map(|record| {
+                        Some(bilibi_records::Hit {
+                            kind: "company".into(),
+                            id: record.id,
+                            label: record.label?,
+                            path: record.path,
+                        })
+                    })
+                    .collect()
             } else {
                 Vec::new()
             }
@@ -1361,6 +1367,9 @@ impl CompanyPage {
                 }
             }
             "time_zone_search" if self.operation == "detail" => {
+                if !self.zone_changing {
+                    return Ok(None);
+                }
                 let fields = bilibi_ui::params::form_values_checked(
                     value,
                     views::ZONE_FORM,
@@ -1575,6 +1584,9 @@ impl CompanyPage {
                 }
             }
             "parent_search" if self.operation == "detail" => {
+                if !self.parent_changing {
+                    return Ok(None);
+                }
                 let fields = bilibi_ui::params::form_values_checked(
                     value,
                     views::PARENT_FORM,

@@ -112,9 +112,12 @@
       this.returnFocus = false
       this.closing = false
       this.committed = false
+      this.searchForm = this.el.querySelector('form[data-change]')
+      this.cancelSearch = () => document.dispatchEvent(new CustomEvent("bilibi:cancel-change", {detail: this.searchForm}))
       this.cancel = returnFocus => {
         if (this.el.dataset.editing !== "true" || this.closing || this.committed) return
         this.closing = true
+        this.cancelSearch()
         this.returnFocus = returnFocus
         const payload = this.el.dataset.key ? {key: this.el.dataset.key} : {}
         this.emit(this.el.dataset.cancelEvent, payload)
@@ -138,6 +141,7 @@
       this.onEvent = event => {
         if (event.target === this.el) return
         if (this.el.dataset.editing === "true" && event.detail?.event !== this.el.dataset.cancelEvent) {
+          this.cancelSearch()
           this.committed = true
           this.returnFocus = true
         }
@@ -174,11 +178,13 @@
       if (editing !== this.editing) {
         this.editing = editing
         if (editing) {
+          this.searchForm = this.el.querySelector('form[data-change]')
           this.closing = false
           this.committed = false
           this.returnFocus = false
           this.focusInput()
         } else {
+          this.cancelSearch()
           const shouldFocus = this.wasEditing && (this.returnFocus || this.committed)
           this.closing = false
           this.committed = false
