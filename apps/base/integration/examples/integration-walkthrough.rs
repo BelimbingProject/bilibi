@@ -733,7 +733,7 @@ async fn main() -> DbResult<()> {
         connect_walk_agent(&services, db, 1, 4, "walk-op").await?;
     let op_auth = WalkAuthority {
         access: &op_access,
-        claims: op_claims.clone(),
+        claims: op_claims,
         tag: "walk-op",
     };
     let listed = mcp_call(db, &registry, &plans, &step_up, &reviews, &op_agent, &op_auth, "read", json!({ "key": LIST_EXCHANGES, "input": { "direction": "outgoing", "page": 1, "page_size": 25 } })).await?;
@@ -962,18 +962,18 @@ async fn main() -> DbResult<()> {
         del_plan["result"]["structuredContent"]["valid"] == true,
         format!("{del_plan}"),
     );
-    db.get()
-        .await?
-        .execute(
-            "UPDATE core_agent_connections SET save_without_asking=true WHERE id=$1",
-            &[&op_claims.connection],
-        )
-        .await?;
-    let op_trusted = op_access
-        .seal(db, &op_claims, "walk-op", None)
-        .await
-        .map_err(|_| DbError::Internal)?;
-    let del_commit = mcp_call(db, &registry, &plans, &step_up, &reviews, &op_trusted, &op_auth, "commit", json!({ "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": seed_a_id } }], "without_review": true })).await?;
+    let del_commit = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "commit",
+        json!({ "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": seed_a_id } }] }),
+    )
+    .await?;
     check(
         "operator delete commit deleted row",
         del_commit["result"]["isError"] == false
