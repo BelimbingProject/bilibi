@@ -428,3 +428,62 @@ pub struct InlineForm {
     pub form: Html,
     pub status: CommitStatus,
 }
+
+/// Read-first fact backed by a server-searched combobox: clicking the fact
+/// opens the combobox in the fact's place with no second label and no Change
+/// button. Choosing an option raises `pick_event`, clearing raises
+/// `clear_event`, and Escape or focus leaving raises `cancel_event`.
+#[derive(Template, Clone, Debug)]
+#[template(
+    source = r#"{% import "inline.html" as inline %}{% call inline::inline_picker(picker=self) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct InlinePicker {
+    pub id: String,
+    pub label: String,
+    pub form_id: String,
+    pub search_name: String,
+    pub display: Html,
+    pub editable: bool,
+    pub editing: bool,
+    pub query: String,
+    pub placeholder: String,
+    pub selected: String,
+    pub hits: Vec<crate::PickerHit>,
+    pub open_event: String,
+    pub search_event: String,
+    pub pick_event: String,
+    pub clear_event: String,
+    pub clear_label: String,
+    pub cancel_event: String,
+    pub key: String,
+    pub status: CommitStatus,
+}
+
+impl InlinePicker {
+    pub fn combobox(&self) -> crate::Combobox {
+        crate::Combobox::new(format!("{}-input", self.id), &self.search_name)
+            .value(&self.selected)
+            .placeholder(&self.placeholder)
+            .aria_label(&self.label)
+            .wrapper_class("mb-0")
+            .options(
+                self.hits
+                    .iter()
+                    .map(|hit| {
+                        crate::Choice::new(&hit.label, &hit.value)
+                            .detail(&hit.kind_label)
+                            .with_instant(hit.instant.clone())
+                    })
+                    .collect(),
+            )
+    }
+
+    pub fn described_by(&self) -> String {
+        if self.status.lasting() {
+            format!("{}-status", self.id)
+        } else {
+            String::new()
+        }
+    }
+}

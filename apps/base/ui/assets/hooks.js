@@ -102,6 +102,106 @@
     destroyed() { this.el.removeEventListener("keydown", this.keydown) },
   })
 
+  // Read-first fact backed by a server-searched combobox: the server owns
+  // opening, search hits and closing; this hook owns focus, Escape and
+  // outside dismissal so it behaves like InlineChoice.
+  window.BilibiUI.registerHook("InlinePicker", {
+    mounted() {
+      this.editing = this.el.dataset.editing === "true"
+      this.wasEditing = this.editing
+      this.returnFocus = false
+      this.closing = false
+      this.committed = false
+      this.searchForm = this.el.querySelector('form[data-change]')
+      this.cancelSearch = () => document.dispatchEvent(new CustomEvent("bilibi:cancel-change", {detail: this.searchForm}))
+      this.cancel = returnFocus => {
+        if (this.el.dataset.editing !== "true" || this.closing || this.committed) return
+        this.closing = true
+        this.cancelSearch()
+        this.returnFocus = returnFocus
+        const payload = this.el.dataset.key ? {key: this.el.dataset.key} : {}
+        this.emit(this.el.dataset.cancelEvent, payload)
+      }
+      this.onKeyDown = event => {
+        if (event.isComposing) return
+        if (this.el.dataset.editing !== "true") {
+          if (event.key === "F2" && event.target.closest('[data-role="trigger"]')) {
+            event.preventDefault()
+            const payload = this.el.dataset.key ? {key: this.el.dataset.key} : {}
+            this.emit(this.el.dataset.openEvent, payload)
+          }
+          return
+        }
+        if (event.key === "Escape") {
+          event.preventDefault()
+          event.stopPropagation()
+          this.cancel(true)
+        }
+      }
+      this.onEvent = event => {
+        if (event.target === this.el) return
+        if (this.el.dataset.editing === "true" && event.detail?.event !== this.el.dataset.cancelEvent) {
+          this.cancelSearch()
+          this.committed = true
+          this.returnFocus = true
+        }
+      }
+      this.onFocusOut = event => {
+        if (this.el.dataset.editing !== "true") return
+        if (event.relatedTarget && this.el.contains(event.relatedTarget)) return
+        requestAnimationFrame(() => {
+          if (this.el.dataset.editing === "true" && !this.el.contains(document.activeElement)) {
+            this.cancel(false)
+          }
+        })
+      }
+      this.onPointerDown = event => {
+        if (this.el.dataset.editing === "true" && !this.el.contains(event.target)) {
+          this.cancel(false)
+        }
+      }
+      this.el.addEventListener("keydown", this.onKeyDown)
+      this.el.addEventListener("bilibi:event", this.onEvent)
+      this.el.addEventListener("focusout", this.onFocusOut)
+      document.addEventListener("pointerdown", this.onPointerDown)
+      if (this.editing) this.focusInput()
+    },
+    focusInput() {
+      queueMicrotask(() => {
+        if (this.el.dataset.editing !== "true") return
+        const input = this.el.querySelector('[role="combobox"]')
+        if (input && document.activeElement !== input) input.focus()
+      })
+    },
+    updated() {
+      const editing = this.el.dataset.editing === "true"
+      if (editing !== this.editing) {
+        this.editing = editing
+        if (editing) {
+          this.searchForm = this.el.querySelector('form[data-change]')
+          this.closing = false
+          this.committed = false
+          this.returnFocus = false
+          this.focusInput()
+        } else {
+          this.cancelSearch()
+          const shouldFocus = this.wasEditing && (this.returnFocus || this.committed)
+          this.closing = false
+          this.committed = false
+          this.returnFocus = false
+          if (shouldFocus) this.el.querySelector('[data-role="trigger"]')?.focus()
+        }
+        this.wasEditing = editing
+      }
+    },
+    destroyed() {
+      this.el.removeEventListener("keydown", this.onKeyDown)
+      this.el.removeEventListener("bilibi:event", this.onEvent)
+      this.el.removeEventListener("focusout", this.onFocusOut)
+      document.removeEventListener("pointerdown", this.onPointerDown)
+    },
+  })
+
   // One native input is the keyboard and accessibility contract. Decorative
   // boxes follow its caret, so editing never adds eight tab stops or labels.
   // Methods own their code formats; the form still posts one credential to
@@ -373,7 +473,7 @@
       this.open = false
       this.editing = false
       this.activeIndex = -1
-      this.selectedValue = this.valueInput?.value || ""
+      this.selectedValue = this.valueInput?.value || this.el.dataset.selectedValue || ""
       this.selectedLabel = this.input?.value || ""
 
       this.options = () => Array.from(this.listbox?.querySelectorAll('[role="option"]') || [])
@@ -382,9 +482,10 @@
 
       this.setOpen = open => {
         // An empty server search offers nothing, unless the owner rendered
-        // choices for it (a toolbar combobox's first page).
+        // choices for it (a toolbar or inline combobox's first page).
+        const openEmpty = this.el.hasAttribute("data-open-on-focus")
         if (this.serverSearch && !this.input.value.trim()
-          && (this.el.dataset.searchQuery !== "" || !this.options().length)) open = false
+          && (this.el.dataset.searchQuery !== "" || (!this.options().length && !openEmpty))) open = false
         this.open = open
         this.input.setAttribute("aria-expanded", String(open))
         this.listbox.hidden = !open
@@ -476,7 +577,7 @@
       }
 
       this.restore = () => {
-        this.selectedValue = this.valueInput?.value || ""
+        this.selectedValue = this.valueInput?.value || this.el.dataset.selectedValue || ""
         if (this.serverSearch) {
           // A toolbar combobox shows its held choice in the empty box, so
           // text typed and not picked leaves with the list.
@@ -557,6 +658,8 @@
           if (this.open) {
             event.preventDefault()
             this.commit(filtered[this.activeIndex])
+          } else if (this.serverSearch && this.el.hasAttribute("data-open-on-focus")) {
+            event.preventDefault()
           }
         } else if (event.key === "Escape") {
           if (this.open) {
@@ -599,6 +702,11 @@
 
       this.onClear = event => {
         event.preventDefault()
+        if (this.serverSearch && this.el.dataset.clearEvent) {
+          this.setOpen(false)
+          this.emit(this.el.dataset.clearEvent, {key: this.el.dataset.key})
+          return
+        }
         this.selectedValue = ""
         this.selectedLabel = ""
         this.input.value = ""
@@ -622,6 +730,7 @@
       document.addEventListener("pointerdown", this.onDocumentPointerDown)
 
       this.applyFilter()
+      if (document.activeElement === this.input) this.openList(true)
     },
 
     updated() {

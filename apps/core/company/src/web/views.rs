@@ -868,70 +868,35 @@ pub(super) struct ZonePicker<'a> {
 }
 pub(super) const ZONE_FORM: &str = "time_zone";
 fn time_zone_fact(picker: &ZonePicker<'_>, editable: bool, status: CommitStatus) -> Result<Html> {
-    let text = Html::text(&picker.zone.text());
-    if !editable {
-        return Ok(text);
-    }
-    if !picker.changing {
-        let mut body = text;
-        body.push(&render(&Button {
-            id: "company-time-zone-change",
-            event: "change_time_zone",
-            button_type: "button",
-            body: Html::text("Change"),
-            ..Button::default()
-        })?);
-        let mut fact = render(&Actions {
-            class: "flex flex-wrap items-center gap-2",
-            body,
-        })?;
-        fact.push(&render(&CommitOutcome {
-            id: "company-time-zone-outcome".into(),
-            status,
-        })?);
-        return Ok(fact);
-    }
-    let errors = match status {
-        CommitStatus::Error(message) => vec![message],
-        _ => Vec::new(),
-    };
-    let mut actions = render(&Button {
-        id: "company-time-zone-keep",
-        event: "keep_time_zone",
-        button_type: "button",
-        body: Html::text("Keep current"),
-        ..Button::default()
-    })?;
-    if !picker.zone.own.is_empty() {
-        actions.push(&render(&Button {
-            id: "company-time-zone-clear",
-            event: "clear_time_zone",
-            button_type: "button",
-            body: Html::text("Use the default"),
-            ..Button::default()
-        })?);
-    }
-    render(&Form {
-        id: "company-time-zone-form",
-        event: "time_zone_search",
-        change: true,
-        body: render(
-            &RecordPicker::new(
-                "company-time-zone",
-                ZONE_FORM,
-                "zone",
-                "Time zone",
-                picker.query,
-                picker.hits,
-                None,
-                ("pick_time_zone", "change_time_zone"),
-                errors,
-            )
-            .hint("Choose the time zone this company works in.")
-            .in_fact(),
-        )?,
-        actions,
-        ..Form::default()
+    let text = picker.zone.text();
+    render(&InlinePicker {
+        id: "company-time-zone".into(),
+        label: "Time zone".into(),
+        form_id: "company-time-zone-form".into(),
+        search_name: format!("{ZONE_FORM}[zone_search]"),
+        display: Html::text(&text),
+        editable,
+        editing: picker.changing,
+        query: picker.query.into(),
+        placeholder: text,
+        selected: if picker.zone.effective.is_empty() {
+            String::new()
+        } else {
+            format!("zone:{}", picker.zone.effective)
+        },
+        hits: picker.hits.to_vec(),
+        open_event: "change_time_zone".into(),
+        search_event: "time_zone_search".into(),
+        pick_event: "pick_time_zone".into(),
+        clear_event: if picker.zone.own.is_empty() {
+            String::new()
+        } else {
+            "clear_time_zone".into()
+        },
+        clear_label: "Use default time zone".into(),
+        cancel_event: "keep_time_zone".into(),
+        key: String::new(),
+        status,
     })
 }
 #[derive(Template)]
@@ -1481,72 +1446,54 @@ pub(super) async fn detail(
         }
     }
     let current = match company.parent_id {
-        Some(parent) => client
+        Some(parent_id) => client
             .query_opt(
                 "SELECT COALESCE(NULLIF(legal_name,''),name) FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-                &[&scope.tenant(), &parent],
+                &[&scope.tenant(), &parent_id],
             )
             .await?
-            .map(|row| parent_pill(parent, &row.get::<_, String>(0), true, workspace))
-            .map(|pill| (parent, pill)),
+            .map(|row| (parent_id, row.get::<_, String>(0))),
         None => None,
     };
-    let value = if editable {
-        let errors = match statuses.get("parent_id") {
-            CommitStatus::Error(message) => vec![message],
-            _ => Vec::new(),
-        };
-        let (selected, actions) = if parent.changing || current.is_none() {
-            let mut actions = Html::EMPTY;
-            if parent.changing {
-                actions.push(&render(&Button {
-                    id: "company-parent-keep",
-                    event: "keep_parent",
-                    button_type: "button",
-                    body: Html::text("Keep current"),
-                    ..Button::default()
-                })?);
-            }
-            if current.is_some() {
-                actions.push(&render(&Button {
-                    id: "company-parent-remove",
-                    event: "remove_parent",
-                    button_type: "button",
-                    body: Html::text("Remove parent"),
-                    ..Button::default()
-                })?);
-            }
-            (None, actions)
-        } else {
-            (current, Html::EMPTY)
-        };
-        let mut picker = render(&Form {
-            id: "company-parent-form",
-            event: "parent_search",
-            change: true,
-            body: parent_picker(
-                &parent,
-                words.get(&fields::PARENT_ID),
-                selected,
-                ("pick_parent", "change_parent"),
-                errors,
-            )?,
-            actions,
-            ..Form::default()
-        })?;
-        picker.push(&render(&CommitOutcome::saved(
-            "company-parent-status",
-            statuses.get("parent_id"),
-        ))?);
-        picker
-    } else {
-        match current {
-            Some((_, pill)) => render(&pill)?,
-            None => render(&MutedValue { text: "None" })?,
-        }
+    let parent_label = words.get(&fields::PARENT_ID);
+    let parent_display = match &current {
+        Some((_, name)) if editable => Html::text(name),
+        Some((parent_id, name)) => render(&parent_pill(*parent_id, name, true, workspace))?,
+        None => render(&MutedValue { text: "—" })?,
     };
+    let value = render(&InlinePicker {
+        id: "company-parent".into(),
+        label: parent_label.into(),
+        form_id: "company-parent-form".into(),
+        search_name: format!("{PARENT_FORM}[parent_search]"),
+        display: parent_display,
+        editable,
+        editing: parent.changing,
+        query: parent.query.into(),
+        placeholder: current
+            .as_ref()
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| "None".into()),
+        selected: current
+            .as_ref()
+            .map(|(parent_id, _)| format!("company:{parent_id}"))
+            .unwrap_or_default(),
+        hits: parent.hits,
+        open_event: "change_parent".into(),
+        search_event: "parent_search".into(),
+        pick_event: "pick_parent".into(),
+        clear_event: if current.is_some() {
+            "remove_parent".into()
+        } else {
+            String::new()
+        },
+        clear_label: format!("Remove {parent_label}"),
+        cancel_event: "keep_parent".into(),
+        key: String::new(),
+        status: statuses.get("parent_id"),
+    })?;
     facts.push(Fact {
-        title: words.get(&fields::PARENT_ID),
+        title: parent_label,
         id: "detail-parent",
         value,
     });

@@ -1058,7 +1058,7 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   }
 
   & > dd > [data-hook="InlineLongText"] [data-role="input"],
-  & > dd > [data-hook="InlineChoice"] > [data-role="editor"] {
+  & > dd > :is([data-hook="InlineChoice"], [data-hook="InlinePicker"]) > [data-role="editor"] {
     display: block;
     width: calc(100% + 1.625rem);
     margin: -1rem -0.8125rem -0.25rem;
@@ -1070,7 +1070,7 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     line-height: calc(var(--spacing) * 5);
   }
 
-  & > dd > [data-hook="InlineChoice"] > [data-role="editor"] {
+  & > dd > :is([data-hook="InlineChoice"], [data-hook="InlinePicker"]) > [data-role="editor"] {
     &.hidden {
       display: none;
     }

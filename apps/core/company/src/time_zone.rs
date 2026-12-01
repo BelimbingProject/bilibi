@@ -199,20 +199,21 @@ const HITS: usize = 20;
 
 /// Zones whose name contains what was typed, each with its UTC offset now
 /// ("UTC+08:00"), those whose city starts with it first: "new york" and "Kuala
-/// Lumpur" find America/New_York and Asia/Kuala_Lumpur. Nothing is offered
-/// until something is typed, so the page never carries the whole database.
-pub(crate) fn search(query: &str) -> Vec<(String, String)> {
+/// Lumpur" find America/New_York and Asia/Kuala_Lumpur. When `query` is empty,
+/// offers the first page of zones with `current` first so the dropdown opens
+/// ready to pick without sending the whole database on page load.
+pub(crate) fn search(query: &str, current: Option<&str>) -> Vec<(String, String)> {
     let wanted = query
         .split_whitespace()
         .collect::<Vec<_>>()
         .join("_")
         .to_lowercase();
-    if wanted.is_empty() {
-        return Vec::new();
-    }
     let mut found: Vec<(bool, String)> = bilibi_datetime::timezones()
         .into_iter()
         .filter_map(|name| {
+            if wanted.is_empty() {
+                return Some((current != Some(name.as_str()), name));
+            }
             let lower = name.to_lowercase();
             let city = lower.rsplit('/').next().unwrap_or(&lower);
             lower
