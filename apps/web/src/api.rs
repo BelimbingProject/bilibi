@@ -849,7 +849,7 @@ pub(crate) async fn authenticate(
             StatusCode::CONFLICT,
             json!({
                 "error": "tenant_unavailable",
-                "error_description": "The tenant this AI connection was working in is no longer available to your person, so the connection is back in its own tenant. Nothing was done; check where you are with core.agent.tenant.list and repeat the request if it is meant for that tenant.",
+                "error_description": "The tenant this AI connection works in is unavailable to your person. Nothing was done; the connection remains in that tenant. Ask the person to restore access before retrying.",
             }),
         ),
         _ => refused(),

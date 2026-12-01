@@ -718,6 +718,38 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         return Err(Error::Internal.into());
     }
+    for _ in 0..2 {
+        if !matches!(
+            grants.seal(db, &full_claims, "unavailable", None).await,
+            Err(OAuthError::TenantUnavailable)
+        ) {
+            return Err(Error::Internal.into());
+        }
+    }
+    if plans
+        .preview(db, &authority, &[reference_operation(88, version)])
+        .await
+        .is_ok()
+        || plans
+            .commit(
+                db,
+                &full_scope,
+                &authority,
+                &[reference_operation(88, version)],
+            )
+            .await
+            .is_ok()
+    {
+        return Err(Error::Internal.into());
+    }
+    let row = db.get().await?.query_one("SELECT permission_level, acting_tenant_id, acting_user_id, (SELECT version FROM base_agent_api_reference WHERE tenant_id=1) FROM core_agent_connections WHERE id=$1", &[&connection_id]).await?;
+    if row.get::<_, String>(0) != "full"
+        || row.get::<_, Option<i64>>(1) != Some(2)
+        || row.get::<_, Option<i64>>(2) != Some(9001)
+        || row.get::<_, i64>(3) != version
+    {
+        return Err(Error::Internal.into());
+    }
     db.get()
         .await?
         .execute(
@@ -732,6 +764,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .find(|row| row.id == connection_id)
         .ok_or(Error::Internal)?;
     if !restored.working_available || restored.permission != bilibi_tenancy::AgentPermission::Full {
+        return Err(Error::Internal.into());
+    }
+    let resumed = grants.seal(db, &full_claims, "restored", None).await?;
+    if resumed.tenant() != 2
+        || resumed.agent().map(|agent| agent.permission())
+            != Some(bilibi_tenancy::AgentPermission::Full)
+    {
         return Err(Error::Internal.into());
     }
     db.get()

@@ -7,16 +7,13 @@
 //! the connection off or revoking it in the browser still ends every request.
 //! Only the scope a request works in moves. Core User proves the acting
 //! membership again on every request; when it no longer holds, the
-//! connection returns to its own membership and the request is refused.
-use crate::{
-    change, AgentAccess, AgentClaims, Connection, GrantLock, OAuthError, CONNECTION_COLUMNS,
-};
+//! request is refused without changing the connection.
+use crate::{change, AgentAccess, Connection, OAuthError, CONNECTION_COLUMNS};
 use bilibi_agent_api::{
     Channels, Definitions, Error as ContractError, Handler, Operation, OperationClient,
     OperationFuture, ReadHandler, WriteHandler, DEFINITIONS, SIGNED_IN,
 };
 use bilibi_audit::{record_action, Attribution};
-use bilibi_database::Db;
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
@@ -116,75 +113,6 @@ impl AgentAccess {
             }
         }
         Ok(scope)
-    }
-
-    /// Returns a connection whose acting membership no longer holds to its
-    /// own membership, audited as the agent of its own account.
-    pub(crate) async fn return_home(
-        &self,
-        db: &mut Db,
-        claims: &AgentClaims,
-    ) -> std::result::Result<(), OAuthError> {
-        let client = db.get_mut().await?;
-        let connection = self
-            .own_connection(&**client, claims, GrantLock::None)
-            .await?;
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                connection.agent_context("agent.connection.tenant_returned"),
-            )
-            .await?;
-        let (id, tenant, user) = (connection.id, connection.tenant, connection.user);
-        let Some(row) = tx
-            .sql()
-            .query_opt(
-                "SELECT acting_tenant_id,permission_level FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND acting_tenant_id IS NOT NULL FOR UPDATE",
-                &[&id, &tenant, &user],
-            )
-            .await?
-        else {
-            tx.rollback().await?;
-            return Ok(());
-        };
-        let from: i64 = row.get(0);
-        let old_permission: String = row.get(1);
-        let cancelled = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    sql.execute(
-                        "UPDATE core_agent_connections SET acting_tenant_id=NULL,acting_user_id=NULL,acting_company_id=NULL,previous_tenant_id=NULL,previous_user_id=NULL,previous_company_id=NULL,permission_level='review',switched_at=NULL WHERE id=$1",
-                        &[&id],
-                    )
-                    .await?;
-                    let cancelled = crate::confirmations::cancel_pending_in(sql, &[id]).await?;
-                    let mut old = json!({"acting_tenant_id": from});
-                    let mut new = json!({"acting_tenant_id": null, "reason": "tenant_unavailable"});
-                    if old_permission != "review" {
-                        old["permission"] = json!(old_permission);
-                        new["permission"] = json!("review");
-                    }
-                    Ok((cancelled, vec![change("agent_connection", id, old, new)]))
-                })
-            })
-            .await?;
-        tx.commit().await?;
-        self.notify_confirmations(cancelled);
-        if let Some(session) = connection.enabled_session.as_deref() {
-            let _ = self
-                .reviews
-                .cancel_connection_session(
-                    db,
-                    id,
-                    session,
-                    None,
-                    "The AI connection returned to its own tenant.",
-                )
-                .await;
-        }
-        self.connections_changed_for(tenant, user);
-        Ok(())
     }
 
     /// The live connection of an agent scope, and whether the scope is the
@@ -582,7 +510,7 @@ fn empty_schema() -> Value {
     json!({"type":"object","properties":{}})
 }
 fn tenant_schema() -> Value {
-    json!({"type":"object","required":["tenant_id"],"properties":{"tenant_id":{"type":"integer","minimum":1,"description":"A tenant from core.agent.tenant.list. The connection's own tenant (own true) switches back. If that tenant later stops being available, a request answers tenant_unavailable and the connection is back in its own tenant."}}})
+    json!({"type":"object","required":["tenant_id"],"properties":{"tenant_id":{"type":"integer","minimum":1,"description":"A tenant from core.agent.tenant.list. The connection's own tenant (own true) switches back. If that tenant later stops being available, requests answer tenant_unavailable until access returns."}}})
 }
 fn company_schema() -> Value {
     json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1,"description":"A company of the current tenant that your person has a desk in."}}})

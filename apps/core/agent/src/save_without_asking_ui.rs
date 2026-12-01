@@ -36,7 +36,7 @@ impl PendingPermission {
     }
 }
 
-pub(crate) const UNAVAILABLE: &str = "AI cannot act in this tenant now. If access returns before the connection resets, the stored permission applies again unless you lower it.";
+pub(crate) const UNAVAILABLE: &str = "AI cannot act in this tenant now. If access returns, the stored permission applies again unless you lower it.";
 
 pub(crate) enum ConfirmOutcome {
     Applied,

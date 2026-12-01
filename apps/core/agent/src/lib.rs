@@ -139,7 +139,7 @@ pub enum OAuthError {
     #[error("not_found")]
     NotFound,
     /// The other tenant the connection worked in is no longer available to
-    /// its person; the connection is back in its own tenant.
+    /// its person; the connection remains in its working tenant.
     #[error("tenant_unavailable")]
     TenantUnavailable,
     #[error(transparent)]
@@ -1254,14 +1254,7 @@ impl AgentAccess {
         let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         tx.batch_execute("SET LOCAL lock_timeout = '150ms'").await?;
-        let scope = match self.prove(&tx, claims, false, trace, self_report).await {
-            Err(OAuthError::TenantUnavailable) => {
-                tx.rollback().await?;
-                self.return_home(db, claims).await?;
-                return Err(OAuthError::TenantUnavailable);
-            }
-            other => other?,
-        };
+        let scope = self.prove(&tx, claims, false, trace, self_report).await?;
         tx.batch_execute("SET LOCAL lock_timeout = DEFAULT").await?;
         tx.commit().await?;
         if scope.tenant() != claims.tenant
