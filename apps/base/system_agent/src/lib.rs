@@ -20,8 +20,9 @@ use bilibi_module_registry::{
 };
 use bilibi_system::{
     Instances, SystemPages, SystemWrite, SystemWriter, DATABASE_TABLES_STEP_UP, INFO_VIEW,
-    INSTALLATION_CHANGE, INSTALLATION_MODE_SET, INSTALLATION_VIEW, INSTANCE_MANAGE, INSTANCE_SAVE,
-    LOCALE_SET, LOCALIZATION_MANAGE, MENU_VIEW, SERVICE as INSTANCES_SERVICE,
+    INSTALLATION_CHANGE, INSTALLATION_MODE_SET, INSTALLATION_VIEW, INSTANCE_MANAGE,
+    INSTANCE_ROLE_CHANGE, INSTANCE_SAVE, LOCALE_SET, LOCALIZATION_MANAGE, MENU_VIEW,
+    SERVICE as INSTANCES_SERVICE,
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::PageService;
@@ -131,7 +132,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, ID, provenance!(), &Definiti
             output: schemas::instance_output,
             handler: Handler::SafeWrite(&writes::Write::Instance),
             channels: Channels::Every,
-            step_up: &[],
+            step_up: &[INSTANCE_ROLE_CHANGE],
         },
         Operation {
             key: INSTALLATION_MODE_READ,
