@@ -16,7 +16,7 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
 use bilibi_schedule::Schedule;
 use bilibi_settings::Target;
-use bilibi_tenancy::{AccountKind, Authentication, Scope};
+use bilibi_tenancy::{Authentication, Scope};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio_postgres::Client;
@@ -113,6 +113,27 @@ impl DueJob {
             }
         }
     }
+    async fn intake_staff(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+    ) -> Result<Vec<i64>> {
+        let mut recipients = Vec::new();
+        let mut after = 0;
+        let max = bilibi_notifications::MAX_RECIPIENTS;
+        while recipients.len() < max {
+            let page = bilibi_authz::holder_page(sql, scope, after, REQUEST_RECEIVE, PAGE).await?;
+            let Some(&last) = page.last() else { break };
+            after = last;
+            let staff = self.authentication.live_staff(sql, scope, &page).await?;
+            recipients.extend(staff.into_iter().take(max - recipients.len()));
+            if page.len() < PAGE as usize {
+                break;
+            }
+        }
+        Ok(recipients)
+    }
+
     /// Notifies one request's handlers, rechecking it under its row lock.
     async fn notify(&self, client: &mut Client, scope: &Scope, id: i64, days: i32) -> Result<()> {
         let tenant = scope.tenant();
@@ -137,37 +158,20 @@ impl DueJob {
         };
         let source: String = row.get(0);
         let receiver: Option<i64> = if source == "portal" { None } else { row.get(1) };
-        let mut handlers: Vec<i64> = [receiver, row.get(2), row.get(3)]
+        let handlers: Vec<i64> = [receiver, row.get(2), row.get(3)]
             .into_iter()
             .flatten()
             .collect();
-        if source == "portal" && handlers.is_empty() {
-            handlers = bilibi_authz::holders(
-                tx.sql(),
-                tenant,
-                REQUEST_RECEIVE,
-                bilibi_notifications::MAX_RECIPIENTS as i64,
-            )
-            .await?;
-        }
-        let mut recipients = self.notifications.eligible(&tx, &handlers).await?;
-        if source == "portal" {
-            let mut staff = Vec::new();
-            for user in recipients {
-                if self
-                    .authentication
-                    .authenticate(tx.sql(), tenant, user, String::new())
-                    .await
-                    .is_ok_and(|account| account.actor().kind() == AccountKind::Staff)
-                {
-                    staff.push(user);
-                }
-            }
-            if staff.is_empty() {
-                return tx.commit().await;
-            }
-            recipients = staff;
-        } else if recipients.is_empty() {
+        let recipients = if source == "portal" && handlers.is_empty() {
+            self.intake_staff(tx.sql(), scope).await?
+        } else if source == "portal" {
+            self.authentication
+                .live_staff(tx.sql(), scope, &handlers)
+                .await?
+        } else {
+            self.notifications.eligible(&tx, &handlers).await?
+        };
+        if recipients.is_empty() {
             return tx.rollback().await;
         }
         let company = OrganisationId::new(row.get(4)).map_err(|_| Error::Internal)?;

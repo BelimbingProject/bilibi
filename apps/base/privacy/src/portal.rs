@@ -43,7 +43,9 @@ async fn live(
     privacy: &Privacy,
     client: &(impl GenericClient + Sync),
     portal: &PortalScope,
+    session: impl std::future::Future<Output = Result<()>>,
 ) -> Result<PortalScope> {
+    session.await?;
     let sealed = PortalScope::seal(
         privacy
             .authentication
@@ -99,7 +101,13 @@ impl Privacy {
         if !(1..=PORTAL_LIST_MAX).contains(&limit) {
             return Err(Error::Invalid);
         }
-        let portal = live(self, client, portal).await?;
+        let portal = live(
+            self,
+            client,
+            portal,
+            self.sessions.check_current(client, portal.scope()),
+        )
+        .await?;
         let (tenant, person) = (portal.scope().tenant(), portal.person().get());
         let sql = format!(
             "SELECT id,kind,status,\
@@ -169,7 +177,14 @@ impl Privacy {
                 &[&tenant, &person],
             )
             .await?;
-        let portal = live(self, tx.sql(), portal).await?;
+        self.authentication.hold_customer(tx.sql(), portal).await?;
+        let portal = live(
+            self,
+            tx.sql(),
+            portal,
+            self.sessions.hold_current(tx.sql(), portal.scope()),
+        )
+        .await?;
         let scope = portal.scope();
         self.parties
             .person(tx.sql(), scope, portal.person())

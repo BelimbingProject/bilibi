@@ -117,6 +117,7 @@ pub struct Privacy {
     independent: Arc<bilibi_database::Independent>,
     settings: Arc<bilibi_settings::Settings>,
     authentication: Arc<bilibi_tenancy::Authentication>,
+    sessions: Arc<bilibi_session::Sessions>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
     issuer: Issuer,
@@ -428,6 +429,7 @@ fn build(services: &bilibi_module_registry::Services) -> RegistryResult<Privacy>
         independent: services.get(bilibi_database::INDEPENDENT)?,
         settings: services.get("base/settings.store")?,
         authentication: services.get("base/tenancy.authentication")?,
+        sessions: services.get("base/session.sessions")?,
         parties,
         artifacts: services.get("base/artifacts.store")?,
         issuer,
@@ -440,7 +442,7 @@ inventory::submit! {
     Module {
         id: "base/privacy", layer: Layer::Base,
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/party_ids", "base/personal_data",
-            "base/audit", "base/workflow", "base/queue", "base/step_up", "base/settings", "base/artifacts", "base/agent_api", "base/ui", "base/menu", "base/datetime", "base/locale", "base/notifications", "base/schedule"],
+            "base/audit", "base/workflow", "base/queue", "base/step_up", "base/settings", "base/artifacts", "base/agent_api", "base/ui", "base/menu", "base/datetime", "base/locale", "base/notifications", "base/schedule", "base/session"],
         migrations: &[
             ("base-privacy-001-holds", include_str!("../migrations/001-holds.sql")),
             ("base-privacy-002-requests", include_str!("../migrations/002-requests.sql")),

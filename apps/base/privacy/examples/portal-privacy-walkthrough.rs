@@ -26,7 +26,7 @@ use bilibi_privacy::{
     Privacy, RequestKind, PORTAL_DAILY_LIMIT, PORTAL_REQUEST, SERVICE, STEP_UP_ERASURE,
 };
 use bilibi_settings::{Settings, Target};
-use bilibi_tenancy::{Authentication, PortalScope, Scope};
+use bilibi_tenancy::{PortalScope, Scope};
 use serde_json::json;
 use std::time::Duration;
 
@@ -36,6 +36,7 @@ mod authenticator;
 pub mod erasure_approval;
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
+const PORTAL_PASSWORD: &str = "Portal-Password-123!";
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -70,7 +71,7 @@ async fn create_customer(
             &NewCustomer {
                 name,
                 email,
-                password: "Portal-Password-123!",
+                password: PORTAL_PASSWORD,
                 person: PersonId::new(person_id)?,
                 affiliation: None,
             },
@@ -80,12 +81,23 @@ async fn create_customer(
     Ok(user_id)
 }
 
-async fn seal(auth: &Authentication, db: &mut Db, user_id: i64) -> AnyResult<PortalScope> {
-    let client = db.get().await?;
-    let scope = auth
-        .authenticate(&**client, 1, user_id, String::new())
+async fn sign_in(
+    app: &bilibi_web::App,
+    db: &mut Db,
+    tenant: i64,
+    email: &str,
+) -> AnyResult<(bilibi_core::user::Login, PortalScope)> {
+    let login = app
+        .user
+        .portal_login(db, tenant, email, PORTAL_PASSWORD)
         .await?;
-    Ok(PortalScope::seal(scope)?)
+    assert!(!login.pending);
+    let scope = app
+        .security
+        .sessions
+        .check_portal(&**db.get().await?, &login.token)
+        .await?;
+    Ok((login, PortalScope::seal(scope)?))
 }
 
 #[tokio::main]
@@ -120,9 +132,6 @@ async fn main() -> AnyResult<()> {
     let app = bilibi_web::App::new(&pool, "http://localhost:4392")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
-    let auth = app
-        .services
-        .get::<Authentication>("base/tenancy.authentication")?;
     let privacy = app.services.get::<Privacy>(SERVICE)?;
     let boundary = app
         .services
@@ -161,8 +170,10 @@ async fn main() -> AnyResult<()> {
     )
     .await?;
 
-    let c1 = seal(&auth, db, c1_user).await?;
-    let c2 = seal(&auth, db, c2_user).await?;
+    let (_, c1) = sign_in(&app, db, admin.tenant(), "privacy.c1@example.test").await?;
+    let (c2_login, c2) = sign_in(&app, db, admin.tenant(), "privacy.c2@example.test").await?;
+    assert_eq!(c1.scope().user(), c1_user);
+    assert_eq!(c2.scope().user(), c2_user);
 
     // 1. Unauthorized customer (before portal_customer role) is refused.
     {
@@ -245,6 +256,18 @@ async fn main() -> AnyResult<()> {
                 .await,
             Err(Error::Refused(_))
         ));
+        let observer = bilibi_walkthrough_fixture::checking().await?;
+        let locked = observer
+            .query_one(
+                "SELECT id FROM users WHERE tenant_id=$1 AND id=$2 FOR UPDATE NOWAIT",
+                &[&admin.tenant(), &c1_user],
+            )
+            .await
+            .expect_err("submission must hold the customer's account row");
+        assert_eq!(
+            locked.code(),
+            Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE)
+        );
         tx.commit().await?;
         request
     };
@@ -361,6 +384,21 @@ async fn main() -> AnyResult<()> {
             .portal_submit(client, &c2, RequestKind::Portability)
             .await?;
         assert_eq!(c2_req.kind, RequestKind::Portability);
+        client
+            .execute(
+                "UPDATE users SET status='suspended' WHERE tenant_id=$1 AND id=7",
+                &[&admin.tenant()],
+            )
+            .await?;
+        client
+            .execute(
+                "UPDATE base_privacy_requests
+                 SET status='verified', verified_by=7, verified_at=clock_timestamp(),
+                     verification='Identity checked', due_at=clock_timestamp()+interval '1 day'
+                 WHERE tenant_id=$1 AND id=$2",
+                &[&admin.tenant(), &c2_req.id],
+            )
+            .await?;
 
         client
             .execute(
@@ -398,6 +436,23 @@ async fn main() -> AnyResult<()> {
         c1_user,
     )
     .await?;
+
+    app.user
+        .portal_logout(db, &c2_login.token, &c2_login.csrf)
+        .await?;
+    {
+        let client = db.get_mut().await?;
+        assert!(matches!(
+            privacy.portal_requests(&**client, &c2, 20).await,
+            Err(Error::Unauthorized)
+        ));
+        assert!(matches!(
+            privacy
+                .portal_submit(client, &c2, RequestKind::Access)
+                .await,
+            Err(Error::Unauthorized)
+        ));
+    }
 
     let verified = {
         let client = db.get_mut().await?;
@@ -556,6 +611,17 @@ async fn check_due_notice(
         .collect();
     assert!(recipients.contains(&admin.user()));
     assert!(!recipients.contains(&customer));
+    let actions: i64 = client
+        .query_one(
+            "SELECT count(*) FROM base_audit_actions WHERE tenant_id=$1 AND event='privacy.request.due_notice'",
+            &[&admin.tenant()],
+        )
+        .await?
+        .get(0);
+    assert_eq!(
+        actions, 1,
+        "only the request with recipients records a due notice"
+    );
     println!("ok   unclaimed portal request notifies staff intake and excludes the customer");
     Ok(())
 }

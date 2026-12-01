@@ -37,7 +37,7 @@ a row lock while deciding whether renewal is due; a revocation between lookup
 and renewal is refused. Expiry is enforced during authentication and never
 depends on the cleanup job.
 
-`hold_current(tx, scope)` rechecks the non-impersonated staff browser session sealed in the scope, including its holder, CSRF, and idle and absolute expiry. It holds the session row against revocation and identity switches until the transaction ends. The caller rechecks account standing separately.
+`check_current(client, scope)` rechecks the staff or customer browser session sealed in the scope, including its holder, CSRF, and idle and absolute expiry. `hold_current(tx, scope)` makes the same check and holds the session row against revocation and identity switches until the transaction ends. Callers recheck account standing separately.
 
 The idle lifetime and the renewal throttle are the operator settings
 `session.lifetime_minutes` (default 120) and
