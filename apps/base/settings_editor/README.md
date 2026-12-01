@@ -8,7 +8,7 @@
 
 ## Operator agent operations
 
-Operators with `base.settings.global.manage` can inspect and change global, tenant-default, and authorized company settings over AI Connect (`base/settings_editor.operator`):
+Operators with `base.settings.global.manage` can inspect and change global, tenant-default, and authorized company settings over AI Connect (guide `base.settings_editor.operator`):
 
 | Operation | Capability | Behaviour |
 |---|---|---|
