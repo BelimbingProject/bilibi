@@ -4,6 +4,7 @@
 //! are delivered through the durable outbox.
 mod approval;
 mod approval_contract;
+mod approval_email;
 mod approval_policy;
 mod approval_reads;
 mod approval_store;
@@ -28,6 +29,7 @@ pub use approval_contract::{
     approval_recall_schema, approval_review_schema, approval_revoke_schema, ApprovalContract,
     ApprovalContractKind,
 };
+pub use approval_email::{EMAIL_NOTIFICATIONS, EMAIL_TEMPLATE};
 pub use approval_policy::{
     ApprovalComparison, ApprovalCondition, ApprovalFact, ApprovalFactKind, ApprovalMode,
     ApprovalPolicy, ApprovalRule, ApprovalSeat, ApprovalSelector, ApprovalStage,
@@ -155,7 +157,7 @@ pub trait SubjectAdapter: Send + Sync {
 
 inventory::submit! { bilibi_module_registry::Module {
     id:"base/workflow",layer:bilibi_module_registry::Layer::Base,
-    dependencies:&["base/module_registry","base/database","base/audit","base/authz","base/tenancy","base/queue","base/schedule","base/settings","base/ui","base/locale","base/datetime","base/notifications","base/principal_directory","base/step_up","base/agent_api","base/system"],
+    dependencies:&["base/module_registry","base/database","base/audit","base/authz","base/tenancy","base/queue","base/schedule","base/settings","base/ui","base/locale","base/datetime","base/notifications","base/principal_directory","base/step_up","base/agent_api","base/system","base/mail","base/party_ids","base/templates"],
     migrations:&[("workflow-001-status-kernel",include_str!("../migrations/001-status.sql")),
         ("workflow-002-process-graphs",include_str!("../migrations/002-process.sql")),
         ("workflow-003-human-actions",include_str!("../migrations/003-human-actions.sql")),
@@ -166,10 +168,21 @@ inventory::submit! { bilibi_module_registry::Module {
         ("base-workflow-008-maintenance-bounds",include_str!("../migrations/008-maintenance-bounds.sql")),
         ("base-workflow-009-outbox-failure",include_str!("../migrations/009-outbox-failure.sql"))],
     services:&[bilibi_module_registry::Service {id:"base/workflow.engine",factory:|services| {
+        let origin = std::env::var("APP_ORIGIN")
+            .unwrap_or_else(|_| "http://localhost:3000".into())
+            .trim_end_matches('/')
+            .to_owned();
         Ok(Arc::new(Engine::new(
             services.get("base/database.mutations")?, services.get("base/tenancy.authentication")?,
             Registry::from_inventory()?, services.get("base/queue.store")?,
-        ).with_approval_services(services.get("base/settings.store")?, services.get("base/notifications.sink")?, services.get("base/step_up.gate")?)))
+        ).with_approval_services(services.get("base/settings.store")?, services.get("base/notifications.sink")?, services.get("base/step_up.gate")?)
+        .with_approval_email(approval_email::MailerServices {
+            mailer: services.get(bilibi_mail::SERVICE)?,
+            templates: services.get(bilibi_templates::SERVICE)?,
+            locales: services.get("base/locale.locales")?,
+            background: services.get(bilibi_database::BACKGROUND)?,
+            origin,
+        })))
     }}, bilibi_module_registry::Service {id:seeds::FLOW_SEEDS,factory:|services| {
         Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(seeds::FlowSeeds {
             registry: services.get::<Engine>("base/workflow.engine")?.registry.clone(),
@@ -191,6 +204,7 @@ inventory::submit! { bilibi_module_registry::Module {
     }},bilibi_module_registry::Service{id:"base/workflow.approval-reads",factory:|services|{
         let engine: Arc<Engine> = services.get("base/workflow.engine")?;
         approval_reads::bind(engine.clone())?;
+        approval_email::bind(engine.clone())?;
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(Arc::new(approval_reads::ApprovalTodos(engine)))?;
         Ok(Arc::new(()))
     }},bilibi_module_registry::Service{id:"base/workflow.approval-pages",factory:|services|{

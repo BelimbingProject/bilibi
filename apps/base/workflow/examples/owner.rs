@@ -225,6 +225,7 @@ async fn main() -> Result<()> {
         }
         "proof-maintenance" => reference::proofs::maintenance(db, &engine, &scope).await?,
         "proof-bell" => reference::proofs::bell(db, &services, &engine, &scope).await?,
+        "proof-email" => reference::proofs::email(db, &services, &engine, &scope).await?,
         "maintenance" => println!(
             "maintenance={:?}",
             engine.maintain_workflows(db, &scope, 100, 30).await?

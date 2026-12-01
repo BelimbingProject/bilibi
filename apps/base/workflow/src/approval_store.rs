@@ -17,9 +17,10 @@ use tokio_postgres::{Row, Transaction};
 #[derive(Default)]
 pub(crate) struct Services {
     bindings: Mutex<Bindings>,
-    settings: Option<Arc<bilibi_settings::Settings>>,
+    pub(crate) settings: Option<Arc<bilibi_settings::Settings>>,
     notices: Option<Arc<bilibi_notifications::NotificationBoundary>>,
     step_up: Option<Arc<bilibi_step_up::StepUp>>,
+    pub(crate) email: Option<crate::approval_email::MailerServices>,
 }
 #[derive(Default)]
 struct Bindings {
@@ -183,6 +184,15 @@ impl Engine {
             step_up: Some(step_up),
             ..Services::default()
         });
+        self
+    }
+    pub(crate) fn with_approval_email(
+        mut self,
+        email: crate::approval_email::MailerServices,
+    ) -> Self {
+        if let Some(services) = Arc::get_mut(&mut self.approval) {
+            services.email = Some(email);
+        }
         self
     }
     /// Only the declared owner may bind its case, before readiness. No service
@@ -1840,6 +1850,18 @@ impl Engine {
                             .url(format!("/workflow/approvals/{id}")),
                     )
                     .await?;
+                self.schedule_approval_emails(
+                    &mut tx,
+                    crate::approval_email::EmailNotice {
+                        tenant,
+                        company: facts.company,
+                        request_id: id,
+                        request_label: facts.label.clone(),
+                        stage_label: stage.label.clone(),
+                        reason: Some("Approval responsibility changed.".into()),
+                        recipients: routed.clone(),
+                    },
+                );
             }
         }
         let saved = request(
@@ -1911,6 +1933,22 @@ impl Engine {
                             .icon("check"),
                     )
                     .await?;
+                self.schedule_approval_emails(
+                    &mut tx,
+                    crate::approval_email::EmailNotice {
+                        tenant,
+                        company: facts.company,
+                        request_id: id,
+                        request_label: facts.label.clone(),
+                        stage_label: stage.label.clone(),
+                        reason: Some(if escalate {
+                            "This approval was escalated to you.".into()
+                        } else {
+                            "Reminder: this approval is waiting for your decision.".into()
+                        }),
+                        recipients,
+                    },
+                );
             }
         }
         tx.commit().await
@@ -2135,6 +2173,7 @@ impl Engine {
         recipients.dedup();
         recipients.truncate(bilibi_notifications::MAX_RECIPIENTS);
         let tenant = scope.tenant();
+        let stage_label = stage.label.clone();
         let stage = stage.key.clone();
         let routing = saved.routing_version;
         let route_scope = scope.clone();
@@ -2160,6 +2199,18 @@ impl Engine {
                         .icon("check"),
                 )
                 .await?;
+            self.schedule_approval_emails(
+                tx,
+                crate::approval_email::EmailNotice {
+                    tenant,
+                    company: facts.company,
+                    request_id: id,
+                    request_label: facts.label.clone(),
+                    stage_label,
+                    reason: None,
+                    recipients,
+                },
+            );
         }
         Ok(())
     }

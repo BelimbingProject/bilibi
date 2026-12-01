@@ -290,5 +290,453 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
             if list.more { "+" } else { "" },
             list.items.len()
         ),
+    )?;
+    email(db, services, engine, scope).await
+}
+
+/// Approval email notifications respect tenant mail config, notification
+/// preferences and every existing approval guard (authenticated identity,
+/// self-approval refusal, required rejection reason, and audit trail).
+pub async fn email(db: &mut Db, services: &Services, engine: &Engine, scope: &Scope) -> Result<()> {
+    let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
+    let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
+    let settings = services.get::<bilibi_base::settings::Settings>("base/settings.store")?;
+    let mailer = services.get::<bilibi_mail::Mailer>(bilibi_mail::SERVICE)?;
+    let registry = services.get::<bilibi_base::agent_api::Registry>("base/agent_api.registry")?;
+    let plans = services.get::<bilibi_base::agent_api::plans::Plans>("base/agent_api.plans")?;
+    let contracts = services.get::<bilibi_base::agent_api::page::PageContracts>(
+        bilibi_base::agent_api::page::SERVICE,
+    )?;
+    let Some(mailbox) = mailer.dev_mailbox() else {
+        return Err(Error::refused(
+            "proof-email expects the development mailbox (unset MAIL_HOST)",
+        ));
+    };
+    let origin = std::env::var("APP_ORIGIN")
+        .unwrap_or_else(|_| "http://localhost:3000".into())
+        .trim_end_matches('/')
+        .to_owned();
+    let existing = || -> std::collections::BTreeSet<String> {
+        mailbox
+            .entries()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect()
+    };
+
+    // Development instance role allows dev-mailbox delivery; default setting is off.
+    let preparer = {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                scope.mutation_context("reference.approval.email_setup"),
+            )
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                scope,
+                bilibi_base::settings::Target::Global,
+                "instance.role",
+                serde_json::json!("development"),
+            )
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                scope,
+                bilibi_base::settings::Target::Tenant,
+                bilibi_mail::SENDER_NAME,
+                serde_json::json!("Workflow Proof"),
+            )
+            .await?;
+        tx.commit().await?;
+        let client = db.get().await?;
+        authentication
+            .authenticate_session(&**client, scope.tenant(), 1, None, None, String::new())
+            .await?
+    };
+    db.release();
+
+    // 1. Default off: submitting record 15 sends no email.
+    let before_off = existing();
+    let req_off = {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                preparer.mutation_context("reference.approval.submitted"),
+            )
+            .await?;
+        let req_id = engine
+            .submit_approval_in(
+                &mut tx,
+                &preparer,
+                super::APPROVAL_CASE.key,
+                15,
+                "reference:15:email-off",
+                None,
+            )
+            .await?;
+        tx.commit().await?;
+        req_id
+    };
+    db.release();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let after_off = existing();
+    let off_new = after_off.difference(&before_off).count();
+    check(
+        off_new == 0,
+        &format!("default-off sent {off_new} emails for request {req_off}"),
+    )?;
+
+    // 2. Enable tenant approval emails and verify Agent API read reports effective=true.
+    {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                scope.mutation_context("reference.approval.email_enable"),
+            )
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                scope,
+                bilibi_base::settings::Target::Tenant,
+                bilibi_workflow::EMAIL_NOTIFICATIONS,
+                serde_json::json!(true),
+            )
+            .await?;
+        tx.commit().await?;
+    }
+    db.release();
+    let pref = registry
+        .read(
+            db,
+            scope,
+            "base.workflow.approvals.email_preference.read",
+            &serde_json::json!({}),
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    check(
+        pref["result"]["mode"] == "default"
+            && pref["result"]["effective"] == true
+            && pref["result"]["workspace_default"] == true,
+        &format!("agent preference read reports {pref}"),
+    )?;
+
+    // 3. Submit record 16: assigned approver receives email with direct signed-in link.
+    let before_on = existing();
+    let req_on = {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                preparer.mutation_context("reference.approval.submitted"),
+            )
+            .await?;
+        let req_id = engine
+            .submit_approval_in(
+                &mut tx,
+                &preparer,
+                super::APPROVAL_CASE.key,
+                16,
+                "reference:16:email-on",
+                None,
+            )
+            .await?;
+        tx.commit().await?;
+        req_id
+    };
+    db.release();
+    let expected_link = format!("{origin}/workflow/approvals/{req_on}");
+    let started = Instant::now();
+    let mut matched = None;
+    while started.elapsed() < Duration::from_secs(5) {
+        for entry in mailbox.entries().unwrap_or_default() {
+            if before_on.contains(&entry.id) {
+                continue;
+            }
+            if let Ok(raw) = mailbox.read(&entry.id) {
+                if raw.contains(&expected_link) {
+                    if let Ok(parsed) =
+                        bilibi_mail::parse(raw.as_bytes(), &bilibi_mail::ParseLimits::default())
+                    {
+                        if parsed
+                            .to
+                            .iter()
+                            .any(|addr| addr.email.eq_ignore_ascii_case(&scope.email))
+                        {
+                            matched = Some(parsed);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if matched.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let parsed = matched.ok_or(Error::NotFound)?;
+    let from_matches = parsed
+        .from
+        .iter()
+        .any(|addr| addr.name.as_deref() == Some("Workflow Proof"));
+    let to_approver = parsed
+        .to
+        .iter()
+        .any(|addr| addr.email.eq_ignore_ascii_case(&scope.email));
+    let preparer_emailed = mailbox
+        .entries()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| !before_on.contains(&entry.id))
+        .any(|entry| {
+            mailbox.read(&entry.id).is_ok_and(|raw| {
+                raw.contains(&expected_link)
+                    && bilibi_mail::parse(raw.as_bytes(), &bilibi_mail::ParseLimits::default())
+                        .is_ok_and(|mail| {
+                            mail.to
+                                .iter()
+                                .any(|addr| addr.email.eq_ignore_ascii_case(&preparer.email))
+                        })
+            })
+        });
+    let not_to_preparer = !preparer_emailed;
+    let plain = parsed.text.as_deref().unwrap_or_default();
+    let html = parsed.html.as_deref().unwrap_or_default();
+    check(
+        from_matches
+            && to_approver
+            && not_to_preparer
+            && parsed
+                .subject
+                .as_deref()
+                .is_some_and(|subject| subject.starts_with("Approval needed:"))
+            && plain.contains(&expected_link)
+            && html.contains(&expected_link),
+        &format!(
+            "emailed approver with tenant sender and direct link {expected_link} (from={from_matches} to={to_approver} not_preparer={not_to_preparer})"
+        ),
+    )?;
+
+    // 4. Per-account opt-out through the page/agent contract suppresses email for record 17.
+    struct ProofAuthority(Scope);
+    impl bilibi_base::agent_api::plans::PlanAuthority for ProofAuthority {
+        fn verify<'a>(
+            &'a self,
+            _tx: &'a tokio_postgres::Transaction<'_>,
+        ) -> bilibi_tenancy::ProofFuture<'a, bilibi_base::agent_api::plans::PlanIdentity> {
+            let scope = self.0.clone();
+            Box::pin(async move {
+                Ok(bilibi_base::agent_api::plans::PlanIdentity {
+                    scope,
+                    credential_binding: "walkthrough-proof".into(),
+                })
+            })
+        }
+    }
+    let permit = contracts.permit("base/workflow.approval-pages", "email_preference");
+    check(
+        matches!(
+            permit,
+            bilibi_database::page_write::Permit::Contracts(ref keys)
+                if keys.as_slice() == ["base.workflow.approvals.email_preference.set"]
+        ),
+        "approval page declares email_preference write contract",
+    )?;
+    let updated = plans
+        .submit(
+            db,
+            scope,
+            &ProofAuthority(scope.clone()),
+            &bilibi_base::agent_api::plans::PlannedOperation {
+                key: "base.workflow.approvals.email_preference.set".into(),
+                input: serde_json::json!({"mode": "off"}),
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    check(
+        updated["result"]["mode"] == "off" && updated["result"]["effective"] == false,
+        &format!("per-account opt-out saved: {updated}"),
+    )?;
+    // Impersonator cannot change another person's email preference.
+    let impersonated = {
+        let client = db.get().await?;
+        authentication
+            .authenticate_session(
+                &**client,
+                scope.tenant(),
+                scope.user(),
+                Some(1),
+                None,
+                String::new(),
+            )
+            .await?
+    };
+    db.release();
+    let imp_denied = plans
+        .submit(
+            db,
+            &impersonated,
+            &ProofAuthority(impersonated.clone()),
+            &bilibi_base::agent_api::plans::PlannedOperation {
+                key: "base.workflow.approvals.email_preference.set".into(),
+                input: serde_json::json!({"mode": "on"}),
+            },
+        )
+        .await
+        .is_err();
+    check(
+        imp_denied,
+        "impersonator cannot change personal email preference",
+    )?;
+
+    let before_opt_out = existing();
+    let req_opt_out = {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                preparer.mutation_context("reference.approval.submitted"),
+            )
+            .await?;
+        let req_id = engine
+            .submit_approval_in(
+                &mut tx,
+                &preparer,
+                super::APPROVAL_CASE.key,
+                17,
+                "reference:17:email-opt-out",
+                None,
+            )
+            .await?;
+        tx.commit().await?;
+        req_id
+    };
+    db.release();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let opt_out_link = format!("{origin}/workflow/approvals/{req_opt_out}");
+    let opt_out_mailed = mailbox
+        .entries()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| !before_opt_out.contains(&entry.id))
+        .any(|entry| {
+            mailbox.read(&entry.id).is_ok_and(|content| {
+                content.contains(&opt_out_link)
+                    && bilibi_mail::parse(content.as_bytes(), &bilibi_mail::ParseLimits::default())
+                        .is_ok_and(|mail| {
+                            mail.to
+                                .iter()
+                                .any(|addr| addr.email.eq_ignore_ascii_case(&scope.email))
+                        })
+            })
+        });
+    check(
+        !opt_out_mailed,
+        &format!("per-account opt-out suppressed email for request {req_opt_out}"),
+    )?;
+    // Restore default preference.
+    plans
+        .submit(
+            db,
+            scope,
+            &ProofAuthority(scope.clone()),
+            &bilibi_base::agent_api::plans::PlannedOperation {
+                key: "base.workflow.approvals.email_preference.set".into(),
+                input: serde_json::json!({"mode": "default"}),
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+
+    // 5. Verify existing guards still hold when acting on the emailed request.
+    let detail = engine.approval_detail(db, scope, req_on).await?;
+    let seat = detail.seats.first().cloned().ok_or(Error::NotFound)?;
+    let stage = detail.request.stages[detail.request.stage_index]
+        .key
+        .clone();
+    // Self-approval refusal: preparer cannot decide.
+    let mut self_vote = bilibi_workflow::ActionRequest::new(
+        "reference.approval.decide",
+        format!("email-self:{req_on}"),
+        detail.subject_version,
+    );
+    self_vote.payload = serde_json::json!({
+        "request": req_on,
+        "version": detail.request.version,
+        "stage": stage,
+        "seat": seat,
+        "routing_version": detail.request.routing_version,
+        "approve": true,
+        "reason": "Self approval attempt",
+        "input": {}
+    });
+    let self_refused = matches!(
+        engine
+            .execute_action(db, &preparer, "reference.record", 16, self_vote)
+            .await,
+        Err(Error::Forbidden)
+    );
+    check(self_refused, "preparer self-approval is refused")?;
+
+    // Required rejection reason: blank reason is refused.
+    let mut blank_reject = bilibi_workflow::ActionRequest::new(
+        "reference.approval.decide",
+        format!("email-blank-reject:{req_on}"),
+        detail.subject_version,
+    );
+    blank_reject.payload = serde_json::json!({
+        "request": req_on,
+        "version": detail.request.version,
+        "stage": stage,
+        "seat": seat,
+        "routing_version": detail.request.routing_version,
+        "approve": false,
+        "reason": "   ",
+        "input": {}
+    });
+    let blank_refused = matches!(
+        engine
+            .execute_action(db, scope, "reference.record", 16, blank_reject)
+            .await,
+        Err(Error::Invalid)
+    );
+    check(blank_refused, "blank rejection reason is refused")?;
+
+    // Valid rejection with reason succeeds and records audit trail.
+    let mut reject = bilibi_workflow::ActionRequest::new(
+        "reference.approval.decide",
+        format!("email-reject:{req_on}"),
+        detail.subject_version,
+    );
+    reject.payload = serde_json::json!({
+        "request": req_on,
+        "version": detail.request.version,
+        "stage": stage,
+        "seat": seat,
+        "routing_version": detail.request.routing_version,
+        "approve": false,
+        "reason": "Missing supporting quote",
+        "input": {}
+    });
+    engine
+        .execute_action(db, scope, "reference.record", 16, reject)
+        .await?;
+    let history = engine.approval_history(db, scope, req_on, 0, 50).await?;
+    check(
+        history.request.state == "rejected"
+            && history.events.iter().any(|event| {
+                event["event"] == "decision" && event["detail"]["state"] == "rejected"
+            }),
+        &format!("emailed request {req_on} rejected with reason and recorded in history"),
     )
 }
