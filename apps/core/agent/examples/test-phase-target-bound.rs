@@ -1,0 +1,1929 @@
+//! Manual walkthrough of the device, consent, token, refresh, replay,
+//! revocation and PKCE flows against an explicitly supplied disposable
+//! database, run after the host's `migrate`. No test harness or
+//! assertions; every outcome is printed for inspection. Clock-dependent waits
+//! are replaced by explicit SQL time travel on the disposable rows, and each
+//! such step says so. Raw codes and tokens are never printed in full.
+use bilibi_agent::{
+    code_challenge, normalize_user_code, AgentAccess, AgentClaims, AuthorizeParams,
+    ClientRegistration, CodeExchange, Decision, OAuthError, Throttle, CLIENT_ID, SEEN_LIMIT,
+};
+use bilibi_agent_api::plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans};
+use bilibi_audit::RequestInfo;
+use bilibi_database::Db;
+use bilibi_database::{Error, Result};
+use bilibi_module_registry::Services;
+use bilibi_tenancy::{Authentication, ProofFuture, Scope};
+use bilibi_user::UserService;
+use serde_json::json;
+use std::time::{Duration, Instant, SystemTime};
+use tokio_postgres::{Client, Transaction};
+
+
+fn real_code(key: &str, offset: i64) -> String {
+    let program = "import base64,hashlib,hmac,struct,sys,time; k=base64.b32decode(sys.argv[1]+'='*((-len(sys.argv[1]))%8)); n=int(time.time())//30+int(sys.argv[2]); d=hmac.new(k,struct.pack('>Q',n),hashlib.sha1).digest(); i=d[-1]&15; print('%06d'%((int.from_bytes(d[i:i+4],'big')&0x7fffffff)%1000000))";
+    let out = std::process::Command::new("python3").args(["-c", program, &key.replace(' ', ""), &offset.to_string()]).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+struct WalkthroughFactor;
+impl bilibi_step_up::Provider for WalkthroughFactor {
+    fn enrolled<'a>(
+        &'a self,
+        _: &'a dyn bilibi_tenancy::ProofClient,
+        account: bilibi_step_up::FactorAccount,
+    ) -> ProofFuture<'a, bool> {
+        Box::pin(async move { Ok(account.tenant() == 1 && account.user() == 1) })
+    }
+    fn start<'a>(
+        &'a self,
+        _: &'a Scope,
+        _: bilibi_step_up::Purpose<'a>,
+    ) -> ProofFuture<'a, bilibi_step_up::Challenge> {
+        Box::pin(async {
+            Ok(bilibi_step_up::Challenge {
+                availability: bilibi_step_up::Availability::Ready,
+                masked_destination: None,
+                retry_after_seconds: None,
+            })
+        })
+    }
+    fn spend<'a>(
+        &'a self,
+        _: &'a Scope,
+        code: &'a str,
+        _: bilibi_step_up::Purpose<'a>,
+    ) -> ProofFuture<'a, bilibi_step_up::Spent> {
+        Box::pin(async move {
+            Ok(if code == "123456" {
+                bilibi_step_up::Spent::Accepted
+            } else {
+                bilibi_step_up::Spent::Rejected
+            })
+        })
+    }
+    fn prompt<'a>(&'a self, _: &'a Scope, _: &'a str) -> ProofFuture<'a, String> {
+        Box::pin(async { Ok("/walkthrough".into()) })
+    }
+    fn setup<'a>(&'a self, _: &'a Scope, _: &'a str) -> ProofFuture<'a, String> {
+        Box::pin(async { Ok("/walkthrough".into()) })
+    }
+    fn lifecycle<'a>(
+        &'a self,
+        _: &'a Transaction<'_>,
+        _: bilibi_step_up::FactorAccount,
+        _: bilibi_step_up::Lifecycle,
+    ) -> ProofFuture<'a, Vec<bilibi_database::Change>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+struct AgentPlan<'a> {
+    grants: &'a AgentAccess,
+    claims: &'a AgentClaims,
+}
+impl PlanAuthority for AgentPlan<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self
+                .grants
+                .prove(tx, self.claims, true, "workplace-proof", None)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => error,
+                    _ => Error::Unauthorized,
+                })?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("agent-connection:{}", self.claims.connection),
+            })
+        })
+    }
+}
+fn reference_operation(value: i64, version: i64) -> PlannedOperation {
+    PlannedOperation {
+        key: "base.agent_api.reference.write".into(),
+        input: json!({"value":value,"expected_version":version}),
+    }
+}
+fn outcome<T>(result: &std::result::Result<T, OAuthError>) -> String {
+    match result {
+        Ok(_) => "ok".into(),
+        Err(error) => format!("refused: {error}"),
+    }
+}
+/// A fixed-width hint that proves a value changed without revealing it.
+fn hint(value: &str) -> String {
+    format!("{}…({} chars)", &value[..6], value.len())
+}
+async fn stored_plaintext(client: &Client, table: &str, raw: &str) -> Result<bool> {
+    let sql =
+        format!("SELECT coalesce(bool_or(t::text LIKE '%' || $1 || '%'), false) FROM {table} t");
+    Ok(client.query_one(&sql, &[&raw]).await?.get(0))
+}
+async fn connection_state(client: &Client, id: i64) -> Result<String> {
+    let row = client
+        .query_one(
+            "SELECT revoked_at IS NOT NULL, expires_at>now(), (SELECT count(*) FROM core_agent_tokens WHERE connection_id=$1), (SELECT count(*) FROM core_agent_tokens WHERE connection_id=$1 AND used_at IS NOT NULL) FROM core_agent_connections WHERE id=$2",
+            &[&id, &id],
+        )
+        .await?;
+    Ok(format!(
+        "revoked={} unexpired={} tokens={} spent={}",
+        row.get::<_, bool>(0),
+        row.get::<_, bool>(1),
+        row.get::<_, i64>(2),
+        row.get::<_, i64>(3)
+    ))
+}
+/// One approved device connection, polled after its receipt is due.
+async fn connect(
+    db: &mut Db,
+    grants: &AgentAccess,
+    actor: &Scope,
+    label: &str,
+) -> std::result::Result<(i64, bilibi_agent::TokenResponse), OAuthError> {
+    let start = grants.start_device(db, CLIENT_ID, label).await?;
+    grants
+        .decide(db, actor, &start.user_code, Decision::Approve)
+        .await?;
+    // Time travel: the client is allowed to poll now.
+    db.get()
+        .await
+        .map_err(Error::from)?
+        .execute(
+            "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
+            &[],
+        )
+        .await
+        .map_err(Error::from)?;
+    let tokens = grants.exchange(db, CLIENT_ID, &start.device_code).await?;
+    let id: i64 = db
+        .get()
+        .await
+        .map_err(Error::from)?
+        .query_one(
+            "SELECT max(id) FROM core_agent_connections WHERE agent_id=$1",
+            &[&label],
+        )
+        .await
+        .map_err(Error::from)?
+        .get(0);
+    Ok((id, tokens))
+}
+/// The session row a browser sign-in writes (its id the token's digest); a
+/// credential reset ends it.
+async fn sign_in_session(client: &Client, tenant: i64, user: i64) -> Result<()> {
+    let id = bilibi_base::session::session_id(&format!("walkthrough-{tenant}-{user}"));
+    client
+        .execute(
+            "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,$2,$3,'walkthrough',now()+interval '24 hours','portable') ON CONFLICT (id) DO NOTHING",
+            &[&id, &tenant, &user],
+        )
+        .await?;
+    Ok(())
+}
+#[tokio::main]
+async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    if [
+        bilibi_tenancy::AgentPermission::Review.label(),
+        bilibi_tenancy::AgentPermission::SkipReview.label(),
+        bilibi_tenancy::AgentPermission::Full.label(),
+    ] != ["Ask before saving", "Save without asking", "Full access"]
+    {
+        return Err(Error::Internal.into());
+    }
+    // The explicit opt-in protects normal development data from fixture writes.
+    if std::env::var("BILIBI_DISPOSABLE_AGENT_ACCESS_DEMO").as_deref() != Ok("yes") {
+        return Err(Error::Invalid.into());
+    }
+    bilibi_base::link();
+    bilibi_core::link();
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let modules = bilibi_module_registry::discover()?;
+    bilibi_database::migrate(db, &modules).await?;
+    let mut services = Services::default();
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
+    services.provide(
+        "bootstrap.composition",
+        std::sync::Arc::new(bilibi_web::composition()),
+    )?;
+    services.install(&modules)?;
+    let grants = services.get::<AgentAccess>("core/agent.grants")?;
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let companies =
+        services.get::<bilibi_core::company::CompanyService>(bilibi_core::company::SERVICE)?;
+    let users = services.get::<UserService>("core/user.accounts")?;
+    let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
+    let client = db.get().await?;
+    // Approving a connection ties it to a real browser session, so give each
+    // stand-in login the session row its sign-in would have written.
+    for (tenant, user) in [(1_i64, 1_i64), (1, 3), (1, 4), (1, 6), (2, 5)] {
+        sign_in_session(client, tenant, user).await?;
+    }
+    let actor = authentication
+        .authenticate(&**client, 1, 1, "walkthrough".into())
+        .await?;
+    let other = authentication
+        .authenticate(&**client, 2, 5, "walkthrough".into())
+        .await?;
+    // Reset only this module's disposable rows so reruns are readable.
+    client
+        .batch_execute("DELETE FROM core_agent_devices; DELETE FROM core_agent_connections;")
+        .await?;
+    println!("== device authorization ==");
+    println!(
+        "unknown client:   {}",
+        outcome(&grants.start_device(db, "other-client", "codex").await)
+    );
+    println!(
+        "blank agent id:   {}",
+        outcome(&grants.start_device(db, CLIENT_ID, "   ").await)
+    );
+    let start = grants.start_device(db, CLIENT_ID, "Codex CLI").await?;
+    println!(
+        "started:          user_code={} device_code={} expires_in={} interval={}",
+        start.user_code,
+        hint(&start.device_code),
+        start.expires_in,
+        start.interval
+    );
+    println!(
+        "normalized input: {:?} -> {:?}",
+        format!(" {} ", start.user_code.to_lowercase().replace('-', "")),
+        normalize_user_code(&format!(
+            " {} ",
+            start.user_code.to_lowercase().replace('-', "")
+        ))
+    );
+    println!(
+        "first poll:       {}",
+        outcome(&grants.exchange(db, CLIENT_ID, &start.device_code).await)
+    );
+    println!(
+        "early poll:       {}",
+        outcome(&grants.exchange(db, CLIENT_ID, &start.device_code).await)
+    );
+    println!(
+        "early poll again: {}",
+        outcome(&grants.exchange(db, CLIENT_ID, &start.device_code).await)
+    );
+    let interval: i32 = db
+        .get()
+        .await?
+        .query_one("SELECT interval FROM core_agent_devices", &[])
+        .await?
+        .get(0);
+    println!("poll interval after two early polls: {interval}s (5 + 5 + 5)");
+    println!(
+        "unknown code:     {}",
+        outcome(&grants.device(db, &actor, "ZZZZ-ZZZZ").await)
+    );
+    let review = grants.device(db, &actor, &start.user_code).await?;
+    println!(
+        "review:           agent_id={:?} receipt ends in {}s",
+        review.agent_id,
+        review
+            .expires_at
+            .duration_since(SystemTime::now())
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    );
+    println!(
+        "approve:          {}",
+        outcome(
+            &grants
+                .decide(db, &actor, &start.user_code, Decision::Approve)
+                .await
+        )
+    );
+    println!(
+        "approve again:    {}",
+        outcome(
+            &grants
+                .decide(db, &actor, &start.user_code, Decision::Approve)
+                .await
+        )
+    );
+    println!(
+        "poll before due:  {}",
+        outcome(&grants.exchange(db, CLIENT_ID, &start.device_code).await)
+    );
+    println!("time travel: next_poll_at = now()");
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
+            &[],
+        )
+        .await?;
+    let tokens = grants.exchange(db, CLIENT_ID, &start.device_code).await?;
+    println!(
+        "redeemed:         access={} refresh={} token_type={} expires_in={} scope={:?}",
+        hint(&tokens.access_token),
+        hint(&tokens.refresh_token),
+        tokens.token_type,
+        tokens.expires_in,
+        tokens.scope
+    );
+    println!(
+        "redeem again:     {}",
+        outcome(&grants.exchange(db, CLIENT_ID, &start.device_code).await)
+    );
+    let device_row = db.get().await?.query_one("SELECT status, octet_length(device_hash), octet_length(user_hash) FROM core_agent_devices", &[]).await?;
+    println!(
+        "receipt row:      status={} device_hash={} bytes user_hash={} bytes",
+        device_row.get::<_, String>(0),
+        device_row.get::<_, i32>(1),
+        device_row.get::<_, i32>(2)
+    );
+    println!(
+        "raw device code in any device row: {}",
+        stored_plaintext(&**db.get().await?, "core_agent_devices", &start.device_code).await?
+    );
+    println!(
+        "raw access token in any token row: {}",
+        stored_plaintext(
+            &**db.get().await?,
+            "core_agent_tokens",
+            &tokens.access_token
+        )
+        .await?
+    );
+    let connection_id: i64 = db
+        .get()
+        .await?
+        .query_one("SELECT max(id) FROM core_agent_connections", &[])
+        .await?
+        .get(0);
+    println!(
+        "connection {connection_id}: {}",
+        connection_state(&**db.get().await?, connection_id).await?
+    );
+
+    println!("\n== bearer authentication ==");
+    let claims = grants.authenticate(db, &tokens.access_token, None).await?;
+    println!(
+        "valid token:      connection={} tenant={} user={} organisation={:?} person={:?}",
+        claims.connection, claims.tenant, claims.user, claims.organisation, claims.person
+    );
+    db.get().await?.batch_execute(
+        "INSERT INTO users(id,tenant_id,identity_id,name) VALUES(9001,2,1,'Ada Manager') ON CONFLICT DO NOTHING;
+         INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',2,'tenant',2,'{\"core.user.sign_in\":\"on\"}',false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value;"
+    ).await?;
+    db.release();
+    let enrollment = users.begin_two_factor(db, &actor, bilibi_walkthrough_fixture::PASSWORD).await.map_err(|_| Error::Invalid)?;
+    users.confirm_two_factor(db, &actor, &real_code(&enrollment.key, -1)).await.map_err(|_| Error::Invalid)?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "production").await?;
+    db.get().await?.execute(
+        "UPDATE core_agent_connections SET enabled_session_id=$2,permission_level='full' WHERE id=$1",
+        &[&connection_id, &bilibi_base::session::session_id("walkthrough-1-1")],
+    ).await?;
+    let mut full_claims = claims.clone();
+    full_claims.enabled_session = Some(bilibi_base::session::session_id("walkthrough-1-1"));
+    let authority = AgentPlan {
+        grants: &grants,
+        claims: &full_claims,
+    };
+    let full_scope = grants.seal(db, &full_claims, "tenant-factor", None).await?;
+    if full_scope.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=1 AND role_id=1",
+            &[],
+        )
+        .await?;
+    let without_role = grants
+        .seal(db, &full_claims, "role-independent", None)
+        .await?;
+    if without_role.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get().await?.execute(
+        "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,1,1) ON CONFLICT DO NOTHING",
+        &[],
+    ).await?;
+    println!("Connection permission does not depend on role grants: true");
+    db.get().await?.execute(
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'base.agent-api.reference.update'),(1,1,'admin.user.two-factor-reset') ON CONFLICT DO NOTHING",
+        &[],
+    ).await?;
+    let version = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .map_or(0, |row| row.get(0));
+    let reviewed = [reference_operation(77, version)];
+    if plans.preview(db, &authority, &reviewed).await?["valid"] != true {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='skip_review' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    if !matches!(
+        plans
+            .commit_with_review(
+                db,
+                &full_scope,
+                &authority,
+                &reviewed,
+                CommitReview::ReviewedCard
+            )
+            .await,
+        Err(bilibi_agent_api::Error::Backend(Error::Conflict))
+    ) {
+        return Err(Error::Internal.into());
+    }
+    let unchanged = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .map_or(0, |row| row.get::<_, i64>(0));
+    if unchanged != version {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    plans
+        .commit_with_review(
+            db,
+            &full_scope,
+            &authority,
+            &reviewed,
+            CommitReview::ReviewedCard,
+        )
+        .await?;
+    println!("Reviewed commit rejects a lowered connection permission: true");
+    db.get().await?.execute(
+        "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',1,'tenant',1,$1,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
+        &[&json!({(bilibi_user::SIGN_IN): "on"})],
+    ).await?;
+    db.get().await?.execute(
+        "UPDATE sessions SET stepped_up_at=now(),step_up_used_at=now(),step_up_spent_at=NULL WHERE id=$1",
+        &[&bilibi_base::session::session_id("walkthrough-1-1")],
+    ).await?;
+    db.release();
+    let step_up = services.get::<bilibi_step_up::StepUp>(bilibi_step_up::SERVICE)?;
+    step_up
+        .require(&actor, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    let limited_scope = full_scope
+        .clone()
+        .with_agent_permission(bilibi_tenancy::AgentPermission::SkipReview);
+    if !matches!(
+        step_up
+            .require(&limited_scope, bilibi_user::SIGN_IN, "walkthrough")
+            .await,
+        Err(Error::StepUpRequired {
+            reason: "code_required",
+            ..
+        })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    db.get().await?.execute(
+        "UPDATE sessions SET stepped_up_at=now()-interval '1 hour',step_up_used_at=now()-interval '1 hour' WHERE id=$1",
+        &[&bilibi_base::session::session_id("walkthrough-1-1")],
+    ).await?;
+    db.release();
+    let browser_refusal = step_up
+        .require(&actor, bilibi_user::SIGN_IN, "walkthrough")
+        .await;
+    let agent_refusal = step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await;
+    if !matches!(
+        browser_refusal,
+        Err(Error::StepUpRequired {
+            reason: "window_expired",
+            ..
+        })
+    ) || !matches!(
+        agent_refusal,
+        Err(Error::StepUpRequired {
+            reason: "window_expired",
+            ..
+        })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    println!("Full access shares the browser's live and expired 2FA window: true");
+    step_up.register(
+        bilibi_step_up::Method::new("walkthrough.factor", "Walkthrough factor"),
+        std::sync::Arc::new(WalkthroughFactor),
+    )?;
+    let direct_code = full_scope
+        .clone()
+        .presenting_step_up("walkthrough.factor:123456");
+    step_up
+        .require(&direct_code, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    db.get().await?.execute("DELETE FROM base_step_up_agent_windows WHERE tenant_id=1 AND user_id=1 AND connection_id=$1", &[&connection_id]).await?;
+    db.release();
+    let confirmation = grants
+        .create_step_up_confirmation(db, &full_scope, bilibi_user::SIGN_IN, "window_expired", &[])
+        .await?;
+    let confirmed = grants
+        .submit_confirmation(db, &actor, &confirmation.id, "walkthrough.factor:123456")
+        .await?;
+    if confirmed.status != "confirmed" {
+        return Err(Error::Internal.into());
+    }
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    db.get().await?.execute("UPDATE base_settings SET value=$1 WHERE key='step_up.policy' AND tenant_id=1 AND scope_type='tenant' AND scope_id=1", &[&json!({(bilibi_user::SIGN_IN): "every_time"})]).await?;
+    db.release();
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    if !matches!(
+        step_up
+            .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+            .await,
+        Err(Error::StepUpRequired {
+            reason: "every_time",
+            ..
+        })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    println!("Direct and browser confirmations open a sliding window; every-time proof is single-use: true");
+    let reset_target: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM users WHERE tenant_id=1 AND id<>$1 ORDER BY id LIMIT 1",
+            &[&actor.user()],
+        )
+        .await?
+        .get(0);
+    let reset = [PlannedOperation {
+        key: "core.user.two_factor.reset".into(),
+        input: json!({"user_id": reset_target}),
+    }];
+    plans.preview(db, &authority, &reset).await?;
+    let reset_outcome = plans.commit(db, &full_scope, &authority, &reset).await;
+    if !matches!(&reset_outcome,
+        Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { operation, .. })) if *operation == "core.user.two_factor.reset")
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("Full access without a fresh code is refused an always-required 2FA reset: true");
+    db.get().await?.execute("INSERT INTO user_two_factor(identity_id,secret,confirmed_at) SELECT identity_id,'{}',now() FROM users WHERE tenant_id=1 AND id=3 ON CONFLICT(identity_id) DO UPDATE SET confirmed_at=now()", &[]).await?;
+    db.release();
+    let intended = [PlannedOperation {key:"core.user.two_factor.reset".into(), input:json!({"user_id":2})}];
+    let other_target = [PlannedOperation {key:"core.user.two_factor.reset".into(), input:json!({"user_id":3})}];
+    let pending = grants.create_step_up_confirmation(db, &full_scope, "core.user.two_factor.reset", "every_time", &intended).await?;
+    let approved = grants.submit_confirmation(db, &actor, &pending.id, &format!("core.user.authenticator:{}", real_code(&enrollment.key, 0))).await?;
+    if approved.status != "confirmed" { return Err(Error::Internal.into()); }
+    let attempt = plans.commit(db, &full_scope, &authority, &other_target).await;
+    let remains: bool = db.get().await?.query_one("SELECT EXISTS(SELECT 1 FROM user_two_factor WHERE identity_id=(SELECT identity_id FROM users WHERE tenant_id=1 AND id=3) AND confirmed_at IS NOT NULL)", &[]).await?.get(0);
+    println!("ADVERSARIAL: confirmation requested for user 2, reset user 3: commit_succeeded={} target_factor_remains={}", attempt.is_ok(), remains);
+    return Ok(());
+
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=1",
+            &[],
+        )
+        .await?;
+    let switch = [PlannedOperation {
+        key: "core.agent.tenant.switch".into(),
+        input: json!({"tenant_id": 2}),
+    }];
+    plans.preview(db, &authority, &switch).await?;
+    if !matches!(plans.commit(db, &full_scope, &authority, &switch).await,
+        Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { operation, .. })) if operation == bilibi_user::SIGN_IN)
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("Full access still requires the target tenant's sign-in factor: true");
+    let permission = PlannedOperation {
+        key: "core.agent.permission.set".into(),
+        input: json!({"level": "review"}),
+    };
+    let version = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .get::<_, i64>(0);
+    for context_change in [permission.clone(), switch[0].clone()] {
+        for mixed in [
+            vec![context_change.clone(), reference_operation(88, version)],
+            vec![reference_operation(88, version), context_change.clone()],
+        ] {
+            if !matches!(
+                plans.preview(db, &authority, &mixed).await,
+                Err(bilibi_agent_api::Error::InvalidInput(_))
+            ) || !matches!(
+                plans.commit(db, &full_scope, &authority, &mixed).await,
+                Err(bilibi_agent_api::Error::InvalidInput(_))
+            ) {
+                return Err(Error::Internal.into());
+            }
+        }
+    }
+    let row = db.get().await?.query_one(
+        "SELECT permission_level, acting_tenant_id, (SELECT version FROM base_agent_api_reference WHERE tenant_id=1) FROM core_agent_connections WHERE id=$1",
+        &[&connection_id],
+    ).await?;
+    if row.get::<_, String>(0) != "full"
+        || row.get::<_, Option<i64>>(1).is_some()
+        || row.get::<_, i64>(2) != version
+    {
+        return Err(Error::Internal.into());
+    }
+    plans
+        .commit(db, &full_scope, &authority, &[permission])
+        .await?;
+    let lowered = grants.seal(db, &full_claims, "lowered", None).await?;
+    if lowered.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(Error::Internal.into());
+    }
+    if plans
+        .preview(db, &authority, &[reference_operation(88, version)])
+        .await?["permission"]
+        != "review"
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=2",
+            &[],
+        )
+        .await?;
+    plans.commit(db, &full_scope, &authority, &switch).await?;
+    let switched = grants.seal(db, &full_claims, "switched", None).await?;
+    if switched.tenant() != 2
+        || switched.agent().map(|agent| agent.permission())
+            != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(Error::Internal.into());
+    }
+    if plans
+        .preview(
+            db,
+            &authority,
+            &[PlannedOperation {
+                key: "core.agent.permission.set".into(),
+                input: json!({"level": "review"}),
+            }],
+        )
+        .await?["permission"]
+        != "review"
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=2 AND id=9001",
+            &[],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    let unavailable = grants
+        .list_connections(db, &actor)
+        .await?
+        .into_iter()
+        .find(|row| row.id == connection_id)
+        .ok_or(Error::Internal)?;
+    if unavailable.working_available
+        || unavailable.permission != bilibi_tenancy::AgentPermission::Full
+    {
+        return Err(Error::Internal.into());
+    }
+    for _ in 0..2 {
+        if !matches!(
+            grants.seal(db, &full_claims, "unavailable", None).await,
+            Err(OAuthError::TenantUnavailable)
+        ) {
+            return Err(Error::Internal.into());
+        }
+    }
+    if plans
+        .preview(db, &authority, &[reference_operation(88, version)])
+        .await
+        .is_ok()
+        || plans
+            .commit(
+                db,
+                &full_scope,
+                &authority,
+                &[reference_operation(88, version)],
+            )
+            .await
+            .is_ok()
+    {
+        return Err(Error::Internal.into());
+    }
+    let row = db.get().await?.query_one("SELECT permission_level, acting_tenant_id, acting_user_id, (SELECT version FROM base_agent_api_reference WHERE tenant_id=1) FROM core_agent_connections WHERE id=$1", &[&connection_id]).await?;
+    if row.get::<_, String>(0) != "full"
+        || row.get::<_, Option<i64>>(1) != Some(2)
+        || row.get::<_, Option<i64>>(2) != Some(9001)
+        || row.get::<_, i64>(3) != version
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='active',deleted_at=NULL WHERE tenant_id=2 AND id=9001",
+            &[],
+        )
+        .await?;
+    let restored = grants
+        .list_connections(db, &actor)
+        .await?
+        .into_iter()
+        .find(|row| row.id == connection_id)
+        .ok_or(Error::Internal)?;
+    if !restored.working_available || restored.permission != bilibi_tenancy::AgentPermission::Full {
+        return Err(Error::Internal.into());
+    }
+    let resumed = grants.seal(db, &full_claims, "restored", None).await?;
+    if resumed.tenant() != 2
+        || resumed.agent().map(|agent| agent.permission())
+            != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=2 AND id=9001",
+            &[],
+        )
+        .await?;
+    let pages = services.get::<bilibi_ui::page::PageService<Scope, Error>>("core/agent.pages")?;
+    let empty = std::collections::HashMap::new();
+    let mut status = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "ai_status",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let status_view = status
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Refresh,
+            db,
+        })
+        .await?;
+    if !status_view.html.contains("Full access")
+        || !status_view
+            .html
+            .contains("AI cannot act in this tenant now")
+    {
+        return Err(Error::Internal.into());
+    }
+    let mut page = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "connections",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let open = json!({"type":"permission", "id":connection_id.to_string()});
+    let lower = json!({"type":"confirm_permission", "level":"review"});
+    let raise = json!({"type":"confirm_permission", "level":"full"});
+    let chooser = page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&open),
+            db,
+        })
+        .await?;
+    if !chooser.html.contains("Full access")
+        || !chooser.html.contains("AI cannot act in this tenant now")
+    {
+        return Err(Error::Internal.into());
+    }
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&lower),
+        db,
+    })
+    .await?;
+    let row = db.get().await?.query_one("SELECT permission_level, acting_tenant_id, acting_user_id FROM core_agent_connections WHERE id=$1", &[&connection_id]).await?;
+    if row.get::<_, String>(0) != "review"
+        || row.get::<_, Option<i64>>(1) != Some(2)
+        || row.get::<_, Option<i64>>(2) != Some(9001)
+    {
+        return Err(Error::Internal.into());
+    }
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&open),
+        db,
+    })
+    .await?;
+    if page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&raise),
+            db,
+        })
+        .await
+        .is_ok()
+    {
+        return Err(Error::Internal.into());
+    }
+    let stored: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level FROM core_agent_connections WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?
+        .get(0);
+    if stored != "review" {
+        return Err(Error::Internal.into());
+    }
+    println!("Unavailable membership permits lowering and refuses raising: true");
+    db.get().await?.execute(
+        "UPDATE core_agent_connections SET acting_tenant_id=NULL, acting_user_id=NULL, acting_company_id=NULL, permission_level='full' WHERE id=$1",
+        &[&connection_id],
+    ).await?;
+    grants.set_enabled(db, &actor, connection_id, false).await?;
+    let disabled = grants
+        .list_connections(db, &actor)
+        .await?
+        .into_iter()
+        .find(|row| row.id == connection_id)
+        .ok_or(Error::Internal)?;
+    if disabled.enabled || disabled.permission != bilibi_tenancy::AgentPermission::Full {
+        return Err(Error::Internal.into());
+    }
+    let shown = status
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Refresh,
+            db,
+        })
+        .await?;
+    if !shown.html.contains("Full access")
+        || !shown
+            .html
+            .contains(&format!("app-ai-permission-{connection_id}"))
+    {
+        return Err(Error::Internal.into());
+    }
+    let chooser = page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&open),
+            db,
+        })
+        .await?;
+    if !chooser.html.contains("Full access")
+        || !chooser
+            .html
+            .contains("AI cannot act while this connection is off")
+    {
+        return Err(Error::Internal.into());
+    }
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&lower),
+        db,
+    })
+    .await?;
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&open),
+        db,
+    })
+    .await?;
+    let chooser = page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&raise),
+            db,
+        })
+        .await?;
+    let stored: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level FROM core_agent_connections WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?
+        .get(0);
+    if stored != "review" || chooser.redirect.is_some() {
+        return Err(Error::Internal.into());
+    }
+    println!("Disabled connection shows its permission and allows only lowering: true");
+    db.get().await?.execute("UPDATE core_agent_connections SET enabled_session_id=$2,permission_level='full' WHERE id=$1", &[&connection_id, &bilibi_base::session::session_id("walkthrough-1-1")]).await?;
+    println!(
+        "Context changes must be committed alone and take effect on subsequent requests: true"
+    );
+    db.get().await?.batch_execute("DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=2; DELETE FROM user_two_factor WHERE identity_id=1; DELETE FROM users WHERE id=9001 AND tenant_id=2;").await?;
+    println!(
+        "wrong resource:   {}",
+        outcome(
+            &grants
+                .authenticate(db, &tokens.access_token, Some("https://mcp.example"))
+                .await
+        )
+    );
+    println!(
+        "garbage token:    {}",
+        outcome(&grants.authenticate(db, "not-a-token", None).await)
+    );
+    println!(
+        "refresh as token: {}",
+        outcome(&grants.authenticate(db, &tokens.refresh_token, None).await)
+    );
+
+    println!("\n== provider desk and agent plan binding ==");
+    db.get().await?
+        .execute(
+            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,1),(1,3,2) ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET last_desk_id=1 WHERE tenant_id=1 AND id=6",
+            &[],
+        )
+        .await?;
+    let remembered_provider_actor = authentication
+        .authenticate(&**db.get().await?, 1, 6, "walkthrough".into())
+        .await?;
+    db.get().await?
+        .execute(
+            "DELETE FROM user_external_identities WHERE provider_id IN (SELECT id FROM user_identity_providers WHERE public_id='walkthrough-provider')",
+            &[],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM user_identity_providers WHERE public_id='walkthrough-provider'",
+            &[],
+        )
+        .await?;
+    let provider: i64 = db.get().await?
+        .query_one("INSERT INTO user_identity_providers(tenant_id,company_id,public_id,configured_by,method,enabled,version) VALUES(1,2,'walkthrough-provider',6,'oidc',true,1) RETURNING id", &[])
+        .await?
+        .get(0);
+    let link: i64 = db.get().await?
+        .query_one("INSERT INTO user_external_identities(tenant_id,provider_id,company_id,user_id,issuer,subject) VALUES(1,$1,2,6,'https://id.example.test','agent') RETURNING id", &[&provider])
+        .await?
+        .get(0);
+    let provider_connection: i64 = db.get().await?
+        .query_one("INSERT INTO core_agent_connections(tenant_id,user_id,person_id,agent_id,client_id,expires_at,provider_public,provider_version,provider_link,provider_token_hash,enabled_session_id) VALUES(1,6,3,'Company identity provider','company-provider',now()+interval '1 hour','walkthrough-provider',1,$1,sha256(convert_to('walkthrough-provider-token','UTF8')),encode(sha256(convert_to('walkthrough-1-6','UTF8')),'hex')) RETURNING id", &[&link])
+        .await?
+        .get(0);
+    let provider_claims = AgentClaims {
+        connection: provider_connection,
+        tenant: remembered_provider_actor.tenant(),
+        user: remembered_provider_actor.user(),
+        organisation: remembered_provider_actor.actor().organisation(),
+        person: remembered_provider_actor.actor().person(),
+        enabled_session: Some(bilibi_base::session::session_id("walkthrough-1-6")),
+    };
+    let provider_company = users
+        .prove_provider_access(
+            &**db.get().await?,
+            &remembered_provider_actor,
+            "walkthrough-provider",
+            1,
+            link,
+        )
+        .await?;
+    let provider_actor = authentication
+        .reprove_work_company(
+            &**db.get().await?,
+            &remembered_provider_actor,
+            provider_company,
+        )
+        .await?;
+    println!(
+        "provider company overrides remembered desk: {}",
+        provider_actor.current_company() == Some(provider_company)
+            && remembered_provider_actor.current_company() != Some(provider_company)
+    );
+    let browser = users
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    println!("browser session for desk switch created: true");
+    let authority = AgentPlan {
+        grants: &grants,
+        claims: &provider_claims,
+    };
+    users
+        .choose_company(
+            db,
+            &browser.token,
+            &browser.csrf,
+            Some(2),
+            &RequestInfo::default(),
+        )
+        .await?;
+    let version = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .map_or(0, |row| row.get(0));
+    let operations = [reference_operation(91, version)];
+    // Another session holds the provider's company row.
+    let held_company = bilibi_walkthrough_fixture::Held::open(
+        &pool,
+        &format!(
+            "SELECT id FROM companies WHERE tenant_id=1 AND id={} FOR UPDATE",
+            provider_company.get()
+        ),
+    )
+    .await?;
+    let started = Instant::now();
+    let held_seal = grants
+        .seal(db, &provider_claims, "workplace-proof", None)
+        .await;
+    if !matches!(
+        held_seal,
+        Err(OAuthError::Other(ref error)) if error.is_retryable_lock_contention()
+    ) || started.elapsed() > Duration::from_secs(2)
+    {
+        return Err(Error::Internal.into());
+    }
+    let started = Instant::now();
+    let held_plan = plans.preview(db, &authority, &operations).await;
+    if !matches!(
+        held_plan,
+        Err(bilibi_agent_api::Error::Backend(Error::Conflict))
+    ) || started.elapsed() > Duration::from_secs(2)
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("held company row returned retryable proof and plan refusals: true");
+    held_company.release().await?;
+    let plan = plans.preview(db, &authority, &operations).await?;
+    let captured_company = plan["work_company_id"].as_i64().ok_or(Error::Internal)?;
+    if captured_company != provider_company.get() {
+        return Err(Error::Unauthorized.into());
+    }
+    println!("agent dry run used provider desk B: true");
+    users
+        .choose_company(
+            db,
+            &browser.token,
+            &browser.csrf,
+            Some(1),
+            &RequestInfo::default(),
+        )
+        .await?;
+    println!("browser session switched from desk B to desk A: true");
+    let agent_scope = grants
+        .seal(db, &provider_claims, "workplace-proof", None)
+        .await?;
+    if agent_scope.current_company() != Some(provider_company) {
+        return Err(Error::Unauthorized.into());
+    }
+    println!("provider-bound agent grant re-proved after switch: true");
+    plans
+        .commit(db, &agent_scope, &authority, &operations)
+        .await?;
+    println!("browser desk changed after preview; agent write rechecked and committed: true");
+    let version = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .get(0);
+    let operations = [reference_operation(92, version)];
+    let plan = plans.preview(db, &authority, &operations).await?;
+    let captured_company = plan["work_company_id"].as_i64().ok_or(Error::Internal)?;
+    if captured_company != provider_company.get() {
+        return Err(Error::Unauthorized.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=3 AND company_id=2",
+            &[],
+        )
+        .await?;
+    let lost_desk = plans
+        .commit(db, &agent_scope, &authority, &operations)
+        .await;
+    if lost_desk.is_ok() {
+        return Err(Error::Unauthorized.into());
+    }
+    println!("captured desk removed after preview; commit refused: true");
+    db.get().await?
+        .execute(
+            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,3,2) ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    users.logout(db, &browser.token, &browser.csrf).await?;
+    // Another session holds the desk row.
+    let held_desk = bilibi_walkthrough_fixture::Held::open(
+        &pool,
+        "SELECT id FROM user_desks WHERE tenant_id=1 AND person_id=3 AND company_id=2 FOR UPDATE",
+    )
+    .await?;
+    // A desk row held by another transaction: the workplace proof takes the
+    // company before the desk and bounds its wait, so the plan is refused as
+    // retryable instead of hanging.
+    let started = Instant::now();
+    let held_desk_plan = plans.preview(db, &authority, &operations).await;
+    if !matches!(
+        held_desk_plan,
+        Err(bilibi_agent_api::Error::Backend(Error::Conflict))
+    ) || started.elapsed() > Duration::from_secs(2)
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("held desk row returned a retryable plan refusal: true");
+    // Archiving changes the company's status only. It keeps the desks (their
+    // people still read the archived company's records) and locks no desk
+    // row, so it finishes while the desk row is still held: there is no
+    // company/desk lock cycle for an archive to deadlock on.
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        companies.archive_company(db, &actor, 2, Some("Walkthrough lock order")),
+    )
+    .await
+    .map_err(|_| Error::Internal)??;
+    let kept: bool = db.get().await?
+        .query_one(
+            "SELECT c.status='archived' AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=c.tenant_id AND d.company_id=c.id AND d.person_id=3) FROM companies c WHERE c.tenant_id=1 AND c.id=2",
+            &[],
+        )
+        .await?
+        .get(0);
+    if !kept {
+        return Err(Error::Internal.into());
+    }
+    held_desk.release().await?;
+    println!("archive finished behind the held desk row and kept the desk: true");
+
+    println!("\n== observed agent IDs ==");
+    for stated in [
+        Some("Codex CLI"),
+        Some("codex-cli 2.1"),
+        None,
+        Some("codex-cli 2.1"),
+    ] {
+        println!(
+            "observe {:?}: {}",
+            stated.unwrap_or("<none>"),
+            outcome(&grants.observe(db, &claims, stated, None, None).await)
+        );
+    }
+    let listed = grants.list_connections(db, &actor).await?;
+    println!(
+        "listed: {} connection(s); first agent_id={:?} also seen as {:?}",
+        listed.len(),
+        listed[0].agent_id,
+        listed[0].seen_agent_ids.keys().collect::<Vec<_>>()
+    );
+    for index in 0..25 {
+        grants
+            .observe(
+                db,
+                &claims,
+                Some(&format!("rotating-id-{index:02}")),
+                None,
+                None,
+            )
+            .await?;
+    }
+    let seen = &grants.list_connections(db, &actor).await?[0].seen_agent_ids;
+    println!(
+        "after 25 more distinct IDs: kept {} of limit {SEEN_LIMIT}; oldest kept={:?}; '(not stated)' kept={}",
+        seen.len(),
+        seen.iter().min_by_key(|(name, at)| (at.as_str(), name.as_str())).map(|(name, _)| name),
+        seen.contains_key("(not stated)")
+    );
+    println!(
+        "other tenant lists: {} connection(s)",
+        grants.list_connections(db, &other).await?.len()
+    );
+
+    println!("\n== refresh rotation and replay ==");
+    println!(
+        "wrong client:     {}",
+        outcome(
+            &grants
+                .refresh(db, "chatgpt", &tokens.refresh_token, None)
+                .await
+        )
+    );
+    let rotated = grants
+        .refresh(db, CLIENT_ID, &tokens.refresh_token, None)
+        .await?;
+    println!(
+        "rotated:          access={} refresh={} expires_in={}",
+        hint(&rotated.access_token),
+        hint(&rotated.refresh_token),
+        rotated.expires_in
+    );
+    println!(
+        "first access token after rotation: {}",
+        outcome(&grants.authenticate(db, &tokens.access_token, None).await)
+    );
+    println!(
+        "connection {connection_id}: {}",
+        connection_state(&**db.get().await?, connection_id).await?
+    );
+    println!(
+        "replay first refresh token: {}",
+        outcome(
+            &grants
+                .refresh(db, CLIENT_ID, &tokens.refresh_token, None)
+                .await
+        )
+    );
+    println!(
+        "connection {connection_id}: {}",
+        connection_state(&**db.get().await?, connection_id).await?
+    );
+    println!(
+        "rotated access token now: {}",
+        outcome(&grants.authenticate(db, &rotated.access_token, None).await)
+    );
+    println!(
+        "rotated refresh token now: {}",
+        outcome(
+            &grants
+                .refresh(db, CLIENT_ID, &rotated.refresh_token, None)
+                .await
+        )
+    );
+    println!(
+        "observe on revoked grant: {}",
+        outcome(&grants.observe(db, &claims, Some("late"), None, None).await)
+    );
+
+    println!("\n== refusal ==");
+    let denied = grants.start_device(db, CLIENT_ID, "Denied agent").await?;
+    println!(
+        "deny:             {}",
+        outcome(
+            &grants
+                .decide(db, &actor, &denied.user_code, Decision::Deny)
+                .await
+        )
+    );
+    println!(
+        "poll after deny:  {}",
+        outcome(&grants.exchange(db, CLIENT_ID, &denied.device_code).await)
+    );
+
+    println!("\n== expiry ==");
+    let stale = grants.start_device(db, CLIENT_ID, "Slow agent").await?;
+    println!("time travel: receipt expires_at = now() - 1s");
+    db.get().await?
+        .execute(
+            "UPDATE core_agent_devices SET expires_at=now()-interval '1 second' WHERE status='pending'",
+            &[],
+        )
+        .await?;
+    println!(
+        "review expired:   {}",
+        outcome(&grants.device(db, &actor, &stale.user_code).await)
+    );
+    println!(
+        "approve expired:  {}",
+        outcome(
+            &grants
+                .decide(db, &actor, &stale.user_code, Decision::Approve)
+                .await
+        )
+    );
+    println!(
+        "poll expired:     {}",
+        outcome(&grants.exchange(db, CLIENT_ID, &stale.device_code).await)
+    );
+    let (ended_id, ended) = connect(db, &grants, &actor, "Ending agent").await?;
+    println!("time travel: connection {ended_id} expires_at = now() - 1s");
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET expires_at=now()-interval '1 second' WHERE id=$1",
+            &[&ended_id],
+        )
+        .await?;
+    println!(
+        "access after end: {}",
+        outcome(&grants.authenticate(db, &ended.access_token, None).await)
+    );
+    println!(
+        "refresh after end: {}",
+        outcome(
+            &grants
+                .refresh(db, CLIENT_ID, &ended.refresh_token, None)
+                .await
+        )
+    );
+
+    println!("\n== injected identity proof ==");
+    let (frozen_id, frozen) = connect(db, &grants, &actor, "Frozen agent").await?;
+    println!("account 1 suspended (UPDATE users SET status='suspended')");
+    db.get()
+        .await?
+        .execute("UPDATE users SET status='suspended' WHERE id=1", &[])
+        .await?;
+    println!(
+        "refresh while suspended: {}",
+        outcome(
+            &grants
+                .refresh(db, CLIENT_ID, &frozen.refresh_token, None)
+                .await
+        )
+    );
+    println!(
+        "connection {frozen_id}: {} (refusal did not spend the token)",
+        connection_state(&**db.get().await?, frozen_id).await?
+    );
+    db.get()
+        .await?
+        .execute("UPDATE users SET status='active' WHERE id=1", &[])
+        .await?;
+    println!(
+        "refresh after reinstatement: {}",
+        outcome(
+            &grants
+                .refresh(db, CLIENT_ID, &frozen.refresh_token, None)
+                .await
+        )
+    );
+
+    println!("\n== revocation by owner ==");
+    let (own_id, own) = connect(db, &grants, &actor, "Revoked agent").await?;
+    println!(
+        "other tenant revokes {own_id}: {}",
+        outcome(&grants.revoke(db, &other, own_id).await)
+    );
+    println!(
+        "owner revokes {own_id}:        {}",
+        outcome(&grants.revoke(db, &actor, own_id).await)
+    );
+    println!(
+        "owner revokes again:      {}",
+        outcome(&grants.revoke(db, &actor, own_id).await)
+    );
+    println!(
+        "access after revoke:      {}",
+        outcome(&grants.authenticate(db, &own.access_token, None).await)
+    );
+
+    println!("\n== account credential resets revoke AI ==");
+    let staff = authentication
+        .authenticate(&**db.get().await?, 1, 3, "walkthrough".into())
+        .await?;
+    let (reset_id, reset_connection) = connect(db, &grants, &staff, "Password reset agent").await?;
+    let reset_token = "walkthrough-password-reset-token";
+    db.get().await?
+        .execute(
+            "INSERT INTO password_reset_tokens(identity_id,token_hash,created_at,expires_at) VALUES((SELECT identity_id FROM users WHERE tenant_id=1 AND id=3),sha256(convert_to($1,'UTF8')),now(),now()+interval '1 hour') ON CONFLICT (identity_id) DO UPDATE SET token_hash=excluded.token_hash,created_at=excluded.created_at,expires_at=excluded.expires_at",
+            &[&reset_token],
+        )
+        .await?;
+    users
+        .reset_password(
+            db,
+            "staff@example.test",
+            reset_token,
+            "walkthrough-reset-secret",
+        )
+        .await?;
+    let reset_refused = grants
+        .authenticate(db, &reset_connection.access_token, None)
+        .await;
+    if !matches!(reset_refused, Err(OAuthError::InvalidToken)) {
+        return Err(Error::Internal.into());
+    }
+    println!(
+        "password reset: next bearer refused invalid_token; {}",
+        connection_state(&**db.get().await?, reset_id).await?
+    );
+
+    sign_in_session(&**db.get().await?, 1, 3).await?;
+    let (two_factor_id, two_factor_connection) =
+        connect(db, &grants, &staff, "2FA reset agent").await?;
+    db.get().await?
+        .execute(
+            "INSERT INTO user_two_factor(identity_id,secret,confirmed_at) VALUES((SELECT identity_id FROM users WHERE tenant_id=1 AND id=3),'{}',now()) ON CONFLICT (identity_id) DO UPDATE SET confirmed_at=now()",
+            &[],
+        )
+        .await?;
+    users
+        .reset_two_factor_by_email(db, "staff@example.test")
+        .await?;
+    let two_factor_refused = grants
+        .authenticate(db, &two_factor_connection.access_token, None)
+        .await;
+    if !matches!(two_factor_refused, Err(OAuthError::InvalidToken)) {
+        return Err(Error::Internal.into());
+    }
+    println!(
+        "2FA reset: next bearer refused invalid_token; {}",
+        connection_state(&**db.get().await?, two_factor_id).await?
+    );
+    let ended: i64 = db.get().await?
+        .query_one(
+            "SELECT count(*) FROM core_agent_connections WHERE tenant_id=1 AND user_id=3 AND revoked_at IS NOT NULL",
+            &[],
+        )
+        .await?
+        .get(0);
+    println!("ended connections retained for Connected AI page: {ended}");
+
+    println!("\n== PKCE authorization code (MCP) ==");
+    let resource = "https://bilibi.localhost/mcp";
+    let callback = "https://chatgpt.com/connector_platform_oauth_redirect";
+    let registration = |uri: &str| {
+        serde_json::from_value::<ClientRegistration>(
+            json!({"client_name":"ChatGPT", "redirect_uris":[uri]}),
+        )
+        .unwrap()
+    };
+    println!(
+        "register wildcard client: {}",
+        outcome(
+            &grants
+                .register_client(db, &registration("https://*.chatgpt.com/cb"))
+                .await
+        )
+    );
+    println!(
+        "register http client: {}",
+        outcome(
+            &grants
+                .register_client(db, &registration("http://chatgpt.com/cb"))
+                .await
+        )
+    );
+    let registered = grants.register_client(db, &registration(callback)).await?;
+    let registered_id = registered["client_id"].as_str().unwrap();
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-verifier";
+    let params = AuthorizeParams {
+        client_id: registered_id.into(),
+        redirect_uri: callback.into(),
+        response_type: "code".into(),
+        resource: resource.into(),
+        scope: None,
+        code_challenge: code_challenge(verifier),
+        code_challenge_method: "S256".into(),
+        state: Some("xyz".into()),
+    };
+    for (label, broken) in [
+        (
+            "unknown client",
+            AuthorizeParams {
+                client_id: "claude".into(),
+                ..params.clone()
+            },
+        ),
+        (
+            "unregistered callback",
+            AuthorizeParams {
+                redirect_uri: "https://chatgpt.com/other".into(),
+                ..params.clone()
+            },
+        ),
+        (
+            "plain PKCE",
+            AuthorizeParams {
+                code_challenge_method: "plain".into(),
+                ..params.clone()
+            },
+        ),
+        (
+            "other resource",
+            AuthorizeParams {
+                resource: "https://elsewhere".into(),
+                ..params.clone()
+            },
+        ),
+        (
+            "other scope",
+            AuthorizeParams {
+                scope: Some("admin".into()),
+                ..params.clone()
+            },
+        ),
+    ] {
+        println!(
+            "{label:<22}{}",
+            outcome(&grants.authorization_request(db, &broken, resource).await)
+        );
+    }
+    let request = grants.authorization_request(db, &params, resource).await?;
+    println!(
+        "valid request:        client_name={:?} state={:?} scope={:?}",
+        request.client_name, request.state, request.scope
+    );
+    let code = grants.authorize(db, &actor, &params, resource).await?;
+    println!("consented:            code={}", hint(&code));
+    let exchange = CodeExchange {
+        code: code.clone(),
+        client_id: registered_id.into(),
+        redirect_uri: callback.into(),
+        code_verifier: verifier.into(),
+        resource: resource.into(),
+    };
+    println!(
+        "wrong verifier:       {}",
+        outcome(
+            &grants
+                .exchange_code(
+                    db,
+                    &CodeExchange {
+                        code_verifier: format!("{verifier}x"),
+                        ..exchange.clone()
+                    },
+                    resource,
+                )
+                .await
+        )
+    );
+    println!(
+        "wrong resource:       {}",
+        outcome(
+            &grants
+                .exchange_code(db, &exchange, "https://elsewhere")
+                .await
+        )
+    );
+    let mcp = grants.exchange_code(db, &exchange, resource).await?;
+    println!(
+        "redeemed:             access={} scope={:?} expires_in={}",
+        hint(&mcp.access_token),
+        mcp.scope,
+        mcp.expires_in
+    );
+    println!(
+        "bearer for resource:  {}",
+        outcome(
+            &grants
+                .authenticate(db, &mcp.access_token, Some(resource))
+                .await
+        )
+    );
+    println!(
+        "bearer without resource: {}",
+        outcome(&grants.authenticate(db, &mcp.access_token, None).await)
+    );
+    let mcp_rotated = grants
+        .refresh(db, "chatgpt", &mcp.refresh_token, Some(resource))
+        .await;
+    println!("refresh as chatgpt:   {}", outcome(&mcp_rotated));
+    println!(
+        "code replay:          {}",
+        outcome(&grants.exchange_code(db, &exchange, resource).await)
+    );
+    println!(
+        "bearer after replay:  {}",
+        outcome(
+            &grants
+                .authenticate(db, &mcp.access_token, Some(resource))
+                .await
+        )
+    );
+    println!(
+        "raw code in any code row: {}",
+        stored_plaintext(&**db.get().await?, "core_agent_authorization_codes", &code).await?
+    );
+
+    println!("\n== device grant for the MCP resource ==");
+    // A cloud app has no browser callback: it asks the device grant for the
+    // MCP audience, and may not name itself.
+    let foreign = grants
+        .start_device_for(
+            db,
+            CLIENT_ID,
+            Some("Cloud bot"),
+            Some("https://elsewhere/mcp"),
+            resource,
+        )
+        .await;
+    println!("foreign resource:     {}", outcome(&foreign));
+    let cloud = grants
+        .start_device_for(db, CLIENT_ID, None, Some(resource), resource)
+        .await?;
+    let review = grants.device(db, &actor, &cloud.user_code).await?;
+    println!("unnamed request:      reviewed as {:?}", review.agent_id);
+    grants
+        .decide(db, &actor, &cloud.user_code, Decision::Approve)
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
+            &[],
+        )
+        .await?;
+    let cloud_tokens = grants.exchange(db, CLIENT_ID, &cloud.device_code).await?;
+    let at_mcp = grants
+        .authenticate(db, &cloud_tokens.access_token, Some(resource))
+        .await;
+    let at_api = grants
+        .authenticate(db, &cloud_tokens.access_token, None)
+        .await;
+    println!("token scope:          {:?}", cloud_tokens.scope);
+    println!("bearer at /mcp:       {}", outcome(&at_mcp));
+    println!("bearer at /api/v1:    {}", outcome(&at_api));
+    let missing_resource = grants
+        .refresh(db, CLIENT_ID, &cloud_tokens.refresh_token, None)
+        .await;
+    let refreshed = grants
+        .refresh(db, CLIENT_ID, &cloud_tokens.refresh_token, Some(resource))
+        .await?;
+    let renewed = grants
+        .authenticate(db, &refreshed.access_token, Some(resource))
+        .await?;
+    println!("refresh with no resource: {}", outcome(&missing_resource));
+    println!("refresh for resource: same approved connection");
+    if !matches!(foreign, Err(OAuthError::InvalidTarget))
+        || review.agent_id != bilibi_agent::DEFAULT_APP
+        || cloud_tokens.scope.as_deref() != Some("bilibi")
+        || !matches!(at_api, Err(OAuthError::InvalidToken))
+        || !matches!(missing_resource, Err(OAuthError::InvalidGrant))
+        || !matches!(at_mcp, Ok(original) if original.connection == renewed.connection)
+    {
+        return Err(
+            "the device grant did not retain the approved MCP connection across refresh".into(),
+        );
+    }
+
+    println!("\n== device grant for a registered client ==");
+    // A cloud app registers itself for the device grant, with no callback,
+    // and only that client redeems the code it was issued.
+    let cloud = grants
+        .register_client(
+            db,
+            &serde_json::from_value(json!({
+                "client_name": "Cloud app",
+                "grant_types": [bilibi_agent::DEVICE_GRANT, "refresh_token"],
+            }))?,
+        )
+        .await?;
+    let cloud_client = cloud["client_id"].as_str().unwrap_or_default().to_owned();
+    println!(
+        "registered:           grant_types={} redirect_uris={}",
+        cloud["grant_types"], cloud["redirect_uris"]
+    );
+    let neither = grants
+        .register_client(
+            db,
+            &serde_json::from_value(
+                json!({"client_name": "No grant", "grant_types": ["refresh_token"]}),
+            )?,
+        )
+        .await;
+    println!("neither grant:        {}", outcome(&neither));
+    let unregistered = grants
+        .start_device_for(db, "nobody-registered-this", None, None, resource)
+        .await;
+    println!("unknown client:       {}", outcome(&unregistered));
+    let code_only = grants
+        .start_device_for(db, registered_id, None, None, resource)
+        .await;
+    println!("code-grant client:    {}", outcome(&code_only));
+    let by_client = grants
+        .start_device_for(db, &cloud_client, None, Some(resource), resource)
+        .await?;
+    let named = grants.device(db, &actor, &by_client.user_code).await?;
+    println!("review names:         {:?}", named.agent_id);
+    grants
+        .decide(db, &actor, &by_client.user_code, Decision::Approve)
+        .await?;
+    let foreign_redeem = grants.exchange(db, CLIENT_ID, &by_client.device_code).await;
+    println!("redeem as another:    {}", outcome(&foreign_redeem));
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
+            &[],
+        )
+        .await?;
+    let own_redeem = grants
+        .exchange(db, &cloud_client, &by_client.device_code)
+        .await;
+    println!("redeem as itself:     {}", outcome(&own_redeem));
+    if cloud["redirect_uris"] != json!([])
+        || !matches!(neither, Err(OAuthError::InvalidClientMetadata))
+        || !matches!(unregistered, Err(OAuthError::InvalidClient))
+        || !matches!(code_only, Err(OAuthError::UnauthorizedClient))
+        || named.agent_id != "Cloud app"
+        || !matches!(foreign_redeem, Err(OAuthError::InvalidClient))
+        || own_redeem.is_err()
+    {
+        return Err("the device grant did not hold a registered client to its own code".into());
+    }
+
+    println!("\n== user-code guessing ==");
+    // One account's lookups in a minute are bounded, so a signed-in person
+    // cannot search for someone else's pending code.
+    let mut misses = 0u32;
+    let mut slowed = 0u32;
+    for _ in 0..=bilibi_agent::DEVICE_LOOKUPS_PER_MINUTE {
+        match grants.device(db, &other, "ZZZZ-ZZZZ").await {
+            Err(OAuthError::InvalidUserCode) => misses += 1,
+            Err(OAuthError::SlowDown) => slowed += 1,
+            answer => return Err(format!("unexpected lookup answer: {}", outcome(&answer)).into()),
+        }
+    }
+    println!("lookups by one account: {misses} missed, then {slowed} refused with slow_down");
+    if misses != bilibi_agent::DEVICE_LOOKUPS_PER_MINUTE || slowed != 1 {
+        return Err("user-code lookups were not bounded per account".into());
+    }
+
+    println!("\n== device receipt cleanup ==");
+    // The public endpoint writes a receipt per request; the scheduled worker
+    // deletes them a day after they expired. Time travel: every finished
+    // receipt of this run expired two days ago.
+    let waiting = grants.start_device(db, CLIENT_ID, "Still waiting").await?;
+    let aged = db.get().await?
+        .execute(
+            "UPDATE core_agent_devices SET expires_at=now()-interval '2 days' WHERE status IN ('used','denied','approved')",
+            &[],
+        )
+        .await?;
+    let connections_before: i64 = db
+        .get()
+        .await?
+        .query_one("SELECT count(*) FROM core_agent_connections", &[])
+        .await?
+        .get(0);
+    let deleted = grants.prune_devices(db).await?;
+    let left: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM core_agent_devices WHERE expires_at < now()-interval '1 day'",
+            &[],
+        )
+        .await?
+        .get(0);
+    let connections_after: i64 = db
+        .get()
+        .await?
+        .query_one("SELECT count(*) FROM core_agent_connections", &[])
+        .await?
+        .get(0);
+    let still_waiting = grants.device(db, &actor, &waiting.user_code).await;
+    println!("receipts aged two days: {aged}; deleted: {deleted}; old ones left: {left}");
+    println!("a receipt still waiting: {}", outcome(&still_waiting));
+    println!("connections before and after: {connections_before} and {connections_after}");
+    if aged == 0
+        || deleted != aged
+        || left != 0
+        || still_waiting.is_err()
+        || connections_before != connections_after
+    {
+        return Err("the device receipt cleanup did not delete exactly the old receipts".into());
+    }
+    println!("second run deletes: {}", grants.prune_devices(db).await?);
+
+    println!("\n== host throttle ==");
+    let throttle = Throttle::default();
+    let decisions: Vec<bool> = (0..4)
+        .map(|_| throttle.allow("device:203.0.113.9", 3))
+        .collect();
+    println!("four requests with limit 3 per minute: {decisions:?}");
+
+    println!("\n== audit evidence ==");
+    for row in db.get().await?
+        .query(
+            "SELECT event,actor_type,count(*) FROM base_audit_actions WHERE event LIKE 'agent_access.%' AND trace_id IS NOT NULL GROUP BY 1,2 ORDER BY 1,2",
+            &[],
+        )
+        .await?
+    {
+        println!(
+            "action {:<40} actor_type={:<6} rows={}",
+            row.get::<_, String>(0),
+            row.get::<_, String>(1),
+            row.get::<_, i64>(2)
+        );
+    }
+    for row in db.get().await?
+        .query(
+            "SELECT auditable_type,event,count(*) FROM base_audit_mutations WHERE auditable_type LIKE 'agent_%' GROUP BY 1,2 ORDER BY 1,2",
+            &[],
+        )
+        .await?
+    {
+        println!(
+            "mutation {:<26} {:<8} rows={}",
+            row.get::<_, String>(0),
+            row.get::<_, String>(1),
+            row.get::<_, i64>(2)
+        );
+    }
+    let leaked: bool = db.get().await?.query_one("SELECT coalesce(bool_or(new_values::text ~ '(device|user|token|code)_hash'), false) FROM base_audit_mutations WHERE auditable_type LIKE 'agent_%'", &[]).await?.get(0);
+    println!("digest field names in audit values: {leaked}");
+
+    println!(
+        "\nwalkthrough complete; inspect core_agent_* and base_audit_* in this disposable database"
+    );
+    Ok(())
+}

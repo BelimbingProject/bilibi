@@ -111,3 +111,5 @@
 2026-12-01 20:15:11.155 +08 [541751] FATAL:  terminating autovacuum process due to administrator command
 2026-12-01 20:15:11.260 +08 [196026] LOG:  checkpoint starting: immediate force wait
 2026-12-01 20:15:11.383 +08 [196026] LOG:  checkpoint complete: wrote 3 buffers (0.0%), wrote 1 SLRU buffers; 0 WAL file(s) added, 0 removed, 1 recycled; write=0.011 s, sync=0.042 s, total=0.124 s; sync files=4, longest=0.011 s, average=0.011 s; distance=20582 kB, estimate=21333 kB; lsn=0/B9809A0, redo lsn=0/B980948
+2026-12-01 20:20:11.483 +08 [196026] LOG:  checkpoint starting: time
+2026-12-01 20:20:11.621 +08 [196026] LOG:  checkpoint complete: wrote 1 buffers (0.0%), wrote 1 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.101 s, sync=0.012 s, total=0.139 s; sync files=2, longest=0.006 s, average=0.006 s; distance=2 kB, estimate=19200 kB; lsn=0/B9812C8, redo lsn=0/B981270
