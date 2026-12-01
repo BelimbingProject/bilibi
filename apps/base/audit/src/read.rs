@@ -235,8 +235,14 @@ pub async fn list_actions(
     }
     let tenant = scope.tenant();
     let pattern = format!("%{}%", escape_like(search));
-    let skip_label = bilibi_tenancy::AgentPermission::SkipReview.label();
-    let full_label = bilibi_tenancy::AgentPermission::Full.label();
+    let skip_label = format!(
+        "AI Connect · {}",
+        bilibi_tenancy::AgentPermission::SkipReview.label()
+    );
+    let full_label = format!(
+        "AI Connect · {}",
+        bilibi_tenancy::AgentPermission::Full.label()
+    );
     let mut filters = vec!["a.tenant_id=$1 AND a.occurred_at>=$2 AND a.occurred_at<$3".to_owned()];
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&tenant, &query.since, &query.until];
     if !search.is_empty() {
@@ -536,8 +542,14 @@ pub async fn list_mutations(
     }
     let tenant = scope.tenant();
     let pattern = format!("%{}%", escape_like(search));
-    let skip_label = bilibi_tenancy::AgentPermission::SkipReview.label();
-    let full_label = bilibi_tenancy::AgentPermission::Full.label();
+    let skip_label = format!(
+        "AI Connect · {}",
+        bilibi_tenancy::AgentPermission::SkipReview.label()
+    );
+    let full_label = format!(
+        "AI Connect · {}",
+        bilibi_tenancy::AgentPermission::Full.label()
+    );
     let mut filters = vec!["m.tenant_id=$1 AND m.occurred_at>=$2 AND m.occurred_at<$3".to_owned()];
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&tenant, &query.since, &query.until];
     if !search.is_empty() {
