@@ -154,7 +154,7 @@ and desk once for the batch and asks `Owner::authorize_all` for the whole set;
 its default asks `authorize` for each, and an owner whose rule is a set query
 overrides it so a batch costs a few statements instead of a few per file.
 
-An owner whose record lists an ordinary Artifact as its file for as long as the record keeps it (Core Document's library revisions) calls `keep_in(tx, id)` in the same mutation, after the attachment row is written. It clears the expiry, so neither `artifacts.retention_days` nor `purge_expired` ever removes the document, and writes an `artifacts.kept` audit action. It needs the owner's `Retain` grant, because the installation setting no longer bounds the document's life, but it is not retention: nothing becomes irreversible, the document has no retain-until, and an explicit `Delete` removes it as before. A records-grade document is left as it is; an already expired one is `NotFound`.
+An owner can call `keep_in(tx, id)` to keep an ordinary Artifact for as long as the record needs the file. Call it in the same mutation, after writing the attachment row. Clearing a temporary expiry writes an `artifacts.kept` audit action. The owner's `Retain` grant is required because the Artifact is exempt from `artifacts.retention_days` and `purge_expired`. The Artifact has no retain-until and can be removed by an explicit `Delete`. For a records-grade Artifact the call leaves the existing retention in place. An already expired ordinary Artifact returns `NotFound`. See [when Documents keeps or locks a file](../../core/document/README.md#tenant-retention-and-due-documents).
 
 A records-grade document has `expires_at: None`; reads keep working before and
 after retain-until, and `purge_expired` never selects it. `delete` answers
@@ -164,12 +164,13 @@ retain-until an explicit, `Delete`-authorized call deletes it and nothing delete
 it automatically. `retain` makes an ordinary document records-grade (its expiry is
 gone for good, even if already expired but not yet purged) or moves retain-until
 later: equal or earlier is `RetentionNotExtended`. Retain-until is a `SystemTime`
-that must lie in the future (at most 200 years) and a reason is at most 255
-characters and never document content, else `InvalidRetention`. A hold needs a
-retained document (`NotRetained`); placing one twice is `AlreadyOnHold` and
-releasing a missing one is `NotOnHold`. Retention at creation is applied in the
-publication transaction, so a failed upload stays an ordinary reservation that
-`recover` can tombstone.
+that must lie in the future (at most 200 years). Call `Retention::latest_deadline(now)`
+to get the upper bound for a given instant. A reason is at most 255 characters
+and must exclude document content. Invalid deadlines or reasons return
+`InvalidRetention`. A hold needs a retained document (`NotRetained`). Placing a
+hold twice returns `AlreadyOnHold`. Releasing a missing hold returns `NotOnHold`.
+Retention at creation is applied in the publication transaction, so a failed
+upload stays an ordinary reservation that `recover` can tombstone.
 
 The database guards the same rules for any client (`base_artifacts_retention_guard`,
 `migrations/002-retention.sql`): retain-until cannot be cleared or moved earlier, a

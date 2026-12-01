@@ -85,6 +85,8 @@ Creation requires the tenant's name and primary company name; optional additiona
 
 `Authentication::live_staff(client, scope, accounts)` is the same evidence for a list: which of the accounts are live staff, in one read (Core User's `ActorVerifier::live_staff`). Use it instead of calling `account_identity` once per account.
 
+`Authentication::hold_customer(tx, portal)` holds the tenant and the portal customer's account and identity against suspension and revocation until the transaction ends (Core User's `ActorVerifier::hold_customer`; the default refuses). A customer write calls it with `Sessions::hold_current` after `reprove`.
+
 `Authentication::reprove` preserves the queued-job channel as well as agent, impersonator and presented 2FA evidence. Refreshing identity must never turn background work into a browser action.
 
 ## Linked party identities and code lookup

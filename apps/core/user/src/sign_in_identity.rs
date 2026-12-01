@@ -64,7 +64,7 @@ pub(crate) async fn id(sql: &(impl GenericClient + Sync), tenant: i64, user: i64
 
 /// Ends what the sign-in's shared password let in, in every tenant: the
 /// account's own sessions except the one the cookie token `keep` opens, and the sign-in's accounts in other
-/// tenants with their pending sign-ins, sessions and AI connections. Called in
+/// tenants with their pending sign-ins, sessions and AI Connect apps. Called in
 /// the password change, reset and administrator set transactions; the caller
 /// announces the returned session ids after its commit.
 pub(crate) async fn end_everywhere(

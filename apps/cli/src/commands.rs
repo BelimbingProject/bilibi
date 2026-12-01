@@ -128,23 +128,12 @@ impl Cli {
             format!("/hello?message={}", wire::query(&args.join(" ")))
         };
         let hello = self.api(&path, None).await?;
-        let auto_save = hello
-            .get("save_without_asking")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let mut doc = Doc::default()
+        let doc = Doc::default()
             .put_some("message", hello.get("message").cloned())
             .put_some("server", hello.get("server_name").cloned())
-            .put_some("instance", hello.pointer("/instance/notice").cloned());
-        if auto_save {
-            doc = doc.put("save_without_asking", true).put_some(
-                "save_without_asking_until",
-                hello
-                    .get("save_without_asking_until")
-                    .filter(|value| !value.is_null())
-                    .cloned(),
-            );
-        }
+            .put_some("instance", hello.pointer("/instance/notice").cloned())
+            .put_some("permission", hello.get("permission").cloned())
+            .put_some("permission_label", hello.get("permission_label").cloned());
         Ok(Reply {
             doc: doc.help(&[
                 "The connection and the sign-in work; a refusal from another command is about permission or input".to_owned(),

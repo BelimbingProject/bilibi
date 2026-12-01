@@ -22,6 +22,7 @@ bilibi-party-ids.workspace = true
 bilibi-personal-data.workspace = true
 bilibi-queue.workspace = true
 bilibi-schedule.workspace = true
+bilibi-session.workspace = true
 bilibi-settings.workspace = true
 bilibi-step-up.workspace = true
 bilibi-tenancy.workspace = true

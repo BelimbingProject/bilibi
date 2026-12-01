@@ -259,7 +259,7 @@ impl ScanJob {
         let tenant = scope.tenant();
         let client = db.get_mut().await?;
         let Some(row) = client.query_opt(
-            "SELECT f.id,f.company_id,f.subject::text,f.media_public_id,f.content_type FROM core_document_revisions r JOIN core_document_files f ON f.tenant_id=r.tenant_id AND f.id=r.file_id WHERE r.tenant_id=$1 AND r.id=$2 AND r.scan_job_id=$3 AND r.scan_status='pending' AND f.state='attached'",
+            "SELECT f.id,d.company_id,f.subject::text,f.media_public_id,f.content_type FROM core_document_revisions r JOIN core_documents d ON d.tenant_id=r.tenant_id AND d.id=r.document_id JOIN core_document_files f ON f.tenant_id=r.tenant_id AND f.id=r.file_id WHERE r.tenant_id=$1 AND r.id=$2 AND r.scan_job_id=$3 AND r.scan_status='pending' AND f.state='attached'",
             &[&tenant,&id,&execution.job_id],
         ).await? else { return Ok(true); };
         let file: i64 = row.get(0);
@@ -326,10 +326,45 @@ impl ScanJob {
         let mut tx = execution
             .begin(&mut *client, "core.document.scan_settle")
             .await?;
-        if status == ScanStatus::Clean {
-            self.documents
-                .store()
-                .retain_new_file(&mut tx, scope, company.get(), artifact.as_deref())
+        if let Some(artifact_id) = artifact.as_deref() {
+            let Some(row) = tx
+                .sql()
+                .query_opt(
+                    "SELECT d.company_id,d.expires_on::text AS expires_on,r.created_at
+                     FROM core_documents d
+                     JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id
+                     WHERE r.tenant_id=$1 AND r.id=$2 AND r.scan_job_id=$3 AND r.scan_status='pending'
+                     FOR SHARE OF d",
+                    &[&tenant, &id, &execution.job_id],
+                )
+                .await?
+            else {
+                return Ok(true);
+            };
+            let company = bilibi_party_ids::OrganisationId::new(row.get::<_, i64>("company_id"))
+                .map_err(|_| Error::Internal)?;
+            let expires_on: Option<String> = row.get("expires_on");
+            let expires_on = crate::store::date(expires_on.as_deref())?;
+            let store = self.documents.store();
+            let retention = store
+                .file_retention(
+                    tx.sql(),
+                    scope,
+                    company,
+                    expires_on,
+                    crate::retention::ExpiryHorizon::ClampAfterScan,
+                )
+                .await
+                .map_err(|error| Error::Refused(error.to_string()))?;
+            store
+                .retain_new_file(
+                    &mut tx,
+                    scope,
+                    company.get(),
+                    Some(artifact_id),
+                    retention,
+                    row.get("created_at"),
+                )
                 .await
                 .map_err(|error| Error::Refused(error.to_string()))?;
         }

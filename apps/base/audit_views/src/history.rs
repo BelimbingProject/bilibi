@@ -315,8 +315,8 @@ impl Panel {
             if let Some(report) = &entry.agent_self_report {
                 actor.push_str(&format!(" · {}: {report}", SelfReport::LABEL));
             }
-            if entry.saved_without_review {
-                actor.push_str(" · Saved without review");
+            if let Some(permission) = crate::permission_label(entry.agent_permission.as_deref()) {
+                actor.push_str(&format!(" · AI Connect: {permission}"));
             }
             entries.push(Entry {
                 id: entry.id,

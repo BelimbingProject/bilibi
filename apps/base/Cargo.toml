@@ -51,6 +51,7 @@ bilibi-schedule-agent = { path = "schedule_agent" }
 bilibi-search = { path = "search" }
 bilibi-security = { path = "security" }
 bilibi-session = { path = "session" }
+bilibi-session-agent = { path = "session_agent" }
 bilibi-settings = { path = "settings" }
 bilibi-settings-editor = { path = "settings_editor" }
 bilibi-setup-packs = { path = "setup_packs" }

@@ -4,7 +4,7 @@
 
 ## What this module owns
 
-- One document record with a name, filing company, publication date, category, optional subcategory, type, status, optional tenant-unique integration sync ID and optional relation to a document the editor may view (supersedes or replaces).
+- One document record with a name, filing company, publication date, category, optional subcategory, type, status, optional tenant-unique integration sync ID and optional [relation to another document](#document-relations).
 - Numbered revisions with their own date, change log, optional label, optional reference to an earlier revision of that document, and internal file or external HTTPS link.
 - Links to registered records. A link helps people find an already-authorized document; it never grants access.
 - Explicit user grants for view, download, manage and share permissions.
@@ -87,7 +87,7 @@ Documents is a `base/custom_fields` record type (`document`): an administrator a
 - **Marks:** `mark` sets the reader's own favourite and follow flags on a document they may see. The list filters on them (`show=favourites` or `show=following`). Deleting or merging a document moves or removes its marks.
 - **Duplicates:** `duplicates` lists other documents the reader may see that share a file hash with any revision, the same latest link, or the same name. A document the reader has no grant on is never named or counted. After an upload the New document dialog warns with `duplicates_of_file`.
 - **Copy:** The sync ID and document/revision lineage are cleared on a copy. `copy_file` stores a private duplicate of the latest file (bytes cannot go through a contract, like `store_file`), then `copy` creates a new document named "Copy of …" with the same publish date, category, sub-category and type, the list's default status, and one revision whose change log is "Document created". A link is copied without a file. Links, grants and marks are not copied: only the person who copies can see the copy until they share it.
-- **Merge:** A source with an integration sync ID must have it cleared before merging. Incoming document relations to a source point to the survivor; a survivor relation to a source is cleared. Revision replacement IDs remain stable when revisions move. `merge` folds one or more duplicates into a survivor. Each source's revisions are renumbered after the survivor's latest with the change log saying where they came from, so no file is lost; links, marks and the explicit grants of active accounts are combined (permissions OR together); each source is removed along with its expiry reminder task (the survivor keeps its own date and reminder) and `base/records` redirects references to it. It needs `core.document.merge`, `core.document.manage` and the explicit manage and share grants on every document, because merging unites who may read them. The actor's own live grant on each document must also include download and have no end date: the survivor's creator holds a full grant with no end, so a merge of a document they hold less on would widen their own access past what #584's bounds allow. `may_merge` applies the same test. The documents must all keep files or all keep links, and be filed under one company. A source revision that is retained or under legal hold keeps its document, number, change log and file (ADR 23), so the merge is refused. A revision protected for a related record cannot be moved or renumbered as a merge source; it keeps its document and revision number when its document is the survivor. Core Document checks the protection while participant document rows are locked in preview and commit. A pending scan on any merge participant also refuses preview and commit until it settles; the worker still targets the stable revision ID.
+- **Merge:** A source with an integration sync ID must have it cleared before merging. Incoming document relations to a source point to the survivor and keep the related revision ID because moved revisions keep their IDs. A relation from the survivor to a source clears to prevent the survivor from pointing to itself. Revision replacement IDs remain stable when revisions move. `merge` folds one or more duplicates into a survivor. Each source's revisions are renumbered after the survivor's latest with the change log saying where they came from, so no file is lost; links, marks and the explicit grants of active accounts are combined (permissions OR together); each source is removed along with its expiry reminder task (the survivor keeps its own date and reminder) and `base/records` redirects references to it. It needs `core.document.merge`, `core.document.manage` and the explicit manage and share grants on every document, because merging unites who may read them. The actor's own live grant on each document must also include download and have no end date: the survivor's creator holds a full grant with no end, so a merge of a document they hold less on would widen their own access past what #584's bounds allow. `may_merge` applies the same test. The documents must all keep files or all keep links, and be filed under one company. A source revision that is retained or under legal hold keeps its document, number, change log and file (ADR 23), so the merge is refused. A revision protected for a related record cannot be moved or renumbered as a merge source; it keeps its document and revision number when its document is the survivor. Core Document checks the protection while participant document rows are locked in preview and commit. A pending scan on any merge participant also refuses preview and commit until it settles; the worker still targets the stable revision ID.
 
 ## Quick add
 
@@ -106,6 +106,8 @@ Documents is a `base/custom_fields` record type (`document`): an administrator a
 ## Files and scanning
 
 `store_file` validates the configured size and file types and stages the upload through `base/media`. A quick clean verdict copies bytes into private `base/artifacts`; a pending verdict may become an internal revision while its bytes remain in Media and unreadable. Infected, failed and unscanned verdicts also become held revisions. The owner-issued `artifact_id` input is opaque: for a held file it is an `upload:` token, and no placeholder Artifact is stored. The ledger retains Media's public attachment ID for a held revision, never its bytes or disk path.
+
+To add a file revision, upload the file under the company that filed the document.
 
 A declared `document-scanner` Queue job rechecks a pending attachment under the owner-scoped Media inspection grant. Only a clean verdict copies bytes to an Artifact and makes the revision downloadable; an infected, failed or unscanned verdict settles its status without publishing bytes. Queue's ending hook marks any still-pending revision failed if the job is cancelled or discarded. Scan notices (`core.document.scan`) go to the uploader and current document managers when a file is held and when its verdict settles, with a link to the document. A failed or unscanned verdict also tells the tenant's quarantine managers: live staff accounts holding `admin.media.quarantine.manage` (at most 500), the capability that governs Media's Malware scan page, where the held file can be reviewed, rescanned or purged. Someone already told as uploader or manager is told once. Their notice links to the Malware scan page, not to the document, because a quarantine manager may hold no grant on the document. A quarantined (infected) file is not repeated here: Media already sends its own `media.quarantined` notice to every quarantine manager, so no one is told twice. No scan notice names the file or the document: a notification is never erased (#659, #702). List, record, agent and CSV views show the status; file links, preview and download work only for clean internal revisions. A direct download rechecks this state. Copying a file document requires a clean latest revision. Merge preserves each moved revision's file/status and its queued job continues to target the revision ID. Deletion waits for pending scans to settle, then removes held ledger rows after Base checks every published Artifact; Media's draft cleanup owns remaining staged bytes.
 
@@ -137,32 +139,23 @@ A file stored but never attached is removed at once when the dialog lets go of i
 
 ## Tenant retention and due documents
 
-Settings › Documents offers **Keep new document files for (days)**
-(`core.document.retention_days`, 0 by default). With zero, each private file
-revision is kept without an expiry (`Artifacts::keep_in`) when a clean Artifact
-is attached or a pending revision is promoted: it stays readable until its
-document is deleted, whatever the installation's `artifacts.retention_days`
-(which bounds exports, and a file stored but never attached). When a tenant chooses a positive period
-(1–36500 days), every newly attached **private file revision** receives an
-irreversible Base retain-until when a clean Artifact is attached or a pending
-revision is promoted. The owner calls `Artifacts::retain_in` inside the same
-mutation as the revision attachment or scan settlement; a failed retention
-rejects that write. Changing the
-setting affects future revisions only and cannot shorten an existing retain-until.
-External HTTPS links have no bytes in Base Artifacts, so this file-retention
-rule does not claim to retain a remote file.
+Settings › Documents offers **Keep new document files for (days)** (`core.document.retention_days`, `0` by default) and **Count file retention from expiry date** (`core.document.retention_from_expiry`, `false` by default). With `0` days, each private file revision is kept without an expiry (`Artifacts::keep_in`) when a clean Artifact is attached or a pending revision is promoted: it stays readable until its document is deleted, whatever the installation's `artifacts.retention_days` (which bounds exports, and a file stored but never attached).
 
-The Documents list's **Show › Retention due** view is for a person with
-`core.document.manage` and an explicit manage grant on each document. It shows
-private documents only when *every* file revision is clean, its Base
-retain-until has passed and no revision is under legal hold; the latest retain-until appears in the list
-and filtered CSV/agent list output. The record page shows each revision's Base
-retention and hold state to its manager. Due means the document may be considered
-for an explicit reviewed deletion; nothing is deleted automatically. Base still
-rechecks every revision under lock in delete and merge, so a new hold refuses
-those actions even after the list was read.
+When a tenant chooses a positive retention period (1–36500 days), Bilibi applies it to each private file revision when the file is attached or a pending scan clears it.
 
-The view costs the same few statements however many files it checks: Base asks the owner for `Retain` on each batch of up to 1000 files at once (`Owner::authorize_all`), and Documents answers a manager's batch with one query (each file attached to an undeleted document the reader may manage now). The `document-retention-due` walkthrough counts them.
+- With **Count file retention from expiry date** off, retention starts when a clean file is attached or when a pending file clears its scan.
+- With the setting on and an expiry date set, retention runs until midnight after the configured number of full calendar days following expiry. For example, with an expiry of 31 March and 30 days of retention, the lock ends on 1 May at 00:00. Bilibi uses the time zone of the filing company, then the tenant time zone, then UTC. With no expiry date, the period runs from the time the revision was attached, even if the scan finishes later. If the window has already passed, Bilibi keeps the file readable without a retention lock or temporary expiry.
+- With expiry-based retention on, adding an expiry date or moving it later extends the lock on each clean revision when the new deadline is in the future and later than any existing lock. The same rule applies to clean revisions moved into a surviving document with an expiry date during a merge. Moving the expiry earlier, clearing it or lowering the retention period leaves any existing lock in place. External HTTPS links have no private file to retain.
+
+A staff member without a desk at a writable filing company cannot attach a file that is awaiting a scan, edit an expiry date or merge documents when that would set or extend a retention lock.
+
+An attachment, expiry edit that extends retention, or merge that would exceed the [Base retention limit](../../base/artifacts/README.md#records-grade-retention-and-legal-hold-a2) is refused. This check covers pending uploads too. When a scan clears, Bilibi uses the expiry date and settings in effect at that time. If the recalculated deadline exceeds the limit, Bilibi applies the longest lock Base accepts and publishes the file. The retention change is applied in the same transaction as the attachment, expiry edit, merge or scan settlement.
+
+The Documents list's **Show › Retention due** view requires `core.document.manage` and an explicit manage grant on each document. It shows private documents when every revision is clean, every file's retention has passed, and no revision is pinned or under legal hold. For a file kept without a stored deadline, Bilibi checks the window under the current positive retention policy. The list, CSV and agent results show the latest deadline across the document's files. On the record page, managers see the lock and hold state for each published file. **No retention lock** means Base has no stored deadline for that file.
+
+**Purge policy (manual review only).** Core Documents runs no scheduled retention purge. The [scheduled expiry sweep](#expiry-and-its-reminder) only updates document status. An authorized manager can review and confirm an audited delete from **Show › Retention due**. Bilibi runs the deletion job after confirmation. Delete and merge check protection again under lock because a file can become protected after the list was read. Approved [privacy erasure](#privacy-requests) follows its own rules.
+
+Base checks [retention status in batches](../../base/artifacts/README.md#records-grade-retention-and-legal-hold-a2). Documents checks the manager's grants with one authorization query per batch. When the due view needs to calculate a missing expiry-based deadline, it resolves the time zone once per filing company. The `document-retention-due` walkthrough checks batching. The [`document-expiry-retention` walkthrough](examples/expiry-retention-walkthrough.rs) checks expiry-based deadlines, readability after the scheduler runs, and audit and removal after a manager confirms deletion.
 
 ## Privacy requests
 
@@ -182,7 +175,7 @@ Deleting a document first checks exact revision protections and every revision's
 Otherwise `delete` marks the document as deleting while preserving the document, every revision, every file-ledger row, every link, every mark and every access grant, and in the same transaction queues a durable `core/document-delete` job, so a deleting document always has its job and a restart loses nothing.
 
 - The job runs as the system principal `document-deleter`, which holds only `core.document.deletion.settle` (a standing grant) and may delete only the attached files of a document already being deleted.
-- `Artifacts::delete_batch` locks and checks the complete revision set again before it tombstones any file. Metadata is removed only after every Artifact accepts deletion: that finalization first clears incoming document relations with audited changes, then removes the revisions, ledger rows, links, marks, grants and customer shares.
+- `Artifacts::delete_batch` locks and checks the complete revision set again before it tombstones any file. After every Artifact accepts deletion, finalization clears `related_document_id`, `related_revision_id` and `relation` on each document that points to the deleted document and audits those changes. It then removes the revisions, ledger rows, links, marks, grants and customer shares.
 - A failed attempt retries with Queue's backoff (30 attempts, about a day). A job that ends without finishing queues the next one an hour later while the document is still deleting.
 - A hold or retention placed after the delete committed makes the batch refuse: the job then clears the deleting mark (an audited `core.document.document` change), so the document is readable again with its complete history.
 - Repeating `delete` on a deleting document queues another job; a job finding the document gone or no longer deleting does nothing.
@@ -209,7 +202,7 @@ Every action that changes or reads a document leaves audited evidence, so there 
 | Share with a customer, Stop sharing | `core.document.customer_share` created, updated or deleted (ids and the end, never a name) |
 | Email them a link | `core.document.email` created, then updated when it is sent, failed, suppressed or rate limited |
 | Favourite, Follow | `core.document.mark` created or updated (the reader's own flags) |
-| Merge | the survivor's revisions, links, access and marks created or updated; every source's rows deleted |
+| Merge | the survivor's revisions, links, access and marks created or updated, documents with changed relations updated, and every source's rows deleted |
 | Delete, one or from the list | `core.document.document` updated (marked as deleting) with its queued job, then every row of the document deleted once the files are gone (`System · document-deleter`), or the mark cleared when a hold keeps a file |
 | Upload, discard a stored file | `core.document.file` ledger changes |
 | Download, Preview | an `artifacts.read` action on the file, `owner_id` `core.document`, with the actor |
@@ -297,7 +290,7 @@ BILIBI_DOCUMENT_LATENCY=disposable cargo run -p bilibi-document --example list-l
 | `duplicates`, `duplicates_of_file` | Look-alikes the reader may see |
 | `copy_file`, `preview_copy`, `copy` | A copy with its latest revision only |
 | `preview_merge`, `merge`, `may_merge` | Fold duplicates into a survivor |
-| `get`, `list`, `revisions`, `links`, `file` | Permission-checked reads |
+| `get`, `get_on`, `list`, `revisions`, `revisions_on`, `links`, `file`, `may_download`, `may_download_on` | Permission-checked reads and download capability check (`*_on` enforce the same checks on a caller's held connection or transaction without checking out a pooled connection, under ADR 38) |
 | `customer_shares`, `preview_share_customer`, `share_customer`, `preview_unshare_customer`, `unshare_customer` | Read and change shares with portal customers |
 | `shared_with_me`, `read_shared_file` | A portal customer's own read, with their `PortalScope` |
 
@@ -326,7 +319,7 @@ Person erasure replaces `person_id` and `related.id` with `[erased]` after deliv
 - Capabilities: `core.document.view`, `core.document.download`, `core.document.manage` and `core.document.merge`, all four held by the `tenant_owner` and `staff` roles; the portal capability `portal.document.view`, added to Core Portal's `portal_customer` role.
 - Pick-lists: `core.document.category`, `core.document.sub_category`, `core.document.type`, and `core.document.status`; category, type and status each start with a default (`other`, `other`, `active`), and `active` and `expired` on `core.document.status` are locked codes.
 - Schedules: `core/document.expiry` (worker `core/document-expiry`, `Reach::EachTenant`).
-- Settings: `core.document.max_upload_bytes`, `core.document.allowed_types`, `core.document.expiry_reminder_days` and `core.document.retention_days`.
+- Settings: `core.document.max_upload_bytes`, `core.document.allowed_types`, `core.document.expiry_reminder_days`, and the [retention settings](#tenant-retention-and-due-documents).
 - Custom field record type `document`.
 - Record kind: `core.document.document`; holder table `document_links`.
 - Routes: `/documents`, `/documents/{id}`, revision downloads and previews, and `/documents/export.csv`. Downloads and previews open on `core.document.view`, so the facade decides and audits a refusal; it requires `core.document.download` itself.
@@ -347,8 +340,18 @@ Run `core.document.list`, `.get`, `.access`, `.duplicates`, `.create`, `.update`
 
 ## Database records
 
-A sync ID is exact-match unique within the tenant when set. The Documents search matches it exactly as well as matching name text. Creating or updating a relation requires view access to the target; a related document's grant is still needed to open it. A revision may replace only an earlier revision of its own document. The metadata CSV includes the sync ID and document relation, while revision fields appear in get and on the record page.
+A sync ID is exact-match unique within the tenant when set. The Documents search matches it exactly as well as matching name text. A revision may replace only an earlier revision of its own document. You can see a document's own revisions on its record page and in `core.document.get`.
 
-The CSV export writes every document that matches the list's search and filters, by name, up to 5,000. When more match, the file is saved as `documents-not-complete.csv` and its last line says how many were written and how many match, so a partial file is never mistaken for the whole list. Narrow the filters and export again for the rest. `examples/export-rows-proof.rs` checks this with more documents than one list page holds.
+The CSV export includes the sync ID and writes every document that matches the list's search and filters, by name, up to 5,000. When more match, the file is saved as `documents-not-complete.csv` and its last line says how many were written and how many match, so a partial file is never mistaken for the whole list. Narrow the filters and export again for the rest. `examples/export-rows-proof.rs` checks this with more documents than one list page holds.
 
 The module owns `core_documents`, `core_document_revisions`, `core_document_revision_protections`, `core_document_links`, `core_document_access`, `core_document_customer_shares`, `core_document_marks`, `core_document_files` and `core_document_emails`; documents also hold `expires_on`, the reminder task id and `custom_fields`, and a grant its `expires_at`. Every query binds `tenant_id`. Applied migrations are immutable.
+
+### Document relations
+
+A document can supersede or replace another document and optionally point to a specific revision of that document in the same tenant. Creating the relation, changing the related document, or changing or clearing the revision while keeping the related document requires view access to that document. Changing the related document without giving a new revision clears the old revision. On a saved document, clearing **Related document** or **Relation** clears the whole link.
+
+In **New document**, enter the related document ID and choose a relation. Use **Related revision** if the link should point to a particular revision. On the record page, edit **Related revision** in place or use **Open** to view the related document. Both pickers and the **Open** link require view access to the related document. The pickers show revision numbers and any labels. The record page shows **Unavailable** in a read-only field if a revision is set and the related document is hidden from you.
+
+The metadata CSV includes the related document ID, the related revision ID (`related_revision_id`) and the relation kind. The same revision ID is available in the `documents` Grid and the records returned by `core.document.create`, `.update`, `.get` and `.list`.
+
+The [revision foreign key](migrations/017-related-revision.sql) is checked at commit so a [merge](#library-actions) can move a revision and repoint incoming links in one transaction. The [audit coverage example](examples/audit-coverage.rs) checks that merge and deletion audit the relation changes on referring documents.

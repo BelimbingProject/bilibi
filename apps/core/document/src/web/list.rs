@@ -607,7 +607,7 @@ impl Index {
             .get("show")
             .is_some_and(|v| v == "retention_due")
         {
-            "Private documents whose every file revision has passed its retention date and has no legal hold. Deletion remains a separate reviewed action."
+            "Review private documents past every file’s retention window. All files have cleared their scans, and all legal holds and revision pins have been lifted."
         } else {
             match &self.related {
                 Some(_) => "Linked to one record. Clear the filters to see every document.",
@@ -725,7 +725,7 @@ impl Index {
             {
                 (
                     "No documents due",
-                    "A private document is due only after every file revision's retention date passes and no legal hold remains.",
+                    "A document appears here when every file has cleared its scan and passed its retention window, and all legal holds and revision pins have been lifted.",
                 )
             } else {
                 (
@@ -754,14 +754,18 @@ impl Index {
             ..Card::default()
         })?);
         if let Some(dialog) = &self.dialog {
-            body.push(&dialog.render(
-                &self.pages,
-                &self.uploads,
-                (&words, &revision_words),
-                "documents-new",
-                "close_modal",
-                self.framed,
-            )?);
+            body.push(
+                &dialog
+                    .render(
+                        db,
+                        &self.pages,
+                        scope,
+                        &self.uploads,
+                        (&words, &revision_words),
+                        self.framed,
+                    )
+                    .await?,
+            );
         }
         if let Some(quick) = &self.quick {
             body.push(&quick.render(

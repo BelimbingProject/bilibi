@@ -45,6 +45,13 @@ pub const MANAGE: &str = "admin.audit.log.manage";
 pub const VIEW: &str = "admin.audit.log.view";
 
 const MODULE: &str = "base/audit_views";
+fn permission_label(code: Option<&str>) -> Option<&'static str> {
+    match code {
+        Some("skip_review") => Some(bilibi_tenancy::AgentPermission::SkipReview.label()),
+        Some("full") => Some(bilibi_tenancy::AgentPermission::Full.label()),
+        _ => None,
+    }
+}
 macro_rules! provenance {
     () => {
         Provenance {

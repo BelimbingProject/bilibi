@@ -4,10 +4,7 @@
 //! dashboard stats widget. The scheduled sweep is declared in `expiry.rs`.
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_dashboard::Widget;
-use bilibi_module_registry::{
-    contributions::{Access, Embed, EmbedContext, Method, Route, EMBEDS, ROUTES},
-    Contribution, Provenance,
-};
+use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
 use serde_json::json;
 
@@ -76,14 +73,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, LIFETIME_KEY, provenance!(),
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
-inventory::submit! { Contribution::new(ROUTES, "session.index", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
-    method: Method::Get, path: PATH, service: "base/session.pages", operation: "index",
-    access: Access::OperatorCapability(LIST), framed: true,
-}) }
-inventory::submit! { Contribution::new(ROUTES, "session.own", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
-    method: Method::Get, path: OWN_PATH, service: "base/session.pages", operation: "own",
-    access: Access::SignedIn, framed: true,
-}) }
 bilibi_menu::contribute!(
     "base/session",
     bilibi_menu::MenuItem::page("admin.system.session", "Sessions", PATH)
@@ -102,10 +91,6 @@ bilibi_dashboard::contribute!(
         .requires(LIST)
         .refresh(60_000)
 );
-inventory::submit! { Contribution::new(EMBEDS, EMBED, provenance!(), &Embed {
-    slot: "dashboard.sessions", context: EmbedContext::Dashboard,
-    service: "base/session.pages", operation: "dashboard-stats", access: Access::SignedIn,
-}) }
 inventory::submit! { Contribution::new(DEFINITIONS, LIVE_SOCKETS_PER_SESSION_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(16), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(1_000.0), validator: None,

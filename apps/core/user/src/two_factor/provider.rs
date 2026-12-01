@@ -51,13 +51,10 @@ impl SessionProvider for Authenticator {
                     WindowState::from_flags(window.checked, window.within_cap, window.within_window)
                 }
                 SessionProof::Fresh { seconds, consume } => {
-                    if !consume {
-                        return Ok(if client.query_opt("SELECT 1 FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3 AND impersonator_id IS NULL AND stepped_up_at>now()-make_interval(secs => $4::double precision) AND (step_up_spent_at IS NULL OR step_up_spent_at<stepped_up_at)", &[&scope.tenant(), &scope.user(), &scope.csrf, &(seconds as f64)]).await?.is_some() { WindowState::Holds } else { WindowState::None });
-                    }
                     if self
                         .0
                         .sessions
-                        .spend_fresh_step_up(&**client, scope, seconds)
+                        .spend_fresh_step_up(&**client, scope, seconds, consume)
                         .await?
                     {
                         WindowState::Holds

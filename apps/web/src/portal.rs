@@ -17,7 +17,7 @@ use axum::{
 use bilibi_base::menu;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
-use bilibi_module_registry::contributions::{Access, Method};
+use bilibi_module_registry::contributions::{Access, Download, Method, Route};
 use bilibi_tenancy::PortalScope;
 use bilibi_ui::{
     download::DownloadRequest, page::PageRequest, Html, PortalDocument, PortalLayout, PortalLink,
@@ -49,14 +49,10 @@ pub fn token(headers: &HeaderMap) -> Result<String> {
         .ok_or(Error::Unauthorized)
 }
 
-/// What the portal concluded about a request, as `routes::Admission` does
-/// for staff.
 enum Admission {
-    /// Through, with the customer's proof.
-    Admitted(PortalScope),
-    /// The route asks a step-up this session has not confirmed within the
-    /// window: a page GET goes to the portal's prompt first.
-    StepUp(PortalScope),
+    Admitted,
+    StepUp,
+    Onboarding(String),
 }
 
 pub(crate) async fn session(db: &Db, app: &App, credential: &str) -> Result<PortalScope> {
@@ -68,33 +64,71 @@ pub(crate) async fn session(db: &Db, app: &App, credential: &str) -> Result<Port
     Ok(portal)
 }
 
-/// The portal session, then the route's portal capability, then its
-/// step-up, as `routes::admit` does for staff. A staff session, a missing
-/// one and a customer of a closed account are all `Unauthorized`; a
-/// non-portal access (a staff embed named from a portal page) is refused.
-/// `target` names the HTTP navigation being admitted, whose check extends
-/// the window; the live socket's recheck only reads it.
+enum Handler<'a> {
+    Page(&'a Route),
+    Download(&'a Download),
+}
+
 async fn admit(
     db: &Db,
     app: &App,
-    access: Access,
-    credential: Option<&str>,
-    target: Option<&str>,
+    handler: Handler<'_>,
+    portal: &PortalScope,
+    path: &str,
+    address: &str,
+    http: bool,
 ) -> Result<Admission> {
-    let portal = session(db, app, credential.ok_or(Error::Unauthorized)?).await?;
-    match admit_scope(db, app, access, &portal, target).await? {
-        true => Ok(Admission::Admitted(portal)),
-        false => Ok(Admission::StepUp(portal)),
+    let (access, factor) = match handler {
+        Handler::Page(route) => (
+            route.access,
+            route.method == Method::Get
+                && (matches!(
+                    route.path,
+                    bilibi_portal::TWO_FACTOR_PATH | bilibi_portal::CONFIRM_PATH
+                ) || app.portal_factor_routes.contains(&route.path)),
+        ),
+        Handler::Download(download) => (download.access, false),
+    };
+    let key = check_access(db, app, access, portal).await?;
+    let destination = if app.portal_gates.is_empty() || factor {
+        None
+    } else {
+        let return_path = address.split_once('?').map_or(address, |(path, _)| path);
+        let return_to = (!crate::credential_path(&app.credential_paths, path)
+            && (return_path == path
+                || !crate::credential_path(&app.credential_paths, return_path)))
+        .then_some(address);
+        bilibi_portal::evaluate_portal_gates(
+            &app.portal_gates,
+            db,
+            &app.services,
+            portal,
+            path,
+            return_to,
+        )
+        .await?
+    };
+    if let Some(destination) = destination {
+        if key != bilibi_portal::PORTAL_ACCOUNT {
+            let client = db.get().await?;
+            bilibi_authz::authorize_key(&**client, portal.scope(), bilibi_portal::PORTAL_ACCOUNT)
+                .await?;
+        }
+        return Ok(Admission::Onboarding(destination));
+    }
+    if holds_step_up(app, access, portal, http.then_some(path)).await? {
+        Ok(Admission::Admitted)
+    } else {
+        Ok(Admission::StepUp)
     }
 }
 
-async fn admit_scope(
+async fn check_access(
     db: &Db,
     app: &App,
     access: Access,
     portal: &PortalScope,
-    target: Option<&str>,
-) -> Result<bool> {
+) -> Result<&'static str> {
     let Access::Portal(key) = access.base() else {
         return Err(Error::Forbidden);
     };
@@ -105,6 +139,15 @@ async fn admit_scope(
     }
     let client = db.get().await.map_err(Error::from)?;
     bilibi_authz::authorize_key(&**client, portal.scope(), key).await?;
+    Ok(key)
+}
+
+async fn holds_step_up(
+    app: &App,
+    access: Access,
+    portal: &PortalScope,
+    target: Option<&str>,
+) -> Result<bool> {
     if let Some(operation) = access.step_up() {
         let holds = match target {
             Some(target) => match app.step_up.require(portal.scope(), operation, target).await {
@@ -140,7 +183,19 @@ async fn step_up_page(
     }
     let (prompt_path, prompt_query) = routes::local_address(&destination)?;
     let (prompt, prompt_params) = routes::resolve_portal(app, prompt_path)?;
-    if !admit_scope(db, app, prompt.route.access, portal, Some(prompt_path)).await? {
+    if !matches!(
+        admit(
+            db,
+            app,
+            Handler::Page(prompt.route),
+            portal,
+            prompt_path,
+            &destination,
+            true
+        )
+        .await?,
+        Admission::Admitted
+    ) {
         return Err(Error::Forbidden);
     }
     let title = requested
@@ -220,18 +275,26 @@ impl live::Side for Portal {
     async fn admit(
         db: &Db,
         app: &App,
-        access: Access,
+        route: &Route,
         token: &str,
+        path: &str,
+        address: &str,
     ) -> Result<live::Gate<PortalScope>> {
-        Ok(match admit(db, app, access, Some(token), None).await? {
-            Admission::Admitted(portal) => live::Gate::Open(Some(portal)),
-            Admission::StepUp(_) => live::Gate::StepUp,
-        })
+        let portal = session(db, app, token).await?;
+        Ok(
+            match admit(db, app, Handler::Page(route), &portal, path, address, false).await? {
+                Admission::Admitted => live::Gate::Open(Some(portal)),
+                Admission::StepUp => live::Gate::StepUp,
+                Admission::Onboarding(destination) => live::Gate::Reload(destination),
+            },
+        )
     }
     async fn check_scope(db: &Db, app: &App, access: Access, context: &PortalScope) -> Result<()> {
-        match admit_scope(db, app, access, context, None).await? {
-            true => Ok(()),
-            false => Err(Error::Forbidden),
+        check_access(db, app, access, context).await?;
+        if holds_step_up(app, access, context, None).await? {
+            Ok(())
+        } else {
+            Err(Error::Forbidden)
         }
     }
     async fn touch(db: &Db, app: &App, token: &str, context: &PortalScope) -> Result<()> {
@@ -329,29 +392,19 @@ pub async fn dispatch(
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
-    let credential = token(&headers).ok();
     let get = bound.route.method == Method::Get;
     // A write from another site is refused before any authorization
     // decision is made or logged.
     if !get {
         origin(&app, &headers)?;
     }
-    let portal = match admit(
-        db,
-        &app,
-        bound.route.access,
-        credential.as_deref(),
-        Some(uri.path()),
-    )
-    .await
-    {
+    let credential = match token(&headers) {
         Err(Error::Unauthorized) if get => return Ok(sign_in()),
-        Ok(Admission::Admitted(portal)) => portal,
-        Ok(Admission::StepUp(portal)) if get => {
-            return Ok(step_up_page(db, &app, &bound, &path, &portal, &uri).await?);
-        }
-        Ok(Admission::StepUp(_)) => return Err(Error::Forbidden.into()),
-        Err(error) => return Err(error.into()),
+        result => result?,
+    };
+    let portal = match session(db, &app, &credential).await {
+        Err(Error::Unauthorized) if get => return Ok(sign_in()),
+        result => result?,
     };
     if !get
         && headers.get("x-csrf-token").and_then(|h| h.to_str().ok())
@@ -365,6 +418,27 @@ pub async fn dispatch(
         Some("iframe" | "frame")
     ) {
         return Err(Error::Forbidden.into());
+    }
+    let return_to = uri
+        .path_and_query()
+        .map_or(uri.path(), |address| address.as_str());
+    match admit(
+        db,
+        &app,
+        Handler::Page(bound.route),
+        &portal,
+        uri.path(),
+        return_to,
+        true,
+    )
+    .await?
+    {
+        Admission::Admitted => {}
+        Admission::Onboarding(destination) if get => return Ok(onboarding_redirect(&destination)),
+        Admission::StepUp if get => {
+            return Ok(step_up_page(db, &app, &bound, &path, &portal, &uri).await?);
+        }
+        Admission::Onboarding(_) | Admission::StepUp => return Err(Error::Forbidden.into()),
     }
     let (rendered, early) = if get {
         crate::render_fields(db, Some(portal.scope()), async |db| {
@@ -465,13 +539,11 @@ pub async fn dispatch(
         return Ok(response);
     }
     let (page, html, site, logo) = rendered.ok_or(Error::Internal)?;
-    if let Some(credential) = &credential {
-        let client = db.get().await.map_err(Error::from)?;
-        app.security
-            .sessions
-            .touch(&**client, credential, portal.scope())
-            .await?;
-    }
+    let client = db.get().await.map_err(Error::from)?;
+    app.security
+        .sessions
+        .touch(&**client, &credential, portal.scope())
+        .await?;
     let title = page
         .title
         .as_deref()
@@ -630,6 +702,12 @@ pub async fn sign_out(
     Ok(response)
 }
 
+fn onboarding_redirect(destination: &str) -> Response {
+    let mut response = Redirect::to(destination).into_response();
+    crate::perf::mark_signed_in(&mut response);
+    response
+}
+
 /// A portal download: the customer's session and portal capability are
 /// proven for this request, then the owner serves the file through its
 /// facade, which checks the proof's ids again.
@@ -644,24 +722,33 @@ pub async fn download(
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
-    let credential = token(&headers).ok();
-    let portal = match admit(
+    let Ok(credential) = token(&headers) else {
+        return Ok(sign_in());
+    };
+    let portal = match session(db, &app, &credential).await {
+        Err(Error::Unauthorized) => return Ok(sign_in()),
+        result => result?,
+    };
+    let return_to = uri
+        .path_and_query()
+        .map_or(uri.path(), |address| address.as_str());
+    match admit(
         db,
         &app,
-        bound.download.access,
-        credential.as_deref(),
-        Some(uri.path()),
+        Handler::Download(bound.download),
+        &portal,
+        uri.path(),
+        return_to,
+        true,
     )
-    .await
+    .await?
     {
-        Err(Error::Unauthorized) => return Ok(sign_in()),
-        Ok(Admission::Admitted(portal)) => portal,
+        Admission::Admitted => {}
+        Admission::Onboarding(destination) => return Ok(onboarding_redirect(&destination)),
         // A file has no page to come back to: the customer confirms on the
         // page that links to it.
-        Ok(Admission::StepUp(_)) => return Err(Error::Forbidden.into()),
-        Err(error) => return Err(error.into()),
-    };
-    let credential = credential.ok_or(Error::Forbidden)?;
+        Admission::StepUp => return Err(Error::Forbidden.into()),
+    }
     let file = bound
         .service
         .0

@@ -27,16 +27,16 @@ pub(super) async fn max_operations(settings: &Settings, client: &dyn ReadClient)
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CommitReview {
     /// Reviewed in a browser page, CLI or chat flow. If the agent connection
-    /// has "Save without asking me" turned on and no review card owns this
-    /// commit, the audit facet still records `saved_without_review`.
+    /// can skip review and no review card owns this commit, the audit facet
+    /// records the connection's permission level.
     #[default]
     Standard,
     /// Committed from an active review card (`review_entries` or browser
-    /// review page). Always recorded as reviewed (`saved_without_review = false`).
+    /// review page). Always recorded as reviewed (no direct-save permission facet).
     ReviewedCard,
     /// Explicitly commits without a review card. Hard-refused with
     /// `Error::ReviewRequired` unless the connection's live
-    /// "Save without asking me" setting is active on initial and final proof.
+    /// permission skips review on initial and final proof.
     WithoutReview,
 }
 
@@ -308,6 +308,18 @@ impl Plans {
                 vec!["must be a bounded non-empty list of key/input objects".into()],
             )])));
         }
+        if operations.len() > 1
+            && operations.iter().any(|op| {
+                self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+                    matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.reduces_agent_permission())
+                })
+            })
+        {
+            return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
+                "operations".into(),
+                vec!["Change connection permission or switch tenant in a separate plan.".into()],
+            )])));
+        }
         let encoded = canonical(
             &serde_json::to_value(operations).map_err(|_| bilibi_database::Error::Invalid)?,
         )
@@ -548,10 +560,8 @@ impl Plans {
         }
         let mut response = json!({"valid":valid,"instance":instance.agent_json(),"work_company_id":plan_scope.current_company().map(OrganisationId::get),"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
         if let Some(agent) = identity.scope.agent() {
-            response["save_without_asking"] = json!(agent.save_without_asking());
-            response["save_without_asking_until"] = json!(agent
-                .save_without_asking_until()
-                .and_then(crate::utc_rfc3339));
+            response["permission"] = json!(agent.permission().code());
+            response["permission_label"] = json!(agent.permission().label());
             response["settings_url"] = json!(crate::settings_url(&instance));
         }
         tx.commit().await.map_err(bilibi_database::Error::from)?;
@@ -571,7 +581,7 @@ impl Plans {
     }
     /// Recheck and write with an explicit review standing (`ReviewedCard` for
     /// a live review card, `WithoutReview` for an agent committing directly
-    /// under "Save without asking me").
+    /// under an AI Connect permission that skips review).
     pub async fn commit_with_review(
         &self,
         db: &mut Db,
@@ -583,7 +593,7 @@ impl Plans {
         if review == CommitReview::WithoutReview
             && !scope
                 .agent()
-                .is_some_and(|agent| agent.save_without_asking())
+                .is_some_and(|agent| agent.permission().skips_review())
         {
             let instance = self.instance(db).await?;
             return Err(Error::ReviewRequired {
@@ -623,7 +633,7 @@ impl Plans {
             CommitReview::ReviewedCard => false,
             CommitReview::WithoutReview | CommitReview::Standard => scope
                 .agent()
-                .is_some_and(|agent| agent.save_without_asking()),
+                .is_some_and(|agent| agent.permission().skips_review()),
         };
         if review == CommitReview::WithoutReview && !save_without_review {
             let instance = Instance::resolve(&self.settings, client).await?;
@@ -650,12 +660,17 @@ impl Plans {
         let live_auto_save = identity
             .scope
             .agent()
-            .is_some_and(|agent| agent.save_without_asking());
+            .is_some_and(|agent| agent.permission().skips_review());
         if (review == CommitReview::WithoutReview || save_without_review) && !live_auto_save {
             let instance = Instance::resolve(&self.settings, tx.sql()).await?;
             return Err(Error::ReviewRequired {
                 settings_url: crate::settings_url(&instance),
             });
+        }
+        if scope.agent().map(|agent| agent.permission())
+            != identity.scope.agent().map(|agent| agent.permission())
+        {
+            return Err(bilibi_database::Error::Conflict.into());
         }
         if review == CommitReview::Standard && !save_without_review && live_auto_save {
             return Err(bilibi_database::Error::Conflict.into());
@@ -706,26 +721,33 @@ impl Plans {
                 authority.verify(tx.sql()).await.map_err(Error::from)
             })
             .await?;
-        let disabling_auto_save = operations.iter().any(|op| {
-            self.registry
-                .operations
-                .get(op.key.as_str())
-                .is_some_and(|registered| match registered.definition.handler {
-                    Handler::SafeWrite(owner) => owner.disables_save_without_asking(),
-                    _ => false,
-                })
-        });
+        let reducing_permission = operations.len() == 1
+            && operations.iter().any(|op| {
+                self.registry
+                    .operations
+                    .get(op.key.as_str())
+                    .is_some_and(|registered| match registered.definition.handler {
+                        Handler::SafeWrite(owner) => owner.reduces_agent_permission(),
+                        _ => false,
+                    })
+            });
         if save_without_review
-            && !disabling_auto_save
+            && !reducing_permission
             && !final_identity
                 .scope
                 .agent()
-                .is_some_and(|agent| agent.save_without_asking())
+                .is_some_and(|agent| agent.permission().skips_review())
         {
             let instance = Instance::resolve(&self.settings, tx.sql()).await?;
             return Err(Error::ReviewRequired {
                 settings_url: crate::settings_url(&instance),
             });
+        }
+        if !reducing_permission
+            && scope.agent().map(|agent| agent.permission())
+                != final_identity.scope.agent().map(|agent| agent.permission())
+        {
+            return Err(bilibi_database::Error::Conflict.into());
         }
         let final_scope = if let Some(company) = work_scope.current_company() {
             self.workplace_proof(tx.sql(), async {
@@ -750,7 +772,10 @@ impl Plans {
         tx.commit().await?;
         let mut answer = json!({"instance":instance.agent_json(),"results":committed,"meta":{"content_notice":CONTENT_NOTICE}});
         if save_without_review {
-            answer["saved_without_review"] = json!(true);
+            if let Some(permission) = effective_scope.agent().map(|agent| agent.permission()) {
+                answer["agent_permission"] = json!(permission.code());
+                answer["permission_label"] = json!(permission.label());
+            }
         }
         Ok(answer)
     }
@@ -801,6 +826,11 @@ impl Plans {
             .await?;
         if scope_binding(scope) != scope_binding(&identity.scope) {
             return Err(bilibi_database::Error::Unauthorized.into());
+        }
+        if scope.agent().map(|agent| agent.permission())
+            != identity.scope.agent().map(|agent| agent.permission())
+        {
+            return Err(bilibi_database::Error::Conflict.into());
         }
         let binding = binding(&identity)?;
         self.shape(tx.sql(), std::slice::from_ref(op)).await?;

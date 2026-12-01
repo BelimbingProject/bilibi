@@ -6,6 +6,7 @@
 use crate::custom;
 use crate::files::{self, TakenFile};
 use crate::model::{self, Custom, Draft, FieldError, Patch, RevisionInput, ScanStatus, Source};
+use crate::retention::FileRetention;
 use crate::{
     contributions::ACTIVE, AccessGrant, Deleted, Document, Filter, Link, Page, Reference, Revision,
     ShareInput, Sort, WriteError, WriteResult, LINK_RECORD, LIST_CATEGORY, LIST_STATUS,
@@ -23,24 +24,24 @@ use bilibi_principal_directory::{
     DirectoryClient, DirectoryFuture, PrincipalDirectory, PrincipalKind, PrincipalRef, Query,
 };
 use bilibi_records::Records;
-use bilibi_settings::{Settings, Target};
+use bilibi_settings::Settings;
 use bilibi_tenancy::{ProofClient, ReadClient, Scope};
 use jiff::{civil::Date, Timestamp};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 use tokio_postgres::{types::ToSql, Row, Transaction};
 
-pub(crate) const COLUMNS: &str = "d.id,d.company_id,d.name,d.publish_date::text AS publish_date,d.source,d.external_url,d.category,d.sub_category,d.document_type,d.status,d.expires_on::text AS expires_on,d.expiry_activity_id,d.expiry_user_id,d.custom_fields,d.sync_id,d.related_document_id,d.relation,d.revision,d.last_revision_at,d.created_by,d.created_at,d.updated_at,d.deleting_at,d.version";
+pub(crate) const COLUMNS: &str = "d.id,d.company_id,d.name,d.publish_date::text AS publish_date,d.source,d.external_url,d.category,d.sub_category,d.document_type,d.status,d.expires_on::text AS expires_on,d.expiry_activity_id,d.expiry_user_id,d.custom_fields,d.sync_id,d.related_document_id,d.related_revision_id,d.relation,d.revision,d.last_revision_at,d.created_by,d.created_at,d.updated_at,d.deleting_at,d.version";
 pub(crate) const REVISION_COLUMNS: &str = "r.id,r.document_id,r.revision,r.name,r.artifact_id,r.file_name,r.content_type,r.byte_size,r.sha256,r.external_url,r.change_log,r.label,r.replaces_revision_id,r.scan_status,r.created_by,r.created_at";
 pub(crate) const LINK_COLUMNS: &str = "l.id,l.record_kind,l.record_id,l.linked_by,l.linked_at";
 
 fn time(value: SystemTime) -> Result<Timestamp> {
     Timestamp::try_from(value).map_err(|_| Error::Internal)
 }
-fn date(value: Option<&str>) -> Result<Option<Date>> {
+pub(crate) fn date(value: Option<&str>) -> Result<Option<Date>> {
     value
         .map(|d| d.parse::<Date>().map_err(|_| Error::Internal))
         .transpose()
@@ -68,6 +69,7 @@ pub(crate) fn from_row(row: &Row) -> Result<Document> {
             .ok_or(Error::Internal)?,
         sync_id: row.get("sync_id"),
         related_document_id: row.get("related_document_id"),
+        related_revision_id: row.get("related_revision_id"),
         relation: row.get("relation"),
         revision: row.get("revision"),
         last_revision_at: time(row.get("last_revision_at"))?,
@@ -142,6 +144,7 @@ pub(crate) fn audit_values(d: &Document) -> Value {
         "custom_fields": d.custom,
         "sync_id": d.sync_id,
         "related_document_id": d.related_document_id,
+        "related_revision_id": d.related_revision_id,
         "relation": d.relation,
         "revision": d.revision,
         "deleting": d.deleting_at.is_some(),
@@ -370,6 +373,7 @@ pub(crate) struct CreatePlan {
     pub external_url: Option<String>,
     pub change_log: String,
     pub file: Option<TakenFile>,
+    retention: FileRetention,
     pub related: Vec<Reference>,
     pub revision_label: Option<String>,
 }
@@ -391,6 +395,7 @@ impl CreatePlan {
             custom: self.values.custom.clone(),
             sync_id: self.values.sync_id.clone(),
             related_document_id: self.values.related_document_id,
+            related_revision_id: self.values.related_revision_id,
             relation: self.values.relation.clone(),
             revision_label: self.revision_label.clone(),
             change_log: Some(self.change_log.clone()),
@@ -406,6 +411,7 @@ pub(crate) struct RevisionPlan {
     pub change_log: String,
     pub external_url: Option<String>,
     pub file: Option<TakenFile>,
+    retention: FileRetention,
     pub label: Option<String>,
     pub replaces_revision_id: Option<i64>,
 }
@@ -423,12 +429,14 @@ struct Values {
     custom: Custom,
     sync_id: Option<String>,
     related_document_id: Option<i64>,
+    related_revision_id: Option<i64>,
     relation: Option<String>,
 }
 
 /// What a write checks against the database: records, pick-lists, people
 /// and the reader's zone.
 pub(crate) struct Store<'s> {
+    pub authentication: &'s bilibi_tenancy::Authentication,
     pub records: &'s Records,
     pub picklists: &'s PickLists,
     pub display: &'s DisplayPolicy,
@@ -443,60 +451,6 @@ pub(crate) struct Store<'s> {
     pub media: &'s bilibi_media::Media,
 }
 impl Store<'_> {
-    /// The tenant rule is captured when each private revision is attached:
-    /// a positive period retains the file, zero keeps it without an expiry
-    /// until the document deletes it. Base owns both and their audit history.
-    pub(crate) async fn retain_new_file(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        company: i64,
-        artifact_id: Option<&str>,
-    ) -> WriteResult<()> {
-        let Some(artifact_id) = artifact_id else {
-            return Ok(());
-        };
-        let days = self
-            .settings
-            .get(
-                tx.sql(),
-                scope,
-                Target::Tenant,
-                crate::contributions::RETENTION_DAYS,
-            )
-            .await?
-            .value
-            .as_i64()
-            .ok_or(Error::Internal)?;
-        let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-        if days == 0 {
-            // A library file lives as long as its revision: the installation's
-            // Artifact expiry, meant for exports, never removes it (#582).
-            self.artifacts
-                .for_owner(scope, company, &files::FILES)
-                .keep_in(tx, artifact_id)
-                .await
-                .map_err(files::artifact_error)?;
-            return Ok(());
-        }
-        if !(1..=36500).contains(&days) {
-            return Err(Error::Internal.into());
-        }
-        let until = SystemTime::now()
-            .checked_add(Duration::from_secs(days as u64 * 86_400))
-            .ok_or(Error::Internal)?;
-        self.artifacts
-            .for_owner(scope, company, &files::FILES)
-            .retain_in(
-                tx,
-                artifact_id,
-                until,
-                Some("tenant document retention rule"),
-            )
-            .await
-            .map_err(files::artifact_error)?;
-        Ok(())
-    }
     /// Links are filing aids only. They never grant document access.
     async fn visible(
         &self,
@@ -742,9 +696,6 @@ impl Store<'_> {
         Ok(result)
     }
 
-    /// Which manager-visible private documents have every revision past its
-    /// Base retain-until and no legal hold. Base alone decides each file's
-    /// current protection; Core only combines its own revision set.
     async fn retention_due_ids(
         &self,
         client: &tokio_postgres::Client,
@@ -752,13 +703,14 @@ impl Store<'_> {
     ) -> Result<HashMap<i64, SystemTime>> {
         authorize_proof(client, scope, MANAGE).await?;
         let rows = client.query(
-            "SELECT d.id,d.company_id,r.artifact_id FROM core_documents d JOIN core_document_access a ON a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.user_id=$2 AND a.can_view AND a.can_manage AND (a.expires_at IS NULL OR a.expires_at > now()) JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id WHERE d.tenant_id=$1 AND d.deleting_at IS NULL AND d.source='internal' AND r.artifact_id IS NOT NULL
+            "SELECT d.id,d.company_id,r.artifact_id,d.expires_on::text,r.created_at FROM core_documents d JOIN core_document_access a ON a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.user_id=$2 AND a.can_view AND a.can_manage AND (a.expires_at IS NULL OR a.expires_at > now()) JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id WHERE d.tenant_id=$1 AND d.deleting_at IS NULL AND d.source='internal' AND r.artifact_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM core_document_revision_protections p WHERE p.tenant_id=d.tenant_id AND p.document_id=d.id)
               AND NOT EXISTS (SELECT 1 FROM core_document_revisions held WHERE held.tenant_id=d.tenant_id AND held.document_id=d.id AND held.scan_status<>'clean')
               ORDER BY d.id,r.revision",
             &[&scope.tenant(), &scope.user()],
         ).await?;
         let mut by_company: BTreeMap<i64, Vec<String>> = BTreeMap::new();
-        let mut by_document: HashMap<i64, Vec<String>> = HashMap::new();
+        let mut by_document = HashMap::<i64, Vec<_>>::new();
         for row in rows {
             let (document, company, artifact): (i64, i64, String) =
                 (row.get(0), row.get(1), row.get(2));
@@ -766,7 +718,14 @@ impl Store<'_> {
                 .entry(company)
                 .or_default()
                 .push(artifact.clone());
-            by_document.entry(document).or_default().push(artifact);
+            let expires_on: Option<String> = row.get(3);
+            let attached_at: SystemTime = row.get(4);
+            by_document.entry(document).or_default().push((
+                artifact,
+                company,
+                date(expires_on.as_deref())?,
+                attached_at,
+            ));
         }
         let mut status = HashMap::new();
         for (company, mut ids) in by_company {
@@ -788,24 +747,51 @@ impl Store<'_> {
                     }
                 };
                 for state in states {
-                    status.insert(state.id, (state.due, state.retain_until));
+                    status.insert(state.id.clone(), state);
                 }
             }
         }
+        let policy = self.retention_policy(client, scope).await?;
+        let now = SystemTime::now();
+        let mut zones = HashMap::new();
         let mut due = HashMap::new();
         for (id, files) in by_document {
-            let mut latest = SystemTime::UNIX_EPOCH;
-            let mut all_due = true;
-            for file in files {
-                match status.get(&file) {
-                    Some((true, Some(until))) => latest = latest.max(*until),
-                    _ => {
-                        all_due = false;
-                        break;
+            let mut latest = None;
+            for (file, company, expires_on, attached_at) in files {
+                let until = match status.get(&file) {
+                    Some(state) if state.due => state.retain_until,
+                    Some(state)
+                        if !state.legal_hold && state.retain_until.is_none() && policy.days > 0 =>
+                    {
+                        let end = match (policy.from_expiry, expires_on) {
+                            (true, Some(expires_on)) => {
+                                let zone = match zones.entry(company) {
+                                    std::collections::hash_map::Entry::Occupied(entry) => {
+                                        entry.into_mut()
+                                    }
+                                    std::collections::hash_map::Entry::Vacant(entry) => {
+                                        let company = OrganisationId::new(company)
+                                            .map_err(|_| Error::Internal)?;
+                                        entry.insert(
+                                            self.company_timezone(client, scope, company).await?,
+                                        )
+                                    }
+                                };
+                                crate::retention::expiry_end(expires_on, policy.days, zone)?
+                            }
+                            _ => Some(policy.attachment_end(attached_at)?),
+                        };
+                        end.filter(|end| *end <= now)
                     }
-                }
+                    _ => None,
+                };
+                let Some(until) = until else {
+                    latest = None;
+                    break;
+                };
+                latest = latest.max(Some(until));
             }
-            if all_due {
+            if let Some(latest) = latest {
                 due.insert(id, latest);
             }
         }
@@ -1119,6 +1105,12 @@ impl Store<'_> {
                 ));
             }
         }
+        if values.related_revision_id.is_some() && values.related_document_id.is_none() {
+            errors.push(FieldError::new(
+                "related_revision_id",
+                "needs a related document",
+            ));
+        }
         match (values.related_document_id, values.relation.as_deref()) {
             (None, None) => {}
             (Some(target), Some("supersedes" | "replaces")) => {
@@ -1127,14 +1119,49 @@ impl Store<'_> {
                         "related_document_id",
                         "cannot refer to this document",
                     ));
-                } else if before.is_none_or(|d| d.related_document_id != Some(target)) {
-                    match self.get(on.client(), scope, target).await {
-                        Ok(_) => {}
-                        Err(Error::NotFound | Error::Forbidden) => errors.push(FieldError::new(
-                            "related_document_id",
-                            "must name a document you may view",
-                        )),
-                        Err(error) => return Err(error.into()),
+                } else {
+                    let doc_changed = before.is_none_or(|d| d.related_document_id != Some(target));
+                    let rev_changed =
+                        before.and_then(|d| d.related_revision_id) != values.related_revision_id;
+                    if doc_changed || rev_changed {
+                        match self.get(on.client(), scope, target).await {
+                            Ok(_) => {
+                                if let Some(rev_id) = values.related_revision_id {
+                                    let exists = if rev_id > 0 {
+                                        on.client()
+                                            .query_opt(
+                                                "SELECT 1 FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2 AND id=$3",
+                                                &[&scope.tenant(), &target, &rev_id],
+                                            )
+                                            .await?
+                                            .is_some()
+                                    } else {
+                                        false
+                                    };
+                                    if !exists {
+                                        errors.push(FieldError::new(
+                                            "related_revision_id",
+                                            "must name a revision of the related document",
+                                        ));
+                                    }
+                                }
+                            }
+                            Err(Error::NotFound | Error::Forbidden) => {
+                                errors.push(FieldError::new(
+                                    if doc_changed {
+                                        "related_document_id"
+                                    } else {
+                                        "related_revision_id"
+                                    },
+                                    if doc_changed {
+                                        "must name a document you may view"
+                                    } else {
+                                        "must name a revision of a document you may view"
+                                    },
+                                ))
+                            }
+                            Err(error) => return Err(error.into()),
+                        }
                     }
                 }
             }
@@ -1323,6 +1350,7 @@ impl Store<'_> {
             },
             sync_id,
             related_document_id: draft.related_document_id,
+            related_revision_id: draft.related_revision_id,
             relation,
         };
         if let Err(WriteError::Invalid(mut refused)) = stored {
@@ -1338,6 +1366,19 @@ impl Store<'_> {
                 related.push(record);
             }
         }
+        let retention = if file.as_ref().is_some_and(TakenFile::can_retain) {
+            self.prepare_attachment_retention(
+                on,
+                scope,
+                company,
+                values.expires_on,
+                file.as_ref()
+                    .is_some_and(|file| file.scan_status() == ScanStatus::Pending),
+            )
+            .await?
+        } else {
+            FileRetention::default()
+        };
         Ok(CreatePlan {
             company: company.get(),
             values,
@@ -1346,6 +1387,7 @@ impl Store<'_> {
             external_url,
             change_log,
             file,
+            retention,
             related,
             revision_label,
         })
@@ -1375,17 +1417,17 @@ impl Store<'_> {
             .file
             .as_ref()
             .and_then(|file| file.artifact_id().map(str::to_owned));
-        let company = plan.company;
+        let (company, retention) = (plan.company, plan.retention);
         let (document, revision, links) = tx.mutate(move |sql| {
             Box::pin(async move {
                 let CreatePlan { company, values, source, external_url, change_log, file, related, revision_label, .. } = plan;
                 let row = sql
                     .query_one(
-                        &format!("INSERT INTO core_documents AS d (tenant_id,company_id,name,publish_date,source,external_url,category,sub_category,document_type,status,expires_on,custom_fields,sync_id,related_document_id,relation,revision,last_revision_at,created_by)
-                                  VALUES ($1,$2,$3,$4::text::date,$5,$6,$7,$8,$9,$10,$12::text::date,$13,$14,$15,$16,1,now(),$11) RETURNING {COLUMNS}"),
+                        &format!("INSERT INTO core_documents AS d (tenant_id,company_id,name,publish_date,source,external_url,category,sub_category,document_type,status,expires_on,custom_fields,sync_id,related_document_id,related_revision_id,relation,revision,last_revision_at,created_by)
+                                  VALUES ($1,$2,$3,$4::text::date,$5,$6,$7,$8,$9,$10,$12::text::date,$13,$14,$15,$16,$17,1,now(),$11) RETURNING {COLUMNS}"),
                         &[&tenant, &company, &values.name, &values.publish_date.to_string(), &source.code(), &external_url,
                           &values.category, &values.sub_category, &values.document_type, &values.status, &user,
-                          &values.expires_on.map(|d| d.to_string()), &Value::Object(values.custom.clone()), &values.sync_id, &values.related_document_id, &values.relation],
+                          &values.expires_on.map(|d| d.to_string()), &Value::Object(values.custom.clone()), &values.sync_id, &values.related_document_id, &values.related_revision_id, &values.relation],
                     )
                     .await?;
                 let document = from_row(&row)?;
@@ -1416,8 +1458,15 @@ impl Store<'_> {
         for link in &links {
             crate::events::record_linked(self.events, tx, scope, document.id, link, reason).await?;
         }
-        self.retain_new_file(tx, scope, company, attached.as_deref())
-            .await?;
+        self.retain_new_file(
+            tx,
+            scope,
+            company,
+            attached.as_deref(),
+            retention,
+            revision.created_at.into(),
+        )
+        .await?;
         self.scan_attached(tx, scope, &revision).await?;
         let document = if document.expires_on.is_some() {
             self.refresh_reminder(tx, scope, &document, None).await?
@@ -1436,10 +1485,10 @@ impl Store<'_> {
         id: i64,
         version: i64,
         patch: &Patch,
-    ) -> WriteResult<(Document, Document)> {
+    ) -> WriteResult<(Document, Document, Option<SystemTime>)> {
         let before = self.editable(on, scope, id, Some(version), MANAGE).await?;
         if patch.is_empty() {
-            return Ok((before.clone(), before));
+            return Ok((before.clone(), before, None));
         }
         let mut errors = Vec::new();
         let optional = |errors: &mut Vec<FieldError>,
@@ -1495,6 +1544,23 @@ impl Store<'_> {
         let stored = self
             .check_custom(on, scope, &patch.custom, &before.custom)
             .await;
+        let relation = patch
+            .relation
+            .as_ref()
+            .map(|value| model::text(&mut errors, "relation", value.as_deref(), 10));
+        let clears_relation = relation == Some(None);
+        let related_document_id = patch.related_document_id.unwrap_or(if clears_relation {
+            None
+        } else {
+            before.related_document_id
+        });
+        let related_revision_id = patch.related_revision_id.unwrap_or(
+            if !clears_relation && related_document_id == before.related_document_id {
+                before.related_revision_id
+            } else {
+                None
+            },
+        );
         let values = Values {
             name,
             publish_date: patch.publish_date.unwrap_or(before.publish_date),
@@ -1511,13 +1577,9 @@ impl Store<'_> {
                 None => before.sync_id.clone(),
                 Some(v) => model::text(&mut errors, "sync_id", v.as_deref(), model::SYNC_ID_MAX),
             },
-            related_document_id: patch
-                .related_document_id
-                .unwrap_or(before.related_document_id),
-            relation: match &patch.relation {
-                None => before.relation.clone(),
-                Some(v) => model::text(&mut errors, "relation", v.as_deref(), 10),
-            },
+            related_document_id,
+            related_revision_id,
+            relation: relation.unwrap_or_else(|| related_document_id.and(before.relation.clone())),
         };
         if let Err(WriteError::Invalid(mut refused)) = stored {
             errors.append(&mut refused);
@@ -1537,10 +1599,14 @@ impl Store<'_> {
             custom: values.custom,
             sync_id: values.sync_id,
             related_document_id: values.related_document_id,
+            related_revision_id: values.related_revision_id,
             relation: values.relation,
             ..before.clone()
         };
-        Ok((before, after))
+        let retention = self
+            .prepare_update_retention(on, scope, &before, &after)
+            .await?;
+        Ok((before, after, retention))
     }
 
     pub(crate) async fn update(
@@ -1551,7 +1617,7 @@ impl Store<'_> {
         version: i64,
         patch: &Patch,
     ) -> WriteResult<Document> {
-        let (before, after) = self
+        let (before, after, retention) = self
             .prepare_update(On::Commit(tx.sql()), scope, id, version, patch)
             .await?;
         if patch.is_empty() {
@@ -1567,11 +1633,11 @@ impl Store<'_> {
             Box::pin(async move {
                 let row = sql
                     .query_opt(
-                        &format!("UPDATE core_documents d SET name=$4,publish_date=$5::text::date,category=$6,sub_category=$7,document_type=$8,status=$9,expires_on=$10::text::date,custom_fields=$11,sync_id=$12,related_document_id=$13,relation=$14,version=d.version+1,updated_at=now()
+                        &format!("UPDATE core_documents d SET name=$4,publish_date=$5::text::date,category=$6,sub_category=$7,document_type=$8,status=$9,expires_on=$10::text::date,custom_fields=$11,sync_id=$12,related_document_id=$13,related_revision_id=$14,relation=$15,version=d.version+1,updated_at=now()
                                   WHERE d.tenant_id=$1 AND d.id=$2 AND d.version=$3 RETURNING {COLUMNS}"),
                         &[&tenant, &before.id, &before.version, &after.name, &after.publish_date.to_string(), &after.category,
                           &after.sub_category, &after.document_type, &after.status,
-                          &after.expires_on.map(|d| d.to_string()), &Value::Object(after.custom.clone()), &after.sync_id, &after.related_document_id, &after.relation],
+                          &after.expires_on.map(|d| d.to_string()), &Value::Object(after.custom.clone()), &after.sync_id, &after.related_document_id, &after.related_revision_id, &after.relation],
                     )
                     .await?
                     .ok_or(Error::Conflict)?;
@@ -1582,6 +1648,11 @@ impl Store<'_> {
         })
         .await
         .map_err(write_error)?;
+        if let Some(target) = retention {
+            let artifacts = self.expiry_artifacts(tx.sql(), scope, updated.id).await?;
+            self.extend_expiry_retention(tx, scope, updated.company_id, artifacts, target)
+                .await?;
+        }
         if updated.expires_on != before_expiry
             || (updated.expires_on.is_some() && updated.name != before_name)
         {
@@ -1635,7 +1706,13 @@ impl Store<'_> {
                         match files::take(on.client(), scope, &artifact, "artifact_id", on.locks())
                             .await
                         {
-                            Ok(taken) => file = Some(taken),
+                            Ok(taken) if taken.company_id() == before.company_id => {
+                                file = Some(taken);
+                            }
+                            Ok(_) => errors.push(FieldError::new(
+                                "artifact_id",
+                                "must be uploaded under the document’s filing company",
+                            )),
                             Err(WriteError::Invalid(mut refused)) => errors.append(&mut refused),
                             Err(error) => return Err(error),
                         }
@@ -1676,12 +1753,27 @@ impl Store<'_> {
         if !errors.is_empty() {
             return Err(WriteError::Invalid(errors));
         }
+        let retention = if file.as_ref().is_some_and(TakenFile::can_retain) {
+            let company = OrganisationId::new(before.company_id).map_err(|_| Error::Internal)?;
+            self.prepare_attachment_retention(
+                on,
+                scope,
+                company,
+                before.expires_on,
+                file.as_ref()
+                    .is_some_and(|file| file.scan_status() == ScanStatus::Pending),
+            )
+            .await?
+        } else {
+            FileRetention::default()
+        };
         Ok(RevisionPlan {
             document: before,
             revision: number,
             change_log: change_log.unwrap_or_default(),
             external_url,
             file,
+            retention,
             label,
             replaces_revision_id: input.replaces_revision_id,
         })
@@ -1779,10 +1871,10 @@ impl Store<'_> {
             .file
             .as_ref()
             .and_then(|file| file.artifact_id().map(str::to_owned));
-        let company = plan.document.company_id;
+        let (company, retention) = (plan.document.company_id, plan.retention);
         let revision = tx.mutate(move |sql| {
             Box::pin(async move {
-                let RevisionPlan { document: before, revision: number, change_log, external_url, file, label, replaces_revision_id } = plan;
+                let RevisionPlan { document: before, revision: number, change_log, external_url, file, label, replaces_revision_id, .. } = plan;
                 let row = sql
                     .query_opt(
                         &format!("UPDATE core_documents d SET revision=$4,last_revision_at=now(),external_url=COALESCE($5,d.external_url),version=d.version+1,updated_at=now()
@@ -1805,8 +1897,15 @@ impl Store<'_> {
         })
         .await
         .map_err(write_error)?;
-        self.retain_new_file(tx, scope, company, attached.as_deref())
-            .await?;
+        self.retain_new_file(
+            tx,
+            scope,
+            company,
+            attached.as_deref(),
+            retention,
+            revision.created_at.into(),
+        )
+        .await?;
         self.scan_attached(tx, scope, &revision).await?;
         self.notify_followers(tx, scope, &revision).await?;
         Ok(revision)

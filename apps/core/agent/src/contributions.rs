@@ -24,7 +24,8 @@ macro_rules! provenance {
 const GLOBAL: &[ScopeKind] = &[ScopeKind::Global];
 
 inventory::submit! { Contribution::new(VOCABULARY, "core/agent", provenance!(), &VocabularyContribution {
-    capabilities: &[CapabilityDefinition::platform(MANAGE)], domains: &[], verbs: &[], roles: &[], system_principals: &[],
+    capabilities: &[CapabilityDefinition::platform(MANAGE)],
+    domains: &[], verbs: &[], roles: &[], system_principals: &[],
 }) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, crate::AUTHORIZATION_CODE_SECONDS, provenance!(), &Setting::Definition(Definition {

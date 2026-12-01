@@ -77,6 +77,17 @@ impl<'a> Reader<'a> {
     fn clearable_text(&self, key: &str) -> Option<Option<String>> {
         self.text(key).map(|v| (!v.trim().is_empty()).then_some(v))
     }
+    fn relation_id(&mut self, key: &str, nullable: bool) -> Option<Option<i64>> {
+        let value = self.at().get(key)?;
+        match value.as_i64() {
+            Some(id) if id > 0 => Some(Some(id)),
+            _ if nullable && value.is_null() => Some(None),
+            _ => {
+                self.refuse(key, "must be a whole number from 1 to 9223372036854775807");
+                None
+            }
+        }
+    }
     /// `None` when omitted; `Some(None)` for an empty string.
     fn date(&mut self, key: &str) -> Option<Option<Date>> {
         let value = self.text(key)?;
@@ -172,7 +183,8 @@ fn draft(input: &Value) -> bilibi_agent_api::Result<Draft> {
         expires_on: reader.date("expires_on").flatten(),
         custom: custom_input(&mut reader, "custom"),
         sync_id: reader.text("sync_id"),
-        related_document_id: input["related_document_id"].as_i64(),
+        related_document_id: reader.relation_id("related_document_id", false).flatten(),
+        related_revision_id: reader.relation_id("related_revision_id", false).flatten(),
         relation: reader.text("relation"),
         revision_label: reader.text("revision_label"),
         change_log: reader.text("change_log"),
@@ -193,7 +205,8 @@ fn patch(input: &Value) -> bilibi_agent_api::Result<Patch> {
         expires_on: reader.date("expires_on"),
         custom: custom_input(&mut reader, "custom"),
         sync_id: reader.clearable_text("sync_id"),
-        related_document_id: reader.at().get("related_document_id").map(Value::as_i64),
+        related_document_id: reader.relation_id("related_document_id", true),
+        related_revision_id: reader.relation_id("related_revision_id", true),
         relation: reader.clearable_text("relation"),
     };
     if reader
@@ -293,6 +306,7 @@ pub(crate) fn record(d: &Document) -> Value {
         "expires_on": d.expires_on.map(|d| d.to_string()),
         "sync_id": d.sync_id,
         "related_document_id": d.related_document_id,
+        "related_revision_id": d.related_revision_id,
         "relation": d.relation,
         "revision": d.revision,
         "last_revision_at": d.last_revision_at.to_string(),
@@ -353,6 +367,7 @@ fn draft_record(d: &Draft) -> Value {
         "status": d.status.as_ref().map_or(json!("the list's default"), |s| json!(s)),
         "sync_id": d.sync_id,
         "related_document_id": d.related_document_id,
+        "related_revision_id": d.related_revision_id,
         "relation": d.relation,
         "revision_label": d.revision_label,
         "change_log": d.change_log,
@@ -1086,7 +1101,8 @@ fn create_schema() -> Value {
         "expires_on":{"type":"string","format":"date","description":"When the document expires. A reminder task is created for you, due the tenant's lead time before."},
         "custom":custom_schema(),
         "sync_id":{"type":"string","maxLength":255,"description":"Optional external integration identifier, unique within this tenant."},
-        "related_document_id":{"type":"integer","minimum":1,"description":"A document you may view."},
+        "related_document_id":{"type":"integer","minimum":1,"maximum":i64::MAX,"description":"A document you may view."},
+        "related_revision_id":{"type":"integer","minimum":1,"maximum":i64::MAX,"description":"Optional revision ID belonging to related_document_id."},
         "relation":{"type":"string","enum":["supersedes","replaces"],"description":"How this document relates to related_document_id."},
         "revision_label":{"type":"string","maxLength":100,"description":"Optional label for revision 1."},
         "change_log":{"type":"string","maxLength":2000,"description":"Revision 1's change log; \"Document created\" when omitted."},
@@ -1107,8 +1123,9 @@ fn update_schema() -> Value {
             "expires_on":{"type":"string","maxLength":10,"description":"A date such as 2026-12-31. An empty string clears the expiry date and removes the reminder."},
             "custom":custom_schema(),
             "sync_id":{"type":"string","maxLength":255,"description":"Empty clears it; unique within this tenant."},
-            "related_document_id":{"type":"integer","minimum":1,"nullable":true,"description":"Null clears it."},
-            "relation":{"type":"string","enum":["","supersedes","replaces"],"description":"Empty clears it."}
+            "related_document_id":{"type":"integer","minimum":1,"maximum":i64::MAX,"nullable":true,"description":"Null clears the whole relation. Changing the document without specifying a revision clears the old revision."},
+            "related_revision_id":{"type":"integer","minimum":1,"maximum":i64::MAX,"nullable":true,"description":"Optional revision ID belonging to the related document. Null clears the revision."},
+            "relation":{"type":"string","enum":["","supersedes","replaces"],"description":"Specify a kind when adding a relation. Empty clears the whole relation."}
         }}
     }})
 }
@@ -1195,14 +1212,14 @@ fn list_schema() -> Value {
         "related":reference_schema("Only documents linked to this record."),
         "mark":{"type":"string","enum":["favourites","following"],"description":"Only your own favourites or the documents you follow."},
         "expiry":{"type":"string","enum":["expired","soon"],"description":"Only documents past their expiry date, or expiring within 30 days."},
-        "retention_due":{"type":"boolean","description":"Only private documents you may manage whose every file revision has passed its Base retention date and has no legal hold. Returns retention_due_at for each."},
+        "retention_due":{"type":"boolean","description":"Only private documents you may manage where every file revision is clean and past its retention window, and no revision is pinned or under legal hold. Returns the latest elapsed deadline as retention_due_at."},
         "sort":{"type":"string","enum":["last_revision","name","publish_date","created"],"description":"Newest revision first by default."},
         "page":{"type":"integer","minimum":1},
         "page_size":{"type":"integer","minimum":1,"maximum":100}
     }})
 }
 fn document_output() -> Value {
-    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, revision, last_revision_at, company_id, created_by, created_at, updated_at, version and path. get adds revisions (newest first, each with scan_status; download_path only for clean files, and manager-visible Base retention state) and related records {kind, id, label, path}."})
+    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, expires_on, sync_id, related_document_id, related_revision_id, relation, revision, last_revision_at, company_id, created_by, created_at, updated_at, version and path. get adds revisions (newest first, each with scan_status; download_path only for clean files, and manager-visible Base retention state) and related records {kind, id, label, path}."})
 }
 fn list_output() -> Value {
     json!({"type":"object","description":"documents (each with latest_scan_status and, when due, retention_due_at), total, page and page_size."})
@@ -1236,7 +1253,7 @@ const KEYWORDS: &[&str] = &[
 ];
 inventory::submit! { Contribution::new(DEFINITIONS, "core/document.operations", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[
-        Operation { key: "core.document.list", title: "List documents", summary: "Documents you may see, including private documents due after every file revision's retention period.", keywords: KEYWORDS, capability: VIEW, input: list_schema, output: list_output, handler: Handler::Read(&LIST), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.document.list", title: "List documents", summary: "Documents you may see, including private documents past all file retention windows and clear of holds and pinned revisions.", keywords: KEYWORDS, capability: VIEW, input: list_schema, output: list_output, handler: Handler::Read(&LIST), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.get", title: "Read a document", summary: "One document with its revisions and related records.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: document_output, handler: Handler::Read(&GET), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.access", title: "List document access", summary: "The people explicitly allowed to use one document. Needs sharing permission on that document.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: review_output, handler: Handler::Read(&ACCESS), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.share", title: "Share a document", summary: "Give an active account explicit document access.", keywords: KEYWORDS, capability: MANAGE, input: share_schema, output: review_output, handler: Handler::SafeWrite(&SHARE), channels: Channels::Every, step_up: &[] },

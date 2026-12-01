@@ -446,7 +446,8 @@ impl ConfirmPage {
         query: &HashMap<String, String>,
     ) -> Result<Self, Error> {
         let portal = scope.actor().kind() == bilibi_tenancy::AccountKind::Customer;
-        let return_to = return_to(query).filter(|path| !portal || portal_path(path));
+        let return_to =
+            return_to(query).filter(|path| !portal || crate::portal_return_path(path).is_some());
         let enabled = users.two_factor_status(db, scope).await?.enabled;
         Ok(Self {
             users,
@@ -578,7 +579,9 @@ impl PortalTwoFactor {
         query: &HashMap<String, String>,
     ) -> Result<Self, Error> {
         let mut page = TwoFactorPage::new(db, users, portal.scope(), query).await?;
-        page.return_to = page.return_to.filter(|path| portal_path(path));
+        page.return_to = page
+            .return_to
+            .filter(|path| crate::portal_return_path(path).is_some());
         page.portal = true;
         let client = db.get().await?;
         let company = client.query_opt(
@@ -591,26 +594,6 @@ impl PortalTwoFactor {
         };
         Ok(Self(page))
     }
-}
-
-/// A return address a customer may be sent to: a portal page. Anything else
-/// would only meet the staff sign-in. A dot segment (`/portal/../settings`,
-/// also written `%2e`) and an encoded slash or backslash (`%2f`, `%5c`) are
-/// refused: the browser or a proxy may resolve them before the request, so
-/// the address would leave the portal.
-pub(crate) fn portal_path(path: &str) -> bool {
-    let address = path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    (address == "/portal" || address.starts_with("/portal/"))
-        && !address.contains("%2f")
-        && !address.contains("%5c")
-        && !address.split('/').any(|segment| {
-            let segment = segment.replace("%2e", ".");
-            segment == "." || segment == ".."
-        })
 }
 
 /// A customer's step-up prompt on the portal
