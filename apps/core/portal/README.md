@@ -90,7 +90,8 @@ The signed-in home page renders `core.portal.welcome_notice` through [Base Templ
 
 ## Customer accounts
 
-- The staff page lists the tenant's customer accounts (`bilibi_user::customer_accounts`, the canonical read of customer accounts). The installation owner can review and reset eligible customer accounts with an open 2FA reset request from **Customer accounts**.
+- The staff page lists the tenant's customer accounts (`bilibi_user::customer_accounts`, the canonical read of customer accounts) together with each account's assigned portal roles. The installation owner can review and reset eligible customer accounts with an open 2FA reset request from **Customer accounts**.
+- **Portal roles** (`admin.portal.view` to read, `admin.portal.manage` to change): staff open the **Portal roles** dialog on any customer account to give or remove contributed, reconciled all-portal roles beyond `portal_customer` (`PortalService::portal_roles`, `account_roles`, `preview_account_role`, `set_account_role_in`), audited as the staff member through `bilibi_authz::grants::Grants::set_customer_portal_role_in`. `portal_customer` stays managed by invitation redemption and portal access revoke/restore; staff roles, grant-all roles, and non-portal capabilities are always refused.
 - **Revoke access** suspends the account through Core User (`set_customer_active_in`): it cannot sign in, fails its standing, and every session it holds ends at once. **Restore** lets it sign in again; no session comes back.
 
 ## Events
@@ -117,6 +118,9 @@ The signed-in home page renders `core.portal.welcome_notice` through [Base Templ
 | `core.portal.invitation.create` | safe write | manage |
 | `core.portal.invitation.revoke` | safe write | manage |
 | `core.portal.account.list` | read | view |
+| `core.portal.role.list` | read | view |
+| `core.portal.account.role.grant` | safe write | manage |
+| `core.portal.account.role.revoke` | safe write | manage |
 | `core.portal.account.revoke` | safe write | manage |
 | `core.portal.account.restore` | safe write | manage |
 | `core.portal.registration.list` | read | view |

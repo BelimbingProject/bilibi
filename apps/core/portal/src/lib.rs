@@ -14,6 +14,8 @@ mod portal;
 mod privacy;
 mod registration;
 mod registration_limits;
+mod roles;
+mod roles_ui;
 mod web;
 mod wording;
 
@@ -27,6 +29,7 @@ pub use gates::{
     PortalGate, PortalGateCheck, RegisteredPortalGate, PORTAL_GATES,
 };
 pub use registration::{RegisterError, Registration, RegistrationStatus, COMPANY_MAX};
+pub use roles::AccountRoleChange;
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_menu::{MenuItem, Requirement, PORTAL_ROOT};
@@ -273,6 +276,8 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
         ("resend", operations::INVITE),
         ("confirm_revoke_access", operations::ACCOUNT_REVOKE),
         ("restore_access", operations::ACCOUNT_RESTORE),
+        ("grant_portal_role", operations::ACCOUNT_ROLE_GRANT),
+        ("revoke_portal_role", operations::ACCOUNT_ROLE_REVOKE),
         ("invite", operations::APPROVE),
         ("confirm_reject", operations::REJECT),
         ("reset_two_factor", bilibi_user::RESET_TWO_FACTOR_OPERATION),

@@ -28,6 +28,7 @@
 {% call ui::card(id="customer-invitations-card", title="Invitations", class="mb-4", inner_class="p-0") %}{{ table }}{% endcall %}
 {% call ui::card(id="customer-requests-card", title="Requests for an account", class="mb-4", inner_class="p-0") %}{{ requests }}{% endcall %}
 {% call ui::card(id="customer-accounts-card", title="Customer accounts", inner_class="p-0") %}{{ accounts }}{% endcall %}
+{{ roles_modal }}
 {% endcall %}
 {% if let Some(invite) = invite %}
 {% call dialog::modal(id="customer-invite-modal", title=invite_title, cancel_event="cancel_invite", owns_flash=true, messages=flash) %}
