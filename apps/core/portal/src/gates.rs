@@ -10,9 +10,9 @@
 //! `return` query parameter.
 //!
 //! Host credential/sign-out routes, 2FA setup/confirmation routes
-//! (`/portal/account/two-factor/...`), and the gate's exact route stay reachable without redirect loops. Earlier gates
-//! still run before a later gate's route so a customer cannot skip ahead.
-use crate::{ACCOUNT_PATH, PORTAL_ACCOUNT, TWO_FACTOR_PATH};
+//! and the gate's exact route stay reachable without redirect loops. Earlier
+//! gates still run before a later gate's route so a customer cannot skip ahead.
+use crate::{ACCOUNT_PATH, CONFIRM_PATH, PORTAL_ACCOUNT, TWO_FACTOR_PATH};
 use bilibi_database::{Db, Result as DbResult};
 use bilibi_module_registry::{
     contributions::{Access, Method, Route, PORTAL_HOST, ROUTES},
@@ -62,22 +62,13 @@ pub struct RegisteredPortalGate {
     pub check: &'static dyn PortalGateCheck,
 }
 
-/// Returns `true` for portal paths that pre-route onboarding gates must never
-/// block: host credential/sign-out/live paths and 2FA setup/confirmation
-/// routes (`/portal/account/two-factor` and `/portal/account/two-factor/...`).
-pub fn is_exempt_portal_path(request_path: &str) -> bool {
-    let lower = request_path.to_ascii_lowercase();
-    if lower == TWO_FACTOR_PATH
-        || lower
-            .strip_prefix(TWO_FACTOR_PATH)
-            .is_some_and(|rest| rest.starts_with('/'))
-    {
-        return true;
-    }
-    lower
-        .strip_prefix("/portal/")
-        .and_then(|rest| rest.split('/').next())
-        .is_some_and(|section| PORTAL_HOST.contains(&section))
+/// Returns `true` for the host's reserved paths and Core Portal's 2FA pages.
+fn is_exempt_portal_path(request_path: &str) -> bool {
+    matches!(request_path, TWO_FACTOR_PATH | CONFIRM_PATH)
+        || request_path
+            .strip_prefix("/portal/")
+            .and_then(|rest| rest.split('/').next())
+            .is_some_and(|section| PORTAL_HOST.contains(&section))
 }
 
 /// Validates a portal return destination so an onboarding gate redirect can
@@ -141,22 +132,11 @@ fn valid_gate_path(path: &str) -> bool {
     {
         return false;
     }
-    let lower = path.to_ascii_lowercase();
-    let first = lower
-        .strip_prefix("/portal/")
-        .and_then(|rest| rest.split('/').next())
-        .unwrap_or_default();
-    if PORTAL_HOST.contains(&first) {
-        return false;
-    }
-    if lower == ACCOUNT_PATH
-        || lower
+    !is_exempt_portal_path(path)
+        && path != ACCOUNT_PATH
+        && !path
             .strip_prefix(ACCOUNT_PATH)
             .is_some_and(|rest| rest.starts_with('/'))
-    {
-        return false;
-    }
-    true
 }
 
 fn validate_gates(entries: &[Entry]) -> RegistryResult<()> {

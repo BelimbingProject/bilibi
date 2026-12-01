@@ -5,10 +5,11 @@
 //! routes.
 use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_base::session::session_id;
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Change, Db, Error, Result};
 use bilibi_module_registry::{
     contributions::{
-        Access, Catalog, Consumer, Contribution, Download, Method, Route, DOWNLOADS, ROUTES,
+        Access, Catalog, Consumer, Contribution, CredentialPath, Download, Method, Route,
+        CREDENTIAL_PATHS, DOWNLOADS, ROUTES,
     },
     Layer, Module, Provenance, Service, Services,
 };
@@ -16,7 +17,8 @@ use bilibi_portal::{
     portal_gates, safe_portal_return, with_portal_return, GateFuture, PortalGate, PortalGateCheck,
     PORTAL_ACCOUNT, PORTAL_GATES,
 };
-use bilibi_tenancy::PortalScope;
+use bilibi_step_up::{Challenge, FactorAccount, Lifecycle, Provider, Purpose, Spent, StepUp};
+use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture, Scope};
 use bilibi_ui::{
     download::{
         Download as FileDownload, DownloadFuture, DownloadRequest, DownloadService, FileBody,
@@ -46,6 +48,10 @@ const PAGES: &str = "extensions/portal_gates_walkthrough.pages";
 const FIRST_PATH: &str = "/portal/onboarding-first";
 const SECOND_PATH: &str = "/portal/onboarding-first/second";
 const PROTECTED_PATH: &str = "/portal/onboarding-first/protected";
+const FACTOR_PROMPT: &str = "/portal/security-key/confirm";
+const FACTOR_SETUP: &str = "/portal/security-key/setup";
+const BEARER_PAGE: &str = "/portal/gate-fixture/{token}";
+const BEARER_FILE: &str = "/portal/gate-fixture/{token}/file";
 const PROTECTED_FILE: &str = "/portal/onboarding-first/file";
 const FILES: &str = "extensions/portal_gates_walkthrough.files";
 const STEP_UP: &str = "extensions.portal_gates_walkthrough.protected.read";
@@ -92,6 +98,39 @@ impl PortalGateCheck for FlagGate {
 
 static FIRST_GATE_CHECK: FlagGate = FlagGate(&FIRST_REQUIRED);
 static SECOND_GATE_CHECK: FlagGate = FlagGate(&SECOND_REQUIRED);
+
+struct FixtureFactor;
+
+impl Provider for FixtureFactor {
+    fn enrolled<'a>(&'a self, _: &'a dyn ProofClient, _: FactorAccount) -> ProofFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn start<'a>(&'a self, _: &'a Scope, _: Purpose<'a>) -> ProofFuture<'a, Challenge> {
+        Box::pin(async { Err(Error::Forbidden) })
+    }
+
+    fn spend<'a>(&'a self, _: &'a Scope, _: &'a str, _: Purpose<'a>) -> ProofFuture<'a, Spent> {
+        Box::pin(async { Ok(Spent::Rejected) })
+    }
+
+    fn prompt<'a>(&'a self, _: &'a Scope, _: &'a str) -> ProofFuture<'a, String> {
+        Box::pin(async { Ok(FACTOR_PROMPT.to_owned()) })
+    }
+
+    fn setup<'a>(&'a self, _: &'a Scope, _: &'a str) -> ProofFuture<'a, String> {
+        Box::pin(async { Ok(FACTOR_SETUP.to_owned()) })
+    }
+
+    fn lifecycle<'a>(
+        &'a self,
+        _: &'a tokio_postgres::Transaction<'_>,
+        _: FactorAccount,
+        _: Lifecycle,
+    ) -> ProofFuture<'a, Vec<Change>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
 
 struct GatePages;
 impl Page<PortalScope, Error> for GatePages {
@@ -156,7 +195,13 @@ inventory::submit! {
         migrations: &[],
         services: &[Service {
             id: PAGES,
-            factory: |_| Ok(Arc::new(PageService::<PortalScope, Error>(Arc::new(GatePages)))),
+            factory: |services| {
+                services.get::<StepUp>(bilibi_step_up::SERVICE)?.register(
+                    bilibi_step_up::Method::new("walkthrough.portal.factor", "Fixture security key"),
+                    Arc::new(FixtureFactor),
+                )?;
+                Ok(Arc::new(PageService::<PortalScope, Error>(Arc::new(GatePages))))
+            },
         }, Service {
             id: FILES,
             factory: |_| Ok(Arc::new(DownloadService::<PortalScope, Error>(Arc::new(GatePages)))),
@@ -187,6 +232,30 @@ inventory::submit! { Contribution::new(ROUTES, "portal_gates.protected", provena
 inventory::submit! { Contribution::new(DOWNLOADS, "portal_gates.file", provenance!(), &Download {
     path: PROTECTED_FILE, service: FILES, operation: "protected", access: PROTECTED,
 }) }
+inventory::submit! { Contribution::new(ROUTES, "portal_gates.factor_prompt", provenance!(), &Route {
+    company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: FACTOR_PROMPT, service: PAGES, operation: "factor_prompt",
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
+inventory::submit! { Contribution::new(ROUTES, "portal_gates.factor_setup", provenance!(), &Route {
+    company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: FACTOR_SETUP, service: PAGES, operation: "factor_setup",
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
+inventory::submit! { Contribution::new(ROUTES, "portal_gates.bearer_page", provenance!(), &Route {
+    company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: BEARER_PAGE, service: PAGES, operation: "bearer",
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
+inventory::submit! { Contribution::new(DOWNLOADS, "portal_gates.bearer_file", provenance!(), &Download {
+    path: BEARER_FILE, service: FILES, operation: "bearer", access: Access::Portal(PORTAL_ACCOUNT),
+}) }
+inventory::submit! { Contribution::new(DOWNLOADS, "portal_gates.case_variant", provenance!(), &Download {
+    path: "/portal/SIGN-IN/report", service: FILES, operation: "case_variant",
+    access: Access::Portal(PORTAL_ACCOUNT),
+}) }
+inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "portal_gates.bearer_page", provenance!(), &CredentialPath { path: BEARER_PAGE }) }
+inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "portal_gates.bearer_file", provenance!(), &CredentialPath { path: BEARER_FILE }) }
 // Deliberately submit second (order 20) before first (order 10) to prove
 // deterministic ordering by (order, id).
 inventory::submit! { Contribution::new(PORTAL_GATES, "portal_gates.second", provenance!(), &PortalGate {
@@ -599,6 +668,15 @@ async fn main() -> Result<std::process::ExitCode> {
             "/portal/onboarding-first/file?revision=3",
             "/portal/onboarding-first?return=%2Fportal%2Fonboarding-first%2Ffile%3Frevision%3D3",
         ),
+        ("/portal/gate-fixture/fixture-token", FIRST_PATH),
+        (
+            "/portal/gate-fixture/fixture-token/file?download=1",
+            FIRST_PATH,
+        ),
+        (
+            "/portal/SIGN-IN/report",
+            "/portal/onboarding-first?return=%2Fportal%2FSIGN-IN%2Freport",
+        ),
         (
             SECOND_PATH,
             "/portal/onboarding-first?return=%2Fportal%2Fonboarding-first%2Fsecond",
@@ -626,6 +704,8 @@ async fn main() -> Result<std::process::ExitCode> {
     // 3. Exempt routes stay reachable without redirect loops.
     for exempt in [
         FIRST_PATH,
+        FACTOR_PROMPT,
+        FACTOR_SETUP,
         "/portal/account/two-factor",
         "/portal/account/two-factor/confirm",
         "/portal/forgot",
@@ -650,6 +730,7 @@ async fn main() -> Result<std::process::ExitCode> {
             "/portal/documents",
             "/portal/onboarding-first?return=%2Fportal%2Fdocuments",
         ),
+        ("/portal/gate-fixture/fixture-token", FIRST_PATH),
         (
             PROTECTED_PATH,
             "/portal/onboarding-first?return=%2Fportal%2Fonboarding-first%2Fprotected",
