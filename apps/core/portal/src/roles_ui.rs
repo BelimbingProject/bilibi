@@ -40,7 +40,7 @@ pub(crate) fn builtins() -> Vec<BuiltinColumn> {
     ]
 }
 
-pub(crate) fn status_badge(status: Status) -> BadgeKind {
+pub(crate) fn status_badge_kind(status: Status) -> BadgeKind {
     match status {
         Status::Pending => BadgeKind::Warning,
         Status::Accepted => BadgeKind::Success,

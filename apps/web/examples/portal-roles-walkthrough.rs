@@ -379,6 +379,12 @@ async fn main() -> AnyResult<()> {
         let client = db.get_mut().await?;
         client
             .execute(
+                "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id IN (SELECT id FROM roles WHERE tenant_id=1 AND code=$1)",
+                &[&EXTRA_ROLE],
+            )
+            .await?;
+        client
+            .execute(
                 "DELETE FROM roles WHERE tenant_id=1 AND code=$1",
                 &[&EXTRA_ROLE],
             )

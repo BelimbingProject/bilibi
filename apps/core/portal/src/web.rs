@@ -17,7 +17,7 @@ use crate::{
     registration::RegistrationStatus,
     roles_ui::{
         account_builtins, builtins, contract_error, load_modal as load_roles_modal, optional_id,
-        request_builtins, role_badges, role_event_spec, status_badge, summary,
+        request_builtins, role_badges, role_event_spec, status_badge_kind, summary,
     },
     MANAGE, PAGES,
 };
@@ -332,7 +332,7 @@ impl PortalPage {
                 .slot(
                     "status",
                     render(Badge {
-                        kind: status_badge(row.status),
+                        kind: status_badge_kind(row.status),
                         dot: true,
                         class: "",
                         body: Html::text(row.status.label()),
