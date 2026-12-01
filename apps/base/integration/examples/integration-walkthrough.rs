@@ -5,25 +5,145 @@
 //! HTTP error, body limit, stream, connect failure, timeout), records incoming
 //! calls for a tenant and for the tenantless system path, then reads them back
 //! through every visibility and capability gate, deletes one with audit and
-//! prunes an aged payload. It then checks row retention and the bounded list
-//! count (issue 541), and exits non-zero when one of those checks fails. Run
-//! against a freshly migrated database.
+//! prunes an aged payload. It then checks row retention, the bounded list
+//! count (issue 541), the AI Connect exchange operations and page-contract
+//! deletion, and exits non-zero when one of those checks fails. Run against a
+//! freshly migrated database.
 use axum::{
     http::{header, StatusCode},
     response::IntoResponse,
     routing::get,
     Json, Router,
 };
-use bilibi_database::Result as DbResult;
+use bilibi_agent_api::{
+    mcp::{self, Outcome as McpOutcome, Session as McpSession},
+    plans::{PlanAuthority, PlanIdentity, Plans},
+    Registry, Reviews,
+};
+use bilibi_base::step_up::StepUp;
+use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
+use bilibi_database::{Db, Error as DbError, Result as DbResult};
 use bilibi_integration::{
-    Call, Direction, Filter, Incoming, Integration, Origin, Outcome, Outgoing, DELETE, LIST,
-    SERVICE,
+    Call, Direction, Filter, Incoming, Integration, Origin, Outcome, Outgoing, Target, DELETE,
+    DELETE_EXCHANGE, GET_EXCHANGE, LIST, LIST_EXCHANGES, PAYLOAD_EXCHANGE, SERVICE,
 };
 use bilibi_module_registry::Services;
 use bilibi_schedule::Schedule;
-use bilibi_tenancy::Authentication;
-use serde_json::json;
-use std::time::{Duration, SystemTime};
+use bilibi_tenancy::{Authentication, ProofFuture, Scope};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+use tokio_postgres::Transaction;
+
+struct WalkAuthority<'a> {
+    access: &'a AgentAccess,
+    claims: AgentClaims,
+    tag: &'a str,
+}
+impl PlanAuthority for WalkAuthority<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self
+                .access
+                .prove(tx, &self.claims, true, self.tag, None)
+                .await
+                .map_err(|e| match e {
+                    OAuthError::Other(err) => err,
+                    _ => DbError::Unauthorized,
+                })?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("agent-connection:{}", self.claims.connection),
+            })
+        })
+    }
+}
+
+async fn connect_walk_agent(
+    services: &Services,
+    db: &mut Db,
+    tenant: i64,
+    user: i64,
+    name: &str,
+) -> DbResult<(Scope, String, Arc<AgentAccess>, AgentClaims)> {
+    let sessions = services.get::<bilibi_base::session::Sessions>("base/session.sessions")?;
+    let access = services.get::<AgentAccess>("core/agent.grants")?;
+    let token = format!("walk-session-{tenant}-{user}-{name}");
+    let browser = {
+        let client = db.get().await?;
+        let sid = bilibi_base::session::session_id(&token);
+        client.execute("INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,$2,$3,$4,now()+interval '24 hours','portable') ON CONFLICT DO NOTHING", &[&sid, &tenant, &user, &format!("csrf-{tenant}-{user}-{name}")]).await?;
+        sessions.check(&**client, &token).await?
+    };
+    let dev = access
+        .start_device(db, CLIENT_ID, name)
+        .await
+        .map_err(|_| DbError::Internal)?;
+    access
+        .decide(db, &browser, &dev.user_code, Decision::Approve)
+        .await
+        .map_err(|_| DbError::Internal)?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
+            &[],
+        )
+        .await?;
+    let tokens = access
+        .exchange(db, CLIENT_ID, &dev.device_code)
+        .await
+        .map_err(|_| DbError::Internal)?;
+    let claims = access
+        .authenticate(db, &tokens.access_token, None)
+        .await
+        .map_err(|_| DbError::Internal)?;
+    let scope = access
+        .seal(db, &claims, name, None)
+        .await
+        .map_err(|_| DbError::Internal)?;
+    Ok((scope, token, access, claims))
+}
+
+async fn mcp_call(
+    db: &mut bilibi_database::Db,
+    registry: &Registry,
+    plans: &Plans,
+    step_up: &StepUp,
+    reviews: &Reviews,
+    scope: &Scope,
+    authority: &dyn PlanAuthority,
+    name: &str,
+    arguments: Value,
+) -> DbResult<Value> {
+    let message = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": arguments }
+    });
+    match mcp::dispatch(
+        db,
+        registry,
+        plans,
+        Some(McpSession {
+            scope,
+            authority,
+            step_up,
+            reviews,
+        }),
+        &message,
+    )
+    .await
+    {
+        McpOutcome::Reply(reply) => Ok(reply),
+        _ => Err(DbError::Internal),
+    }
+}
 
 fn show(label: &str, result: Result<impl std::fmt::Debug, impl std::fmt::Display>) {
     match result {
@@ -599,9 +719,357 @@ async fn main() -> DbResult<()> {
             r.fingerprint().to_string()
         ))
     );
+
+    println!("== AI Connect & PageContracts");
+    let (registry, plans, reviews, step_up, pages, sessions) = (
+        services.get::<Registry>("base/agent_api.registry")?,
+        services.get::<Plans>("base/agent_api.plans")?,
+        services.get::<Reviews>("base/agent_api.reviews")?,
+        services.get::<StepUp>("base/step_up.gate")?,
+        services.get::<PageService<Scope, DbError>>("base/integration.pages")?,
+        services.get::<bilibi_base::session::Sessions>("base/session.sessions")?,
+    );
+    let (op_agent, browser_token, op_access, op_claims) =
+        connect_walk_agent(&services, db, 1, 4, "walk-op").await?;
+    let op_auth = WalkAuthority {
+        access: &op_access,
+        claims: op_claims,
+        tag: "walk-op",
+    };
+    let listed = mcp_call(db, &registry, &plans, &step_up, &reviews, &op_agent, &op_auth, "read", json!({ "key": LIST_EXCHANGES, "input": { "direction": "outgoing", "page": 1, "page_size": 25 } })).await?;
+    check(
+        "agent list succeeds",
+        listed["result"]["isError"] == false
+            && listed["result"]["structuredContent"]["result"]["entries"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+        format!("{listed}"),
+    );
+    let bad_page = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "read",
+        json!({ "key": LIST_EXCHANGES, "input": { "page": 9_223_372_036_854_775_808_u64 } }),
+    )
+    .await?;
+    check(
+        "extreme page rejected on page field",
+        bad_page["result"]["isError"] == true
+            && bad_page["result"]["structuredContent"]["error"] == "invalid_input"
+            && bad_page["result"]["structuredContent"]["fields"]["page"].is_array(),
+        format!("{bad_page}"),
+    );
+    let bad_page_size = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "read",
+        json!({ "key": LIST_EXCHANGES, "input": { "page_size": 300 } }),
+    )
+    .await?;
+    check(
+        "page_size above AI Connect cap rejected on page_size field",
+        bad_page_size["result"]["isError"] == true
+            && bad_page_size["result"]["structuredContent"]["error"] == "invalid_input"
+            && bad_page_size["result"]["structuredContent"]["fields"]["page_size"].is_array(),
+        format!("{bad_page_size}"),
+    );
+
+    let seed_a_id = integration
+        .send(
+            Origin::User(&admin),
+            &call("agent.delete"),
+            Outgoing::get(format!("{base}/items")),
+        )
+        .await
+        .map_err(|_| DbError::Internal)?
+        .exchange_id;
+    let seed_b_id = integration
+        .send(
+            Origin::User(&admin),
+            &call("page.delete"),
+            Outgoing::get(format!("{base}/items")),
+        )
+        .await
+        .map_err(|_| DbError::Internal)?
+        .exchange_id;
+    let tenant2_id = integration
+        .record_incoming(
+            &other,
+            &Incoming {
+                method: Some("POST".into()),
+                endpoint: Some("/mcp".into()),
+                operation: Some(LIST_EXCHANGES.into()),
+                response_status: Some(200),
+                duration_ms: Some(5),
+                client_identity: Some("walk-client".into()),
+                targets: vec![Target {
+                    operation: LIST_EXCHANGES.into(),
+                    kind: Some("base/integration.exchange".into()),
+                    count: 1,
+                    id: Some("ex-1".into()),
+                }],
+                ..Incoming::default()
+            },
+        )
+        .await?;
+    let got = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "read",
+        json!({ "key": GET_EXCHANGE, "input": { "id": seed_a_id } }),
+    )
+    .await?;
+    check(
+        "agent get succeeds",
+        got["result"]["isError"] == false
+            && got["result"]["structuredContent"]["result"]["id"] == seed_a_id,
+        format!("{got}"),
+    );
+    let got_meta = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "read",
+        json!({ "key": GET_EXCHANGE, "input": { "id": tenant2_id } }),
+    )
+    .await?;
+    check(
+        "agent get returns client_identity and targets",
+        got_meta["result"]["isError"] == false
+            && got_meta["result"]["structuredContent"]["result"]["client_identity"]
+                == "walk-client"
+            && got_meta["result"]["structuredContent"]["result"]["targets"]
+                == json!([{
+                    "operation": LIST_EXCHANGES,
+                    "kind": "base/integration.exchange",
+                    "count": 1,
+                    "id": "ex-1"
+                }]),
+        format!("{got_meta}"),
+    );
+    let (viewer_agent, _, viewer_access, viewer_claims) =
+        connect_walk_agent(&services, db, 1, 2, "walk-view").await?;
+    let viewer_auth = WalkAuthority {
+        access: &viewer_access,
+        claims: viewer_claims,
+        tag: "walk-view",
+    };
+    let denied_payload = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &viewer_agent,
+        &viewer_auth,
+        "read",
+        json!({ "key": PAYLOAD_EXCHANGE, "input": { "id": seed_a_id } }),
+    )
+    .await?;
+    check(
+        "unauthorized payload read refused",
+        denied_payload["result"]["isError"] == true
+            && denied_payload["result"]["structuredContent"]["error"] == "forbidden"
+            && denied_payload["result"]["structuredContent"]["reason"] == "missing_capability",
+        format!("{denied_payload}"),
+    );
+    if let Some(ref rid) = retained_id {
+        let pay = mcp_call(
+            db,
+            &registry,
+            &plans,
+            &step_up,
+            &reviews,
+            &op_agent,
+            &op_auth,
+            "read",
+            json!({ "key": PAYLOAD_EXCHANGE, "input": { "id": rid } }),
+        )
+        .await?;
+        check(
+            "operator payload read succeeds",
+            pay["result"]["isError"] == false
+                && pay["result"]["structuredContent"]["result"]["id"] == rid.as_str(),
+            format!("{pay}"),
+        );
+    }
+
+    {
+        let client = db.get().await?;
+        client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(2,5,$1,true),(2,5,$2,false) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=EXCLUDED.is_allowed", &[&DELETE, &LIST]).await?;
+    }
+    let (other_agent, _, other_access, other_claims) =
+        connect_walk_agent(&services, db, 2, 5, "walk-other").await?;
+    let other_auth = WalkAuthority {
+        access: &other_access,
+        claims: other_claims,
+        tag: "walk-other",
+    };
+    let no_list_plan = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &other_agent,
+        &other_auth,
+        "plan",
+        json!({ "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": tenant2_id } }] }),
+    )
+    .await?;
+    check(
+        "delete without list refused at preview",
+        no_list_plan["result"]["isError"] == false
+            && no_list_plan["result"]["structuredContent"]["valid"] == false
+            && no_list_plan["result"]["structuredContent"]["results"][0]["error"]["code"]
+                == "missing_capability",
+        format!("{no_list_plan}"),
+    );
+
+    let del_plan = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "plan",
+        json!({ "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": seed_a_id } }] }),
+    )
+    .await?;
+    check(
+        "operator delete plan valid",
+        del_plan["result"]["structuredContent"]["valid"] == true,
+        format!("{del_plan}"),
+    );
+    let del_commit = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "commit",
+        json!({ "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": seed_a_id } }] }),
+    )
+    .await?;
+    check(
+        "operator delete commit deleted row",
+        del_commit["result"]["isError"] == false
+            && del_commit["result"]["structuredContent"]["results"][0]["result"]["result"]
+                ["deleted"]
+                == true,
+        format!("{del_commit}"),
+    );
+    let gone = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "read",
+        json!({ "key": GET_EXCHANGE, "input": { "id": seed_a_id } }),
+    )
+    .await?;
+    check(
+        "deleted exchange no longer found",
+        gone["result"]["isError"] == true
+            && gone["result"]["structuredContent"]["error"] == "not_found",
+        format!("{gone}"),
+    );
+    let gone_plan = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "plan",
+        json!({ "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": seed_a_id } }] }),
+    )
+    .await?;
+    check(
+        "delete missing exchange returns not_found at preview",
+        gone_plan["result"]["isError"] == false
+            && gone_plan["result"]["structuredContent"]["valid"] == false
+            && gone_plan["result"]["structuredContent"]["results"][0]["error"]["code"]
+                == "not_found",
+        format!("{gone_plan}"),
+    );
+
+    let browser_scope = {
+        let client = db.get().await?;
+        sessions.check(&**client, &browser_token).await?
+    };
+    let path_map = HashMap::from([("id".to_owned(), seed_b_id.clone())]);
+    let empty_q = HashMap::new();
+    let mut page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            scope: Some(&browser_scope),
+            operation: "exchange",
+            path: &path_map,
+            query: &empty_q,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(DbError::Internal)?;
+    let confirm = page
+        .update(LiveRequest {
+            db,
+            scope: &browser_scope,
+            credential: &browser_token,
+            input: LiveInput::Event(&json!({ "type": "confirm_delete" })),
+        })
+        .await?;
+    check(
+        "page confirm dialog rendered",
+        confirm.html.contains("exchange-delete-confirm"),
+        String::new(),
+    );
+    let done = page
+        .update(LiveRequest {
+            db,
+            scope: &browser_scope,
+            credential: &browser_token,
+            input: LiveInput::Event(&json!({ "type": "delete" })),
+        })
+        .await?;
+    check(
+        "page delete via PageContracts redirects",
+        done.redirect.as_deref() == Some("/system/api-exchanges") && done.flash.is_some(),
+        format!("{:?}", done.redirect),
+    );
+
     if failures > 0 {
         println!("{failures} check(s) failed");
-        return Err(bilibi_database::Error::Internal);
+        return Err(DbError::Internal);
     }
     Ok(())
 }

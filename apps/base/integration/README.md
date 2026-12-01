@@ -138,7 +138,7 @@ on read (`redaction::inspect_stored`).
 
 `list`, `get`, `payload` and `delete` take the session scope and authorize on
 every call: `admin.system.outbound-exchange.list`, `.payload.view` (with list)
-and `.delete`. These are tenant capabilities; Auditor and System Viewer get
+and `.delete` (with list). These are tenant capabilities; Auditor and System Viewer get
 list only. A tenant sees its own rows; only the platform operator scope widens
 to all tenants and system rows, and it never bypasses the capability. `list`
 takes a `Filter` (direction, outcome, one search across host/path/operation,
@@ -146,17 +146,15 @@ status, user and agent ids, exact status, actor, UTC `since` and exclusive
 `until`) and page sizes 25/50/100/300. Deletion is an audited mutation
 (`base/integration.exchange`) carrying metadata only.
 
+AI Connect shares the same paths through `base.integration.exchange.list` (page sizes 25, 50, or 100; AI Connect caps `page_size` at 100), `base.integration.exchange.get`, `base.integration.exchange.payload`, and `base.integration.exchange.delete` (`Pending::None` on `base/integration.pages` for `/system/api-exchanges/{id}` deletion).
+
 `list` never counts or skips the whole log. It counts a filter's rows up to `LIST_CAP` (10,000); past that `Page::more` is set and the pager reads "of 10000+ results" (`PageCounts::or_more`). Pages stop at the cap, so the skip is bounded too: older rows are reached by narrowing the period or the search. A tenant's read is an equality on `tenant_id`, which the timeline index serves; only the operator's every-tenant read names no tenant.
 
 Recording is a machine measurement on an independent connection, outside the caller's transaction and outside mutation capture; pruning runs on the scheduler job's connection and is captured, as below. The global operator setting `integration.payload_retention_days` (default 30) drives the contributed daily schedule `base/integration-payload-retention` (03:17 UTC, forbid overlap), which clears previews and keeps metadata, per tenant in batches: a preview a legal hold names stays (checked under the hold guard), and each cleared preview is an audited change by the scheduler. The same job then deletes whole exchanges older than `integration.exchange_retention_days` (default 180, 1 to 3650), oldest first in batches per tenant (`prune_rows`). A row a legal hold names stays. Like recording, this expiry writes no audit row; a person's `delete` is the audited one. The job finds rows that still hold a preview through the partial index `base_integration_exchanges_payload_idx` (migration 007) instead of walking the log. Like every contributed recurrence it runs nothing until an operator enables it on `/system/schedule`.
 
 ## Runtime evidence
 
-`examples/integration-walkthrough.rs` runs against a disposable database
-(`BILIBI_DISPOSABLE_INTEGRATION_DEMO=yes`, `DATABASE_URL`, after `bilibi-web migrate`: it installs the fixture, which needs the tables) with a local fixture
-server: retained/redacted preview, HTTP error, body limit, streamed download,
-connect failure, timeout, tenant and system incoming rows, every visibility and
-capability gate, audited deletion and payload pruning.
+`examples/integration-walkthrough.rs` runs against a disposable database (`BILIBI_DISPOSABLE_INTEGRATION_DEMO=yes`, `DATABASE_URL`, after `bilibi-web migrate`: it installs the fixture, which needs the tables) with a local fixture server: retained/redacted preview, HTTP error, body limit, streamed download, connect failure, timeout, tenant and system incoming rows, every visibility and capability gate, audited deletion, payload pruning, AI Connect exchange operations and page-contract deletion.
 
 `examples/scorer-walkthrough.rs` uses a fresh disposable database and a fixture receiver on `127.0.0.1:18464`. Set `BILIBI_SCORER_FIXTURE_URL` to a public HTTPS URL that forwards the request to `/score` on that listener with its headers and body intact. The example also needs `BILIBI_SETTINGS_KEY`, `BILIBI_DISPOSABLE_SCORER_DEMO=yes` and `DATABASE_URL`. It checks the signed envelope at the receiver, invokes the Pick Lists owner's create operation as a granted automation principal, and reads the new value back. It also checks duplicate suppression, extra-field refusal, consent revocation while the receiver holds a valid reply, and payload-free receipts.
 

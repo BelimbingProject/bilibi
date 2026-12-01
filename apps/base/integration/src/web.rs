@@ -707,7 +707,13 @@ impl Show {
     }
 
     /// `Some(path)` is a full navigation after a completed deletion.
-    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<Option<String>> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<Option<String>> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "payload" => {
@@ -730,12 +736,14 @@ impl Show {
             "cancel_delete" => self.confirming = false,
             "delete" => {
                 self.confirming = false;
-                let client = db.get_mut().await?;
-                match self
-                    .pages
-                    .integration
-                    .delete(&mut *client, scope, &self.id)
-                    .await
+                match crate::agent::delete_from_page(
+                    &self.pages.contracts,
+                    db,
+                    scope,
+                    credential,
+                    &self.id,
+                )
+                .await
                 {
                     Ok(()) => {
                         self.flash(StatusKind::Success, "Exchange deleted.".into());
@@ -762,7 +770,10 @@ impl LiveState<Scope, Error> for Show {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => return Err(Error::Invalid),
                 LiveInput::Event(value) => {
-                    if let Some(to) = self.event(request.db, request.scope, value).await? {
+                    if let Some(to) = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await?
+                    {
                         return Ok(LiveBody {
                             redirect: Some(to),
                             flash: self.flash.take(),
