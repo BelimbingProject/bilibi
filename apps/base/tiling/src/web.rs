@@ -43,8 +43,8 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    BuiltinColumn, Button, ButtonVariant, Field, FlashMap, FlexRow, FlexTable, Html, ListColumns,
-    StatusKind, Tab, TableEmpty, NO_FLASH,
+    BuiltinColumn, Button, ButtonVariant, Field, FlashMap, Html, ListColumns, StatusKind, Tab,
+    NO_FLASH,
 };
 use serde::Deserialize;
 use std::{
@@ -98,8 +98,8 @@ pub(crate) struct Standing {
     capabilities: BTreeSet<&'static str>,
     operator: bool,
     owner: bool,
-    /// The company's shared layouts this account may see.
-    shared: Vec<Entry>,
+    /// The company's shared layouts this account may see (`None` with no desk).
+    shared: Option<Vec<Entry>>,
 }
 
 impl Core {
@@ -116,7 +116,11 @@ impl Core {
             Err(Error::Forbidden) => false,
             Err(error) => return Err(error),
         };
-        let shared = self.layouts.shared_visible(&**client, scope).await?;
+        let shared = if scope.current_company().is_some() {
+            Some(self.layouts.shared_visible(&**client, scope).await?)
+        } else {
+            None
+        };
         Ok(Standing {
             capabilities,
             operator,
@@ -331,7 +335,7 @@ struct Workspace {
     /// The names the frames report, by tile id; a tile is named by its path
     /// until its page reports.
     titles: HashMap<String, String>,
-    shared: Vec<Entry>,
+    shared: Option<Vec<Entry>>,
     can_publish: bool,
     layouts_open: bool,
     pin_open: bool,
@@ -395,7 +399,13 @@ impl Workspace {
         }
         let encoded = params.get("t").map(String::as_str);
         match workspace.address.clone() {
-            Address::Shared(slug) => match workspace.shared.iter().find(|e| e.slug == slug) {
+            Address::Shared(slug) => match workspace
+                .shared
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .find(|e| e.slug == slug)
+            {
                 Some(entry) => {
                     let tree = entry.tree.clone();
                     workspace.apply(encoded.unwrap_or(&tree));
@@ -889,7 +899,14 @@ impl Workspace {
             state
         };
         let layouts = if self.layouts_open {
-            Some(self.layouts_dialog(!tiles.is_empty())?)
+            let publish_href = format!("{SHARED_LAYOUTS}?t={}", query_value(&self.layout.encode()));
+            Some(crate::shared_web::layouts_dialog(
+                self.shared.as_deref(),
+                &self.shared_columns,
+                self.can_publish,
+                !tiles.is_empty(),
+                publish_href,
+            )?)
         } else {
             None
         };
@@ -921,56 +938,6 @@ impl Workspace {
             pin_field,
         }
         .render()
-        .map_err(internal)
-    }
-
-    /// The company workspaces visible to this account.
-    fn layouts_dialog(&self, has_tiles: bool) -> Result<Html> {
-        let internal = |_| Error::Internal;
-        let mut shared_rows = Vec::new();
-        for entry in &self.shared {
-            let slug = &entry.slug;
-            let mut row = FlexRow::new(slug.clone());
-            row.dom_id = Some(format!("workspace-shared-{slug}"));
-            row.slots.insert("label".into(), Html::text(&entry.label));
-            row.slots
-                .insert("audience".into(), Html::text(&audience(entry)));
-            row.actions = Html::render(&SharedActions {
-                open_id: &format!("workspace-shared-open-{slug}"),
-                open_href: &format!("{WORKSPACE}/shared/{slug}"),
-                action: Html::EMPTY,
-            })
-            .map_err(internal)?;
-            shared_rows.push(row);
-        }
-        let mut shared = FlexTable::new(
-            "workspace-shared-table",
-            self.shared_columns.flex_columns(),
-            shared_rows,
-        );
-        shared.zoom = self.shared_columns.zoom;
-        shared.suggestions = self.shared_columns.flex_suggestions();
-        shared.add_query = &self.shared_columns.add_query;
-        shared.event = "shared_grid";
-        shared.caption = "Shared with you";
-        shared.actions = true;
-        if self.shared.is_empty() {
-            shared.empty = Some(TableEmpty::State(EmptyState::missing(
-                "No shared workspaces",
-                "",
-            )));
-        }
-        let shared = Html::render(&shared).map_err(internal)?;
-        let publish_href = format!("{SHARED_LAYOUTS}?t={}", query_value(&self.layout.encode()));
-        Html::render(&LayoutsDialog {
-            shared,
-            can_publish: self.can_publish,
-            publish_href: if self.can_publish && has_tiles {
-                Some(publish_href)
-            } else {
-                None
-            },
-        })
         .map_err(internal)
     }
 }
@@ -1149,14 +1116,6 @@ struct WorkspaceActions;
 struct FramedView<'a> {
     flash: FlashMap<'a>,
     state: EmptyState,
-}
-
-#[derive(Template)]
-#[template(path = "workspace_layouts.html")]
-struct LayoutsDialog {
-    shared: Html,
-    can_publish: bool,
-    publish_href: Option<String>,
 }
 
 /// A shared layout's row actions: open it, or copy it to the account's own.

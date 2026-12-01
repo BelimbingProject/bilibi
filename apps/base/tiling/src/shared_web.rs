@@ -61,6 +61,7 @@ pub(crate) struct SharedPage {
     tree: String,
     label: String,
     roles: Vec<String>,
+    has_company: bool,
     entries: Vec<Entry>,
     role_options: Vec<RoleOption>,
     columns: ListColumns,
@@ -79,6 +80,7 @@ impl SharedPage {
             .get("t")
             .and_then(|tree| layouts::clean_tree(tree))
             .unwrap_or_default();
+        let has_company = scope.current_company().is_some();
         let client = db.get().await?;
         let entries = core.layouts.shared(&**client, scope).await?;
         let role_options = layouts::role_options(&**client, scope).await?;
@@ -86,6 +88,7 @@ impl SharedPage {
             tree,
             label: String::new(),
             roles: Vec::new(),
+            has_company,
             entries,
             role_options,
             columns: columns("shared-workspaces", COLUMNS)?,
@@ -96,6 +99,7 @@ impl SharedPage {
 
     async fn reload(&mut self, db: &Db, core: &Core, scope: &Scope) -> Result<()> {
         let client = db.get().await?;
+        self.has_company = scope.current_company().is_some();
         self.entries = core.layouts.shared(&**client, scope).await?;
         self.role_options = layouts::role_options(&**client, scope).await?;
         Ok(())
@@ -129,7 +133,13 @@ impl SharedPage {
                     .as_deref()
                     .map(|name| layouts::publish_slug(name, current, &self.entries))
                     .unwrap_or_default();
-                let company = scope.current_company().ok_or(Error::Forbidden)?;
+                let Some(company) = scope.current_company() else {
+                    self.flash(
+                        StatusKind::Error,
+                        "No current workplace. Choose a desk in the top bar before sharing a workspace.",
+                    );
+                    return Ok(());
+                };
                 let call = Call {
                     scope,
                     credential,
@@ -161,7 +171,13 @@ impl SharedPage {
             }
             Event::DeleteLayout { slug } => {
                 if let Some(entry) = self.entries.iter().find(|entry| entry.slug == slug) {
-                    let company = scope.current_company().ok_or(Error::Forbidden)?;
+                    let Some(company) = scope.current_company() else {
+                        self.flash(
+                            StatusKind::Error,
+                            "No current workplace. Choose a desk in the top bar to manage shared workspaces.",
+                        );
+                        return Ok(());
+                    };
                     self.pending_delete = Some((company.get(), entry.clone()));
                 }
             }
@@ -286,13 +302,22 @@ impl SharedPage {
         table.actions = true;
         table.framed = false;
         if self.entries.is_empty() {
-            table.empty = Some(TableEmpty::State(EmptyState::missing(
-                "No shared workspaces",
-                "Arrange pages in a workspace, then share it here.",
-            )));
+            table.empty = Some(TableEmpty::State(if !self.has_company {
+                EmptyState::missing(
+                    "No current workplace.",
+                    "Choose a desk in the top bar to see or share workspaces here.",
+                )
+                .id("shared-workspaces-no-desk")
+            } else {
+                EmptyState::missing(
+                    "No shared workspaces",
+                    "Arrange pages in a workspace, then share it here.",
+                )
+            }));
         }
         SharedView {
             flash,
+            has_company: self.has_company,
             tree: &self.tree,
             label,
             roles,
@@ -308,11 +333,78 @@ impl SharedPage {
 #[template(path = "shared_layouts.html")]
 struct SharedView<'a> {
     flash: FlashMap<'a>,
+    has_company: bool,
     tree: &'a str,
     label: Field,
     roles: MultiSelect,
     table: Html,
     pending_delete: bool,
+}
+
+#[derive(Template)]
+#[template(path = "workspace_layouts.html")]
+struct LayoutsDialog {
+    shared: Html,
+    can_publish: bool,
+    publish_href: Option<String>,
+}
+
+/// The company workspaces dialog inside `/workspace` (`entries` is `None` when
+/// the session has no current desk).
+pub(crate) fn layouts_dialog(
+    entries: Option<&[Entry]>,
+    columns: &ListColumns,
+    can_publish: bool,
+    has_tiles: bool,
+    publish_href: String,
+) -> Result<Html> {
+    let internal = |_| Error::Internal;
+    let list = entries.unwrap_or_default();
+    let mut shared_rows = Vec::new();
+    for entry in list {
+        let slug = &entry.slug;
+        let mut row = FlexRow::new(slug.clone());
+        row.dom_id = Some(format!("workspace-shared-{slug}"));
+        row.slots.insert("label".into(), Html::text(&entry.label));
+        row.slots
+            .insert("audience".into(), Html::text(&audience(entry)));
+        row.actions = Html::render(&SharedActions {
+            open_id: &format!("workspace-shared-open-{slug}"),
+            open_href: &format!("{WORKSPACE}/shared/{slug}"),
+            action: Html::EMPTY,
+        })
+        .map_err(internal)?;
+        shared_rows.push(row);
+    }
+    let mut shared = FlexTable::new(
+        "workspace-shared-table",
+        columns.flex_columns(),
+        shared_rows,
+    );
+    shared.zoom = columns.zoom;
+    shared.suggestions = columns.flex_suggestions();
+    shared.add_query = &columns.add_query;
+    shared.event = "shared_grid";
+    shared.caption = "Shared with you";
+    shared.actions = true;
+    if list.is_empty() {
+        shared.empty = Some(TableEmpty::State(if entries.is_none() {
+            EmptyState::missing(
+                "No current workplace.",
+                "Choose a desk in the top bar to see or share workspaces here.",
+            )
+        } else {
+            EmptyState::missing("No shared workspaces", "")
+        }));
+    }
+    let shared = Html::render(&shared).map_err(internal)?;
+    let can_publish = can_publish && entries.is_some();
+    Html::render(&LayoutsDialog {
+        shared,
+        can_publish,
+        publish_href: (can_publish && has_tiles).then_some(publish_href),
+    })
+    .map_err(internal)
 }
 
 pub(crate) struct Mounted {

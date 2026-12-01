@@ -98,15 +98,33 @@ impl Desks {
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         self.pages.require(db, scope, bilibi_company::VIEW).await?;
         if !self.company {
-            self.pages
-                .users
-                .persons
-                .read(
-                    db,
-                    scope,
-                    bilibi_party_ids::PersonId::new(self.id).map_err(|_| Error::Invalid)?,
-                )
-                .await?;
+            let person = bilibi_party_ids::PersonId::new(self.id).map_err(|_| Error::Invalid)?;
+            match self.pages.users.persons.read(db, scope, person).await {
+                Ok(_) => {}
+                // The account detail page mounts this panel for holders of
+                // `admin.user.view` and `admin.company.view`, who may not hold
+                // `core.person.view`. Prove that a live staff account in this
+                // tenant is linked to the person before listing their desks.
+                Err(Error::Forbidden)
+                    if self
+                        .pages
+                        .allowed(db, scope, crate::contributions::VIEW)
+                        .await? =>
+                {
+                    let client = db.get().await?;
+                    let linked = client
+                        .query_opt(
+                            "SELECT 1 FROM users WHERE tenant_id=$1 AND person_id=$2 AND kind='staff' AND deleted_at IS NULL LIMIT 1",
+                            &[&scope.tenant(), &self.id],
+                        )
+                        .await?
+                        .is_some();
+                    if !linked {
+                        return Err(Error::NotFound);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
         let client = db.get().await?;
         let can_manage = if !bilibi_authz::holds_proof(&**client, scope, crate::DESK_MANAGE).await?
