@@ -10,24 +10,19 @@
 //! `return` query parameter.
 //!
 //! Host credential/sign-out routes, 2FA setup/confirmation routes
-//! (`/portal/account/two-factor/...`), and the gate's own route (and any
-//! sub-route under it) stay reachable without redirect loops. Earlier gates
+//! (`/portal/account/two-factor/...`), and the gate's exact route stay reachable without redirect loops. Earlier gates
 //! still run before a later gate's route so a customer cannot skip ahead.
-use crate::{ACCOUNT_PATH, HOME_PATH, TWO_FACTOR_PATH};
+use crate::{ACCOUNT_PATH, PORTAL_ACCOUNT, TWO_FACTOR_PATH};
 use bilibi_database::{Db, Result as DbResult};
 use bilibi_module_registry::{
-    contributions::PORTAL_HOST, Catalog, Consumer, Entry, RegistryError, Result as RegistryResult,
-    Services,
+    contributions::{Access, Method, Route, PORTAL_HOST, ROUTES},
+    Catalog, Consumer, Entry, RegistryError, Result as RegistryResult, Services,
 };
 use bilibi_tenancy::PortalScope;
 use std::{collections::BTreeSet, future::Future, pin::Pin};
 
 /// Contribution consumer ID for portal pre-route onboarding gates.
 pub const PORTAL_GATES: &str = "core/portal.gates";
-
-/// Maximum length of a portal `return` query value accepted by
-/// [`safe_portal_return`].
-const MAX_RETURN: usize = 512;
 
 pub type GateFuture<'a> = Pin<Box<dyn Future<Output = DbResult<bool>> + Send + 'a>>;
 
@@ -52,7 +47,7 @@ pub struct PortalGate {
     pub order: i32,
     /// The static `/portal/...` path rendering this gate's onboarding step.
     /// Must be a registered portal GET route, never a reserved host path,
-    /// `/portal`, or `/portal/account/...`.
+    /// `/portal`, or `/portal/account/...`, using the standard portal customer capability.
     pub path: &'static str,
     /// Evaluates whether the signed-in customer must complete this step.
     pub check: &'static dyn PortalGateCheck,
@@ -65,15 +60,6 @@ pub struct RegisteredPortalGate {
     pub order: i32,
     pub path: &'static str,
     pub check: &'static dyn PortalGateCheck,
-}
-
-/// Returns `true` when `request_path` is `gate_path` itself or a sub-path
-/// directly beneath it (`<gate_path>/...`).
-pub fn gate_owns_path(gate_path: &str, request_path: &str) -> bool {
-    request_path == gate_path
-        || request_path
-            .strip_prefix(gate_path)
-            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Returns `true` for portal paths that pre-route onboarding gates must never
@@ -99,30 +85,8 @@ pub fn is_exempt_portal_path(request_path: &str) -> bool {
 /// open redirects, path traversal, or loops into host credential or 2FA
 /// routes.
 pub fn safe_portal_return(path: &str) -> Option<String> {
-    if path.is_empty()
-        || path.len() > MAX_RETURN
-        || !path.starts_with('/')
-        || path.starts_with("//")
-        || path.contains('\\')
-        || path.contains('#')
-        || path.chars().any(char::is_control)
-        || path != path.trim()
-    {
-        return None;
-    }
-    let address = path.split('?').next().unwrap_or_default();
-    let lower = address.to_ascii_lowercase();
-    if (lower != HOME_PATH && !lower.starts_with("/portal/"))
-        || lower.contains("%2f")
-        || lower.contains("%5c")
-        || lower.split('/').any(|segment| {
-            let segment = segment.replace("%2e", ".");
-            segment == "." || segment == ".."
-        })
-    {
-        return None;
-    }
-    if is_exempt_portal_path(address) {
+    let address = bilibi_user::portal_return_path(path)?;
+    if path.contains('#') || path != path.trim() || is_exempt_portal_path(address) {
         return None;
     }
     Some(path.to_owned())
@@ -130,13 +94,13 @@ pub fn safe_portal_return(path: &str) -> Option<String> {
 
 /// Builds the redirect target for `gate_path`, appending a validated
 /// `?return=...` query parameter when `return_to` is a safe portal destination
-/// outside `gate_path`.
+/// other than `gate_path`.
 pub fn with_portal_return(gate_path: &str, return_to: Option<&str>) -> String {
     let Some(destination) = return_to.and_then(safe_portal_return) else {
         return gate_path.to_owned();
     };
     let dest_path = destination.split('?').next().unwrap_or_default();
-    if gate_owns_path(gate_path, dest_path) {
+    if gate_path == dest_path {
         return gate_path.to_owned();
     }
     format!("{gate_path}?return={}", percent_encode(&destination))
@@ -185,7 +149,11 @@ fn valid_gate_path(path: &str) -> bool {
     if PORTAL_HOST.contains(&first) {
         return false;
     }
-    if gate_owns_path(ACCOUNT_PATH, &lower) {
+    if lower == ACCOUNT_PATH
+        || lower
+            .strip_prefix(ACCOUNT_PATH)
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
         return false;
     }
     true
@@ -212,15 +180,6 @@ fn validate_gates(entries: &[Entry]) -> RegistryResult<()> {
             )));
         }
     }
-    for path in &paths {
-        for other in &paths {
-            if path != other && gate_owns_path(path, other) {
-                return Err(invalid(format!(
-                    "overlapping portal gate paths: {path} and {other}"
-                )));
-            }
-        }
-    }
     Ok(())
 }
 
@@ -229,11 +188,26 @@ inventory::submit! {
 }
 
 /// Discovers and orders all validated portal gates from `catalog` by
-/// `(order, id)`.
+/// `(order, id)`, checking that destinations use the standard portal capability.
 pub fn portal_gates(catalog: &Catalog) -> RegistryResult<Vec<RegisteredPortalGate>> {
+    let mut destinations = BTreeSet::new();
+    for entry in catalog.entries::<Route>(ROUTES)? {
+        let route = entry.get::<Route>()?;
+        if route.method == Method::Get
+            && matches!(route.access.base(), Access::Portal(PORTAL_ACCOUNT))
+        {
+            destinations.insert(route.path);
+        }
+    }
     let mut gates = Vec::new();
     for entry in catalog.entries::<PortalGate>(PORTAL_GATES)? {
         let gate = entry.get::<PortalGate>()?;
+        if !destinations.contains(gate.path) {
+            return Err(invalid(format!(
+                "portal gate {} must target a registered GET route using {PORTAL_ACCOUNT}: {}",
+                entry.id, gate.path
+            )));
+        }
         gates.push(RegisteredPortalGate {
             id: entry.id,
             order: gate.order,
@@ -260,7 +234,7 @@ pub async fn evaluate_portal_gates(
         return Ok(None);
     }
     for gate in gates {
-        if gate_owns_path(gate.path, request_path) {
+        if request_path == gate.path {
             // Earlier gates already ran and passed; do not let a later gate
             // hijack the customer away from this gate's own onboarding route.
             return Ok(None);

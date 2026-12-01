@@ -191,7 +191,7 @@ impl App {
         )?);
         let public = services.get(bilibi_base::public::SERVICE)?;
         let portal_gates: Arc<[bilibi_portal::RegisteredPortalGate]> =
-            portal::bind_gates(services.catalog()?)?.into();
+            bilibi_portal::portal_gates(services.catalog()?)?.into();
         let credential_paths = Arc::new(CredentialPaths::from_catalog(services.catalog()?)?);
         let api = Arc::new(api::Edge::new(&services)?);
         let webhooks = Arc::new(webhooks::Boundary::bind(&services, pool)?);

@@ -3,18 +3,24 @@
 //! (sign-out, credential recovery, 2FA, and the gate's own route), live socket
 //! reload redirection, boot validation refusals, and zero execution on staff
 //! routes.
-use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_base::session::session_id;
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{
-    contributions::{Access, Catalog, Consumer, Contribution, Method, Route, ROUTES},
+    contributions::{
+        Access, Catalog, Consumer, Contribution, Download, Method, Route, DOWNLOADS, ROUTES,
+    },
     Layer, Module, Provenance, Service, Services,
 };
 use bilibi_portal::{
-    safe_portal_return, with_portal_return, GateFuture, PortalGate, PortalGateCheck, PORTAL_GATES,
+    portal_gates, safe_portal_return, with_portal_return, GateFuture, PortalGate, PortalGateCheck,
+    PORTAL_ACCOUNT, PORTAL_GATES,
 };
 use bilibi_tenancy::PortalScope;
 use bilibi_ui::{
+    download::{
+        Download as FileDownload, DownloadFuture, DownloadRequest, DownloadService, FileBody,
+    },
     page::{Page, PageBody, PageFuture, PageRequest, PageService},
     Card, Header, Html,
 };
@@ -38,7 +44,21 @@ const MODULE: &str = "extensions/portal_gates_walkthrough";
 const CAP: &str = "gates.portal.access";
 const PAGES: &str = "extensions/portal_gates_walkthrough.pages";
 const FIRST_PATH: &str = "/portal/onboarding-first";
-const SECOND_PATH: &str = "/portal/onboarding-second";
+const SECOND_PATH: &str = "/portal/onboarding-first/second";
+const PROTECTED_PATH: &str = "/portal/onboarding-first/protected";
+const PROTECTED_FILE: &str = "/portal/onboarding-first/file";
+const FILES: &str = "extensions/portal_gates_walkthrough.files";
+const STEP_UP: &str = "extensions.portal_gates_walkthrough.protected.read";
+const PROTECTED: Access = Access::StepUp {
+    operation: STEP_UP,
+    inner: &Access::Portal(PORTAL_ACCOUNT),
+};
+
+bilibi_step_up::declare!(
+    "extensions/portal_gates_walkthrough",
+    bilibi_step_up::Operation::new(STEP_UP, "Read protected onboarding walkthrough material")
+        .always()
+);
 const STAFF_COOKIE: &str = "__Host-bilibi_session";
 const CUSTOMER_COOKIE: &str = "__Host-bilibi_customer";
 
@@ -113,39 +133,59 @@ impl Page<PortalScope, Error> for GatePages {
     }
 }
 
+impl FileDownload<PortalScope, Error> for GatePages {
+    fn serve<'a>(
+        &'a self,
+        _request: DownloadRequest<'a, PortalScope>,
+    ) -> DownloadFuture<'a, Error> {
+        Box::pin(async {
+            Ok(FileBody::attachment(
+                b"protected".to_vec(),
+                "text/plain",
+                "protected.txt",
+            ))
+        })
+    }
+}
+
 inventory::submit! {
     Module {
         id: MODULE,
         layer: Layer::Extensions,
-        dependencies: &["base/database", "base/authz", "base/ui", "base/tenancy", "core/portal"],
+        dependencies: &["base/database", "base/authz", "base/ui", "base/tenancy", "base/step_up", "core/portal"],
         migrations: &[],
         services: &[Service {
             id: PAGES,
             factory: |_| Ok(Arc::new(PageService::<PortalScope, Error>(Arc::new(GatePages)))),
+        }, Service {
+            id: FILES,
+            factory: |_| Ok(Arc::new(DownloadService::<PortalScope, Error>(Arc::new(GatePages)))),
         }],
     }
 }
 inventory::submit! { Contribution::new(VOCABULARY, "portal_gates.vocab", provenance!(), &VocabularyContribution {
     domains: &["gates"], verbs: &["access"],
     capabilities: &[CapabilityDefinition::portal(CAP)],
-    roles: &[RoleDefinition {
-        code: "portal_gates_member",
-        name: "Portal gates member",
-        description: "Fixture role for portal gate routes",
-        grant_all: false,
-        capabilities: &[CAP],
-    }],
+    roles: &[],
     system_principals: &[],
 }) }
 inventory::submit! { Contribution::new(ROUTES, "portal_gates.first", provenance!(), &Route {
     company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: FIRST_PATH, service: PAGES, operation: "first",
-    access: Access::Portal(CAP), framed: false,
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
 }) }
 inventory::submit! { Contribution::new(ROUTES, "portal_gates.second", provenance!(), &Route {
     company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: SECOND_PATH, service: PAGES, operation: "second",
-    access: Access::Portal(CAP), framed: false,
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
+inventory::submit! { Contribution::new(ROUTES, "portal_gates.protected", provenance!(), &Route {
+    company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: PROTECTED_PATH, service: PAGES, operation: "protected",
+    access: PROTECTED, framed: false,
+}) }
+inventory::submit! { Contribution::new(DOWNLOADS, "portal_gates.file", provenance!(), &Download {
+    path: PROTECTED_FILE, service: FILES, operation: "protected", access: PROTECTED,
 }) }
 // Deliberately submit second (order 20) before first (order 10) to prove
 // deterministic ordering by (order, id).
@@ -217,13 +257,28 @@ static BAD_DUPLICATE: Contribution = Contribution::new(
         check: &FIRST_GATE_CHECK,
     },
 );
-static BAD_OVERLAP: Contribution = Contribution::new(
+static RESTRICTED_PATH: &str = "/portal/restricted-onboarding";
+static RESTRICTED_ROUTE: Contribution = Contribution::new(
+    ROUTES,
+    "portal_gates.restricted",
+    provenance!(),
+    &Route {
+        company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+        method: Method::Get,
+        path: RESTRICTED_PATH,
+        service: PAGES,
+        operation: "restricted",
+        access: Access::Portal(CAP),
+        framed: false,
+    },
+);
+static RESTRICTED_GATE: Contribution = Contribution::new(
     PORTAL_GATES,
-    "bad.overlap",
+    "bad.restricted",
     provenance!(),
     &PortalGate {
-        order: 5,
-        path: "/portal/onboarding-first/sub",
+        order: 30,
+        path: RESTRICTED_PATH,
         check: &FIRST_GATE_CHECK,
     },
 );
@@ -238,7 +293,6 @@ fn check_catalog_refusals() -> Result<()> {
         ("account/2FA path", &BAD_ACCOUNT),
         ("parameterized path", &BAD_PARAM),
         ("duplicate path", &BAD_DUPLICATE),
-        ("overlapping prefix", &BAD_OVERLAP),
     ] {
         let mut contributions: Vec<&Contribution> =
             inventory::iter::<Contribution>.into_iter().collect();
@@ -248,6 +302,14 @@ fn check_catalog_refusals() -> Result<()> {
             "expected refusal for {label}"
         );
     }
+    let mut contributions: Vec<&Contribution> =
+        inventory::iter::<Contribution>.into_iter().collect();
+    contributions.extend([&RESTRICTED_ROUTE, &RESTRICTED_GATE]);
+    let catalog = Catalog::build(&modules, consumers, contributions)?;
+    assert!(
+        matches!(portal_gates(&catalog), Err(error) if error.to_string().contains(PORTAL_ACCOUNT)),
+        "a gate must refuse to bind when it requires a nonstandard portal capability"
+    );
     println!("ok   boot validation refuses invalid portal gate paths");
     Ok(())
 }
@@ -267,6 +329,7 @@ fn check_safe_returns() {
         "/portal/../companies",
         "/portal/%2e%2e/companies",
         "/portal/%2f/evil",
+        "/portal/%5C/evil",
         "/portal\\evil",
         "/portal#frag",
         "/portal/sign-out",
@@ -280,7 +343,14 @@ fn check_safe_returns() {
         with_portal_return(FIRST_PATH, Some("/portal/account")),
         "/portal/onboarding-first?return=%2Fportal%2Faccount"
     );
-    assert_eq!(with_portal_return(FIRST_PATH, Some(FIRST_PATH)), FIRST_PATH);
+    assert_eq!(
+        with_portal_return(FIRST_PATH, Some("/portal/onboarding-first?from=home")),
+        FIRST_PATH,
+    );
+    assert_eq!(
+        with_portal_return(FIRST_PATH, Some(SECOND_PATH)),
+        "/portal/onboarding-first?return=%2Fportal%2Fonboarding-first%2Fsecond"
+    );
     assert_eq!(
         with_portal_return(FIRST_PATH, Some("/companies")),
         FIRST_PATH
@@ -430,14 +500,12 @@ async fn main() -> Result<std::process::ExitCode> {
             )
             .await?
             .get(0);
-        for code in ["portal_customer", "portal_gates_member"] {
-            tx.execute(
-                "INSERT INTO principal_roles(tenant_id,user_id,role_id)
-                 SELECT 1,$1,id FROM roles WHERE tenant_id=1 AND code=$2 ON CONFLICT DO NOTHING",
-                &[&customer, &code],
-            )
-            .await?;
-        }
+        tx.execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id)
+             SELECT 1,$1,id FROM roles WHERE tenant_id=1 AND code=$2 ON CONFLICT DO NOTHING",
+            &[&customer, &bilibi_portal::PORTAL_ROLE],
+        )
+        .await?;
         let staff_token = uuid::Uuid::new_v4().simple().to_string();
         let customer_token = uuid::Uuid::new_v4().simple().to_string();
         let customer_csrf = uuid::Uuid::new_v4().simple().to_string();
@@ -508,7 +576,7 @@ async fn main() -> Result<std::process::ExitCode> {
     println!("ok   staff routes never run portal gates");
 
     // 2. Both gates required: /portal, /portal/account, /portal/documents and
-    //    /portal/onboarding-second all redirect to gate-first with safe return.
+    //    the nested second gate all redirect to gate-first with safe return.
     for (req_path, expected_loc) in [
         ("/portal", "/portal/onboarding-first?return=%2Fportal"),
         (
@@ -520,8 +588,20 @@ async fn main() -> Result<std::process::ExitCode> {
             "/portal/onboarding-first?return=%2Fportal%2Fdocuments%3Fpage%3D2",
         ),
         (
+            "/portal/documents/42/file?revision=3",
+            "/portal/onboarding-first?return=%2Fportal%2Fdocuments%2F42%2Ffile%3Frevision%3D3",
+        ),
+        (
+            PROTECTED_PATH,
+            "/portal/onboarding-first?return=%2Fportal%2Fonboarding-first%2Fprotected",
+        ),
+        (
+            "/portal/onboarding-first/file?revision=3",
+            "/portal/onboarding-first?return=%2Fportal%2Fonboarding-first%2Ffile%3Frevision%3D3",
+        ),
+        (
             SECOND_PATH,
-            "/portal/onboarding-first?return=%2Fportal%2Fonboarding-second",
+            "/portal/onboarding-first?return=%2Fportal%2Fonboarding-first%2Fsecond",
         ),
     ] {
         let (status, loc, _) = http_req(
@@ -565,17 +645,19 @@ async fn main() -> Result<std::process::ExitCode> {
     println!("ok   gate route, 2FA and credential recovery stay reachable");
 
     // 4. Live socket mount on a gated page reloads into the gate.
-    let reload_path = ws_mount_reload(
-        public_port,
-        public_host,
-        &customer_token,
-        "/portal/documents",
-    )
-    .await?;
-    assert_eq!(
-        reload_path,
-        "/portal/onboarding-first?return=%2Fportal%2Fdocuments"
-    );
+    for (path, expected) in [
+        (
+            "/portal/documents",
+            "/portal/onboarding-first?return=%2Fportal%2Fdocuments",
+        ),
+        (
+            PROTECTED_PATH,
+            "/portal/onboarding-first?return=%2Fportal%2Fonboarding-first%2Fprotected",
+        ),
+    ] {
+        let reload_path = ws_mount_reload(public_port, public_host, &customer_token, path).await?;
+        assert_eq!(reload_path, expected);
+    }
     println!("ok   /portal/live mount reloads into pending gate");
 
     // 5. Completing gate 1 advances to gate 2 in deterministic order.
@@ -593,7 +675,7 @@ async fn main() -> Result<std::process::ExitCode> {
     assert_eq!(status, 303);
     assert_eq!(
         loc.as_deref(),
-        Some("/portal/onboarding-second?return=%2Fportal")
+        Some("/portal/onboarding-first/second?return=%2Fportal")
     );
     let (status, _, _) = http_req(
         public_port,
@@ -623,6 +705,37 @@ async fn main() -> Result<std::process::ExitCode> {
         .await?;
         assert_eq!(status, 200, "{path} opens once gates pass");
     }
+    let (status, _, body) = http_req(
+        public_port,
+        public_host,
+        "GET",
+        PROTECTED_PATH,
+        Some((CUSTOMER_COOKIE, &customer_token)),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, 200);
+    assert!(
+        body.contains("/portal/account/two-factor?return="),
+        "the page still asks for step-up"
+    );
+    let (status, _, _) = http_req(
+        public_port,
+        public_host,
+        "GET",
+        PROTECTED_FILE,
+        Some((CUSTOMER_COOKIE, &customer_token)),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, 403, "the download still requires step-up");
+    assert_eq!(
+        ws_mount_reload(public_port, public_host, &customer_token, PROTECTED_PATH).await?,
+        PROTECTED_PATH,
+        "the live mount still reloads through the page's step-up guard",
+    );
     println!("ok   all portal routes open once gates complete");
 
     // 7. Sign-out works even while gates are required again.

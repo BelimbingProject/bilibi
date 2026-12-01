@@ -23,9 +23,8 @@ pub use facade::{
     PortalService, Site, Status,
 };
 pub use gates::{
-    evaluate_portal_gates, gate_owns_path, is_exempt_portal_path, portal_gates, safe_portal_return,
-    with_portal_return, GateFuture, PortalGate, PortalGateCheck, RegisteredPortalGate,
-    PORTAL_GATES,
+    evaluate_portal_gates, portal_gates, safe_portal_return, with_portal_return, GateFuture,
+    PortalGate, PortalGateCheck, RegisteredPortalGate, PORTAL_GATES,
 };
 pub use registration::{RegisterError, Registration, RegistrationStatus, COMPANY_MAX};
 

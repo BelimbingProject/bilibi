@@ -229,10 +229,11 @@ pub struct Resolved<C: 'static> {
     pub params: HashMap<String, String>,
 }
 /// What a route or embed access concluded for this socket's session: open
-/// (with the proven context, none for a public access), or a step-up owed.
+/// (with the proven context), a step-up owed, or an onboarding redirect.
 pub enum Gate<C> {
     Open(Option<C>),
     StepUp,
+    Reload(String),
 }
 /// The side a live socket serves (ADR 16). The staff side reads `/live`
 /// with the staff session and draws the shell; the portal side reads
@@ -248,6 +249,8 @@ pub trait Side: Send + Sync + 'static {
         app: &App,
         access: Access,
         token: &str,
+        path: &str,
+        address: &str,
     ) -> impl std::future::Future<Output = Result<Gate<Self::Context>>> + Send;
     /// Checks `access` against an already-proven `context` without re-proving
     /// the session.
@@ -285,17 +288,6 @@ pub trait Side: Send + Sync + 'static {
         context: &Self::Context,
         back: &str,
     ) -> impl std::future::Future<Output = Option<String>> + Send;
-    /// Optional pre-route gate redirect evaluated on mount, navigation and
-    /// refresh for an already-proven scope. Staff routes return `Ok(None)`.
-    fn gate_redirect(
-        _db: &Db,
-        _app: &App,
-        _context: &Self::Context,
-        _path: &str,
-        _address: &str,
-    ) -> impl std::future::Future<Output = Result<Option<String>>> + Send {
-        async { Ok(None) }
-    }
 }
 /// The staff application's side: the shell around every page.
 pub struct Staff;
@@ -310,7 +302,14 @@ impl Side for Staff {
             params,
         })
     }
-    async fn admit(db: &Db, app: &App, access: Access, token: &str) -> Result<Gate<Scope>> {
+    async fn admit(
+        db: &Db,
+        app: &App,
+        access: Access,
+        token: &str,
+        _path: &str,
+        _address: &str,
+    ) -> Result<Gate<Scope>> {
         Ok(
             match routes::admit(db, app, access, Some(token), None).await? {
                 routes::Admission::Admitted(scope) => Gate::Open(scope),
@@ -878,7 +877,7 @@ impl<S: Side> Session<S> {
         path: &str,
         address: String,
     ) -> Result<S::Context> {
-        let admission = S::admit(db, app, access, token).await;
+        let admission = S::admit(db, app, access, token, path, &address).await;
         match admission {
             Err(Error::Unauthorized) => {
                 // Unlike a page-owned refusal, an ended session must leave the
@@ -889,15 +888,11 @@ impl<S: Side> Session<S> {
                 Err(Error::Unauthorized)
             }
             Err(error) => Err(error),
-            Ok(Gate::Open(scope)) => {
-                let scope = scope.ok_or(Error::Forbidden)?;
-                if let Some(destination) = S::gate_redirect(db, app, &scope, path, &address).await?
-                {
-                    self.path = destination;
-                    self.stale = true;
-                    return Err(Error::Unauthorized);
-                }
-                Ok(scope)
+            Ok(Gate::Open(scope)) => scope.ok_or(Error::Forbidden),
+            Ok(Gate::Reload(destination)) => {
+                self.path = destination;
+                self.stale = true;
+                Err(Error::Unauthorized)
             }
             Ok(Gate::StepUp) => {
                 self.path = address;
