@@ -266,7 +266,7 @@ not a `record_comment`; it is null on a first transition and on recorded
 facts. `history(scope, kind, id, after, limit)` returns a keyset page ordered by
 id with `limit` in 1..=500 and `next_cursor` when more rows exist; each fact's
 `transitioned_at` is RFC 3339 UTC, so a page renders it through its display
-context without depending on a session time zone. `history_in(tx, scope, kind, id, after, limit)` is the same read inside a caller's transaction, with the same limit, live-scope, owner `Read` and tenant checks and no connection of its own. A read handler that holds its door's transaction (`requires_transaction`, or one gathered by `Registry::call_in` / `call_on`) calls it with `client.transaction()`, because `history` needs the unit's `&mut Db`, which a handler holding the connection does not have.
+context without depending on a session time zone. `history_on(tx, scope, kind, id, after, limit)` is the same read inside a caller's transaction, with the same limit, live-scope, owner `Read` and tenant checks and no connection of its own. A read handler that holds its door's transaction (`requires_transaction`, or one gathered by `Registry::call_in` / `call_on`) calls it with `client.transaction()`, because `history` needs the unit's `&mut Db`, which a handler holding the connection does not have.
 
 `pending_work(scope, &PendingQuery)` is the bounded worklist: at most `limit` (1..=500) due `available` items of
 running runs in the actor's tenant, narrowed by `subject(kind, id)`, `run_id`,

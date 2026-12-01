@@ -512,7 +512,7 @@ async fn main() -> Result<()> {
             let client = db.get_mut().await?;
             let tx = client.transaction().await?;
             let page = engine
-                .history_in(&tx, &scope, "ReferenceRecord", id, None, 50)
+                .history_on(&tx, &scope, "ReferenceRecord", id, None, 50)
                 .await?;
             tx.commit().await?;
             println!("held entries={}", page.entries.len());

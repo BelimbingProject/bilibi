@@ -119,7 +119,7 @@ impl Engine {
     ) -> Result<Page> {
         let client = db.get_mut().await?;
         let sql = client.transaction().await?;
-        let page = self.history_in(&sql, scope, kind, id, after, limit).await?;
+        let page = self.history_on(&sql, scope, kind, id, after, limit).await?;
         sql.commit().await?;
         Ok(page)
     }
@@ -128,7 +128,7 @@ impl Engine {
     /// `Registry::call_in` or `call_on`, ADR 38) and so has no `Db` to lend.
     /// Same limit check, live-scope proof, owner `Read` authorization and
     /// tenant-bound keyset query; it takes no connection and never commits.
-    pub async fn history_in(
+    pub async fn history_on(
         &self,
         sql: &Transaction<'_>,
         scope: &Scope,
