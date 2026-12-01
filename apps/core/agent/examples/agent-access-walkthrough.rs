@@ -334,6 +334,70 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         return Err(Error::Internal.into());
     }
+    db.get().await?.execute(
+        "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',1,'tenant',1,$1,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
+        &[&json!({(bilibi_user::SIGN_IN): "on"})],
+    ).await?;
+    db.get().await?.execute(
+        "UPDATE sessions SET stepped_up_at=now(),step_up_used_at=now(),step_up_spent_at=NULL WHERE id=$1",
+        &[&bilibi_base::session::session_id("walkthrough-1-1")],
+    ).await?;
+    db.release();
+    let step_up = services.get::<bilibi_step_up::StepUp>(bilibi_step_up::SERVICE)?;
+    step_up
+        .require(&actor, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    let limited_scope = full_scope
+        .clone()
+        .with_agent_permission(bilibi_tenancy::AgentPermission::SkipReview);
+    if !matches!(
+        step_up
+            .require(&limited_scope, bilibi_user::SIGN_IN, "walkthrough")
+            .await,
+        Err(Error::StepUpRequired {
+            reason: "code_required",
+            ..
+        })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    db.get().await?.execute(
+        "UPDATE sessions SET stepped_up_at=now()-interval '1 hour',step_up_used_at=now()-interval '1 hour' WHERE id=$1",
+        &[&bilibi_base::session::session_id("walkthrough-1-1")],
+    ).await?;
+    db.release();
+    let browser_refusal = step_up
+        .require(&actor, bilibi_user::SIGN_IN, "walkthrough")
+        .await;
+    let agent_refusal = step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await;
+    if !matches!(
+        browser_refusal,
+        Err(Error::StepUpRequired {
+            reason: "window_expired",
+            ..
+        })
+    ) || !matches!(
+        agent_refusal,
+        Err(Error::StepUpRequired {
+            reason: "window_expired",
+            ..
+        })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    println!("Full access shares the browser's live and expired 2FA window: true");
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=1",
+            &[],
+        )
+        .await?;
     let switch = [PlannedOperation {
         key: "core.agent.tenant.switch".into(),
         input: json!({"tenant_id": 2}),
