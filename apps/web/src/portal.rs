@@ -27,6 +27,54 @@ use std::collections::HashMap;
 /// The portal home, where a customer lands after signing in.
 pub const HOME: &str = "/portal";
 
+/// Discovers and validates all contributed `core/portal.gates` entries and
+/// confirms every gate's declared path resolves to a registered portal GET
+/// route.
+pub(crate) fn bind_gates(
+    catalog: &bilibi_module_registry::Catalog,
+) -> bilibi_module_registry::Result<Vec<bilibi_portal::RegisteredPortalGate>> {
+    use bilibi_module_registry::contributions::{Route, ROUTES};
+    let gates = bilibi_portal::portal_gates(catalog)?;
+    let routes = catalog.entries::<Route>(ROUTES)?;
+    for gate in &gates {
+        let mut found = false;
+        for entry in routes {
+            let route = entry.get::<Route>()?;
+            if route.method == Method::Get && route.access.portal() && route.path == gate.path {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(bilibi_module_registry::RegistryError::Contribution(
+                format!(
+                    "portal gate {} targets {}, which is not a registered portal GET route",
+                    gate.id, gate.path
+                ),
+            ));
+        }
+    }
+    Ok(gates)
+}
+
+async fn check_gates(
+    db: &Db,
+    app: &App,
+    portal: &PortalScope,
+    request_path: &str,
+    return_to: Option<&str>,
+) -> Result<Option<String>> {
+    bilibi_portal::evaluate_portal_gates(
+        &app.portal_gates,
+        db,
+        &app.services,
+        portal,
+        request_path,
+        return_to,
+    )
+    .await
+}
+
 /// The customer's session cookie. The public listener alone reads it; its
 /// `__Host-` prefix binds it to the public hostname.
 pub const COOKIE: &str = "__Host-bilibi_customer";
@@ -275,6 +323,15 @@ impl live::Side for Portal {
             .ok()
             .filter(|destination| destination.starts_with("/portal/"))
     }
+    async fn gate_redirect(
+        db: &Db,
+        app: &App,
+        context: &PortalScope,
+        path: &str,
+        address: &str,
+    ) -> Result<Option<String>> {
+        check_gates(db, app, context, path, Some(address)).await
+    }
 }
 
 /// `GET /portal/live`: the portal's live socket. It proves the customer's
@@ -336,7 +393,7 @@ pub async fn dispatch(
     if !get {
         origin(&app, &headers)?;
     }
-    let portal = match admit(
+    let (portal, needs_step_up) = match admit(
         db,
         &app,
         bound.route.access,
@@ -346,11 +403,8 @@ pub async fn dispatch(
     .await
     {
         Err(Error::Unauthorized) if get => return Ok(sign_in()),
-        Ok(Admission::Admitted(portal)) => portal,
-        Ok(Admission::StepUp(portal)) if get => {
-            return Ok(step_up_page(db, &app, &bound, &path, &portal, &uri).await?);
-        }
-        Ok(Admission::StepUp(_)) => return Err(Error::Forbidden.into()),
+        Ok(Admission::Admitted(portal)) => (portal, false),
+        Ok(Admission::StepUp(portal)) => (portal, true),
         Err(error) => return Err(error.into()),
     };
     if !get
@@ -364,6 +418,23 @@ pub async fn dispatch(
         headers.get("sec-fetch-dest").and_then(|h| h.to_str().ok()),
         Some("iframe" | "frame")
     ) {
+        return Err(Error::Forbidden.into());
+    }
+    let return_to = uri
+        .path_and_query()
+        .map_or(uri.path(), |address| address.as_str());
+    if let Some(destination) = check_gates(db, &app, &portal, uri.path(), Some(return_to)).await? {
+        if get {
+            let mut response = Redirect::to(&destination).into_response();
+            crate::perf::mark_signed_in(&mut response);
+            return Ok(response);
+        }
+        return Err(Error::Forbidden.into());
+    }
+    if needs_step_up {
+        if get {
+            return Ok(step_up_page(db, &app, &bound, &path, &portal, &uri).await?);
+        }
         return Err(Error::Forbidden.into());
     }
     let (rendered, early) = if get {
@@ -661,6 +732,11 @@ pub async fn download(
         Ok(Admission::StepUp(_)) => return Err(Error::Forbidden.into()),
         Err(error) => return Err(error.into()),
     };
+    if let Some(destination) = check_gates(db, &app, &portal, uri.path(), None).await? {
+        let mut response = Redirect::to(&destination).into_response();
+        crate::perf::mark_signed_in(&mut response);
+        return Ok(response);
+    }
     let credential = credential.ok_or(Error::Forbidden)?;
     let file = bound
         .service

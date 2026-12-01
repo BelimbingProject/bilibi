@@ -285,6 +285,17 @@ pub trait Side: Send + Sync + 'static {
         context: &Self::Context,
         back: &str,
     ) -> impl std::future::Future<Output = Option<String>> + Send;
+    /// Optional pre-route gate redirect evaluated on mount, navigation and
+    /// refresh for an already-proven scope. Staff routes return `Ok(None)`.
+    fn gate_redirect(
+        _db: &Db,
+        _app: &App,
+        _context: &Self::Context,
+        _path: &str,
+        _address: &str,
+    ) -> impl std::future::Future<Output = Result<Option<String>>> + Send {
+        async { Ok(None) }
+    }
 }
 /// The staff application's side: the shell around every page.
 pub struct Staff;
@@ -844,11 +855,14 @@ impl<S: Side> Session<S> {
     }
     async fn scope(&mut self, db: &Db, app: &App, token: &str) -> Result<S::Context> {
         let page = self.page.as_ref().ok_or(Error::Invalid)?;
+        let path = self.path.clone();
         let address = self.step_up.as_ref().map_or_else(
             || params::address(&self.path, &self.query),
             |gate| gate.return_to.clone(),
         );
-        let scope = self.admit(db, app, page.access, token, address).await?;
+        let scope = self
+            .admit(db, app, page.access, token, &path, address)
+            .await?;
         self.bound(scope)
     }
     /// A page route's access for this socket. A step-up the session owes
@@ -861,6 +875,7 @@ impl<S: Side> Session<S> {
         app: &App,
         access: bilibi_module_registry::contributions::Access,
         token: &str,
+        path: &str,
         address: String,
     ) -> Result<S::Context> {
         let admission = S::admit(db, app, access, token).await;
@@ -874,7 +889,16 @@ impl<S: Side> Session<S> {
                 Err(Error::Unauthorized)
             }
             Err(error) => Err(error),
-            Ok(Gate::Open(scope)) => scope.ok_or(Error::Forbidden),
+            Ok(Gate::Open(scope)) => {
+                let scope = scope.ok_or(Error::Forbidden)?;
+                if let Some(destination) = S::gate_redirect(db, app, &scope, path, &address).await?
+                {
+                    self.path = destination;
+                    self.stale = true;
+                    return Err(Error::Unauthorized);
+                }
+                Ok(scope)
+            }
             Ok(Gate::StepUp) => {
                 self.path = address;
                 self.stale = true;
@@ -927,6 +951,7 @@ impl<S: Side> Session<S> {
                 app,
                 bound.route.access,
                 token,
+                &path,
                 params::address(&path, &query),
             )
             .await?;
@@ -1041,6 +1066,7 @@ impl<S: Side> Session<S> {
                 app,
                 bound.route.access,
                 token,
+                path,
                 params::address(path, &self.query),
             )
             .await?;

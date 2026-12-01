@@ -93,6 +93,9 @@ pub struct App {
     pub landing: Arc<landing::Landing>,
     /// The live boundary's socket and message counts (`live::Limits`).
     pub(crate) live: Arc<live::Limits>,
+    /// Validated, ordered pre-route onboarding gates for signed-in portal
+    /// customers (`core/portal.gates`). Never run on staff routes.
+    pub(crate) portal_gates: Arc<[bilibi_portal::RegisteredPortalGate]>,
     api: Arc<api::Edge>,
     webhooks: Arc<webhooks::Boundary>,
     visitor: Arc<visitor::Boundary>,
@@ -187,6 +190,8 @@ impl App {
             &public_routes,
         )?);
         let public = services.get(bilibi_base::public::SERVICE)?;
+        let portal_gates: Arc<[bilibi_portal::RegisteredPortalGate]> =
+            portal::bind_gates(services.catalog()?)?.into();
         let credential_paths = Arc::new(CredentialPaths::from_catalog(services.catalog()?)?);
         let api = Arc::new(api::Edge::new(&services)?);
         let webhooks = Arc::new(webhooks::Boundary::bind(&services, pool)?);
@@ -216,6 +221,7 @@ impl App {
             perf,
             landing: Arc::default(),
             live: Arc::default(),
+            portal_gates,
             api,
             webhooks,
             visitor,

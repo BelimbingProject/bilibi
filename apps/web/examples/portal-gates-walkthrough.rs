@@ -1,0 +1,647 @@
+//! End-to-end proof of portal pre-route onboarding gates (issue #1030):
+//! deterministic ordering, safe `return` parameter validation, exempt routes
+//! (sign-out, credential recovery, 2FA, and the gate's own route), live socket
+//! reload redirection, boot validation refusals, and zero execution on staff
+//! routes.
+use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_base::session::session_id;
+use bilibi_database::{Db, Error, Result};
+use bilibi_module_registry::{
+    contributions::{Access, Catalog, Consumer, Contribution, Method, Route, ROUTES},
+    Layer, Module, Provenance, Service, Services,
+};
+use bilibi_portal::{
+    safe_portal_return, with_portal_return, GateFuture, PortalGate, PortalGateCheck, PORTAL_GATES,
+};
+use bilibi_tenancy::PortalScope;
+use bilibi_ui::{
+    page::{Page, PageBody, PageFuture, PageRequest, PageService},
+    Card, Header, Html,
+};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::{
+    future::IntoFuture,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+
+const MODULE: &str = "extensions/portal_gates_walkthrough";
+const CAP: &str = "gates.portal.access";
+const PAGES: &str = "extensions/portal_gates_walkthrough.pages";
+const FIRST_PATH: &str = "/portal/onboarding-first";
+const SECOND_PATH: &str = "/portal/onboarding-second";
+const STAFF_COOKIE: &str = "__Host-bilibi_session";
+const CUSTOMER_COOKIE: &str = "__Host-bilibi_customer";
+
+static FIRST_REQUIRED: AtomicBool = AtomicBool::new(true);
+static SECOND_REQUIRED: AtomicBool = AtomicBool::new(true);
+static CHECK_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+macro_rules! provenance {
+    () => {
+        Provenance {
+            module: MODULE,
+            source: file!(),
+            line: line!(),
+        }
+    };
+}
+
+struct FlagGate(&'static AtomicBool);
+impl PortalGateCheck for FlagGate {
+    fn required<'a>(
+        &'a self,
+        _db: &'a Db,
+        _services: &'a Services,
+        _portal: &'a PortalScope,
+    ) -> GateFuture<'a> {
+        CHECK_CALLS.fetch_add(1, Ordering::SeqCst);
+        let needed = self.0.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(needed) })
+    }
+}
+
+static FIRST_GATE_CHECK: FlagGate = FlagGate(&FIRST_REQUIRED);
+static SECOND_GATE_CHECK: FlagGate = FlagGate(&SECOND_REQUIRED);
+
+struct GatePages;
+impl Page<PortalScope, Error> for GatePages {
+    fn title(&self, operation: &str) -> Option<&'static str> {
+        Some(match operation {
+            "first" => "Onboarding step 1",
+            "second" => "Onboarding step 2",
+            _ => "Onboarding",
+        })
+    }
+    fn render<'a>(&'a self, request: PageRequest<'a, PortalScope>) -> PageFuture<'a, Error> {
+        Box::pin(async move {
+            let _portal = request.scope.ok_or(Error::Unauthorized)?;
+            let mut body = Html::render(&Header {
+                title: Html::text(self.title(request.operation).unwrap_or("Onboarding")),
+                subtitle: "Complete this step to continue.",
+                ..Header::default()
+            })
+            .map_err(|_| Error::Internal)?;
+            let ret = request
+                .query
+                .get("return")
+                .map(String::as_str)
+                .unwrap_or("");
+            body.push(
+                &Html::render(&Card {
+                    id: &format!("gate-{}", request.operation),
+                    body: Html::text(&format!("step={} return={}", request.operation, ret)),
+                    ..Card::default()
+                })
+                .map_err(|_| Error::Internal)?,
+            );
+            Ok(PageBody {
+                html: body.as_str().to_owned(),
+                live: false,
+                title: None,
+            })
+        })
+    }
+}
+
+inventory::submit! {
+    Module {
+        id: MODULE,
+        layer: Layer::Extensions,
+        dependencies: &["base/database", "base/authz", "base/ui", "base/tenancy", "core/portal"],
+        migrations: &[],
+        services: &[Service {
+            id: PAGES,
+            factory: |_| Ok(Arc::new(PageService::<PortalScope, Error>(Arc::new(GatePages)))),
+        }],
+    }
+}
+inventory::submit! { Contribution::new(VOCABULARY, "portal_gates.vocab", provenance!(), &VocabularyContribution {
+    domains: &["gates"], verbs: &["access"],
+    capabilities: &[CapabilityDefinition::portal(CAP)],
+    roles: &[RoleDefinition {
+        code: "portal_gates_member",
+        name: "Portal gates member",
+        description: "Fixture role for portal gate routes",
+        grant_all: false,
+        capabilities: &[CAP],
+    }],
+    system_principals: &[],
+}) }
+inventory::submit! { Contribution::new(ROUTES, "portal_gates.first", provenance!(), &Route {
+    company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: FIRST_PATH, service: PAGES, operation: "first",
+    access: Access::Portal(CAP), framed: false,
+}) }
+inventory::submit! { Contribution::new(ROUTES, "portal_gates.second", provenance!(), &Route {
+    company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: SECOND_PATH, service: PAGES, operation: "second",
+    access: Access::Portal(CAP), framed: false,
+}) }
+// Deliberately submit second (order 20) before first (order 10) to prove
+// deterministic ordering by (order, id).
+inventory::submit! { Contribution::new(PORTAL_GATES, "portal_gates.second", provenance!(), &PortalGate {
+    order: 20, path: SECOND_PATH, check: &SECOND_GATE_CHECK,
+}) }
+inventory::submit! { Contribution::new(PORTAL_GATES, "portal_gates.first", provenance!(), &PortalGate {
+    order: 10, path: FIRST_PATH, check: &FIRST_GATE_CHECK,
+}) }
+
+// Invalid gate contributions used only in catalog refusal checks below.
+static BAD_OUTSIDE: Contribution = Contribution::new(
+    PORTAL_GATES,
+    "bad.outside",
+    provenance!(),
+    &PortalGate {
+        order: 1,
+        path: "/companies",
+        check: &FIRST_GATE_CHECK,
+    },
+);
+static BAD_HOME: Contribution = Contribution::new(
+    PORTAL_GATES,
+    "bad.home",
+    provenance!(),
+    &PortalGate {
+        order: 1,
+        path: "/portal",
+        check: &FIRST_GATE_CHECK,
+    },
+);
+static BAD_HOST: Contribution = Contribution::new(
+    PORTAL_GATES,
+    "bad.host",
+    provenance!(),
+    &PortalGate {
+        order: 1,
+        path: "/portal/sign-in",
+        check: &FIRST_GATE_CHECK,
+    },
+);
+static BAD_ACCOUNT: Contribution = Contribution::new(
+    PORTAL_GATES,
+    "bad.account",
+    provenance!(),
+    &PortalGate {
+        order: 1,
+        path: "/portal/account/two-factor",
+        check: &FIRST_GATE_CHECK,
+    },
+);
+static BAD_PARAM: Contribution = Contribution::new(
+    PORTAL_GATES,
+    "bad.param",
+    provenance!(),
+    &PortalGate {
+        order: 1,
+        path: "/portal/step/{id}",
+        check: &FIRST_GATE_CHECK,
+    },
+);
+static BAD_DUPLICATE: Contribution = Contribution::new(
+    PORTAL_GATES,
+    "bad.duplicate",
+    provenance!(),
+    &PortalGate {
+        order: 5,
+        path: FIRST_PATH,
+        check: &FIRST_GATE_CHECK,
+    },
+);
+static BAD_OVERLAP: Contribution = Contribution::new(
+    PORTAL_GATES,
+    "bad.overlap",
+    provenance!(),
+    &PortalGate {
+        order: 5,
+        path: "/portal/onboarding-first/sub",
+        check: &FIRST_GATE_CHECK,
+    },
+);
+
+fn check_catalog_refusals() -> Result<()> {
+    let modules = bilibi_web::modules()?;
+    let consumers: Vec<&Consumer> = inventory::iter::<Consumer>.into_iter().collect();
+    for (label, extra) in [
+        ("outside /portal", &BAD_OUTSIDE),
+        ("bare /portal", &BAD_HOME),
+        ("reserved host path", &BAD_HOST),
+        ("account/2FA path", &BAD_ACCOUNT),
+        ("parameterized path", &BAD_PARAM),
+        ("duplicate path", &BAD_DUPLICATE),
+        ("overlapping prefix", &BAD_OVERLAP),
+    ] {
+        let mut contributions: Vec<&Contribution> =
+            inventory::iter::<Contribution>.into_iter().collect();
+        contributions.push(extra);
+        assert!(
+            Catalog::build(&modules, consumers.clone(), contributions).is_err(),
+            "expected refusal for {label}"
+        );
+    }
+    println!("ok   boot validation refuses invalid portal gate paths");
+    Ok(())
+}
+
+fn check_safe_returns() {
+    assert_eq!(safe_portal_return("/portal").as_deref(), Some("/portal"));
+    assert_eq!(
+        safe_portal_return("/portal/documents?related=case:1").as_deref(),
+        Some("/portal/documents?related=case:1")
+    );
+    for bad in [
+        "",
+        "https://evil.test/portal",
+        "//evil.test/portal",
+        "/companies",
+        "/portal-evil",
+        "/portal/../companies",
+        "/portal/%2e%2e/companies",
+        "/portal/%2f/evil",
+        "/portal\\evil",
+        "/portal#frag",
+        "/portal/sign-out",
+        "/portal/sign-in",
+        "/portal/account/two-factor",
+        "/portal/account/two-factor/confirm",
+    ] {
+        assert!(safe_portal_return(bad).is_none(), "expected None for {bad}");
+    }
+    assert_eq!(
+        with_portal_return(FIRST_PATH, Some("/portal/account")),
+        "/portal/onboarding-first?return=%2Fportal%2Faccount"
+    );
+    assert_eq!(with_portal_return(FIRST_PATH, Some(FIRST_PATH)), FIRST_PATH);
+    assert_eq!(
+        with_portal_return(FIRST_PATH, Some("/companies")),
+        FIRST_PATH
+    );
+    println!("ok   safe_portal_return validates and rejects unsafe destinations");
+}
+
+async fn http_req(
+    port: u16,
+    host: &str,
+    method: &str,
+    path: &str,
+    cookie: Option<(&str, &str)>,
+    body: Option<&str>,
+    origin: Option<&str>,
+) -> Result<(u16, Option<String>, String)> {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(|_| Error::Internal)?;
+    let payload = body.unwrap_or("");
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        payload.len()
+    );
+    if body.is_some() {
+        req.push_str("Content-Type: application/x-www-form-urlencoded\r\n");
+    }
+    if let Some(origin) = origin {
+        req.push_str(&format!("Origin: {origin}\r\n"));
+    }
+    if let Some((name, token)) = cookie {
+        req.push_str(&format!("Cookie: {name}={token}\r\n"));
+    }
+    req.push_str("\r\n");
+    req.push_str(payload);
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|_| Error::Internal)?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .await
+        .map_err(|_| Error::Internal)?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .ok_or(Error::Internal)?;
+    let location = head.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.eq_ignore_ascii_case("location")
+            .then(|| v.trim().to_owned())
+    });
+    Ok((status, location, body.to_owned()))
+}
+
+async fn ws_mount_reload(port: u16, host: &str, token: &str, path: &str) -> Result<String> {
+    let mut req = format!("ws://127.0.0.1:{port}/portal/live")
+        .into_client_request()
+        .map_err(|_| Error::Internal)?;
+    let headers = req.headers_mut();
+    headers.insert("Host", host.parse().map_err(|_| Error::Internal)?);
+    headers.insert(
+        "Origin",
+        format!("http://{host}")
+            .parse()
+            .map_err(|_| Error::Internal)?,
+    );
+    headers.insert(
+        "Cookie",
+        format!("{CUSTOMER_COOKIE}={token}")
+            .parse()
+            .map_err(|_| Error::Internal)?,
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(req)
+        .await
+        .map_err(|_| Error::Internal)?;
+    socket
+        .send(Message::Text(
+            json!({"type": "mount", "request_id": 1, "path": path, "params": {}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|_| Error::Internal)?;
+    let reply = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(Message::Text(text))) = socket.next().await {
+            let msg: Value = serde_json::from_str(&text).map_err(|_| Error::Internal)?;
+            if msg.get("type").and_then(Value::as_str) == Some("page") {
+                if let Some(redirect) = msg.get("redirect").and_then(Value::as_str) {
+                    return Ok(redirect.to_owned());
+                }
+            }
+        }
+        Err(Error::Internal)
+    })
+    .await
+    .map_err(|_| Error::Internal)??;
+    Ok(reply)
+}
+
+#[tokio::main]
+async fn main() -> Result<std::process::ExitCode> {
+    check_catalog_refusals()?;
+    check_safe_returns();
+
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let (staff_host, public_host) = ("staff-gates.localhost", "portal-gates.localhost");
+    let (staff_origin, public_origin) = (
+        format!("http://{staff_host}"),
+        format!("http://{public_host}"),
+    );
+    let app = bilibi_web::App::new(&pool, &staff_origin)?;
+    app.services
+        .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
+        .reconcile(db)
+        .await?;
+    app.services
+        .get::<bilibi_base::public::Public>(bilibi_base::public::SERVICE)?
+        .bind_hostname(db, &app.mutations, 1, public_host, true)
+        .await
+        .map_err(|_| Error::Internal)?
+        .map_err(|_| Error::Internal)?;
+    let (staff_token, customer_token, customer_csrf) = {
+        let client = db.get_mut().await?;
+        let tx = client.transaction().await?;
+        let customer: i64 = tx
+            .query_one(
+                "WITH identity AS (
+                    INSERT INTO user_identities(kind,tenant_id,email,password_hash,email_verified_at)
+                    VALUES ('customer',1,'gates-customer@example.test','unused',now())
+                    ON CONFLICT (tenant_id,lower(email)) WHERE deleted_at IS NULL AND kind='customer'
+                    DO UPDATE SET email=EXCLUDED.email RETURNING id
+                )
+                INSERT INTO users(id,tenant_id,identity_id,kind,name,person_id)
+                SELECT 903,1,id,'customer','Gates Customer',1 FROM identity
+                ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name RETURNING id",
+                &[],
+            )
+            .await?
+            .get(0);
+        for code in ["portal_customer", "portal_gates_member"] {
+            tx.execute(
+                "INSERT INTO principal_roles(tenant_id,user_id,role_id)
+                 SELECT 1,$1,id FROM roles WHERE tenant_id=1 AND code=$2 ON CONFLICT DO NOTHING",
+                &[&customer, &code],
+            )
+            .await?;
+        }
+        let staff_token = uuid::Uuid::new_v4().simple().to_string();
+        let customer_token = uuid::Uuid::new_v4().simple().to_string();
+        let customer_csrf = uuid::Uuid::new_v4().simple().to_string();
+        tx.execute(
+            "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority)
+             VALUES($1,1,4,$2,now()+interval '1 hour','portable')",
+            &[
+                &session_id(&staff_token),
+                &uuid::Uuid::new_v4().simple().to_string(),
+            ],
+        )
+        .await?;
+        tx.execute(
+            "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority)
+             VALUES($1,1,$2,$3,now()+interval '1 hour','portable')",
+            &[&session_id(&customer_token), &customer, &customer_csrf],
+        )
+        .await?;
+        tx.commit().await?;
+        (staff_token, customer_token, customer_csrf)
+    };
+    let staff_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|_| Error::Internal)?;
+    let public_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|_| Error::Internal)?;
+    let staff_port = staff_listener
+        .local_addr()
+        .map_err(|_| Error::Internal)?
+        .port();
+    let public_port = public_listener
+        .local_addr()
+        .map_err(|_| Error::Internal)?
+        .port();
+    let staff_server = tokio::spawn(
+        axum::serve(
+            staff_listener,
+            bilibi_web::staff_router(app.clone())
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .into_future(),
+    );
+    let public_server = tokio::spawn(
+        axum::serve(
+            public_listener,
+            bilibi_web::public_router(app.at_public_site(&public_origin))
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .into_future(),
+    );
+    db.release();
+
+    // 1. Staff routes never execute portal gates.
+    CHECK_CALLS.store(0, Ordering::SeqCst);
+    let (status, _, _) = http_req(
+        staff_port,
+        staff_host,
+        "GET",
+        "/companies",
+        Some((STAFF_COOKIE, &staff_token)),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, 200);
+    assert_eq!(CHECK_CALLS.load(Ordering::SeqCst), 0);
+    println!("ok   staff routes never run portal gates");
+
+    // 2. Both gates required: /portal, /portal/account, /portal/documents and
+    //    /portal/onboarding-second all redirect to gate-first with safe return.
+    for (req_path, expected_loc) in [
+        ("/portal", "/portal/onboarding-first?return=%2Fportal"),
+        (
+            "/portal/account",
+            "/portal/onboarding-first?return=%2Fportal%2Faccount",
+        ),
+        (
+            "/portal/documents?page=2",
+            "/portal/onboarding-first?return=%2Fportal%2Fdocuments%3Fpage%3D2",
+        ),
+        (
+            SECOND_PATH,
+            "/portal/onboarding-first?return=%2Fportal%2Fonboarding-second",
+        ),
+    ] {
+        let (status, loc, _) = http_req(
+            public_port,
+            public_host,
+            "GET",
+            req_path,
+            Some((CUSTOMER_COOKIE, &customer_token)),
+            None,
+            None,
+        )
+        .await?;
+        assert_eq!(status, 303, "expected redirect for {req_path}");
+        assert_eq!(
+            loc.as_deref(),
+            Some(expected_loc),
+            "location for {req_path}"
+        );
+    }
+    println!("ok   pending gate redirects portal routes with safe return");
+
+    // 3. Exempt routes stay reachable without redirect loops.
+    for exempt in [
+        FIRST_PATH,
+        "/portal/account/two-factor",
+        "/portal/account/two-factor/confirm",
+        "/portal/forgot",
+    ] {
+        let (status, _, _) = http_req(
+            public_port,
+            public_host,
+            "GET",
+            exempt,
+            Some((CUSTOMER_COOKIE, &customer_token)),
+            None,
+            None,
+        )
+        .await?;
+        assert_eq!(status, 200, "exempt route {exempt} must stay reachable");
+    }
+    println!("ok   gate route, 2FA and credential recovery stay reachable");
+
+    // 4. Live socket mount on a gated page reloads into the gate.
+    let reload_path = ws_mount_reload(
+        public_port,
+        public_host,
+        &customer_token,
+        "/portal/documents",
+    )
+    .await?;
+    assert_eq!(
+        reload_path,
+        "/portal/onboarding-first?return=%2Fportal%2Fdocuments"
+    );
+    println!("ok   /portal/live mount reloads into pending gate");
+
+    // 5. Completing gate 1 advances to gate 2 in deterministic order.
+    FIRST_REQUIRED.store(false, Ordering::SeqCst);
+    let (status, loc, _) = http_req(
+        public_port,
+        public_host,
+        "GET",
+        "/portal",
+        Some((CUSTOMER_COOKIE, &customer_token)),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, 303);
+    assert_eq!(
+        loc.as_deref(),
+        Some("/portal/onboarding-second?return=%2Fportal")
+    );
+    let (status, _, _) = http_req(
+        public_port,
+        public_host,
+        "GET",
+        SECOND_PATH,
+        Some((CUSTOMER_COOKIE, &customer_token)),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, 200);
+    println!("ok   completing gate 1 advances to gate 2");
+
+    // 6. Completing gate 2 opens /portal, /portal/account and /portal/documents.
+    SECOND_REQUIRED.store(false, Ordering::SeqCst);
+    for path in ["/portal", "/portal/account", "/portal/documents"] {
+        let (status, _, _) = http_req(
+            public_port,
+            public_host,
+            "GET",
+            path,
+            Some((CUSTOMER_COOKIE, &customer_token)),
+            None,
+            None,
+        )
+        .await?;
+        assert_eq!(status, 200, "{path} opens once gates pass");
+    }
+    println!("ok   all portal routes open once gates complete");
+
+    // 7. Sign-out works even while gates are required again.
+    FIRST_REQUIRED.store(true, Ordering::SeqCst);
+    let (status, loc, _) = http_req(
+        public_port,
+        public_host,
+        "POST",
+        "/portal/sign-out",
+        Some((CUSTOMER_COOKIE, &customer_token)),
+        Some(&format!("csrf={customer_csrf}")),
+        Some(&public_origin),
+    )
+    .await?;
+    assert_eq!(status, 303);
+    assert_eq!(loc.as_deref(), Some("/portal/sign-in"));
+    println!("ok   POST /portal/sign-out works while gate is pending");
+
+    staff_server.abort();
+    public_server.abort();
+    Ok(std::process::ExitCode::SUCCESS)
+}
