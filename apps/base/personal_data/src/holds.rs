@@ -47,7 +47,7 @@ pub fn bind_holds(source: Arc<dyn HoldSource>) -> RegistryResult<()> {
 }
 
 /// The holds one erasure or sweep must respect, guarded until
-/// [`HoldGuard::release`]. A session is bound to the grant it was acquired for:
+/// [`DbHoldGuard::release`]. A session is bound to the grant it was acquired for:
 /// its tenant and person come from that sealed [`Erasure`], and every read
 /// presents the grant again, so a session acquired for another tenant,
 /// person or run fails closed (`Forbidden`) instead of answering for the

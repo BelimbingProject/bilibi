@@ -116,7 +116,7 @@ needs an owner `Operation::Retain` grant, except `retention_history`, which need
 commitment.
 
 ```rust,ignore
-let metadata = documents.put_retained(&mut client, reference, &bytes, "application/pdf",
+let metadata = documents.put_retained(db, reference, &bytes, "application/pdf",
     Retention { retain_until, legal_hold: false, reason: Some("Income Tax Act 1967 s.82".into()) }).await?;
 documents.retain(&mut client, &id, later, Some("contract renewed")).await?;
 documents.place_hold(&mut client, &id, Some("case 12")).await?;
@@ -196,7 +196,7 @@ alerting on `failed`; Base enumerates no companies.
 `purge_expired` needs a person in the document's tenant and company, so the
 expired bytes of a company nobody works in again would stay. An owner's
 scheduled job (Schedule's `scheduler` principal) calls
-`Artifacts::sweep_expired(client, &owner)` instead: one bounded batch of that
+`Artifacts::sweep_expired(db, &owner)` instead: one bounded batch of that
 owner's expired or deleted ordinary documents in every tenant, with the same
 batch size, retry interval and attempt limit. Each document is purged in its
 own tenant's audited transaction as the `artifacts-sweeper` system principal,
