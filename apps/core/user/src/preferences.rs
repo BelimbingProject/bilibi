@@ -80,17 +80,20 @@ pub async fn presentation(
     scope: &Scope,
 ) -> Result<Presentation> {
     let own = Target::User { company: None };
-    let theme = service.settings.get(client, scope, own, THEME_KEY).await?;
+    let own_settings = service
+        .settings
+        .resolve_many(client, scope, own, &[THEME_KEY, bilibi_locale::LOCALE_KEY])
+        .await?;
+    let theme = own_settings.get(THEME_KEY).ok_or(Error::Internal)?;
     let theme = match theme.value.as_str() {
         Some("light") if theme.overridden => "light",
         Some("dark") if theme.overridden => "dark",
         _ => "system",
     };
     let locale = service.locales.resolve(client, scope, None).await?;
-    let own_locale = service
-        .settings
-        .get(client, scope, own, bilibi_locale::LOCALE_KEY)
-        .await?;
+    let own_locale = own_settings
+        .get(bilibi_locale::LOCALE_KEY)
+        .ok_or(Error::Internal)?;
     let own_locale = if own_locale.overridden {
         own_locale
             .value

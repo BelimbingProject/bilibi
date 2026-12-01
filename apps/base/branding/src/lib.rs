@@ -112,13 +112,22 @@ impl Branding {
         &self,
         client: &(impl GenericClient + Sync),
     ) -> bilibi_database::Result<Stored> {
-        let name = self.settings.get_global(client, NAME_KEY).await?;
-        let logo = self.settings.get_global(client, LOGO_KEY).await?;
-        Ok(Stored {
-            name: name.as_str().unwrap_or_default().to_owned(),
-            logo: logo.as_i64(),
-            accent: self.accent(client).await?,
-        })
+        let values = self
+            .settings
+            .get_globals(client, &[NAME_KEY, LOGO_KEY, ACCENT_KEY])
+            .await?;
+        let name = values
+            .get(NAME_KEY)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let logo = values.get(LOGO_KEY).and_then(Value::as_i64);
+        let accent = values
+            .get(ACCENT_KEY)
+            .and_then(Value::as_str)
+            .and_then(Accent::parse)
+            .unwrap_or_default();
+        Ok(Stored { name, logo, accent })
     }
 
     pub async fn accent(

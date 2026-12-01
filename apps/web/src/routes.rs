@@ -580,48 +580,60 @@ pub async fn admit(
     credential: Option<&str>,
     target: Option<&str>,
 ) -> Result<Admission> {
-    let scope = check_base(db, app, access.base(), credential).await?;
-    let Some(operation) = access.step_up() else {
-        return Ok(Admission::Admitted(scope));
-    };
-    let scope = scope.ok_or(Error::Forbidden)?;
-    let holds = match target {
-        Some(target) => match app.step_up.require(&scope, operation, target).await {
-            Ok(()) => true,
-            Err(Error::StepUpRequired { .. }) => false,
-            Err(error) => return Err(error),
-        },
-        None => app.step_up.holds(&scope, operation).await?,
-    };
-    Ok(if holds {
-        Admission::Admitted(Some(scope))
-    } else {
-        Admission::StepUp(scope)
-    })
-}
-
-async fn check_base(
-    db: &Db,
-    app: &App,
-    access: Access,
-    credential: Option<&str>,
-) -> Result<Option<bilibi_security::Scope>> {
     let scope = app
         .security
         .guard(db, credential.ok_or(Error::Unauthorized)?)
         .await?;
+    match admit_scope(db, app, access, &scope, target).await? {
+        true => Ok(Admission::Admitted(Some(scope))),
+        false => Ok(Admission::StepUp(scope)),
+    }
+}
+
+/// Checks `access` (and any step-up window) against an already-proven `scope`.
+pub async fn admit_scope(
+    db: &Db,
+    app: &App,
+    access: Access,
+    scope: &bilibi_security::Scope,
+    target: Option<&str>,
+) -> Result<bool> {
+    check_access(db, app, access.base(), scope).await?;
+    let Some(operation) = access.step_up() else {
+        return Ok(true);
+    };
+    let holds = match target {
+        Some(target) => match app.step_up.require(scope, operation, target).await {
+            Ok(()) => true,
+            Err(Error::StepUpRequired { .. }) => false,
+            Err(error) => return Err(error),
+        },
+        None => app.step_up.holds(scope, operation).await?,
+    };
+    Ok(holds)
+}
+
+async fn check_access(
+    db: &Db,
+    _app: &App,
+    access: Access,
+    scope: &bilibi_security::Scope,
+) -> Result<()> {
+    if matches!(access, Access::SignedIn) {
+        return Ok(());
+    }
     let client = db.get().await.map_err(Error::from)?;
     match access {
-        Access::Capability(key) => bilibi_authz::authorize_key(&**client, &scope, key).await?,
+        Access::Capability(key) => bilibi_authz::authorize_key(&**client, scope, key).await?,
         Access::Operator => {
-            bilibi_tenancy::prove_operator(&**client, &scope).await?;
+            bilibi_tenancy::prove_operator(&**client, scope).await?;
         }
         Access::OperatorCapability(key) => {
-            bilibi_authz::authorize_operator(&**client, &scope, key).await?;
+            bilibi_authz::authorize_operator(&**client, scope, key).await?;
         }
-        Access::AnyOf(keys) => bilibi_authz::authorize_any(&**client, &scope, keys).await?,
+        Access::AnyOf(keys) => bilibi_authz::authorize_any(&**client, scope, keys).await?,
         Access::Owner => {
-            bilibi_tenancy::prove_owner(&**client, &scope).await?;
+            bilibi_tenancy::prove_owner(&**client, scope).await?;
         }
         Access::SignedIn => {}
         // `base()` unwrapped the one wrapper boot allows.
@@ -629,7 +641,7 @@ async fn check_base(
         // Portal pages are bound apart; a staff session never opens one.
         Access::Portal(_) => return Err(Error::Forbidden),
     }
-    Ok(Some(scope))
+    Ok(())
 }
 
 /// Sends a browser that owes a step-up to the prompt (or to enrollment),
@@ -672,7 +684,6 @@ async fn step_up_page(
     requested: &BoundRoute,
     requested_path: &HashMap<String, String>,
     scope: &bilibi_security::Scope,
-    credential: &str,
     uri: &Uri,
     framed: bool,
 ) -> Result<Response> {
@@ -682,20 +693,16 @@ async fn step_up_page(
     let destination = app.step_up.prompt(scope, return_to).await?;
     let (prompt_path, prompt_query) = local_address(&destination)?;
     let (prompt, prompt_params) = resolve(app, prompt_path)?;
-    match admit(
-        db,
-        app,
-        prompt.route.access,
-        Some(credential),
-        Some(prompt_path),
-    )
-    .await?
-    {
-        Admission::Admitted(_) => {}
-        Admission::StepUp(_) => return Err(Error::Forbidden),
+    if !admit_scope(db, app, prompt.route.access, scope, Some(prompt_path)).await? {
+        return Err(Error::Forbidden);
     }
-    let page = crate::render_fields(db, Some(scope), async |db| {
-        prompt
+    let title = requested
+        .page
+        .0
+        .step_up_title(requested.route.operation, requested_path)
+        .unwrap_or_else(|| "Protected page".to_owned());
+    let shell = crate::render_fields(db, Some(scope), async |db| {
+        let page = prompt
             .page
             .0
             .render(PageRequest {
@@ -707,35 +714,30 @@ async fn step_up_page(
                 body: &[],
                 framed,
             })
-            .await
+            .await?;
+        let gate = bilibi_ui::Html::render(&bilibi_ui::StepUpGate::rendered_page(
+            destination,
+            return_to,
+            title.clone(),
+            page.html,
+        ))
+        .map_err(|_| Error::Internal)?;
+        crate::shell::render(
+            db,
+            app,
+            Some(scope),
+            uri.path(),
+            if framed {
+                PageChrome::Framed
+            } else {
+                requested.page.0.chrome(requested.route.operation)
+            },
+            crate::shell::LiveMode::Live { body_digest: None },
+            gate.as_str(),
+            bilibi_ui::Html::EMPTY,
+        )
+        .await
     })
-    .await?;
-    let title = requested
-        .page
-        .0
-        .step_up_title(requested.route.operation, requested_path)
-        .unwrap_or_else(|| "Protected page".to_owned());
-    let gate = bilibi_ui::Html::render(&bilibi_ui::StepUpGate::rendered_page(
-        destination,
-        return_to,
-        title.clone(),
-        page.html,
-    ))
-    .map_err(|_| Error::Internal)?;
-    let shell = crate::shell::render(
-        db,
-        app,
-        Some(scope),
-        uri.path(),
-        if framed {
-            PageChrome::Framed
-        } else {
-            requested.page.0.chrome(requested.route.operation)
-        },
-        crate::shell::LiveMode::Live { body_digest: None },
-        gate.as_str(),
-        bilibi_ui::Html::EMPTY,
-    )
     .await?;
     let mut response =
         crate::document_themed(&title, &shell.html, shell.theme, &shell.brand)?.into_response();
@@ -785,10 +787,7 @@ async fn dispatch(
             ))
         }
         Ok(Admission::StepUp(scope)) if bound.route.method == Method::Get => {
-            let credential = credential.as_deref().ok_or(Error::Unauthorized)?;
-            return Ok(
-                step_up_page(db, &app, &bound, &path, &scope, credential, &uri, framed).await?,
-            );
+            return Ok(step_up_page(db, &app, &bound, &path, &scope, &uri, framed).await?);
         }
         Ok(Admission::StepUp(_)) => return Err(Error::Forbidden.into()),
         Ok(Admission::Admitted(scope)) => scope,
@@ -804,76 +803,131 @@ async fn dispatch(
             }
         }
     }
-    let rendered = crate::render_fields(db, scope.as_ref(), async |db| {
-        bound
-            .page
-            .0
-            .render(PageRequest {
-                db,
-                operation: bound.route.operation,
-                scope: scope.as_ref(),
-                path: &path,
-                query: &query,
-                body: &body,
-                framed,
-            })
-            .await
-    })
-    .await;
-    let page = match rendered {
-        // The page's own facade asked for step-up while rendering.
-        Err(Error::StepUpRequired { reason, .. })
-            if bound.route.method == Method::Get && reason != "impersonating" =>
-        {
-            let scope = scope.as_ref().ok_or(Error::Forbidden)?;
-            let credential = credential.as_deref().ok_or(Error::Unauthorized)?;
-            return Ok(
-                step_up_page(db, &app, &bound, &path, scope, credential, &uri, framed).await?,
-            );
-        }
-        Err(Error::NotFound) if bound.route.method == Method::Get => {
-            return match crate::auth::missing_record_redirect(&app, bound.route.path) {
-                Some(response) => Ok(response),
-                None => Err(Error::NotFound.into()),
-            }
-        }
-        page => page?,
-    };
     let signed_in = scope.is_some();
-    if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
-        let mut response = axum::response::Redirect::to(destination).into_response();
-        if signed_in {
-            crate::perf::mark_signed_in(&mut response);
+    let (rendered, early) = if bound.route.method == Method::Get {
+        crate::render_fields(db, scope.as_ref(), async |db| {
+            let page = match bound
+                .page
+                .0
+                .render(PageRequest {
+                    db,
+                    operation: bound.route.operation,
+                    scope: scope.as_ref(),
+                    path: &path,
+                    query: &query,
+                    body: &body,
+                    framed,
+                })
+                .await
+            {
+                // The page's own facade asked for step-up while rendering.
+                Err(Error::StepUpRequired { reason, .. }) if reason != "impersonating" => {
+                    let scope = scope.as_ref().ok_or(Error::Forbidden)?;
+                    return Ok((
+                        None,
+                        Some(
+                            Box::pin(step_up_page(db, &app, &bound, &path, scope, &uri, framed))
+                                .await?,
+                        ),
+                    ));
+                }
+                Err(Error::NotFound) => {
+                    return match crate::auth::missing_record_redirect(&app, bound.route.path) {
+                        Some(response) => Ok((None, Some(response))),
+                        None => Err(Error::NotFound),
+                    }
+                }
+                page => page?,
+            };
+            if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
+                let mut response = axum::response::Redirect::to(destination).into_response();
+                if signed_in {
+                    crate::perf::mark_signed_in(&mut response);
+                }
+                return Ok((None, Some(response)));
+            }
+            let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
+            let shell = crate::shell::render(
+                db,
+                &app,
+                scope.as_ref(),
+                uri.path(),
+                if framed {
+                    PageChrome::Framed
+                } else {
+                    bound.page.0.chrome(bound.route.operation)
+                },
+                if page.live {
+                    crate::shell::LiveMode::Live {
+                        body_digest: body_digest.as_deref(),
+                    }
+                } else {
+                    crate::shell::LiveMode::Static
+                },
+                &page.html,
+                topbar_actions(&bound, framed),
+            )
+            .await?;
+            Ok((Some((page, shell)), None))
+        })
+        .await?
+    } else {
+        let page = crate::render_fields(db, scope.as_ref(), async |db| {
+            bound
+                .page
+                .0
+                .render(PageRequest {
+                    db,
+                    operation: bound.route.operation,
+                    scope: scope.as_ref(),
+                    path: &path,
+                    query: &query,
+                    body: &body,
+                    framed,
+                })
+                .await
+        })
+        .await?;
+        if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
+            let mut response = axum::response::Redirect::to(destination).into_response();
+            if signed_in {
+                crate::perf::mark_signed_in(&mut response);
+            }
+            return Ok(response);
         }
+        let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
+        let shell = crate::shell::render(
+            db,
+            &app,
+            scope.as_ref(),
+            uri.path(),
+            if framed {
+                PageChrome::Framed
+            } else {
+                bound.page.0.chrome(bound.route.operation)
+            },
+            if page.live {
+                crate::shell::LiveMode::Live {
+                    body_digest: body_digest.as_deref(),
+                }
+            } else {
+                crate::shell::LiveMode::Static
+            },
+            &page.html,
+            topbar_actions(&bound, framed),
+        )
+        .await?;
+        (Some((page, shell)), None)
+    };
+    if let Some(response) = early {
         return Ok(response);
     }
-    let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
-    let shell = crate::shell::render(
-        db,
-        &app,
-        scope.as_ref(),
-        uri.path(),
-        if framed {
-            PageChrome::Framed
-        } else {
-            bound.page.0.chrome(bound.route.operation)
-        },
-        if page.live {
-            crate::shell::LiveMode::Live {
-                body_digest: body_digest.as_deref(),
-            }
-        } else {
-            crate::shell::LiveMode::Static
-        },
-        &page.html,
-        topbar_actions(&bound, framed),
-    )
-    .await?;
-    if let (Some(credential), Some(_)) = (&credential, scope) {
+    let (page, shell) = rendered.ok_or(Error::Internal)?;
+    if let (Some(credential), Some(scope)) = (&credential, &scope) {
         let client = db.get().await.map_err(Error::from)?;
         app.security
             .sessions
-            .activity(&**client, credential)
+            .touch(&**client, credential, scope)
             .await?;
     }
     let title = page
@@ -969,7 +1023,7 @@ async fn download(
     let client = db.get().await.map_err(Error::from)?;
     app.security
         .sessions
-        .activity(&**client, &credential)
+        .touch(&**client, &credential, &scope)
         .await?;
     let delivery = file.headers();
     let mut response = (StatusCode::OK, file.bytes).into_response();

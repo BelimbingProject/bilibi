@@ -111,36 +111,33 @@ impl Policy {
             LIVE_SOCKETS_PER_CUSTOMER_KEY, LIVE_SOCKETS_PER_SESSION_KEY, LIVE_SOCKETS_TOTAL_KEY,
             LIVE_UPLOAD_BUFFER_BYTES_KEY,
         };
-        let client = db.get().await?;
-        let mut values = [0u32; 5];
-        for (value, key) in values.iter_mut().zip([
+        let keys = [
             LIVE_SOCKETS_PER_SESSION_KEY,
             LIVE_SOCKETS_TOTAL_KEY,
             LIVE_MESSAGES_PER_MINUTE_KEY,
             LIVE_SOCKETS_PER_CUSTOMER_KEY,
             LIVE_CHUNKS_PER_MINUTE_KEY,
-        ]) {
-            *value = app
-                .settings
-                .get_global(&**client, key)
-                .await?
-                .as_u64()
+            LIVE_UPLOAD_BUFFER_BYTES_KEY,
+        ];
+        let client = db.get().await?;
+        let values = app.settings.get_globals(&**client, &keys).await?;
+        let u32_of = |key: &str| -> Result<u32> {
+            values
+                .get(key)
+                .and_then(Value::as_u64)
                 .and_then(|limit| u32::try_from(limit).ok())
-                .ok_or(Error::Internal)?;
-        }
-        let [per_session, total, messages, per_customer, chunks] = values;
-        let upload_buffer = app
-            .settings
-            .get_global(&**client, LIVE_UPLOAD_BUFFER_BYTES_KEY)
-            .await?
-            .as_u64()
+                .ok_or(Error::Internal)
+        };
+        let upload_buffer = values
+            .get(LIVE_UPLOAD_BUFFER_BYTES_KEY)
+            .and_then(Value::as_u64)
             .ok_or(Error::Internal)?;
         Ok(Self {
-            per_session,
-            total,
-            messages,
-            per_customer,
-            chunks,
+            per_session: u32_of(LIVE_SOCKETS_PER_SESSION_KEY)?,
+            total: u32_of(LIVE_SOCKETS_TOTAL_KEY)?,
+            messages: u32_of(LIVE_MESSAGES_PER_MINUTE_KEY)?,
+            per_customer: u32_of(LIVE_SOCKETS_PER_CUSTOMER_KEY)?,
+            chunks: u32_of(LIVE_CHUNKS_PER_MINUTE_KEY)?,
             upload_buffer,
         })
     }
@@ -252,12 +249,22 @@ pub trait Side: Send + Sync + 'static {
         access: Access,
         token: &str,
     ) -> impl std::future::Future<Output = Result<Gate<Self::Context>>> + Send;
-    /// Records the session's activity after an accepted event.
-    fn activity(
+    /// Checks `access` against an already-proven `context` without re-proving
+    /// the session.
+    fn check_scope(
+        db: &Db,
+        app: &App,
+        access: Access,
+        context: &Self::Context,
+    ) -> impl std::future::Future<Output = Result<()>> + Send;
+    /// Records the session's activity after an accepted event for an already
+    /// proven context.
+    fn touch(
         db: &Db,
         app: &App,
         token: &str,
-    ) -> impl std::future::Future<Output = Result<Self::Context>> + Send;
+        context: &Self::Context,
+    ) -> impl std::future::Future<Output = Result<()>> + Send;
     fn scope(context: &Self::Context) -> &Scope;
     /// Whether this page's chrome places the page body directly inside
     /// `<main id="app-content">` so same-path `params` updates can patch
@@ -300,9 +307,15 @@ impl Side for Staff {
             },
         )
     }
-    async fn activity(db: &Db, app: &App, token: &str) -> Result<Scope> {
+    async fn check_scope(db: &Db, app: &App, access: Access, context: &Scope) -> Result<()> {
+        match routes::admit_scope(db, app, access, context, None).await? {
+            true => Ok(()),
+            false => Err(Error::Forbidden),
+        }
+    }
+    async fn touch(db: &Db, app: &App, token: &str, context: &Scope) -> Result<()> {
         let client = db.get().await?;
-        app.security.sessions.activity(&**client, token).await
+        app.security.sessions.touch(&**client, token, context).await
     }
     fn scope(context: &Scope) -> &Scope {
         context
@@ -880,13 +893,10 @@ impl<S: Side> Session<S> {
         let destination = S::prompt(app, &scope, &back).await?;
         Some((destination, back))
     }
-    /// An embed's access for this socket: a step-up still owed is a refusal,
-    /// since a panel has no prompt to send anyone to.
-    async fn check(db: &Db, app: &App, access: Access, token: &str) -> Result<()> {
-        match S::admit(db, app, access, token).await? {
-            Gate::Open(_) => Ok(()),
-            Gate::StepUp => Err(Error::Forbidden),
-        }
+    /// An embed's access for an already-proven scope: a step-up still owed is
+    /// a refusal, since a panel has no prompt to send anyone to.
+    async fn check(db: &Db, app: &App, access: Access, scope: &S::Context) -> Result<()> {
+        S::check_scope(db, app, access, scope).await
     }
     /// Refuses a scope the socket was not opened for; nothing acts on it.
     fn bound(&mut self, scope: S::Context) -> Result<S::Context> {
@@ -905,7 +915,7 @@ impl<S: Side> Session<S> {
         query: HashMap<String, String>,
         step_up_return: Option<String>,
         body_digest: Option<String>,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<(Vec<Value>, S::Context)> {
         let bound = S::resolve(app, &path)?;
         let params = &bound.params;
         if self.framed && !bound.route.framed {
@@ -961,8 +971,8 @@ impl<S: Side> Session<S> {
         } else {
             None
         };
-        let state = crate::render_fields(db, Some(S::scope(&scope)), async |db| {
-            bound
+        let messages = crate::render_fields(db, Some(S::scope(&scope)), async |db| {
+            let state = bound
                 .page
                 .0
                 .mount(PageRequest {
@@ -974,47 +984,49 @@ impl<S: Side> Session<S> {
                     body: &[],
                     framed: self.framed,
                 })
+                .await?
+                .ok_or(Error::Invalid)?;
+            // Old state/subscribers cannot survive a route change or receive queued wakes.
+            self.panels.clear();
+            self.generation += 1;
+            self.page = Some(Mounted::new(
+                state,
+                bound.route.access,
+                bound.route.service,
+                self.generation,
+                "page",
+                &self.sender,
+                Audience::of(S::scope(&scope)),
+            ));
+            self.step_up = step_up;
+            self.path = path;
+            self.route = bound.route.path.to_owned();
+            self.page_route = Some(bound.route);
+            self.query = query.clone();
+            self.address = Some(query);
+            self.sync_shell(db, app, &scope).await?;
+            let reply = match body_digest.filter(|digest| !digest.is_empty()) {
+                Some(digest) if self.step_up.is_none() => PageReply::InitialMount(Some(digest)),
+                _ => PageReply::Full,
+            };
+            self.update_with_scope(db, app, token, &scope, "page", LiveInput::Refresh, reply)
                 .await
         })
-        .await?
-        .ok_or(Error::Invalid)?;
-        // Old state/subscribers cannot survive a route change or receive queued wakes.
-        self.panels.clear();
-        self.generation += 1;
-        self.page = Some(Mounted::new(
-            state,
-            bound.route.access,
-            bound.route.service,
-            self.generation,
-            "page",
-            &self.sender,
-            Audience::of(S::scope(&scope)),
-        ));
-        self.step_up = step_up;
-        self.path = path;
-        self.route = bound.route.path.to_owned();
-        self.page_route = Some(bound.route);
-        self.query = query.clone();
-        self.address = Some(query);
-        self.sync_shell(db, app, token, &scope).await?;
-        let reply = match body_digest.filter(|digest| !digest.is_empty()) {
-            Some(digest) if self.step_up.is_none() => PageReply::InitialMount(Some(digest)),
-            _ => PageReply::Full,
-        };
-        self.update_with_reply(db, app, token, "page", LiveInput::Refresh, reply)
-            .await
+        .await?;
+        Ok((messages, scope))
     }
     /// Moves the mounted page to `path` without remounting, when that path is
     /// served by the same service and operation (a shared layout's address under
     /// the workspace), guarding the new route's access first. Returns the
-    /// route's path parameters, or `None` when the path is another page's.
+    /// route's path parameters and proven scope, or `None` when the path is
+    /// another page's.
     async fn relocate(
         &mut self,
         db: &Db,
         app: &App,
         token: &str,
         path: &str,
-    ) -> Result<Option<HashMap<String, String>>> {
+    ) -> Result<Option<(HashMap<String, String>, S::Context)>> {
         let bound = S::resolve(app, path)?;
         let current = self.page_route.ok_or(Error::Invalid)?;
         if bound.route.service != current.service
@@ -1032,24 +1044,18 @@ impl<S: Side> Session<S> {
                 params::address(path, &self.query),
             )
             .await?;
-        self.bound(scope)?;
+        let scope = self.bound(scope)?;
         self.path = path.to_owned();
         self.route = bound.route.path.to_owned();
         self.page_route = Some(bound.route);
         if let Some(page) = &mut self.page {
             page.access = bound.route.access;
         }
-        Ok(Some(bound.params))
+        Ok(Some((bound.params, scope)))
     }
     /// Mounts each shell embed the actor may see, once per socket, and drops
     /// one whose access is gone. A refused embed renders nothing in the shell.
-    async fn sync_shell(
-        &mut self,
-        db: &mut Db,
-        app: &App,
-        token: &str,
-        scope: &S::Context,
-    ) -> Result<()> {
+    async fn sync_shell(&mut self, db: &mut Db, app: &App, scope: &S::Context) -> Result<()> {
         let visible_path = self
             .step_up
             .as_ref()
@@ -1066,7 +1072,7 @@ impl<S: Side> Session<S> {
         for slot in crate::shell::embeds(app)? {
             let mounted = self.shell.contains_key(&slot.id);
             let state = crate::shell::read_shell_embed(&slot.id, async {
-                Self::check(db, app, slot.embed.access, token).await?;
+                Self::check(db, app, slot.embed.access, scope).await?;
                 if mounted {
                     return Ok(None);
                 }
@@ -1142,9 +1148,22 @@ impl<S: Side> Session<S> {
         reply: PageReply,
     ) -> Result<Vec<Value>> {
         let scope = self.scope(db, app, token).await?;
+        self.update_with_scope(db, app, token, &scope, target, input, reply)
+            .await
+    }
+    async fn update_with_scope(
+        &mut self,
+        db: &mut Db,
+        app: &App,
+        token: &str,
+        scope: &S::Context,
+        target: &str,
+        input: LiveInput<'_>,
+        reply: PageReply,
+    ) -> Result<Vec<Value>> {
         if target == "page" {
             let page = self.page.as_mut().ok_or(Error::Invalid)?;
-            let mut body = update_state::<S>(db, app, page, &scope, token, input).await?;
+            let mut body = update_state::<S>(db, app, page, scope, token, input).await?;
             hold_flash(app, token, &mut body);
             let moved = body.path.as_deref().is_some_and(|path| path != self.path);
             // A page may move only among its own routes; any other path is a
@@ -1156,7 +1175,7 @@ impl<S: Side> Session<S> {
             }
             // Canonicalize child namespaces before the combined URL, but send
             // the parent first so its anchors exist when fragments arrive.
-            let fragments = self.sync_panels(db, app, token, &scope).await?;
+            let fragments = self.sync_panels(db, app, token, scope).await?;
             // A timer or wake render whose body is what the browser already
             // holds sends no page and does not render the shell around it:
             // the shell is drawn on a mount, a navigation and a person's own
@@ -1212,7 +1231,7 @@ impl<S: Side> Session<S> {
                         self.sent.insert("page".into(), digest);
                     }
                     _ => {
-                        messages.push(self.page_message(db, app, &scope, body).await?);
+                        messages.push(self.page_message(db, app, scope, body).await?);
                         self.sent.clear();
                         self.sent.insert("page".into(), digest);
                     }
@@ -1226,12 +1245,12 @@ impl<S: Side> Session<S> {
             None => self.panels.get_mut(target).ok_or(Error::Invalid)?,
         };
         let access = panel.mounted.access;
-        Self::check(db, app, access, token).await?;
+        Self::check(db, app, access, scope).await?;
         let panel = match self.shell.get_mut(target) {
             Some(panel) => panel,
             None => self.panels.get_mut(target).ok_or(Error::Invalid)?,
         };
-        let mut body = update_state::<S>(db, app, &mut panel.mounted, &scope, token, input).await?;
+        let mut body = update_state::<S>(db, app, &mut panel.mounted, scope, token, input).await?;
         hold_flash(app, token, &mut body);
         let owns_query = self.merge_panel_query(target, &body.query)?;
         let mut message = fragment(target, body);
@@ -1245,43 +1264,63 @@ impl<S: Side> Session<S> {
     /// again). So a notification another process wrote still reaches the bell
     /// without the whole shell being rendered for every open tab.
     async fn refresh(&mut self, db: &mut Db, app: &App, token: &str) -> Result<Vec<Value>> {
-        let mut messages = self
-            .update(db, app, token, "page", LiveInput::Refresh)
-            .await?;
-        if messages.iter().any(|message| message["type"] == "page") {
-            return Ok(messages);
-        }
-        let ids: Vec<String> = self.shell.keys().cloned().collect();
-        for id in ids {
-            let read = self.update(db, app, token, &id, LiveInput::Refresh);
-            match crate::shell::read_shell_embed(&id, read).await {
-                Ok(fragments) => messages.extend(fragments),
-                Err(_) if id == crate::shell::DIAGNOSTICS_TARGET => {
-                    messages.push(fragment(
-                        &id,
-                        LiveBody {
-                            html: crate::shell::empty_diagnostics().to_string(),
-                            ..LiveBody::default()
-                        },
-                    ));
-                }
-                Err(Error::Unauthorized) => return Err(Error::Unauthorized),
-                // An embed the account lost stops refreshing; the next drawn
-                // shell leaves it out.
-                Err(Error::Forbidden) => {
-                    self.shell.remove(&id);
-                }
-                Err(error) => {
-                    if crate::server_fault(&error) {
-                        bilibi_module_registry::server_log!(
-                            Error,
-                            "error: live shell panel {id} failed to refresh: {error:?}"
-                        );
+        let scope = self.scope(db, app, token).await?;
+        crate::render_fields(db, Some(S::scope(&scope)), async |db| {
+            let mut messages = self
+                .update_with_scope(
+                    db,
+                    app,
+                    token,
+                    &scope,
+                    "page",
+                    LiveInput::Refresh,
+                    PageReply::Full,
+                )
+                .await?;
+            if messages.iter().any(|message| message["type"] == "page") {
+                return Ok(messages);
+            }
+            let ids: Vec<String> = self.shell.keys().cloned().collect();
+            for id in ids {
+                let read = self.update_with_scope(
+                    db,
+                    app,
+                    token,
+                    &scope,
+                    &id,
+                    LiveInput::Refresh,
+                    PageReply::Full,
+                );
+                match crate::shell::read_shell_embed(&id, read).await {
+                    Ok(fragments) => messages.extend(fragments),
+                    Err(_) if id == crate::shell::DIAGNOSTICS_TARGET => {
+                        messages.push(fragment(
+                            &id,
+                            LiveBody {
+                                html: crate::shell::empty_diagnostics().to_string(),
+                                ..LiveBody::default()
+                            },
+                        ));
+                    }
+                    Err(Error::Unauthorized) => return Err(Error::Unauthorized),
+                    // An embed the account lost stops refreshing; the next drawn
+                    // shell leaves it out.
+                    Err(Error::Forbidden) => {
+                        self.shell.remove(&id);
+                    }
+                    Err(error) => {
+                        if crate::server_fault(&error) {
+                            bilibi_module_registry::server_log!(
+                                Error,
+                                "error: live shell panel {id} failed to refresh: {error:?}"
+                            );
+                        }
                     }
                 }
             }
-        }
-        Ok(messages)
+            Ok(messages)
+        })
+        .await
     }
     fn finalize_page_url(&mut self, body: &mut LiveBody) -> Result<(Option<String>, bool)> {
         let prefixes: Vec<_> = self
@@ -1424,7 +1463,7 @@ impl<S: Side> Session<S> {
                         .find(|e| e.id == spec.embed)
                         .ok_or(Error::NotFound)?
                         .get::<Embed>()?;
-                    Self::check(db, app, embed.access, token).await?;
+                    Self::check(db, app, embed.access, scope).await?;
                     let service: Arc<Service<S::Context>> = app.services.get(embed.service)?;
                     let state = crate::render_fields(db, Some(S::scope(scope)), async |db| {
                         service
@@ -1453,9 +1492,10 @@ impl<S: Side> Session<S> {
                         Audience::of(S::scope(scope)),
                     );
                     self.panels.insert(id.clone(), Panel { spec, mounted });
+                } else {
+                    let access = self.panels.get(&id).ok_or(Error::Internal)?.mounted.access;
+                    Self::check(db, app, access, scope).await?;
                 }
-                let access = self.panels.get(&id).ok_or(Error::Internal)?.mounted.access;
-                Self::check(db, app, access, token).await?;
                 let panel = self.panels.get_mut(&id).ok_or(Error::Internal)?;
                 let input = if !panel.mounted.state.query_prefix().is_empty()
                     && (newly_mounted || self.address.is_some())
@@ -1546,7 +1586,7 @@ impl<S: Side> Session<S> {
         upload: &str,
         entries: Vec<ClientEntry>,
         sha256: HashMap<String, String>,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<(Vec<Value>, S::Context)> {
         if entries.is_empty()
             || entries.len() > MAX_ENTRIES
             || entries.iter().any(|entry| {
@@ -1610,10 +1650,18 @@ impl<S: Side> Session<S> {
             json!({"type":"upload", "target":target, "upload":upload, "entries":registrations}),
         ];
         messages.extend(
-            self.update(db, app, token, target, LiveInput::Refresh)
-                .await?,
+            self.update_with_scope(
+                db,
+                app,
+                token,
+                &scope,
+                target,
+                LiveInput::Refresh,
+                PageReply::Full,
+            )
+            .await?,
         );
-        Ok(messages)
+        Ok((messages, scope))
     }
     /// Opens the staging file of a staged entry the browser just announced
     /// and answers where to continue: the bytes a dropped connection left
@@ -1748,8 +1796,8 @@ impl<S: Side> Session<S> {
         token: &str,
         target: &str,
         id: u64,
-    ) -> Result<Vec<Value>> {
-        self.scope(db, app, token).await?;
+    ) -> Result<(Vec<Value>, S::Context)> {
+        let scope = self.scope(db, app, token).await?;
         let cancelled = self
             .mounted_mut(target)?
             .state
@@ -1758,8 +1806,18 @@ impl<S: Side> Session<S> {
         if !cancelled {
             return Err(Error::Invalid);
         }
-        self.update(db, app, token, target, LiveInput::Refresh)
-            .await
+        let messages = self
+            .update_with_scope(
+                db,
+                app,
+                token,
+                &scope,
+                target,
+                LiveInput::Refresh,
+                PageReply::Full,
+            )
+            .await?;
+        Ok((messages, scope))
     }
     /// Appends one binary frame to the entry it names. The reply carries the
     /// bytes now held, so the browser sends the next chunk; a completed or
@@ -1877,7 +1935,7 @@ impl<S: Side> Session<S> {
         token: &str,
         event: Event,
     ) -> Result<Vec<Value>> {
-        let messages = match event {
+        let (messages, scope) = match event {
             Event::Mount {
                 path,
                 params,
@@ -1892,7 +1950,7 @@ impl<S: Side> Session<S> {
                 params,
                 step_up_complete,
             } => {
-                let mut messages = self
+                let (mut messages, scope) = self
                     .mount(db, app, token, path.clone(), params, None, None)
                     .await?;
                 if step_up_complete {
@@ -1905,7 +1963,7 @@ impl<S: Side> Session<S> {
                         }
                     }
                 }
-                messages
+                (messages, scope)
             }
             // Back or Forward inside a `data-history="params"` page: the
             // historical path stays this page's state (its route parameters
@@ -1929,7 +1987,7 @@ impl<S: Side> Session<S> {
                     Some(path) => {
                         let same_path = path == self.path;
                         match self.relocate(db, app, token, &path).await? {
-                            Some(route_params) => {
+                            Some((route_params, scope)) => {
                                 let mut params = params;
                                 params.extend(route_params);
                                 let reply = if same_path {
@@ -1937,35 +1995,53 @@ impl<S: Side> Session<S> {
                                 } else {
                                     PageReply::Full
                                 };
-                                self.update_with_reply(
-                                    db,
-                                    app,
-                                    token,
-                                    "page",
-                                    LiveInput::Params(&params),
-                                    reply,
-                                )
-                                .await?
+                                let messages = self
+                                    .update_with_scope(
+                                        db,
+                                        app,
+                                        token,
+                                        &scope,
+                                        "page",
+                                        LiveInput::Params(&params),
+                                        reply,
+                                    )
+                                    .await?;
+                                (messages, scope)
                             }
                             None => self.mount(db, app, token, path, params, None, None).await?,
                         }
                     }
                     None => {
-                        self.update_with_reply(
-                            db,
-                            app,
-                            token,
-                            "page",
-                            LiveInput::Params(&params),
-                            PageReply::BodyOnly,
-                        )
-                        .await?
+                        let scope = self.scope(db, app, token).await?;
+                        let messages = self
+                            .update_with_scope(
+                                db,
+                                app,
+                                token,
+                                &scope,
+                                "page",
+                                LiveInput::Params(&params),
+                                PageReply::BodyOnly,
+                            )
+                            .await?;
+                        (messages, scope)
                     }
                 }
             }
             Event::Action { target, payload } => {
-                self.update(db, app, token, &target, LiveInput::Event(&payload))
-                    .await?
+                let scope = self.scope(db, app, token).await?;
+                let messages = self
+                    .update_with_scope(
+                        db,
+                        app,
+                        token,
+                        &scope,
+                        &target,
+                        LiveInput::Event(&payload),
+                        PageReply::Full,
+                    )
+                    .await?;
+                (messages, scope)
             }
             Event::Upload {
                 target,
@@ -1982,8 +2058,7 @@ impl<S: Side> Session<S> {
             // Answered by the socket loop; it never reaches a page.
             Event::Visibility { .. } => return Err(Error::Invalid),
         };
-        let scope = S::activity(db, app, token).await?;
-        self.bound(scope)?;
+        S::touch(db, app, token, &scope).await?;
         Ok(messages)
     }
 }
@@ -2178,10 +2253,10 @@ pub async fn run<S: Side>(
                 target = wake.target;
                 match session.scope(db, &app, &token).await {
                     Ok(scope) => {
-                        let scope = S::scope(&scope);
-                        if wake.change.as_ref().is_some_and(|c| c.tenant != scope.tenant() || c.user.is_some_and(|user| user != scope.user())) {continue;}
+                        let audience = S::scope(&scope);
+                        if wake.change.as_ref().is_some_and(|c| c.tenant != audience.tenant() || c.user.is_some_and(|user| user != audience.user())) {continue;}
                         session.background = true;
-                        session.update(db, &app, &token, &target, LiveInput::Refresh).await
+                        session.update_with_scope(db, &app, &token, &scope, &target, LiveInput::Refresh, PageReply::Full).await
                     },
                     Err(error) => Err(error),
                 }
@@ -2239,7 +2314,8 @@ pub async fn run<S: Side>(
                                 Some(return_to),
                                 None,
                             )
-                            .await;
+                            .await
+                            .map(|(messages, _)| messages);
                     }
                 }
             }

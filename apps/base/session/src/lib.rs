@@ -430,12 +430,19 @@ impl Sessions {
     /// The current operator policy. Read on every check, so a changed lifetime
     /// applies to the next request without a restart.
     pub async fn policy(&self, client: &(impl GenericClient + Sync)) -> Result<Policy> {
-        let lifetime = self.settings.get_global(client, LIFETIME_KEY).await?;
-        let touch = self.settings.get_global(client, TOUCH_KEY).await?;
-        Policy::from_minutes(
-            lifetime.as_i64().ok_or(Error::Internal)?,
-            touch.as_i64().ok_or(Error::Internal)?,
-        )
+        let values = self
+            .settings
+            .get_globals(client, &[LIFETIME_KEY, TOUCH_KEY])
+            .await?;
+        let lifetime = values
+            .get(LIFETIME_KEY)
+            .and_then(serde_json::Value::as_i64)
+            .ok_or(Error::Internal)?;
+        let touch = values
+            .get(TOUCH_KEY)
+            .and_then(serde_json::Value::as_i64)
+            .ok_or(Error::Internal)?;
+        Policy::from_minutes(lifetime, touch)
     }
     /// Opaque token lookup is the bootstrap exception to tenant scoping. One
     /// lookup checks session expiry, then Tenancy and the owner re-prove identity.
@@ -500,6 +507,50 @@ impl Sessions {
         token: &str,
     ) -> Result<Scope> {
         self.resolve(client, token, true, AccountKind::Staff).await
+    }
+    /// Renews activity for a session whose scope was already proven in the
+    /// same unit of work, without re-verifying the account facets.
+    /// Still enforces expiry, idle timeout, CSRF, impersonator match, and
+    /// clears a stale chosen company if it no longer matches `scope`.
+    pub async fn touch(
+        &self,
+        client: &(impl GenericClient + Sync),
+        token: &str,
+        scope: &Scope,
+    ) -> Result<()> {
+        if token.is_empty() || token.len() > 256 {
+            return Err(Error::Unauthorized);
+        }
+        let id = session_id(token);
+        if id.len() != 64 {
+            return Err(Error::Unauthorized);
+        }
+        let policy = self.policy(client).await?;
+        let row = client
+            .query_opt(
+                "WITH valid AS MATERIALIZED (SELECT id,last_activity,company_id FROM sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND csrf=$4 AND impersonator_id IS NOT DISTINCT FROM $5 AND expires_at>now() AND last_activity>now()-make_interval(secs => $6::double precision) FOR UPDATE), touched AS (UPDATE sessions s SET last_activity=now() FROM valid v WHERE s.id=v.id AND v.last_activity<now()-make_interval(secs => $7::double precision) RETURNING s.id) SELECT company_id FROM valid",
+                &[
+                    &id,
+                    &scope.tenant(),
+                    &scope.user(),
+                    &scope.csrf,
+                    &scope.impersonator().map(|operator| operator.user()),
+                    &(policy.idle_seconds as f64),
+                    &(policy.touch_seconds as f64),
+                ],
+            )
+            .await?
+            .ok_or(Error::Unauthorized)?;
+        let chosen: Option<i64> = row.get(0);
+        if chosen.is_some() && scope.chosen_company().map(|id| id.get()) != chosen {
+            let resolved = self
+                .resolve_id(client, &id, true, scope.actor().kind())
+                .await?;
+            if resolved.current_company() != scope.current_company() {
+                return Err(Error::Unauthorized);
+            }
+        }
+        Ok(())
     }
     /// Re-proves a staff session and returns the immutable authority recorded
     /// at admission. Callers use this before portable identity changes or a

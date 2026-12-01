@@ -1,13 +1,13 @@
 //! The account's editable arrangement and its owner-side write model.
 use crate::{Dashboard, Item, Placement, LAYOUT, SECTIONS};
-use bilibi_authz::authorize_key;
+use bilibi_authz::effective_capabilities;
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     sync::Arc,
 };
 use tokio_postgres::Client;
@@ -55,29 +55,8 @@ impl Arrangements {
         offers: bool,
         requested: &[String],
     ) -> Result<Arrangement> {
-        let mut decided: HashMap<&str, bool> = HashMap::new();
-        let capabilities = self
-            .dashboard
-            .entries()
-            .iter()
-            .filter_map(|widget| widget.capability)
-            .chain(
-                self.dashboard
-                    .providers()
-                    .iter()
-                    .filter_map(|p| p.capability),
-            );
-        for key in capabilities {
-            if !decided.contains_key(key) {
-                let allowed = match authorize_key(client, scope, key).await {
-                    Ok(()) => true,
-                    Err(Error::Forbidden) => false,
-                    Err(error) => return Err(error),
-                };
-                decided.insert(key, allowed);
-            }
-        }
-        let offered = |capability: Option<&str>| capability.is_none_or(|key| decided[key]);
+        let held = effective_capabilities(client, scope).await?;
+        let offered = |capability: Option<&str>| capability.is_none_or(|key| held.contains(key));
         let contributed: Vec<Item> = self
             .dashboard
             .entries()

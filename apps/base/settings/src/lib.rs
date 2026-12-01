@@ -371,6 +371,54 @@ impl Settings {
         }
         Ok(value)
     }
+    /// Ambient read of several non-secret, global-scope values in one query.
+    /// Follows the same validation rules as [`Settings::get_global`].
+    pub async fn get_globals(
+        &self,
+        client: &dyn ReadClient,
+        keys: &[&str],
+    ) -> Result<std::collections::BTreeMap<String, Value>> {
+        if keys.len() > 512 {
+            return Err(Error::Invalid);
+        }
+        let mut defs = Vec::with_capacity(keys.len());
+        for key in keys {
+            let definition = self
+                .definitions
+                .lookup(key)?
+                .setting
+                .definition()
+                .filter(|d| !d.encrypted && d.scopes.contains(&ScopeKind::Global))
+                .ok_or(Error::Invalid)?;
+            defs.push((*key, definition));
+        }
+        let rows = if keys.is_empty() {
+            Vec::new()
+        } else {
+            client
+                .query(
+                    "SELECT key,value,is_encrypted FROM base_settings WHERE key=ANY($1) AND tenant_id=0 AND scope_type='global' AND scope_id=0",
+                    &[&keys],
+                )
+                .await?
+        };
+        let mut out = std::collections::BTreeMap::new();
+        for (key, definition) in defs {
+            let found = rows.iter().find(|row| row.get::<_, &str>("key") == key);
+            let value = match found {
+                Some(row) => {
+                    let value: Value = row.get("value");
+                    if row.get::<_, bool>("is_encrypted") || definition.validate(&value).is_err() {
+                        return Err(Error::Invalid);
+                    }
+                    value
+                }
+                None => (definition.default)(),
+            };
+            out.insert(key.to_owned(), value);
+        }
+        Ok(out)
+    }
     /// Ambient read of one non-secret, tenant-scope value for unattended work
     /// on a tenant the caller proved from its own record (a reset token, an
     /// invitation, a queued job), where no session gives a `Scope`: the

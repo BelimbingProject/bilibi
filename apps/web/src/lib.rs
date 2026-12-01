@@ -922,6 +922,9 @@ pub async fn render_fields<T>(
     scope: Option<&bilibi_tenancy::Scope>,
     render: impl AsyncFnOnce(&mut Db) -> bilibi_database::Result<T>,
 ) -> bilibi_database::Result<T> {
+    if bilibi_ui::FieldLabels::is_active() {
+        return render(db).await;
+    }
     let words = match scope {
         Some(scope) => {
             let client = db.get().await?;

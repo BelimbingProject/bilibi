@@ -223,13 +223,10 @@ async fn context<'a>(
 ) -> Result<ShellContext<'a>> {
     let client = db.get().await?;
     let instance = bilibi_base::system::Instance::resolve(&app.settings, &**client).await?;
-    let capabilities = authz::effective_capabilities(&**client, scope).await?;
+    let effective = authz::effective_grants(&**client, scope).await?;
+    let capabilities = effective.allowed;
     // Owner-only items answer the live owner proof, never a capability.
-    let owner = match tenancy::prove_owner(&**client, scope).await {
-        Ok(_) => true,
-        Err(Error::Forbidden) => false,
-        Err(error) => return Err(error),
-    };
+    let owner = effective.owner;
     let mut tree = app.menu.visible_staff_tree(&capabilities, owner);
     app.services
         .get::<bilibi_base::menu_order::MenuOrder>(bilibi_base::menu_order::SERVICE)?
@@ -248,11 +245,9 @@ async fn context<'a>(
         .map(|node| nav_node(node, active, &labels))
         .collect();
     // The tenant's standing, from the explicit operator proof only.
-    let platform_operator = match tenancy::prove_operator(&**client, scope).await {
-        Ok(_) => true,
-        Err(Error::Forbidden) => false,
-        Err(error) => return Err(error),
-    };
+    let platform_operator = effective.operator
+        && scope.principal().is_none()
+        && scope.actor().kind() == bilibi_tenancy::AccountKind::Staff;
     // The company the session works in (`Scope::current_company`: its selected
     // live desk) and the person's other desks, both display only: a company
     // the directory cannot name never blocks an otherwise proven session, and
@@ -260,17 +255,23 @@ async fn context<'a>(
     let parties = app
         .services
         .get::<tenancy::PartyProofs>("base/tenancy.parties")?;
-    let (current_company, current_archived) = match scope.current_company() {
-        Some(id) => match company_name(&parties, &**client, scope, id).await {
-            Some(organisation) => (Some(organisation.name), organisation.archived),
-            None => (None, false),
-        },
-        None => (None, false),
-    };
     let organisations = parties
         .reachable_organisations(&**client, scope)
         .await
         .unwrap_or_default();
+    let (current_company, current_archived) = match scope.current_company() {
+        Some(id) => match organisations
+            .iter()
+            .find(|organisation| organisation.id == id)
+        {
+            Some(organisation) => (Some(organisation.name.clone()), organisation.archived),
+            None => match company_name(&parties, &**client, scope, id).await {
+                Some(organisation) => (Some(organisation.name), organisation.archived),
+                None => (None, false),
+            },
+        },
+        None => (None, false),
+    };
     let company_ids: Vec<i64> = organisations
         .iter()
         .map(|organisation| organisation.id.get())
@@ -338,11 +339,6 @@ async fn context<'a>(
     } else {
         Html::EMPTY
     };
-    // Everything below takes connections of its own. Holding this one across
-    // them would let as many simultaneous renders as the pool holds take every
-    // connection and wait on each other for good (every live reply renders
-    // the shell), so it goes back to the pool first.
-    db.release();
     if platform_operator {
         adopt_installation_locale(db, app, scope).await;
     }
@@ -552,9 +548,13 @@ pub fn embeds(app: &App) -> Result<Vec<ShellEmbed>> {
 
 /// The embed's access for an already proven scope: a refusal is `false`.
 async fn permits(db: &Db, scope: &Scope, access: Access) -> Result<bool> {
+    let base = access.base();
+    if matches!(base, Access::SignedIn) {
+        return Ok(true);
+    }
     let client = db.get().await?;
     let client = &**client;
-    let result = match access.base() {
+    let result = match base {
         Access::SignedIn | Access::StepUp { .. } => Ok(()),
         Access::Capability(key) => authz::authorize_key(client, scope, key).await,
         Access::Operator => tenancy::prove_operator(client, scope).await.map(|_| ()),

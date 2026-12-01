@@ -81,13 +81,26 @@ async fn admit(
     credential: Option<&str>,
     target: Option<&str>,
 ) -> Result<Admission> {
+    let portal = session(db, app, credential.ok_or(Error::Unauthorized)?).await?;
+    match admit_scope(db, app, access, &portal, target).await? {
+        true => Ok(Admission::Admitted(portal)),
+        false => Ok(Admission::StepUp(portal)),
+    }
+}
+
+async fn admit_scope(
+    db: &Db,
+    app: &App,
+    access: Access,
+    portal: &PortalScope,
+    target: Option<&str>,
+) -> Result<bool> {
     let Access::Portal(key) = access.base() else {
         return Err(Error::Forbidden);
     };
-    let portal = session(db, app, credential.ok_or(Error::Unauthorized)?).await?;
     // A portal that is off answers 404 to its own customers too (issue 137,
     // behaviour 1), before any capability is decided.
-    if !portal_on(db, app, &portal).await? {
+    if !portal_on(db, app, portal).await? {
         return Err(Error::NotFound);
     }
     let client = db.get().await.map_err(Error::from)?;
@@ -102,10 +115,10 @@ async fn admit(
             None => app.step_up.holds(portal.scope(), operation).await?,
         };
         if !holds {
-            return Ok(Admission::StepUp(portal));
+            return Ok(false);
         }
     }
-    Ok(Admission::Admitted(portal))
+    Ok(true)
 }
 
 /// Draws the portal factor prompt over placeholders in the requested portal
@@ -116,7 +129,6 @@ async fn step_up_page(
     requested: &BoundPortalRoute,
     requested_path: &HashMap<String, String>,
     portal: &PortalScope,
-    credential: &str,
     uri: &Uri,
 ) -> Result<Response> {
     let return_to = uri
@@ -128,20 +140,16 @@ async fn step_up_page(
     }
     let (prompt_path, prompt_query) = routes::local_address(&destination)?;
     let (prompt, prompt_params) = routes::resolve_portal(app, prompt_path)?;
-    match admit(
-        db,
-        app,
-        prompt.route.access,
-        Some(credential),
-        Some(prompt_path),
-    )
-    .await?
-    {
-        Admission::Admitted(_) => {}
-        Admission::StepUp(_) => return Err(Error::Forbidden),
+    if !admit_scope(db, app, prompt.route.access, portal, Some(prompt_path)).await? {
+        return Err(Error::Forbidden);
     }
-    let page = crate::render_fields(db, Some(portal.scope()), async |db| {
-        prompt
+    let title = requested
+        .page
+        .0
+        .step_up_title(requested.route.operation, requested_path)
+        .unwrap_or_else(|| "Protected page".to_owned());
+    let (site, logo, body) = crate::render_fields(db, Some(portal.scope()), async |db| {
+        let page = prompt
             .page
             .0
             .render(PageRequest {
@@ -153,32 +161,28 @@ async fn step_up_page(
                 body: &[],
                 framed: false,
             })
-            .await
+            .await?;
+        let gate = Html::render(&bilibi_ui::StepUpGate::rendered_page(
+            destination,
+            return_to,
+            title.clone(),
+            page.html,
+        ))
+        .map_err(|_| Error::Internal)?;
+        let (site, logo) = site_brand(db, app, portal).await?;
+        let body = layout(
+            db,
+            app,
+            portal,
+            &site,
+            logo.as_deref(),
+            uri.path(),
+            crate::shell::LiveMode::Live { body_digest: None },
+            gate.as_str(),
+        )
+        .await?;
+        Ok((site, logo, body))
     })
-    .await?;
-    let title = requested
-        .page
-        .0
-        .step_up_title(requested.route.operation, requested_path)
-        .unwrap_or_else(|| "Protected page".to_owned());
-    let gate = Html::render(&bilibi_ui::StepUpGate::rendered_page(
-        destination,
-        return_to,
-        title.clone(),
-        page.html,
-    ))
-    .map_err(|_| Error::Internal)?;
-    let (site, logo) = site_brand(db, app, portal).await?;
-    let body = layout(
-        db,
-        app,
-        portal,
-        &site,
-        logo.as_deref(),
-        uri.path(),
-        crate::shell::LiveMode::Live { body_digest: None },
-        gate.as_str(),
-    )
     .await?;
     let html = Html::render(&PortalDocument {
         title: &title,
@@ -224,15 +228,18 @@ impl live::Side for Portal {
             Admission::StepUp(_) => live::Gate::StepUp,
         })
     }
-    async fn activity(db: &Db, app: &App, token: &str) -> Result<PortalScope> {
-        session(db, app, token).await?;
+    async fn check_scope(db: &Db, app: &App, access: Access, context: &PortalScope) -> Result<()> {
+        match admit_scope(db, app, access, context, None).await? {
+            true => Ok(()),
+            false => Err(Error::Forbidden),
+        }
+    }
+    async fn touch(db: &Db, app: &App, token: &str, context: &PortalScope) -> Result<()> {
         let client = db.get().await.map_err(Error::from)?;
-        PortalScope::seal(
-            app.security
-                .sessions
-                .activity_portal(&**client, token)
-                .await?,
-        )
+        app.security
+            .sessions
+            .touch(&**client, token, context.scope())
+            .await
     }
     fn scope(context: &PortalScope) -> &bilibi_security::Scope {
         context.scope()
@@ -341,8 +348,7 @@ pub async fn dispatch(
         Err(Error::Unauthorized) if get => return Ok(sign_in()),
         Ok(Admission::Admitted(portal)) => portal,
         Ok(Admission::StepUp(portal)) if get => {
-            let credential = credential.as_deref().ok_or(Error::Unauthorized)?;
-            return Ok(step_up_page(db, &app, &bound, &path, &portal, credential, &uri).await?);
+            return Ok(step_up_page(db, &app, &bound, &path, &portal, &uri).await?);
         }
         Ok(Admission::StepUp(_)) => return Err(Error::Forbidden.into()),
         Err(error) => return Err(error.into()),
@@ -360,40 +366,110 @@ pub async fn dispatch(
     ) {
         return Err(Error::Forbidden.into());
     }
-    let rendered = crate::render_fields(db, Some(portal.scope()), async |db| {
-        bound
-            .page
-            .0
-            .render(PageRequest {
+    let (rendered, early) = if get {
+        crate::render_fields(db, Some(portal.scope()), async |db| {
+            let page = match bound
+                .page
+                .0
+                .render(PageRequest {
+                    db,
+                    operation: bound.route.operation,
+                    scope: Some(&portal),
+                    path: &path,
+                    query: &query,
+                    body: &body,
+                    framed: false,
+                })
+                .await
+            {
+                // The page's own facade asked for step-up while rendering.
+                Err(Error::StepUpRequired { .. }) => {
+                    return Ok((
+                        None,
+                        Some(Box::pin(step_up_page(db, &app, &bound, &path, &portal, &uri)).await?),
+                    ));
+                }
+                page => page?,
+            };
+            if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
+                let mut response = Redirect::to(destination).into_response();
+                crate::perf::mark_signed_in(&mut response);
+                return Ok((None, Some(response)));
+            }
+            let (site, logo) = site_brand(db, &app, &portal).await?;
+            let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
+            let html = layout(
                 db,
-                operation: bound.route.operation,
-                scope: Some(&portal),
-                path: &path,
-                query: &query,
-                body: &body,
-                framed: false,
-            })
-            .await
-    })
-    .await;
-    let page = match rendered {
-        // The page's own facade asked for step-up while rendering.
-        Err(Error::StepUpRequired { .. }) if get => {
-            let credential = credential.as_deref().ok_or(Error::Unauthorized)?;
-            return Ok(step_up_page(db, &app, &bound, &path, &portal, credential, &uri).await?);
+                &app,
+                &portal,
+                &site,
+                logo.as_deref(),
+                uri.path(),
+                if page.live {
+                    crate::shell::LiveMode::Live {
+                        body_digest: body_digest.as_deref(),
+                    }
+                } else {
+                    crate::shell::LiveMode::Static
+                },
+                &page.html,
+            )
+            .await?;
+            Ok((Some((page, html, site, logo)), None))
+        })
+        .await?
+    } else {
+        let page = crate::render_fields(db, Some(portal.scope()), async |db| {
+            bound
+                .page
+                .0
+                .render(PageRequest {
+                    db,
+                    operation: bound.route.operation,
+                    scope: Some(&portal),
+                    path: &path,
+                    query: &query,
+                    body: &body,
+                    framed: false,
+                })
+                .await
+        })
+        .await?;
+        if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
+            let mut response = Redirect::to(destination).into_response();
+            crate::perf::mark_signed_in(&mut response);
+            return Ok(response);
         }
-        page => page?,
+        let (site, logo) = site_brand(db, &app, &portal).await?;
+        let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
+        let html = layout(
+            db,
+            &app,
+            &portal,
+            &site,
+            logo.as_deref(),
+            uri.path(),
+            if page.live {
+                crate::shell::LiveMode::Live {
+                    body_digest: body_digest.as_deref(),
+                }
+            } else {
+                crate::shell::LiveMode::Static
+            },
+            &page.html,
+        )
+        .await?;
+        (Some((page, html, site, logo)), None)
     };
-    if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
-        let mut response = Redirect::to(destination).into_response();
-        crate::perf::mark_signed_in(&mut response);
+    if let Some(response) = early {
         return Ok(response);
     }
+    let (page, html, site, logo) = rendered.ok_or(Error::Internal)?;
     if let Some(credential) = &credential {
         let client = db.get().await.map_err(Error::from)?;
         app.security
             .sessions
-            .activity_portal(&**client, credential)
+            .touch(&**client, credential, portal.scope())
             .await?;
     }
     let title = page
@@ -401,25 +477,6 @@ pub async fn dispatch(
         .as_deref()
         .or_else(|| bound.page.0.title(bound.route.operation))
         .unwrap_or("Bilibi");
-    let (site, logo) = site_brand(db, &app, &portal).await?;
-    let body_digest = page.live.then(|| bilibi_ui::body_digest(&page.html));
-    let html = layout(
-        db,
-        &app,
-        &portal,
-        &site,
-        logo.as_deref(),
-        uri.path(),
-        if page.live {
-            crate::shell::LiveMode::Live {
-                body_digest: body_digest.as_deref(),
-            }
-        } else {
-            crate::shell::LiveMode::Static
-        },
-        &page.html,
-    )
-    .await?;
     let html = Html::render(&PortalDocument {
         title,
         site: &site,
@@ -619,7 +676,7 @@ pub async fn download(
     let client = db.get().await.map_err(Error::from)?;
     app.security
         .sessions
-        .activity_portal(&**client, &credential)
+        .touch(&**client, &credential, portal.scope())
         .await?;
     let delivery = file.headers();
     let mut response = (StatusCode::OK, file.bytes).into_response();
