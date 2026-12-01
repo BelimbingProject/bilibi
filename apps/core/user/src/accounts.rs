@@ -573,18 +573,21 @@ impl UserService {
         scope: &Scope,
         upload: bilibi_media::Upload,
     ) -> std::result::Result<(), bilibi_media::Error> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let scope = self.fresh(&**client, scope).await?;
+        let scope = {
+            let client = db.get().await.map_err(Error::from)?;
+            self.fresh(&**client, scope).await?
+        };
         let asset = self
             .media
             .put_public_raster_image(
-                &mut *client,
+                db,
                 &scope,
                 "profile-images",
                 upload,
                 crate::PROFILE_IMAGE_MAX_BYTES,
             )
             .await?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(

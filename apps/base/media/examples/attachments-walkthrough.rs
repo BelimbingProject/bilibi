@@ -99,11 +99,11 @@ async fn raw(client: &Client, sql: &str, public_id: &str) -> Result<u64, String>
 /// What a download hands the host: name, size and the delivery a browser sees.
 async fn fetch(
     media: &Media,
-    client: &Client,
+    db: &mut bilibi_database::Db,
     scope: &Scope,
     public_id: &str,
 ) -> Result<(String, usize, String, String), bilibi_media::Error> {
-    let file = media.download_attachment(client, scope, public_id).await?;
+    let file = media.download_attachment(db, scope, public_id).await?;
     let delivery = file.delivery(true);
     Ok((
         file.filename.clone(),
@@ -210,7 +210,7 @@ async fn main() -> DbResult<()> {
     println!("== drafts: ULID public ids, private bytes");
     let receipt = media
         .upload_attachment(
-            &mut client,
+            db,
             &actor,
             ticket("1"),
             upload("../../receipt.png", PNG),
@@ -231,7 +231,7 @@ async fn main() -> DbResult<()> {
     );
     let note = media
         .upload_attachment(
-            &mut client,
+            db,
             &actor,
             ticket("1"),
             upload("note.txt", b"Quarterly figures: private evidence.\n"),
@@ -270,7 +270,7 @@ async fn main() -> DbResult<()> {
         "html page",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &actor,
                 ticket("1"),
                 upload(
@@ -286,7 +286,7 @@ async fn main() -> DbResult<()> {
         "empty file",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &actor,
                 ticket("1"),
                 upload("empty.png", b""),
@@ -299,7 +299,7 @@ async fn main() -> DbResult<()> {
         "owner rule: at most 10 bytes",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &actor,
                 ticket("1"),
                 upload("receipt.png", PNG),
@@ -315,7 +315,7 @@ async fn main() -> DbResult<()> {
         "owner rule: only PDF",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &actor,
                 ticket("1"),
                 upload("receipt.png", PNG),
@@ -331,7 +331,7 @@ async fn main() -> DbResult<()> {
         "closed ticket 2",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &actor,
                 ticket("2"),
                 upload("a.txt", b"x"),
@@ -344,7 +344,7 @@ async fn main() -> DbResult<()> {
         "tenant 2 user to tenant 1's ticket",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &other,
                 ticket("1"),
                 upload("a.txt", b"x"),
@@ -357,7 +357,7 @@ async fn main() -> DbResult<()> {
         "unregistered subject",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &actor,
                 AttachmentSubject {
                     kind: "orders.order",
@@ -380,23 +380,23 @@ async fn main() -> DbResult<()> {
     println!("== download rechecks the owner and the tenant every time");
     show(
         "uploader downloads the png",
-        fetch(&media, &client, &actor, &receipt.public_id).await,
+        fetch(&media, db, &actor, &receipt.public_id).await,
     );
     show(
         "same-tenant colleague downloads it",
-        fetch(&media, &client, &peer, &receipt.public_id).await,
+        fetch(&media, db, &peer, &receipt.public_id).await,
     );
     show(
         "tenant 2 asks for tenant 1's id",
-        fetch(&media, &client, &other, &receipt.public_id).await,
+        fetch(&media, db, &other, &receipt.public_id).await,
     );
     show(
         "lowercased id",
-        fetch(&media, &client, &actor, &receipt.public_id.to_lowercase()).await,
+        fetch(&media, db, &actor, &receipt.public_id.to_lowercase()).await,
     );
     show(
         "malformed id",
-        fetch(&media, &client, &actor, "../../etc/passwd").await,
+        fetch(&media, db, &actor, "../../etc/passwd").await,
     );
     client
         .batch_execute(
@@ -405,7 +405,7 @@ async fn main() -> DbResult<()> {
         .await?;
     show(
         "owner now denies download",
-        fetch(&media, &client, &actor, &receipt.public_id).await,
+        fetch(&media, db, &actor, &receipt.public_id).await,
     );
     client
         .batch_execute(
@@ -414,14 +414,14 @@ async fn main() -> DbResult<()> {
         .await?;
     show(
         "ticket 1 closed",
-        fetch(&media, &client, &actor, &receipt.public_id).await,
+        fetch(&media, db, &actor, &receipt.public_id).await,
     );
     client
         .batch_execute("UPDATE walkthrough_tickets SET open=true WHERE id='1' AND tenant_id=1")
         .await?;
     show(
         "ticket 1 reopened",
-        fetch(&media, &client, &actor, &receipt.public_id).await,
+        fetch(&media, db, &actor, &receipt.public_id).await,
     );
 
     println!("== every delivery and every owner refusal is an audit action (#568)");
@@ -436,7 +436,7 @@ async fn main() -> DbResult<()> {
     .await?;
     show(
         "the operator, viewing as the uploader, downloads the png",
-        fetch(&media, &client, &impersonated_reader, &receipt.public_id).await,
+        fetch(&media, db, &impersonated_reader, &receipt.public_id).await,
     );
     client
         .batch_execute(
@@ -445,7 +445,7 @@ async fn main() -> DbResult<()> {
         .await?;
     show(
         "owner denies download again",
-        fetch(&media, &client, &actor, &receipt.public_id).await,
+        fetch(&media, db, &actor, &receipt.public_id).await,
     );
     client
         .batch_execute("UPDATE walkthrough_tickets SET denied='{}' WHERE id='1' AND tenant_id=1")
@@ -622,7 +622,7 @@ async fn main() -> DbResult<()> {
     println!("attachment audit rows: {audit_before} → {audit_mid} → {} (repeat adds none)", count(&client, "SELECT count(*) FROM base_audit_mutations WHERE auditable_type='base/media/attachment'").await?);
     let keep = media
         .upload_attachment(
-            &mut client,
+            db,
             &actor,
             ticket("1"),
             upload("keep.txt", b"A draft the owner wants to keep.\n"),
@@ -650,9 +650,7 @@ async fn main() -> DbResult<()> {
     println!("== submitted evidence is immutable");
     show(
         "discard submitted (API)",
-        media
-            .discard_draft(&mut client, &actor, &receipt.public_id)
-            .await,
+        media.discard_draft(db, &actor, &receipt.public_id).await,
     );
     show(
         "raw DELETE of the binding",
@@ -682,7 +680,7 @@ async fn main() -> DbResult<()> {
         .get(0);
     show(
         "generic delete_asset",
-        media.delete_asset(&mut client, &actor, asset_id).await,
+        media.delete_asset(db, &actor, asset_id).await,
     );
     show(
         "generic stream_url",
@@ -704,7 +702,7 @@ async fn main() -> DbResult<()> {
     println!("== discard: uploader only, drafts only");
     let scratch = media
         .upload_attachment(
-            &mut client,
+            db,
             &actor,
             ticket("1"),
             upload("scratch.txt", b"Throwaway.\n"),
@@ -715,15 +713,11 @@ async fn main() -> DbResult<()> {
     let files_with = files();
     show(
         "colleague discards it",
-        media
-            .discard_draft(&mut client, &peer, &scratch.public_id)
-            .await,
+        media.discard_draft(db, &peer, &scratch.public_id).await,
     );
     show(
         "tenant 2 discards it",
-        media
-            .discard_draft(&mut client, &other, &scratch.public_id)
-            .await,
+        media.discard_draft(db, &other, &scratch.public_id).await,
     );
     client
         .batch_execute(
@@ -732,24 +726,18 @@ async fn main() -> DbResult<()> {
         .await?;
     show(
         "owner denies discard",
-        media
-            .discard_draft(&mut client, &actor, &scratch.public_id)
-            .await,
+        media.discard_draft(db, &actor, &scratch.public_id).await,
     );
     client
         .batch_execute("UPDATE walkthrough_tickets SET denied='{}' WHERE id='1' AND tenant_id=1")
         .await?;
     show(
         "uploader discards it",
-        media
-            .discard_draft(&mut client, &actor, &scratch.public_id)
-            .await,
+        media.discard_draft(db, &actor, &scratch.public_id).await,
     );
     show(
         "discard again",
-        media
-            .discard_draft(&mut client, &actor, &scratch.public_id)
-            .await,
+        media.discard_draft(db, &actor, &scratch.public_id).await,
     );
     println!(
         "files {files_with}→{} after discard; asset rows left for it: {}",
@@ -766,7 +754,7 @@ async fn main() -> DbResult<()> {
     println!("== abandoned drafts for `bilibi-web media-cleanup --tenant 1 --hours 24`");
     let abandoned = media
         .upload_attachment(
-            &mut client,
+            db,
             &actor,
             ticket("1"),
             upload("abandoned.txt", b"Never submitted.\n"),
@@ -776,7 +764,7 @@ async fn main() -> DbResult<()> {
         .map_err(internal)?;
     let fresh = media
         .upload_attachment(
-            &mut client,
+            db,
             &actor,
             ticket("1"),
             upload("fresh.txt", b"Uploaded just now.\n"),
@@ -786,7 +774,7 @@ async fn main() -> DbResult<()> {
         .map_err(internal)?;
     let tenant_two = media
         .upload_attachment(
-            &mut client,
+            db,
             &other,
             ticket("9"),
             upload("other.txt", b"Tenant two's old draft.\n"),
@@ -817,7 +805,7 @@ async fn main() -> DbResult<()> {
     while count(&client, unretained).await? < 200 {
         let draft = media
             .upload_attachment(
-                &mut client,
+                db,
                 &peer,
                 ticket("3"),
                 upload("bulk.txt", b"One of many drafts.\n"),
@@ -829,7 +817,7 @@ async fn main() -> DbResult<()> {
     }
     let over = media
         .upload_attachment(
-            &mut client,
+            db,
             &peer,
             ticket("3"),
             upload("one-too-many.txt", b"Over the cap.\n"),
@@ -855,7 +843,7 @@ async fn main() -> DbResult<()> {
         .await?;
     let room = media
         .upload_attachment(
-            &mut client,
+            db,
             &peer,
             ticket("3"),
             upload(

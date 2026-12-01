@@ -3,7 +3,10 @@
 //! read, never held in memory whole, and takes one of [`MAX_STREAMS`] slots or
 //! is refused `Busy`. A read that needs the whole file in memory (an export,
 //! a scan, an owner's own use) waits for one of [`MAX_LOADS`] slots.
-use crate::{storage, Error, FileStream, Media, Result, Stored, StreamFile, EXTERNAL};
+use crate::{
+    release_if_idle, storage, Error, FileStream, Media, Result, Stored, StreamFile, EXTERNAL,
+};
+use bilibi_database::Db;
 use serde_json::Value;
 use std::{
     sync::Arc,
@@ -54,42 +57,44 @@ impl PublicAssetSource {
 }
 
 impl Media {
-    /// The whole file in memory, after waiting for a load slot. A file whose
-    /// bytes are gone is `StorageUnavailable`.
-    pub(crate) async fn load(&self, roots: &Value, disk: &str, key: &str) -> Result<Vec<u8>> {
+    /// The whole file in memory, after waiting for a load slot, without holding
+    /// a database checkout. `Ok(None)` means the disk is healthy and the file is
+    /// absent on disk.
+    pub(crate) async fn load(
+        &self,
+        roots: &Value,
+        disk: &str,
+        key: &str,
+    ) -> Result<Option<Vec<u8>>> {
         let _slot = self
             .loads
             .acquire()
             .await
             .map_err(|_| Error::StorageUnavailable)?;
-        storage::open(roots, disk, key)
-            .await?
-            .ok_or(Error::StorageUnavailable)?
-            .read_all()
-            .await
+        let Some(opened) = storage::open(roots, disk, key).await? else {
+            return Ok(None);
+        };
+        Ok(Some(opened.read_all().await?))
     }
-    /// `row`'s file opened for sending, holding a stream slot: `Busy` when
-    /// every slot is taken, `StorageUnavailable` when its bytes are gone.
-    pub(crate) async fn stream(
-        &self,
-        client: &(impl GenericClient + Sync),
-        row: &Stored,
-    ) -> Result<FileStream> {
+    /// `row`'s file opened for sending, holding a stream slot and no database
+    /// checkout: `Busy` when every slot is taken, `Ok(None)` when the file is
+    /// absent on disk.
+    pub(crate) async fn stream(&self, roots: &Value, row: &Stored) -> Result<Option<FileStream>> {
         let permit = self
             .streams
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Busy)?;
-        let opened = storage::open(&self.disks(client).await?, &row.disk, &row.key)
-            .await?
-            .ok_or(Error::StorageUnavailable)?;
-        Ok(FileStream {
+        let Some(opened) = storage::open(roots, &row.disk, &row.key).await? else {
+            return Ok(None);
+        };
+        Ok(Some(FileStream {
             filename: filename(row),
             mime_type: row.asset.mime_type.clone(),
             len: opened.size(),
             reader: opened.into_reader(),
             permit,
-        })
+        }))
     }
 
     /// Safe HTTP(S) link for an `external` asset, else a signed stream path.
@@ -158,17 +163,32 @@ impl Media {
 
     /// Read a public asset held by an owner that can prove the tenant and
     /// asset from its own configuration, for example an installed brand.
-    /// The stream owns the same bounds and checks as a signed download.
+    /// Releases the pooled checkout before opening storage, then rechecks live
+    /// state before returning the stream.
     pub async fn open_tenant_public_asset(
         &self,
-        client: &(impl GenericClient + Sync),
+        db: &mut Db,
         tenant: i64,
         id: i64,
     ) -> Result<FileStream> {
-        self.prepare_tenant_public_asset(client, tenant, id)
-            .await?
-            .open()
-            .await
+        let source = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            self.prepare_tenant_public_asset(&**client, tenant, id)
+                .await?
+        };
+        let expected_disk = source.row.disk.clone();
+        let expected_key = source.row.key.clone();
+        release_if_idle(db);
+        let file = source.open().await?;
+        {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let current = self.public_stored(&**client, tenant, id).await?;
+            if current.disk != expected_disk || current.key != expected_key {
+                return Err(Error::NotFound);
+            }
+        }
+        release_if_idle(db);
+        Ok(file)
     }
 
     pub async fn prepare_tenant_public_asset(
@@ -204,34 +224,70 @@ impl Media {
         Ok(row)
     }
     /// A signed link's bytes in memory, for an owner that needs them whole
-    /// (an image in a PDF). Waits for a load slot.
-    pub async fn read_signed_asset(
-        &self,
-        client: &(impl GenericClient + Sync),
-        id: i64,
-        token: &str,
-    ) -> Result<StreamFile> {
-        let row = self.signed(client, id, token).await?;
-        let bytes = self
-            .load(&self.disks(client).await?, &row.disk, &row.key)
-            .await?;
+    /// (an image in a PDF). Releases the pooled checkout while waiting for a
+    /// load slot and reading storage, then rechecks token expiry and live
+    /// state before returning bytes.
+    pub async fn read_signed_asset(&self, db: &mut Db, id: i64, token: &str) -> Result<StreamFile> {
+        let claims = self.signer.verify(id, token, now())?;
+        let (row, roots) = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let row = self.public_stored(&**client, claims.tenant, id).await?;
+            let roots = self.disks(&**client).await?;
+            (row, roots)
+        };
+        release_if_idle(db);
+        let Some(bytes) = self.load(&roots, &row.disk, &row.key).await? else {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let current = self.signed(&**client, id, token).await?;
+            if current.disk != row.disk || current.key != row.key {
+                return Err(Error::NotFound);
+            }
+            return Err(Error::StorageUnavailable);
+        };
+        {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let current = self.signed(&**client, id, token).await?;
+            if current.disk != row.disk || current.key != row.key {
+                return Err(Error::NotFound);
+            }
+        }
+        release_if_idle(db);
         Ok(StreamFile {
             bytes,
             filename: filename(&row),
             mime_type: row.asset.mime_type,
         })
     }
-    /// A signed link's file opened for the Web host's stream route: the same
-    /// checks as [`Media::read_signed_asset`], sent as it is read. Drop the
-    /// connection before sending; `Busy` when every stream slot is taken.
-    pub async fn open_signed_asset(
-        &self,
-        client: &(impl GenericClient + Sync),
-        id: i64,
-        token: &str,
-    ) -> Result<FileStream> {
-        let row = self.signed(client, id, token).await?;
-        self.stream(client, &row).await
+    /// A signed link's file opened for the Web host's stream route: separates
+    /// authorized setup from opening storage so no pooled connection is held
+    /// across disk I/O, then rechecks token expiry and live state before
+    /// returning the stream. `Busy` when every stream slot is taken.
+    pub async fn open_signed_asset(&self, db: &mut Db, id: i64, token: &str) -> Result<FileStream> {
+        let claims = self.signer.verify(id, token, now())?;
+        let (row, roots) = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let row = self.public_stored(&**client, claims.tenant, id).await?;
+            let roots = self.disks(&**client).await?;
+            (row, roots)
+        };
+        release_if_idle(db);
+        let Some(file) = self.stream(&roots, &row).await? else {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let current = self.signed(&**client, id, token).await?;
+            if current.disk != row.disk || current.key != row.key {
+                return Err(Error::NotFound);
+            }
+            return Err(Error::StorageUnavailable);
+        };
+        {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let current = self.signed(&**client, id, token).await?;
+            if current.disk != row.disk || current.key != row.key {
+                return Err(Error::NotFound);
+            }
+        }
+        release_if_idle(db);
+        Ok(file)
     }
 }
 

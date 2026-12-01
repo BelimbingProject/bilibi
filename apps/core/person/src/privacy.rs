@@ -281,7 +281,7 @@ impl Handler for People {
                 return files
                     .media
                     .disclosed_attachment(
-                        &**db.get().await?,
+                        db,
                         scope,
                         grant,
                         AttachmentSubject {

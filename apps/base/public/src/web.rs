@@ -512,23 +512,21 @@ impl SitePage {
             return Ok(());
         };
         let name = file.name.clone();
-        let stored = {
-            let client = db.get_mut().await?;
-            self.pages
-                .public
-                .media
-                .put_public_image(
-                    client,
-                    scope,
-                    "public-site",
-                    bilibi_media::Upload {
-                        filename: file.name,
-                        bytes: file.bytes,
-                    },
-                    LOGO_MAX_BYTES,
-                )
-                .await
-        };
+        let stored = self
+            .pages
+            .public
+            .media
+            .put_public_image(
+                db,
+                scope,
+                "public-site",
+                bilibi_media::Upload {
+                    filename: file.name,
+                    bytes: file.bytes,
+                },
+                LOGO_MAX_BYTES,
+            )
+            .await;
         match stored {
             Ok(asset) => {
                 draft.staged_logo = Some(asset.id);

@@ -404,7 +404,7 @@ async fn main() -> Result<(), Error> {
     };
     let uploaded = media
         .upload_attachment(
-            &mut client,
+            db,
             &manager,
             company_subject("2"),
             upload(),
@@ -422,7 +422,7 @@ async fn main() -> Result<(), Error> {
         "upload to company 2 (viewer: view only)",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &viewer,
                 company_subject("2"),
                 upload(),
@@ -436,7 +436,7 @@ async fn main() -> Result<(), Error> {
         "upload to company 4 (archived)",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &manager,
                 company_subject("4"),
                 upload(),
@@ -450,7 +450,7 @@ async fn main() -> Result<(), Error> {
         "upload to company 100 (tenant 2) as tenant 1 manager",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &manager,
                 company_subject("100"),
                 upload(),
@@ -463,23 +463,16 @@ async fn main() -> Result<(), Error> {
     show(
         "upload to company 1 as tenant 2 manager",
         media
-            .upload_attachment(
-                &mut client,
-                &other,
-                company_subject("1"),
-                upload(),
-                Rules::default(),
-            )
+            .upload_attachment(db, &other, company_subject("1"), upload(), Rules::default())
             .await
             .map(|a| a.state)
             .map_err(|e| e.to_string()),
     );
     if let Ok(attachment) = &uploaded {
-        let sql: &tokio_postgres::Client = &client;
         show(
             "download company 2 attachment (viewer may view)",
             media
-                .download_attachment(sql, &viewer, &attachment.public_id)
+                .download_attachment(db, &viewer, &attachment.public_id)
                 .await
                 .map(|f| (f.filename, f.bytes.len()))
                 .map_err(|e| e.to_string()),
@@ -487,7 +480,7 @@ async fn main() -> Result<(), Error> {
         show(
             "download company 2 attachment (tenant 2 manager)",
             media
-                .download_attachment(sql, &other, &attachment.public_id)
+                .download_attachment(db, &other, &attachment.public_id)
                 .await
                 .map(|f| f.filename)
                 .map_err(|e| e.to_string()),
@@ -497,7 +490,7 @@ async fn main() -> Result<(), Error> {
         "upload to person 2 (manager)",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &manager,
                 person_subject("2"),
                 upload(),
@@ -510,13 +503,7 @@ async fn main() -> Result<(), Error> {
     show(
         "upload to person 2 (viewer)",
         media
-            .upload_attachment(
-                &mut client,
-                &viewer,
-                person_subject("2"),
-                upload(),
-                Rules::default(),
-            )
+            .upload_attachment(db, &viewer, person_subject("2"), upload(), Rules::default())
             .await
             .map(|a| a.state)
             .map_err(|e| e.to_string()),
@@ -525,7 +512,7 @@ async fn main() -> Result<(), Error> {
         "upload to person 999 (missing)",
         media
             .upload_attachment(
-                &mut client,
+                db,
                 &manager,
                 person_subject("999"),
                 upload(),

@@ -231,7 +231,7 @@ async fn main() -> Result<()> {
         };
         let upload = media
             .upload_attachment(
-                &mut client,
+                db,
                 &admin,
                 subject,
                 Upload {

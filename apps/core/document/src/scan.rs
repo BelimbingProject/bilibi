@@ -300,7 +300,7 @@ impl ScanJob {
                 let clean = self
                     .documents
                     .media
-                    .download_attachment(&**db.get().await?, scope, &media_id)
+                    .download_attachment(db, scope, &media_id)
                     .await
                     .map_err(|error| Error::Refused(format!("Media download failed: {error}")))?;
                 let metadata = self

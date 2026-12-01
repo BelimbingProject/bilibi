@@ -40,6 +40,9 @@ static MEDIA: OnceLock<Arc<Media>> = OnceLock::new();
 /// What the handler saw when it asked for a case that is not the request's
 /// person's, printed by the walkthrough.
 static REFUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Another person's case and file public ID remembered during `export` so
+/// `file` can also confirm `disclosed_attachment` refuses it on its own `Db`.
+static OTHER_FILE: Mutex<Option<(i64, String)>> = Mutex::new(None);
 
 /// Creates the case table and binds Media for the handler.
 pub async fn install(client: &Client, media: Arc<Media>) -> std::result::Result<(), Error> {
@@ -235,13 +238,9 @@ impl Handler for Cases {
                     )
                     .await?
                     .get(0);
-                refuse(
-                    "export file",
-                    other,
-                    media()?
-                        .disclosed_attachment(client, scope, grant, self::subject(&id), &public_id)
-                        .await,
-                )?;
+                if let Ok(mut pending) = OTHER_FILE.lock() {
+                    *pending = Some((other, public_id));
+                }
             }
             let (mut records, mut files) = (Vec::new(), Vec::new());
             for case in own {
@@ -275,15 +274,20 @@ impl Handler for Cases {
         reference: &'a str,
     ) -> HandlerFuture<'a, File> {
         Box::pin(async move {
+            let pending = OTHER_FILE.lock().ok().and_then(|mut slot| slot.take());
+            if let Some((other, public_id)) = pending {
+                let id = other.to_string();
+                refuse(
+                    "export file",
+                    other,
+                    media()?
+                        .disclosed_attachment(db, scope, grant, self::subject(&id), &public_id)
+                        .await,
+                )?;
+            }
             let (case, public_id) = reference.split_once(':').ok_or(Error::NotFound)?;
             media()?
-                .disclosed_attachment(
-                    &**db.get().await?,
-                    scope,
-                    grant,
-                    self::subject(case),
-                    public_id,
-                )
+                .disclosed_attachment(db, scope, grant, self::subject(case), public_id)
                 .await
                 .map_err(media_error)
         })

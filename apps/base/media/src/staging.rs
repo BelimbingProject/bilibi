@@ -141,13 +141,15 @@ impl Media {
     /// The schedule's sweep: removes every staging file nobody wrote to for
     /// `media.upload.staging_hours`, in every tenant. A disk that is not
     /// configured has nothing to sweep.
-    pub(crate) async fn sweep_staging(
-        &self,
-        client: &(impl GenericClient + Sync),
-    ) -> Result<usize> {
-        let Some(staging) = self.staging(client).await? else {
+    pub(crate) async fn sweep_staging(&self, db: &mut Db) -> Result<usize> {
+        let Some(staging) = ({
+            let client = db.get().await?;
+            self.staging(&**client).await?
+        }) else {
+            crate::release_if_idle(db);
             return Ok(0);
         };
+        crate::release_if_idle(db);
         let cutoff = SystemTime::now() - staging.keep;
         blocking(move || {
             let mut removed = 0;
@@ -420,12 +422,7 @@ impl Handler for Sweep {
         args: Value,
     ) -> HandlerFuture<'a> {
         Box::pin(self.schedule.run(db, execution, args, async |db, _| {
-            let swept = async {
-                let client = db.get().await.map_err(|_| Error::StorageUnavailable)?;
-                self.media.sweep_staging(&**client).await
-            }
-            .await;
-            match swept {
+            match self.media.sweep_staging(db).await {
                 Ok(_) => Outcome::Completed,
                 Err(_) => Outcome::Retry("staging_unavailable"),
             }
