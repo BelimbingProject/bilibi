@@ -485,25 +485,59 @@ impl Sessions {
             .ok_or(Error::Unauthorized)?;
         Ok(scope)
     }
+    /// Checks the live browser session sealed in the scope.
+    pub async fn check_current(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<()> {
+        self.current(client, scope, false).await
+    }
+
+    /// Holds the live browser session against revocation until the transaction ends.
     pub async fn hold_current(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
     ) -> Result<()> {
+        self.current(tx, scope, true).await
+    }
+
+    async fn current(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        hold: bool,
+    ) -> Result<()> {
         let fingerprint = scope
             .browser_session_fingerprint()
             .ok_or(Error::Unauthorized)?;
-        if scope.impersonator().is_some() || scope.actor().kind() != AccountKind::Staff {
+        if scope.impersonator().is_some()
+            || scope.agent().is_some()
+            || scope.channel() != bilibi_tenancy::Channel::Web
+        {
             return Err(Error::Unauthorized);
         }
-        let idle = self.policy(tx).await?.idle_seconds as f64;
-        tx.query_opt(
+        let idle = self.policy(client).await?.idle_seconds as f64;
+        let lock = if hold { " FOR SHARE" } else { "" };
+        let sql = format!(
             "SELECT id FROM sessions WHERE id=encode($1,'hex') AND tenant_id=$2 AND user_id=$3
              AND csrf=$4 AND impersonator_id IS NULL AND ended_reason IS NULL
-             AND expires_at>clock_timestamp() AND last_activity>clock_timestamp()-make_interval(secs => $5)
-             FOR SHARE",
-            &[&fingerprint, &scope.tenant(), &scope.user(), &scope.csrf, &idle],
-        ).await?.ok_or(Error::Unauthorized)?;
+             AND expires_at>clock_timestamp() AND last_activity>clock_timestamp()-make_interval(secs => $5){lock}"
+        );
+        client
+            .query_opt(
+                &sql,
+                &[
+                    &fingerprint,
+                    &scope.tenant(),
+                    &scope.user(),
+                    &scope.csrf,
+                    &idle,
+                ],
+            )
+            .await?
+            .ok_or(Error::Unauthorized)?;
         Ok(())
     }
     /// Call only for authenticated HTTP navigation or accepted user activity.

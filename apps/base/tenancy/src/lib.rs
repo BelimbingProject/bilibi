@@ -115,6 +115,14 @@ pub trait ActorVerifier: Send + Sync {
         tenant: i64,
         user: i64,
     ) -> ProofFuture<'a, AccountIdentity>;
+    fn hold_customer<'a>(
+        &'a self,
+        _tx: &'a tokio_postgres::Transaction<'_>,
+        _tenant: i64,
+        _user: i64,
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async { Err(Error::Unauthorized) })
+    }
     fn lock_owner<'a>(
         &'a self,
         _client: &'a dyn ProofClient,
@@ -1106,6 +1114,27 @@ impl Authentication {
             setup: None,
         })
     }
+    /// Holds the portal account against suspension and revocation of its
+    /// identity until the transaction ends. Re-prove the scope and hold its
+    /// browser session separately.
+    pub async fn hold_customer(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        portal: &PortalScope,
+    ) -> Result<()> {
+        let scope = portal.scope();
+        let verifier = self.verifier.get().ok_or(Error::Unauthorized)?;
+        tx.query_opt(
+            "SELECT id FROM tenants WHERE id=$1 AND deleted_at IS NULL AND status='active' FOR SHARE",
+            &[&scope.tenant()],
+        )
+        .await?
+        .ok_or(Error::Unauthorized)?;
+        verifier
+            .hold_customer(tx, scope.tenant(), scope.user())
+            .await
+    }
+
     /// Re-proves a scope an edge already sealed, keeping its impersonator,
     /// agent facet and presented step-up code: owners refresh eligibility with this rather than
     /// `authenticate`, which would drop the operator from the audit pair.
