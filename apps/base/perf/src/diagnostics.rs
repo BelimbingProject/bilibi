@@ -1,18 +1,31 @@
 //! Bounded, non-blocking diagnostics from static server log templates.
-use crate::recorder::Recorder;
-use bilibi_database::Db;
-use bilibi_database::{Error, Result};
+use crate::{recorder::Recorder, MANAGE};
+use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_module_registry::{LogEvent, LogLevel};
+use bilibi_tenancy::Scope;
+use futures_util::FutureExt;
+use serde_json::json;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{broadcast, mpsc, watch},
     time::timeout,
 };
+use tokio_postgres::GenericClient;
 
 pub const KEEP_DAYS: &str = "diagnostics.keep_days";
+pub const ROW_LIMIT: usize = 100;
+pub(crate) const PROVIDER_TIMEOUT: Duration = Duration::from_millis(750);
+
+/// Summary of retained recorded server diagnostics removed by a clear operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Cleared {
+    pub groups: i64,
+    pub errors: i64,
+    pub warnings: i64,
+}
 
 fn normalized(template: &str) -> String {
     let template = template
@@ -103,13 +116,7 @@ impl Recorder {
         let source = item.source;
         let message = normalized(item.template);
         let client = db.get().await?;
-        let keep = self
-            .settings
-            .get_global(&**client, KEEP_DAYS)
-            .await?
-            .as_i64()
-            .filter(|n| (1..=3650).contains(n))
-            .ok_or(Error::Invalid)?;
+        let keep = keep_days(&self.settings, &**client).await?;
         client
             .execute(
                 "DELETE FROM base_perf_diagnostics WHERE last_seen < now() - $1::bigint * interval '1 day'",
@@ -119,6 +126,161 @@ impl Recorder {
         client.execute("INSERT INTO base_perf_diagnostics (severity, source, kind, message, count, first_seen, last_seen) VALUES ($1, $2, $3, $4, 1, now(), now()) ON CONFLICT (severity, source, kind) DO UPDATE SET message = excluded.message, count = base_perf_diagnostics.count + 1, last_seen = excluded.last_seen", &[&severity, &source, &message, &message]).await?;
         Ok(())
     }
+
+    pub fn subscribe_diagnostics(&self) -> broadcast::Receiver<bilibi_ui::page::Change> {
+        self.diagnostics_changes.subscribe()
+    }
+
+    pub async fn read_recorded_diagnostics(
+        &self,
+        client: &(impl GenericClient + Sync),
+    ) -> Result<Vec<Row>> {
+        read_recorded_rows(client, &self.settings).await
+    }
+
+    pub async fn has_recorded_diagnostics(
+        &self,
+        client: &(impl GenericClient + Sync),
+    ) -> Result<bool> {
+        let keep = keep_days(&self.settings, client).await?;
+        let row = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM base_perf_diagnostics WHERE last_seen >= now() - $1::bigint * interval '1 day')",
+                &[&keep],
+            )
+            .await?;
+        Ok(row.get(0))
+    }
+
+    /// Reads all diagnostic providers in sequence on the caller's unit of work (ADR 38).
+    pub async fn list_diagnostics(
+        &self,
+        db: &Db,
+        providers: &[&'static Provider],
+    ) -> (Vec<Row>, bool) {
+        let mut rows = Vec::new();
+        let mut unavailable = false;
+        for provider in providers {
+            let read =
+                std::panic::AssertUnwindSafe((provider.read)(db, &self.settings)).catch_unwind();
+            match timeout(PROVIDER_TIMEOUT, read).await {
+                Ok(Ok(Ok(found))) => rows.extend(found),
+                _ => unavailable = true,
+            }
+        }
+        sort_rows(&mut rows);
+        (rows, unavailable)
+    }
+
+    /// Clears recorded server diagnostics inside the caller's mutation transaction
+    /// and notifies subscribed live diagnostics views after commit.
+    pub async fn clear_diagnostics_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+    ) -> Result<Cleared> {
+        bilibi_authz::authorize_operator(tx.sql(), scope, MANAGE).await?;
+        let keep = keep_days(&self.settings, tx.sql()).await?;
+        let cleared = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let deleted = sql
+                        .query(
+                            "DELETE FROM base_perf_diagnostics \
+                             RETURNING severity, count, (last_seen >= now() - $1::bigint * interval '1 day') AS visible",
+                            &[&keep],
+                        )
+                        .await?;
+                    let mut groups = 0i64;
+                    let mut errors = 0i64;
+                    let mut warnings = 0i64;
+                    for row in deleted {
+                        if !row.get::<_, bool>(2) {
+                            continue;
+                        }
+                        groups += 1;
+                        let count: i64 = row.get(1);
+                        if row.get::<_, &str>(0) == "error" {
+                            errors += count;
+                        } else {
+                            warnings += count;
+                        }
+                    }
+                    let summary = Cleared {
+                        groups,
+                        errors,
+                        warnings,
+                    };
+                    let change = Change {
+                        kind: "base/perf.diagnostics".into(),
+                        id: 1,
+                        old: json!({
+                            "groups": summary.groups,
+                            "errors": summary.errors,
+                            "warnings": summary.warnings,
+                        }),
+                        new: json!({
+                            "groups": 0,
+                            "errors": 0,
+                            "warnings": 0,
+                        }),
+                    };
+                    Ok((summary, vec![change]))
+                })
+            })
+            .await?;
+        let changes = self.diagnostics_changes.clone();
+        let tenant = scope.tenant();
+        tx.after_commit(move || {
+            let _ = changes.send(bilibi_ui::page::Change { tenant, user: None });
+        });
+        Ok(cleared)
+    }
+}
+
+pub(crate) fn sort_rows(rows: &mut [Row]) {
+    rows.sort_by_key(|r| (r.severity != "error", std::cmp::Reverse(r.last_seen)));
+}
+
+async fn keep_days(
+    settings: &bilibi_settings::Settings,
+    client: &(impl GenericClient + Sync),
+) -> Result<i64> {
+    settings
+        .get_global(client, KEEP_DAYS)
+        .await?
+        .as_i64()
+        .filter(|n| (1..=3650).contains(n))
+        .ok_or(Error::Invalid)
+}
+
+async fn read_recorded_rows(
+    client: &(impl GenericClient + Sync),
+    settings: &bilibi_settings::Settings,
+) -> Result<Vec<Row>> {
+    let keep = keep_days(settings, client).await?;
+    let rows = client
+        .query(
+            "SELECT severity, source, message, count, first_seen, last_seen \
+             FROM base_perf_diagnostics \
+             WHERE last_seen >= now() - $1::bigint * interval '1 day' \
+             ORDER BY last_seen DESC",
+            &[&keep],
+        )
+        .await?;
+    let mut rows: Vec<Row> = rows
+        .iter()
+        .map(|r| Row {
+            severity: r.get(0),
+            source: r.get(1),
+            message: r.get(2),
+            count: r.get(3),
+            first_seen: r.get(4),
+            last_seen: r.get(5),
+        })
+        .collect();
+    sort_rows(&mut rows);
+    Ok(rows)
 }
 
 /// A safe, installation-wide fact supplied by a diagnostics provider.
@@ -130,6 +292,18 @@ pub struct Row {
     pub count: i64,
     pub first_seen: std::time::SystemTime,
     pub last_seen: std::time::SystemTime,
+}
+impl Row {
+    pub fn first_seen_rfc3339(&self) -> Result<String> {
+        jiff::Timestamp::try_from(self.first_seen)
+            .map(|t| t.to_string())
+            .map_err(|_| Error::Internal)
+    }
+    pub fn last_seen_rfc3339(&self) -> Result<String> {
+        jiff::Timestamp::try_from(self.last_seen)
+            .map(|t| t.to_string())
+            .map_err(|_| Error::Internal)
+    }
 }
 pub type ReadFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Row>>> + Send + 'a>>;
@@ -146,23 +320,6 @@ fn read_errors<'a>(
 ) -> ReadFuture<'a> {
     Box::pin(async move {
         let client = db.get().await?;
-        let keep = settings
-            .get_global(&**client, KEEP_DAYS)
-            .await?
-            .as_i64()
-            .filter(|n| (1..=3650).contains(n))
-            .ok_or(Error::Invalid)?;
-        let rows = client.query("SELECT severity, source, message, count, first_seen, last_seen FROM base_perf_diagnostics WHERE last_seen >= now() - $1::bigint * interval '1 day' ORDER BY last_seen DESC", &[&keep]).await?;
-        Ok(rows
-            .iter()
-            .map(|r| Row {
-                severity: r.get(0),
-                source: r.get(1),
-                message: r.get(2),
-                count: r.get(3),
-                first_seen: r.get(4),
-                last_seen: r.get(5),
-            })
-            .collect())
+        read_recorded_rows(&**client, settings).await
     })
 }

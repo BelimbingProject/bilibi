@@ -12,6 +12,7 @@ pub(crate) enum Read {
     Locale,
     Instance,
     InstallationMode,
+    Diagnostics,
 }
 
 impl ReadHandler for Read {
@@ -26,11 +27,11 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let bound = crate::bound()?;
-            let client = client.sql_client().await?;
             let data = match self {
                 Self::Locale => {
-                    authorize_operator(client, scope, LOCALIZATION_MANAGE).await?;
-                    let resolved = bound.locales.resolve_global(client, scope, None).await?;
+                    let sql = client.sql_client().await?;
+                    authorize_operator(sql, scope, LOCALIZATION_MANAGE).await?;
+                    let resolved = bound.locales.resolve_global(sql, scope, None).await?;
                     let mut supported: Vec<_> = SUPPORTED
                         .iter()
                         .map(|entry| json!({ "code": entry.code, "label": entry.label }))
@@ -51,9 +52,10 @@ impl ReadHandler for Read {
                     })
                 }
                 Self::Instance => {
-                    Instances::authorize_in(client, scope).await?;
+                    let sql = client.sql_client().await?;
+                    Instances::authorize_in(sql, scope).await?;
                     let (instance, stored_label, stored_colour) =
-                        bound.instances.read_stored(client).await?;
+                        bound.instances.read_stored(sql).await?;
                     json!({
                         "origin": instance.origin,
                         "role": instance.role.env_value(),
@@ -65,12 +67,59 @@ impl ReadHandler for Read {
                     })
                 }
                 Self::InstallationMode => {
-                    bilibi_tenancy::prove_owner(client, scope).await?;
-                    let mode = bound.instances.installation_mode_in(client).await?;
+                    let sql = client.sql_client().await?;
+                    bilibi_tenancy::prove_owner(sql, scope).await?;
+                    let mode = bound.instances.installation_mode_in(sql).await?;
                     json!({
                         "mode": mode.as_str(),
                         "label": mode.label(),
                         "customer_extensions": bound.instances.customer_extensions(),
+                    })
+                }
+                Self::Diagnostics => {
+                    let sql = client.sql_client().await?;
+                    authorize_operator(sql, scope, bilibi_perf::VIEW).await?;
+                    let (rows, unavailable) = if let Some(db) = client.unit() {
+                        bound
+                            .recorder
+                            .list_diagnostics(db, &bound.diagnostic_providers)
+                            .await
+                    } else {
+                        (bound.recorder.read_recorded_diagnostics(sql).await?, false)
+                    };
+                    let errors: i64 = rows
+                        .iter()
+                        .filter(|row| row.severity == "error")
+                        .map(|row| row.count)
+                        .sum();
+                    let warnings: i64 = rows
+                        .iter()
+                        .filter(|row| row.severity == "warning")
+                        .map(|row| row.count)
+                        .sum();
+                    let groups = rows.len();
+                    let truncated = groups > bilibi_perf::DIAGNOSTICS_ROW_LIMIT;
+                    let listed = rows
+                        .iter()
+                        .take(bilibi_perf::DIAGNOSTICS_ROW_LIMIT)
+                        .map(|row| {
+                            Ok(json!({
+                                "severity": row.severity,
+                                "source": row.source,
+                                "message": row.message,
+                                "count": row.count,
+                                "first_seen": row.first_seen_rfc3339()?,
+                                "last_seen": row.last_seen_rfc3339()?,
+                            }))
+                        })
+                        .collect::<bilibi_database::Result<Vec<_>>>()?;
+                    json!({
+                        "errors": errors,
+                        "warnings": warnings,
+                        "groups": groups,
+                        "truncated": truncated,
+                        "unavailable": unavailable,
+                        "rows": listed,
                     })
                 }
             };

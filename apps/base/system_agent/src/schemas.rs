@@ -138,3 +138,44 @@ pub(crate) fn installation_mode_set_schema() -> Value {
         "additionalProperties": false
     })
 }
+
+pub(crate) fn diagnostics_list_output() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "errors": { "type": "integer", "minimum": 0 },
+            "warnings": { "type": "integer", "minimum": 0 },
+            "groups": { "type": "integer", "minimum": 0 },
+            "truncated": { "type": "boolean" },
+            "unavailable": { "type": "boolean" },
+            "rows": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "severity": { "type": "string", "enum": ["error", "warning"] },
+                        "source": { "type": "string" },
+                        "message": { "type": "string" },
+                        "count": { "type": "integer", "minimum": 0 },
+                        "first_seen": { "type": "string" },
+                        "last_seen": { "type": "string" }
+                    },
+                    "required": ["severity", "source", "message", "count", "first_seen", "last_seen"]
+                }
+            }
+        },
+        "required": ["errors", "warnings", "groups", "truncated", "unavailable", "rows"]
+    })
+}
+
+pub(crate) fn diagnostics_clear_output() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "cleared_groups": { "type": "integer", "minimum": 0 },
+            "cleared_errors": { "type": "integer", "minimum": 0 },
+            "cleared_warnings": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["cleared_groups", "cleared_errors", "cleared_warnings"]
+    })
+}

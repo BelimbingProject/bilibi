@@ -18,6 +18,7 @@ pub(crate) enum Write {
     Locale,
     Instance,
     InstallationMode,
+    DiagnosticsClear,
 }
 
 impl WriteHandler for Write {
@@ -225,6 +226,27 @@ async fn preview(
                 "requires_step_up": mode != before,
             }))
         }
+        Write::DiagnosticsClear => {
+            authorize_operator(client, scope, bilibi_perf::MANAGE).await?;
+            let rows = bound.recorder.read_recorded_diagnostics(client).await?;
+            let errors: i64 = rows
+                .iter()
+                .filter(|row| row.severity == "error")
+                .map(|row| row.count)
+                .sum();
+            let warnings: i64 = rows
+                .iter()
+                .filter(|row| row.severity == "warning")
+                .map(|row| row.count)
+                .sum();
+            let groups = rows.len() as i64;
+            Ok(json!({
+                "recorded_groups": groups,
+                "recorded_errors": errors,
+                "recorded_warnings": warnings,
+                "already_clear": groups == 0,
+            }))
+        }
     }
 }
 
@@ -266,6 +288,14 @@ async fn commit(
                 "mode": after.as_str(),
                 "label": after.label(),
                 "customer_extensions": bound.instances.customer_extensions(),
+            }))
+        }
+        Write::DiagnosticsClear => {
+            let cleared = bound.recorder.clear_diagnostics_in(tx, scope).await?;
+            Ok(json!({
+                "cleared_groups": cleared.groups,
+                "cleared_errors": cleared.errors,
+                "cleared_warnings": cleared.warnings,
             }))
         }
     }
