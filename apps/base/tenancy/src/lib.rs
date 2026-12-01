@@ -330,9 +330,39 @@ pub struct AgentFacet {
     self_report: Option<SelfReport>,
     client_identity: Option<ClientIdentity>,
     browser_session_hash: Option<Vec<u8>>,
-    save_without_asking: bool,
-    save_without_asking_until: Option<std::time::SystemTime>,
-    saved_without_review: bool,
+    permission: AgentPermission,
+    saved_permission: Option<AgentPermission>,
+}
+
+/// The person's permission for one AI connection, ordered from least to most permissive.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum AgentPermission {
+    #[default]
+    Review,
+    SkipReview,
+    Full,
+}
+impl AgentPermission {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Review => "review",
+            Self::SkipReview => "skip_review",
+            Self::Full => "full",
+        }
+    }
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Review => "Ask before saving",
+            Self::SkipReview => "Save without asking",
+            Self::Full => "Full access",
+        }
+    }
+    pub const fn skips_review(self) -> bool {
+        matches!(self, Self::SkipReview | Self::Full)
+    }
+    pub const fn skips_extra_two_factor(self) -> bool {
+        matches!(self, Self::Full)
+    }
 }
 impl AgentFacet {
     pub fn connection(&self) -> i64 {
@@ -356,20 +386,14 @@ impl AgentFacet {
     pub fn browser_session_fingerprint(&self) -> Option<&[u8]> {
         self.browser_session_hash.as_deref()
     }
-    /// Whether the person currently allows this connection to save writes
-    /// without a review card, sealed from the live connection row.
-    pub fn save_without_asking(&self) -> bool {
-        self.save_without_asking
+    /// The live permission sealed from the connection row.
+    pub fn permission(&self) -> AgentPermission {
+        self.permission
     }
-    /// Optional wall-clock end time for "Save without asking me" on this
-    /// connection; `None` means either off or until turned off.
-    pub fn save_without_asking_until(&self) -> Option<std::time::SystemTime> {
-        self.save_without_asking_until
-    }
-    /// Whether this commit ran without a review card under "Save without
-    /// asking me". Recorded as an audit facet; never widens authorization.
-    pub fn saved_without_review(&self) -> bool {
-        self.saved_without_review
+    /// The permission used for a direct AI save. This is audit evidence and
+    /// never widens authorization.
+    pub fn saved_permission(&self) -> Option<AgentPermission> {
+        self.saved_permission
     }
 }
 /// An agent's self-reported `harness/model-version-effort` (ADR 01, "Agent
@@ -548,44 +572,35 @@ impl Scope {
                 client_identity: None,
                 browser_session_hash: browser_session
                     .map(|session| Sha256::digest(session.as_bytes()).to_vec()),
-                save_without_asking: false,
-                save_without_asking_until: None,
-                saved_without_review: false,
+                permission: AgentPermission::Review,
+                saved_permission: None,
             }),
             csrf: uuid::Uuid::new_v4().simple().to_string(),
             ..self
         }
     }
-    /// Seals the connection's live "Save without asking me" standing onto an
-    /// agent scope. Calling with `enabled = false` also clears any
-    /// `saved_without_review` mark. No-op on non-agent scopes.
-    pub fn with_save_without_asking(
-        mut self,
-        enabled: bool,
-        until: Option<std::time::SystemTime>,
-    ) -> Self {
+    /// Seals the connection's live permission onto an agent scope.
+    pub fn with_agent_permission(mut self, permission: AgentPermission) -> Self {
         if let Some(operator) = self.setup.take() {
-            self.setup = Some(Box::new(operator.with_save_without_asking(enabled, until)));
+            self.setup = Some(Box::new(operator.with_agent_permission(permission)));
         }
         if let Some(agent) = &mut self.agent {
-            agent.save_without_asking = enabled;
-            agent.save_without_asking_until = enabled.then_some(until).flatten();
-            if !enabled {
-                agent.saved_without_review = false;
+            agent.permission = permission;
+            if !permission.skips_review() {
+                agent.saved_permission = None;
             }
         }
         self
     }
-    /// Marks this agent commit scope as saving without a review card. Only
-    /// takes effect when the connection's live `save_without_asking` standing
-    /// is active; never grants authority.
+    /// Marks this agent commit scope as a direct save at the connection's live
+    /// permission. Review mode leaves no direct-save mark.
     pub fn saving_without_review(mut self) -> Self {
         if let Some(operator) = self.setup.take() {
             self.setup = Some(Box::new(operator.saving_without_review()));
         }
         if let Some(agent) = &mut self.agent {
-            if agent.save_without_asking {
-                agent.saved_without_review = true;
+            if agent.permission.skips_review() {
+                agent.saved_permission = Some(agent.permission);
             }
         }
         self
@@ -688,7 +703,9 @@ impl Scope {
                 .map(|client| client.0.clone());
             context.agent_connection = Some(agent.connection);
             context.agent_self_report = agent.self_report.as_ref().map(|report| report.0.clone());
-            context.saved_without_review = agent.saved_without_review;
+            context.agent_permission = agent
+                .saved_permission
+                .map(|permission| permission.code().into());
         }
         context
     }

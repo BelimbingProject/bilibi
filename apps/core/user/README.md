@@ -187,7 +187,7 @@ Customer accounts retain their separate portal identity ([ADR 16](../../../docs/
 
 ## Pages
 
-`/settings/profile`, `/settings/password` (`src/web.rs`, `templates/password.html`), `/settings/two-factor` (below) and `/settings/appearance` are the signed-in account's own settings inside the shell, on the settings layout of `base/ui/templates/settings.html` with the typed `bilibi_ui::SettingsTab` (adapted to the shared horizontal tabs). Open **My settings** in the account panel at the bottom of the sidebar to start at Profile. AI connections uses the same layout in `core/agent`. The password page is live: the form submits as the `change-password` event carrying its field values, the state keeps the field errors of the last attempt (`can't be blank`, the password policy, `does not match password`, `is incorrect`), and a success or failure is a flash in the page until dismissed. The route needs a session and no capability; the current password proves the holder inside `change_password`.
+`/settings/profile`, `/settings/password` (`src/web.rs`, `templates/password.html`), `/settings/two-factor` (below) and `/settings/appearance` are the signed-in account's own settings inside the shell, on the settings layout of `base/ui/templates/settings.html` with the typed `bilibi_ui::SettingsTab` (adapted to the shared horizontal tabs). Open **My settings** in the account panel at the bottom of the sidebar to start at Profile. AI Connect uses the same layout in `core/agent`. The password page is live: the form submits as the `change-password` event carrying its field values, the state keeps the field errors of the last attempt (`can't be blank`, the password policy, `does not match password`, `is incorrect`), and a success or failure is a flash in the page until dismissed. The route needs a session and no capability; the current password proves the holder inside `change_password`.
 
 `/settings/profile` (`src/account_ui/profile.rs`) is
 the account's own name, email and landing page. The account is the
@@ -453,7 +453,7 @@ Authorization of the link commands is tenant-scoped (K15).
 | What | This tenant's account | The sign-in's accounts in other tenants |
 |---|---|---|
 | Sessions | Ended and recorded now, except the session that changed it | Marked ended now (they stop signing in at once); the expiry sweep records each tenant's notice |
-| AI connections | Revoked | Revoked, with the same reason (`password_changed` or `password_reset`) |
+| AI Connect apps | Revoked | Revoked, with the same reason (`password_changed` or `password_reset`) |
 | Pending sign-ins | Revoked | Revoked |
 
 - Accounts are the identity's `users` rows that are not deleted; Base Session's `revoke_sign_in` takes them as `(tenant, user)` from Core User and runs every credential revoker for each.
@@ -468,7 +468,7 @@ disposable database after `migrate` (set
 `BILIBI_USER_SIGNING_KEY`). It prints every outcome above and reads the dev
 mailbox to follow the links.
 
-`cargo run -p bilibi-user --example memberships-walkthrough` (set `BILIBI_MEMBERSHIPS_DEMO=disposable`, `APP_ORIGIN` and `BILIBI_MAIL_DIR`) proves invitations and [A password ends every tenant's sessions](#a-password-ends-every-tenants-sessions): with sessions and AI connections in tenants 1 and 2, holder change and mailbox reset end both, while refused holder changes end neither.
+`cargo run -p bilibi-user --example memberships-walkthrough` (set `BILIBI_MEMBERSHIPS_DEMO=disposable`, `APP_ORIGIN` and `BILIBI_MAIL_DIR`) proves invitations and [A password ends every tenant's sessions](#a-password-ends-every-tenants-sessions): with sessions and AI Connect apps in tenants 1 and 2, holder change and mailbox reset end both, while refused holder changes end neither.
 
 ## Saved database queries (C9; pages follow in C10)
 

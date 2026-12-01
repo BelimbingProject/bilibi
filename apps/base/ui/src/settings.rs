@@ -60,7 +60,7 @@ const PAGES: [(SettingsTab, &str, &str, &str); 10] = [
     (
         SettingsTab::AiConnections,
         "settings-nav-ai-connections",
-        "AI connections",
+        "AI Connect",
         "/settings/ai-connections",
     ),
     (

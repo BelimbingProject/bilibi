@@ -1,6 +1,6 @@
 //! `/ai/confirm/{confirm}`: focused standalone browser page where the signed-in
-//! account holder enters one 2FA code to confirm an AI request (turning on
-//! "Save without asking me", or satisfying a Base Step-up check the AI hit).
+//! account holder enters one 2FA code to confirm an AI request (raising a
+//! connection permission, or satisfying a Base Step-up check the AI hit).
 //!
 //! No credential enters the URL. Only the owning signed-in human session while
 //! the connection's browser-session switch stays live may confirm; the AI is
@@ -8,7 +8,7 @@
 //! cancels.
 use crate::{
     confirmations::{valid_confirm_id, Confirmation},
-    web::{html, instant, Instant, Pages},
+    web::{html, Pages},
     OAuthError,
 };
 use askama::Template;
@@ -46,8 +46,9 @@ struct ConfirmView<'a> {
     subtitle: String,
     connections: Html,
     app_name: &'a str,
-    is_auto_save: bool,
-    until: Option<Instant>,
+    is_permission: bool,
+    permission_label: &'a str,
+    permission_consequence: &'static str,
     operation_label: String,
     step_up_tenant_name: Option<&'a str>,
     status: &'a str,
@@ -87,15 +88,13 @@ impl ConfirmPage {
     }
 
     async fn render(&self, db: &Db, scope: &Scope, conf: &Confirmation) -> Result<String> {
-        let display = {
-            let client = db.get().await?;
-            self.pages.display(&**client, scope).await?
-        };
-        let is_auto_save = conf.kind == "save_without_asking";
-        let until = conf
-            .save_without_asking_until
-            .map(|at| instant(&display, "ai-confirm-until".to_owned(), at))
-            .transpose()?;
+        let is_permission = conf.kind == "permission";
+        let permission_label = conf
+            .requested_permission
+            .map_or("", bilibi_tenancy::AgentPermission::label);
+        let permission_consequence = conf
+            .requested_permission
+            .map_or("", crate::save_without_asking_ui::consequence);
         let operation_label = self
             .pages
             .step_up
@@ -105,26 +104,23 @@ impl ConfirmPage {
         let connections = Html::render(&Button {
             id: "ai-confirm-connections",
             href: "/settings/ai-connections",
-            body: Html::text("AI connections"),
+            body: Html::text("AI Connect"),
             ..Button::default()
         })
         .map_err(|_| Error::Internal)?;
         let (title, subtitle) = if !conf.pending() {
             (
-                if is_auto_save {
-                    "Save without asking me request"
+                if is_permission {
+                    "Permission request"
                 } else {
                     "2FA request from AI"
                 },
                 format!("Requested by {}.", conf.app_name),
             )
-        } else if is_auto_save {
+        } else if is_permission {
             (
-                "Allow AI to save without asking?",
-                format!(
-                    "{} asked to save changes right after its dry run without showing a review card first.",
-                    conf.app_name
-                ),
+                "Raise AI Connect permission?",
+                format!("{} asked to use {permission_label}.", conf.app_name),
             )
         } else {
             (
@@ -169,8 +165,8 @@ impl ConfirmPage {
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
                 working: "Checking…",
-                body: Html::text(if is_auto_save {
-                    "Turn on with 2FA"
+                body: Html::text(if is_permission {
+                    "Raise permission with 2FA"
                 } else {
                     "Confirm with 2FA"
                 }),
@@ -185,11 +181,10 @@ impl ConfirmPage {
             (Some(step), Html::EMPTY)
         } else {
             let (heading, detail) = match conf.status.as_str() {
-                "confirmed" if is_auto_save => (
-                    "Save without asking me is on",
+                "confirmed" if is_permission => (
+                    "Permission raised",
                     format!(
-                        "{} can now save changes without a review card, and your 2FA window is open for this connection. Return to {} to continue.",
-                        conf.app_name, conf.app_name
+                        "{} now uses {permission_label}. Return to {} to continue.", conf.app_name, conf.app_name
                     ),
                 ),
                 "confirmed" => (
@@ -217,8 +212,9 @@ impl ConfirmPage {
             subtitle,
             connections,
             app_name: &conf.app_name,
-            is_auto_save,
-            until,
+            is_permission,
+            permission_label,
+            permission_consequence,
             operation_label,
             step_up_tenant_name: conf.step_up_tenant_name.as_deref(),
             status: &conf.status,

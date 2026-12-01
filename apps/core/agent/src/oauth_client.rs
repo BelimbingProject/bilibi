@@ -118,7 +118,7 @@ impl ClientRegistration {
         {
             return Err(OAuthError::InvalidRedirectUri);
         }
-        let name = self.client_name.as_deref().unwrap_or(crate::UNNAMED_APP);
+        let name = self.client_name.as_deref().unwrap_or(crate::DEFAULT_APP);
         let responses: &[&str] = if code { &["code"] } else { &[] };
         if !printable_label(name)
             || self.token_endpoint_auth_method.as_deref().unwrap_or("none") != "none"

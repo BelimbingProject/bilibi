@@ -595,4 +595,4 @@ or starts_with(http.request.uri.path, "/.well-known/")
 Upgrading from a static client list:
 
 - Migration `004-client-registration` deletes the retired `agent_access.oauth_clients` setting, including any client an operator added.
-- Apps configured with `bilibi-claude-code` or `bilibi-codex` keep working on their current grants and refreshes. On their next authorization they must register again; point them at the AI connections prompt.
+- Apps configured with `bilibi-claude-code` or `bilibi-codex` keep working on their current grants and refreshes. On their next authorization they must register again; point them at the AI Connect prompt.

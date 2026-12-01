@@ -1,34 +1,51 @@
-# ADR 37: Per-connection "Save without asking me" and browser 2FA links on AI connections
+# ADR 37: Per-connection AI Connect permissions and browser 2FA links
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted; implemented
-**Agents:** antigravity/gemini-4-neon-high (author), antigravity/claude-opus-5.5-medium (author, live proof fixes)
-**Scope:** AI connection write review, 2FA step-up links and windows, and audit attribution
-**Last Updated:** 2026-11-30
+**Agents:** antigravity/gemini-4-neon-high (author), antigravity/claude-opus-5.5-medium (author, live proof fixes), Codex/gpt-daybreak-blue-latest/high (permissions revision)
+**Scope:** AI Connect write review, AI-specific 2FA, confirmation links and audit attribution
+**Last Updated:** 2026-12-01
 
 ## Decision
 
-Each live AI connection has an explicit **"Save without asking me"** switch (`core_agent_connections.save_without_asking`, with an optional `save_without_asking_until` UTC deadline). Turning it on always requires the account holder's fresh 2FA code through Base Step-up (`core.agent.connection.save_without_asking`, declared `.always()` and never covered by an open window); turning it off takes one click or one AI call (`core.agent.save_without_asking.disable`) with no 2FA. Save without asking me is bound to the tenant where it was turned on: switching the connection to another tenant (`core.agent.tenant.switch`) or returning home clears the setting automatically and cancels pending confirmations, as do switching the connection off, transferring it to another browser session, or revoking it.
+Each live AI Connect app has one permission level:
 
-A person can switch it on either directly in the browser (`/settings/ai-connections` or the status-bar AI panel) or by instructing the AI (`core.agent.save_without_asking.enable` via `plan` and `commit`, accepting only preset `duration` values `1h`, `today`, or `until_off`). Because 2FA codes are time-sensitive and must never be typed into chat, committing `core.agent.save_without_asking.enable` always creates a short-lived browser confirmation (`core_agent_confirmations`, 10-minute lifetime capped at `save_without_asking_until`) and returns a short Bilibi link (`/ai/confirm/{32-char hex}`, carrying no credential, gated to the same signed-in account while the originating connection's browser-session switch remains live). The standalone confirmation page shows only what will happen (connection, end time) and one 2FA code field. Entering a valid code locks and re-verifies the connection and confirmation rows before spending the code, enables the setting, opens the connection's normal sliding 2FA window (default 30 minutes sliding, 6-hour cap, tenant settings `step_up.window_minutes` / `step_up.cap_hours`), and immediately wakes the AI's `core.agent.confirm.status` long-poll.
+| Level | What it does |
+| --- | --- |
+| **Ask before saving** | Opens a review for each write |
+| **Save without asking** | Saves a valid plan directly after the AI reports what it will do |
+| **Full access** | Also skips 2FA checks that exist only because the work came through AI Connect |
 
-The exact same `/ai/confirm/{id}` link pattern serves any `step_up_required` refusal an AI hits on `/mcp` or `/api/v1`: the edge attaches `confirm_id`, `confirm_url` and `status_operation: "core.agent.confirm.status"` to the refusal. When `core.agent.tenant.switch` requires entry 2FA for another tenant, the confirmation stays viewable in the person's current tenant session while recording the target tenant's `(step_up_tenant_id, step_up_user_id)` so confirming opens the connection's 2FA window and single-use fresh check in the target tenant's scope. Confirming the code in Bilibi opens the connection's sliding 2FA window (plus a single-use 5-minute fresh check on `base_step_up_agent_windows` for `Mode::EveryTime` operations) so an entire bulk import runs through one 2FA check without repeated prompts and without pasting codes into chat.
+Actions that always need 2FA still ask for it. The third level does not bypass an operation's ordinary browser 2FA policy.
 
-While "Save without asking me" is on, `hello` and `plan` report `save_without_asking: true` and `save_without_asking_until`. The AI still dry-runs (`plan`) each bounded operation group (`agent_api.plan_max_operations`) and reports what was saved, and commits valid groups with `without_review: true` without opening a `review_entries` card. When the setting is off or expired, `commit` with `without_review: true` fails closed with `review_required` and `settings_url`. Every write committed without a review card under this setting stays audited as AI-made for the signed-in person and carries `saved_without_review = true` on `base_audit_mutations` and `base_audit_actions`, shown as a **Saved without review** facet in Audit Actions, Data Mutations and Record History. A commit is marked reviewed (`CommitReview::ReviewedCard`, `saved_without_review = false`) only when it comes through the server-trusted browser review bridge (`card_call`) for a live pending review or when an `/mcp` commit's `review_id` matches a live pending review's scope and `original_operations`; otherwise `save_without_asking` commits record `saved_without_review = true`.
+New connections start at **Ask before saving**. Switching the app to another tenant or returning it home resets it to that level and cancels pending confirmations. Revoking a connection also resets the level and cancels pending confirmations.
+
+Switching the app off, an expired browser session or temporarily unavailable membership stops the AI from acting but preserves the stored level. The person can still see and lower that level. If the same connection becomes available again, the stored level applies unless the person lowered it. Switching the app off or transferring it to another browser session cancels pending confirmations; a pending, unexpired confirmation checked after its session expires, or submitted while its working membership is unavailable, is cancelled. An agent request made while the working tenant is unavailable is refused without changing the working tenant or stored level.
+
+Raising a level always needs the person's fresh 2FA code on Bilibi's `/ai/confirm/{id}` page. Lowering a level needs no 2FA. A person can change the level on `/settings/ai-connections` or in the status-bar AI panel. The AI can request the same change through `core.agent.permission.set`; a raise returns the short-lived confirmation link and the AI waits with `core.agent.confirm.status`. The code is entered only in Bilibi, never in chat. The confirmation locks and rechecks the connection, live browser-session switch, working tenant and requested level before spending the code.
+
+All roles can choose all three levels. Company-admin caps by role are deferred to [issue #1054](https://github.com/BelimbingProject/bilibi/issues/1054).
+
+`hello` and `plan` report the effective `permission` and `permission_label`. An AI must state that level honestly and never claim a higher one. **Save without asking** and **Full access** permit `commit` with `without_review: true`; **Ask before saving** returns `review_required` and the AI Connect settings URL. A reviewed card stays reviewed at every level.
+
+Every direct AI write remains attributed to the signed-in person and the AI connection. Audit stores the permission code on the mutation and action and shows its plain label in Audit Actions, Data Mutations and Record History.
+
+The same `/ai/confirm/{id}` pattern serves an ordinary `step_up_required` refusal. It records the target tenant and operation, opens the connection's usual step-up window or one-use fresh check, and does not change the app's permission. **Full access** suppresses only checks that exist solely for AI Connect; the target tenant’s sign-in policy and other ordinary step-up policies still apply.
 
 ## Context
 
-[ADR 01](./01-agent-first-operations.md) and [ADR 21](./21-ai-connections-need-live-session-switch.md) make every AI write pass through a human review (`review_entries` or text review). During tenant onboarding, importing 800+ companies through AI review cards creates heavy friction when the account holder intentionally delegates a bulk batch, and pasting time-sensitive 2FA codes into chat causes timeouts and repeated prompts.
+[ADR 01](./01-agent-first-operations.md) and [ADR 21](./21-ai-connections-need-live-session-switch.md) make AI access visible and bound to a person's live browser session. Review cards protect cautious adopters, but forcing them on every write hampers trusted bulk work. Companies also need to cap how much discretion each role can delegate; that control is deferred to issue #1054.
 
 ## Rejected alternatives
 
-- **Letting the AI toggle the bypass without a fresh 2FA code, or accepting 2FA codes in chat for enabling it.** An AI cannot relax its own review boundary on its word alone; the person's fresh 2FA code entered in Bilibi (at `/ai/confirm/{id}` or in browser settings) is the required human proof every time it is turned on.
-- **Carrying "Save without asking me" across tenant switches.** Delegating unreviewed writes in one tenant must not silently authorize unreviewed writes in another tenant; switching tenants clears the setting and requires re-confirmation in the new tenant.
-- **Requiring browser-only clicks on `/settings/ai-connections` with no AI trigger.** Forcing the person to navigate through settings before asking the AI adds friction when a single `/ai/confirm/{id}` 2FA link lets them instruct the AI directly and only enter their 2FA code.
-- **Bypassing operation-level 2FA or audit attribution.** Opening the existing sliding 2FA window on confirmation avoids 2FA spam while respecting tenant policy, and Audit records `saved_without_review` immutably on every direct write.
+- **Letting the AI raise its own level.** A fresh code entered by the person in Bilibi is the human proof for every raise.
+- **Carrying a level across tenant switches.** Permission in one tenant must not silently delegate work in another.
+- **A global company switch.** Trust differs by app and person; a single switch would erase the person's choice.
+- **Bypassing operation-level 2FA.** AI Connect permission changes only AI-specific friction. The operation's normal security policy remains authoritative.
 
 ## Consequences
 
-- Bulk onboarding through AI (`plan` + `commit` in bounded groups) runs end to end without review cards after one 2FA check at `/ai/confirm/{id}` (or browser settings), and one sliding 2FA window covers protected commits throughout the import.
-- The status-bar AI tag turns amber (`AI · Auto-save`) and `/settings/ai-connections` shows an amber badge with the optional end time whenever any connection has the setting active, so the elevated mode is unmistakable and one click away from turning off.
-- Operating contracts are in [Operation contracts](../../../apps/base/agent_api/README.md), [Core Agent](../../../apps/core/agent/README.md), [Step-up](../../../apps/base/step_up/README.md) and [Audit](../../../apps/base/audit/README.md).
+- People can begin with a review for each write and raise trust as they become comfortable.
+- Trusted onboarding and bulk work can run in bounded plan-and-commit groups without review cards.
+- The status bar and AI Connect page show the stored level and whether the app is available, and Audit preserves the level used for every direct write.
+- Operating contracts are in [Agent API](../../../apps/base/agent_api/README.md), [Core Agent](../../../apps/core/agent/README.md), [Step-up](../../../apps/base/step_up/README.md) and [Audit](../../../apps/base/audit/README.md).

@@ -924,7 +924,7 @@ impl Sessions {
     /// window restarts from now, so continued use keeps it open to the cap.
     pub async fn step_up_window(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         window_seconds: i64,
         cap_seconds: i64,
@@ -933,10 +933,14 @@ impl Sessions {
         if window_seconds <= 0 || cap_seconds <= 0 {
             return Err(Error::Invalid);
         }
+        let agent = scope.agent();
+        let fingerprint = agent.and_then(|agent| agent.browser_session_fingerprint());
+        let is_agent = agent.is_some();
+        let idle = self.policy(client).await?.idle_seconds as f64;
         let row = client
             .query_opt(
-                "SELECT stepped_up_at IS NOT NULL, stepped_up_at>now()-make_interval(secs => $5::double precision), step_up_used_at>now()-make_interval(secs => $4::double precision) FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3 AND impersonator_id IS NULL",
-                &[&scope.tenant(), &scope.user(), &scope.csrf, &(window_seconds as f64), &(cap_seconds as f64)],
+                "SELECT stepped_up_at IS NOT NULL, stepped_up_at>now()-make_interval(secs => $5::double precision), step_up_used_at>now()-make_interval(secs => $4::double precision) FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND ((NOT $7 AND csrf=$3) OR ($7 AND sha256(convert_to(id,'UTF8'))=$6)) AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $8::double precision)",
+                &[&scope.tenant(), &scope.user(), &scope.csrf, &(window_seconds as f64), &(cap_seconds as f64), &fingerprint, &is_agent, &idle],
             )
             .await?;
         let window = row.map_or(StepUpWindow::default(), |row| StepUpWindow {
@@ -947,8 +951,8 @@ impl Sessions {
         if extend && window.holds() {
             client
                 .execute(
-                    "UPDATE sessions SET step_up_used_at=now() WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3 AND impersonator_id IS NULL",
-                    &[&scope.tenant(), &scope.user(), &scope.csrf],
+                    "UPDATE sessions SET step_up_used_at=now() WHERE tenant_id=$1 AND user_id=$2 AND ((NOT $5 AND csrf=$3) OR ($5 AND sha256(convert_to(id,'UTF8'))=$4)) AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $6::double precision)",
+                    &[&scope.tenant(), &scope.user(), &scope.csrf, &fingerprint, &is_agent, &idle],
                 )
                 .await?;
         }
@@ -958,17 +962,35 @@ impl Sessions {
     /// `fresh_seconds` that no such action used yet. One check, one action.
     pub async fn spend_fresh_step_up(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         fresh_seconds: i64,
+        consume: bool,
     ) -> Result<bool> {
         if fresh_seconds <= 0 {
             return Err(Error::Invalid);
         }
+        let agent = scope.agent();
+        let fingerprint = agent.and_then(|agent| agent.browser_session_fingerprint());
+        let is_agent = agent.is_some();
+        let idle = self.policy(client).await?.idle_seconds as f64;
+        let statement = if consume {
+            "UPDATE sessions SET step_up_spent_at=now(),step_up_used_at=now() WHERE tenant_id=$1 AND user_id=$2 AND ((NOT $6 AND csrf=$3) OR ($6 AND sha256(convert_to(id,'UTF8'))=$5)) AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $7::double precision) AND stepped_up_at>now()-make_interval(secs => $4::double precision) AND (step_up_spent_at IS NULL OR step_up_spent_at<stepped_up_at) RETURNING 1"
+        } else {
+            "SELECT 1 FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND ((NOT $6 AND csrf=$3) OR ($6 AND sha256(convert_to(id,'UTF8'))=$5)) AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $7::double precision) AND stepped_up_at>now()-make_interval(secs => $4::double precision) AND (step_up_spent_at IS NULL OR step_up_spent_at<stepped_up_at)"
+        };
         Ok(client
             .query_opt(
-                "UPDATE sessions SET step_up_spent_at=now(),step_up_used_at=now() WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3 AND impersonator_id IS NULL AND stepped_up_at>now()-make_interval(secs => $4::double precision) AND (step_up_spent_at IS NULL OR step_up_spent_at<stepped_up_at) RETURNING 1",
-                &[&scope.tenant(), &scope.user(), &scope.csrf, &(fresh_seconds as f64)],
+                statement,
+                &[
+                    &scope.tenant(),
+                    &scope.user(),
+                    &scope.csrf,
+                    &(fresh_seconds as f64),
+                    &fingerprint,
+                    &is_agent,
+                    &idle,
+                ],
             )
             .await?
             .is_some())

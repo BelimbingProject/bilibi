@@ -93,7 +93,7 @@ The web proof of Base Step-up (`apps/base/step_up/README.md`) lives on the sessi
 
 - `step_up(sql, scope)` records a check inside the verifying owner's transaction (Core User's authenticator). It names the session by the sealed scope's CSRF proof, never a token.
 - `step_up_window(client, scope, window, cap, extend)` reads, and with `extend` restarts, the window.
-- `spend_fresh_step_up(client, scope, seconds)` lets one recent check cover one "ask every time" action.
+- `spend_fresh_step_up(client, scope, seconds, consume)` checks one recent proof and spends it when `consume` is true. Full-access agents identify the holding browser session by its sealed fingerprint; its account and live session must still match.
 - An impersonated session is never stepped up.
 - `revoke` also ends the holder's agent step-up windows (`bilibi_step_up::end_agent_windows`).
 

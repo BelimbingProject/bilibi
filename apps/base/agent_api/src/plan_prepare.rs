@@ -90,7 +90,7 @@ impl Plans {
                 && !identity
                     .scope
                     .agent()
-                    .is_some_and(|agent| agent.save_without_asking())
+                    .is_some_and(|agent| agent.permission().skips_review())
             {
                 let instance = Instance::resolve(&self.settings, &tx).await?;
                 return Err(Error::ReviewRequired {
@@ -258,12 +258,17 @@ impl Plans {
                 && !identity
                     .scope
                     .agent()
-                    .is_some_and(|agent| agent.save_without_asking())
+                    .is_some_and(|agent| agent.permission().skips_review())
             {
                 let instance = Instance::resolve(&self.settings, &tx).await?;
                 return Err(Error::ReviewRequired {
                     settings_url: crate::settings_url(&instance),
                 });
+            }
+            if scope.agent().map(|agent| agent.permission())
+                != identity.scope.agent().map(|agent| agent.permission())
+            {
+                return Err(bilibi_database::Error::Conflict.into());
             }
             self.shape(&tx, operations).await?;
             let work_scope = self
@@ -314,7 +319,12 @@ impl Plans {
                 .transaction()
                 .await
                 .map_err(bilibi_database::Error::from)?;
-            self.verified(&tx, scope, authority).await?;
+            let identity = self.verified(&tx, scope, authority).await?;
+            if scope.agent().map(|agent| agent.permission())
+                != identity.scope.agent().map(|agent| agent.permission())
+            {
+                return Err(bilibi_database::Error::Conflict.into());
+            }
             self.shape(&tx, operations).await?;
             let reservations = crate::PreviewReservations::default();
             self.preview_one(
