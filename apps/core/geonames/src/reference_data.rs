@@ -465,15 +465,16 @@ fn publish_cache(
     extracted: Option<(&Path, &Path)>,
 ) -> std::io::Result<()> {
     if let Some(candidate) = candidate {
-        let etag = download::etag_path(destination);
-        remove_cached_file(&etag)?;
         if let Some((_, path)) = extracted {
             remove_cached_file(path)?;
         }
         std::fs::rename(candidate, destination)?;
+        let etag = download::etag_path(destination);
         let candidate_etag = download::etag_path(candidate);
         if candidate_etag.is_file() {
             std::fs::rename(candidate_etag, etag)?;
+        } else {
+            remove_cached_file(&etag)?;
         }
     }
     if let Some((staged, path)) = extracted {
