@@ -2,6 +2,7 @@
 //! and members (staff accounts). Contract: README.md.
 mod access;
 mod facade;
+mod lookup;
 mod members;
 mod operations;
 mod ports;
