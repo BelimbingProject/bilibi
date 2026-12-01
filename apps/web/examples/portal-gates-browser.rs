@@ -169,8 +169,10 @@ impl Page<PortalScope, Error> for GatePages {
         request: PageRequest<'a, PortalScope>,
     ) -> MountFuture<'a, PortalScope, Error> {
         Box::pin(async move {
-            Ok((matches!(request.operation, "recheck" | "credential_overlap"))
-                .then(|| Box::new(GatePageState) as Box<dyn LiveState<PortalScope, Error>>))
+            Ok(
+                (matches!(request.operation, "recheck" | "credential_overlap"))
+                    .then(|| Box::new(GatePageState) as Box<dyn LiveState<PortalScope, Error>>),
+            )
         })
     }
 
@@ -627,7 +629,6 @@ async fn ws_mount_reload(port: u16, host: &str, token: &str, path: &str) -> Resu
         .ok_or(Error::Internal)
 }
 
-
 async fn capture(stage: &str, origin: &str, session: &str) -> Result<()> {
     let driver = std::env::var_os("PORTAL_CHROMIUM_DRIVER").ok_or(Error::Invalid)?;
     let mut command = tokio::process::Command::new("node");
@@ -638,7 +639,10 @@ async fn capture(stage: &str, origin: &str, session: &str) -> Result<()> {
         .env("PORTAL_BROWSER_SESSION", session)
         .kill_on_drop(true);
     let status = command.status().await.map_err(|_| Error::Internal)?;
-    assert!(status.success(), "browser at {stage} stage exited with {status}");
+    assert!(
+        status.success(),
+        "browser at {stage} stage exited with {status}"
+    );
     Ok(())
 }
 
@@ -657,7 +661,10 @@ async fn main() -> Result<std::process::ExitCode> {
     let public_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|_| Error::Internal)?;
-    let public_port = public_listener.local_addr().map_err(|_| Error::Internal)?.port();
+    let public_port = public_listener
+        .local_addr()
+        .map_err(|_| Error::Internal)?
+        .port();
     let public_address = format!("{public_hostname}:{public_port}");
     let public_host = public_address.as_str();
     let (staff_origin, public_origin) = (
@@ -1027,12 +1034,18 @@ async fn main() -> Result<std::process::ExitCode> {
         public_host,
         &customer_token,
         "/portal/redaction/fixed/fixture-only-live-marker",
-    ).await?;
+    )
+    .await?;
     assert!(ws_page_reply(&mut error_socket).await?["redirect"].is_null());
     GATE_READ_FAILS.store(true, Ordering::SeqCst);
-    error_socket.send(Message::Text(
-        json!({"type": "visibility", "hidden": false, "request_id": 2}).to_string().into()
-    )).await.map_err(|_| Error::Internal)?;
+    error_socket
+        .send(Message::Text(
+            json!({"type": "visibility", "hidden": false, "request_id": 2})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|_| Error::Internal)?;
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(Ok(Message::Text(text))) = error_socket.next().await {
             let reply: Value = serde_json::from_str(&text).map_err(|_| Error::Internal)?;
@@ -1042,7 +1055,9 @@ async fn main() -> Result<std::process::ExitCode> {
             }
         }
         Err(Error::Internal)
-    }).await.map_err(|_| Error::Internal)??;
+    })
+    .await
+    .map_err(|_| Error::Internal)??;
     GATE_READ_FAILS.store(false, Ordering::SeqCst);
     println!("ok   gate storage error during live refresh reaches the client as an error");
 

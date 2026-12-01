@@ -308,6 +308,7 @@ NOT_RUN=(
   'apps/core/user|sso-walkthrough|needs a local Keycloak and the browser steps of apps/core/user/sso.md'
   'apps/web|delivery-walkthrough|needs an open customer invitation made in a running instance'
   'apps/web|owner-agent-standing|needs OAuth tokens a person obtains from the running /api/v1 edge'
+  'apps/web|portal-gates-browser|needs PORTAL_CHROMIUM_DRIVER, a Node script that drives Chromium'
   'apps/web|step-up-reference|needs the cookie of a signed-in browser session'
 )
 
