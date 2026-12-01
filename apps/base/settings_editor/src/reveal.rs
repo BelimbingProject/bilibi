@@ -3,15 +3,16 @@
 //! step-up operation on the installation floor, and every attempt is
 //! recorded before plaintext can leave. No audit row, no value.
 use crate::{
+    access::reprove_in_tx,
     form::{self, Field, Plan, Step},
-    SECRET_VIEW,
+    COMPANY_SECRET_CHANGE, SECRET_VIEW,
 };
 use bilibi_audit::{record_action, Attribution};
 use bilibi_authz::{decide, explicitly_granted};
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_settings::{Settings, Target};
 use bilibi_step_up::StepUp;
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{NamedOrganisation, PartyProofs, Scope};
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 
@@ -34,15 +35,20 @@ pub enum Refusal {
 
 /// Presentation only: whether to draw "Show stored value". Reads without a
 /// decision-log row; `reveal` decides again, logged, before acting. An
-/// impersonated session never sees it: step-up never accepts
-/// an operator for the borrowed account.
+/// impersonated session or delegated non-operator never sees it: step-up never
+/// accepts an operator for the borrowed account, and delegated company settings
+/// keep secrets strictly write-only.
 pub async fn available(
-    client: &impl GenericClient,
+    client: &(impl GenericClient + Sync),
     plan: &Plan,
     settings: &Settings,
     scope: &Scope,
+    operator: bool,
+    target: Target,
 ) -> Result<bool> {
-    Ok(settings.encryption_available()
+    Ok(operator
+        && matches!(target, Target::Global)
+        && settings.encryption_available()
         && scope.impersonator().is_none()
         && plan.capabilities.contains(SECRET_VIEW)
         && explicitly_granted(client, scope, SECRET_VIEW).await?)
@@ -50,13 +56,20 @@ pub async fn available(
 
 /// Records a refused attempt that never reached the step-up check, such as a
 /// forged request for a field the page did not offer.
-pub async fn refuse(client: &(impl GenericClient + Sync), scope: &Scope, key: &str) -> Result<()> {
-    audit(client, scope, key, false).await
+pub async fn refuse(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    target: Target,
+    key: &str,
+) -> Result<()> {
+    audit(client, scope, target, key, false).await
 }
 
 pub struct Reveal<'a> {
     pub settings: &'a Settings,
     pub step_up: &'a StepUp,
+    pub operator: bool,
+    pub target: Target,
 }
 impl Reveal<'_> {
     /// The plaintext of `key`'s stored global value, as text for the input.
@@ -68,7 +81,7 @@ impl Reveal<'_> {
         key: &str,
     ) -> std::result::Result<String, Refusal> {
         let result = self.attempt(client, plan, scope, key).await;
-        match audit(client, scope, key, result.is_ok()).await {
+        match audit(client, scope, self.target, key, result.is_ok()).await {
             Ok(()) => result,
             Err(_) => Err(Refusal::AuditUnavailable),
         }
@@ -80,6 +93,14 @@ impl Reveal<'_> {
         scope: &Scope,
         key: &str,
     ) -> std::result::Result<String, Refusal> {
+        if !self.operator
+            || !matches!(self.target, Target::Global)
+            || !crate::access::is_operator_manager(client, scope)
+                .await
+                .unwrap_or(false)
+        {
+            return Err(Refusal::Refused);
+        }
         let granted = scope.impersonator().is_none()
             && decide(client, scope, SECRET_VIEW)
                 .await
@@ -115,13 +136,20 @@ impl Reveal<'_> {
 async fn audit(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
+    target: Target,
     key: &str,
     succeeded: bool,
 ) -> Result<()> {
+    let (scope_type, scope_id) = match target {
+        Target::Global => ("global", Value::Null),
+        Target::Tenant => ("tenant", json!(scope.tenant())),
+        Target::Company(id) => ("company", json!(id.get())),
+        Target::User { .. } => ("user", json!(scope.user())),
+    };
     let payload = json!({
         "setting_key": key.chars().take(255).collect::<String>(),
-        "scope_type": "global",
-        "scope_id": Value::Null,
+        "scope_type": scope_type,
+        "scope_id": scope_id,
         "result": if succeeded { "succeeded" } else { "refused" },
     });
     record_action(
@@ -141,7 +169,12 @@ async fn audit(
 pub struct SecretContext<'a> {
     pub boundary: &'a MutationBoundary,
     pub settings: &'a Settings,
+    pub parties: &'a PartyProofs,
     pub step_up: &'a StepUp,
+    /// Platform operator, as opposed to delegated company staff.
+    pub operator: bool,
+    /// The company being edited, if the target is one.
+    pub company: Option<&'a NamedOrganisation>,
 }
 
 /// Saves or clears one encrypted setting directly from the browser form so
@@ -170,6 +203,15 @@ pub async fn save_secret(
             )
             .await?;
     }
+    if let (false, Target::Company(id), Step::Clear) = (ctx.operator, target, &step) {
+        ctx.step_up
+            .require(
+                scope,
+                COMPANY_SECRET_CHANGE,
+                &format!("company-setting:{}:{}", id.get(), field.key),
+            )
+            .await?;
+    }
     if matches!(step, Step::Skip) {
         return Ok((0, 0));
     }
@@ -181,6 +223,11 @@ pub async fn save_secret(
             scope.mutation_context(format!("settings.{audit_scope}.save")),
         )
         .await?;
+    if let Some(message) =
+        reprove_in_tx(&tx, ctx.settings, ctx.parties, scope, ctx.company, &[field]).await?
+    {
+        return Err(Error::refused(message));
+    }
     let counts = match step {
         Step::Write(value) => {
             ctx.settings

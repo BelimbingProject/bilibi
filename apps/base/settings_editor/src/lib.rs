@@ -1,7 +1,10 @@
 //! The generic settings editor at `/system/settings`. A separate module because the page needs Authz, which
 //! itself depends on Settings: storage stays below Authz, the screen above it.
 //! See `README.md` for the contract and the running proof.
+mod access;
 mod agent;
+mod company_agent;
+mod controls;
 mod form;
 mod image_panel;
 mod operator_agent;
@@ -9,6 +12,8 @@ mod operator_schemas;
 mod reveal;
 mod web;
 
+pub use access::{admit_page, may_open_page};
+pub use company_agent::{COMPANY_LIST, COMPANY_RESTORE, COMPANY_SET};
 pub use image_panel::EMBED as IMAGE_EMBED;
 pub use operator_agent::{
     IMAGE_REMOVE, IMAGE_SET, SETTINGS_RESTORE, SETTING_CLEAR, SETTING_LIST, SETTING_SET,
@@ -39,10 +44,16 @@ pub const TENANT_MANAGE: &str = "base.settings.tenant.manage";
 /// only: a `grant_all` role does not confer it.
 pub const SECRET_VIEW: &str = "base.settings.secret.view";
 pub const TENANT_SECRET_CHANGE: &str = "base.settings_editor.tenant.secret.change";
+pub const COMPANY_SECRET_CHANGE: &str = "base.settings_editor.company.secret.change";
 
 bilibi_step_up::declare!(
     "base/settings_editor",
     bilibi_step_up::Operation::new(TENANT_SECRET_CHANGE, "Change a tenant's secret setting")
+        .always()
+);
+bilibi_step_up::declare!(
+    "base/settings_editor",
+    bilibi_step_up::Operation::new(COMPANY_SECRET_CHANGE, "Change a company's secret setting")
         .always()
 );
 
@@ -154,13 +165,14 @@ inventory::submit! {
         services: &[Service { id: "base/settings_editor.agent", factory: |services| {
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
             let settings: Arc<bilibi_settings::Settings> = services.get("base/settings.store")?;
+            let parties: Arc<bilibi_tenancy::PartyProofs> = services.get("base/tenancy.parties")?;
             let step_up: Arc<bilibi_step_up::StepUp> = services.get(bilibi_step_up::SERVICE)?;
             let images = catalog.entries::<ImageSetting>(IMAGE_SETTINGS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImageSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?;
             let panels = catalog.entries::<ImagePanel>(IMAGE_PANELS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImagePanel>()?))).collect::<bilibi_module_registry::Result<_>>()?;
-            if !agent::bind(settings.clone(), step_up.clone())
+            if !agent::bind(settings.clone(), parties.clone(), step_up.clone())
                 || !operator_agent::bind(
                     settings,
-                    services.get("base/tenancy.parties")?,
+                    parties,
                     step_up,
                     services.get(bilibi_media::SERVICE)?,
                     images,
@@ -192,6 +204,9 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("save_settings", operator_agent::SETTING_SET),
         ("save_settings", operator_agent::SETTING_CLEAR),
         ("restore_defaults", operator_agent::SETTINGS_RESTORE),
+        ("save_settings", company_agent::COMPANY_SET),
+        ("save_settings", company_agent::COMPANY_RESTORE),
+        ("restore_defaults", company_agent::COMPANY_RESTORE),
         ("save_image_setting", operator_agent::IMAGE_SET),
         ("remove_image_setting", operator_agent::IMAGE_REMOVE),
     ],

@@ -1,9 +1,92 @@
-//! The Staff role's boot rules (`Vocabulary::validate_references`): Staff
-//! opens no page under Administration and stays inside Tenant Owner.
-use crate::vocabulary::{invalid, Vocabulary, STAFF_ROLE};
-use bilibi_module_registry::Result;
+//! Reference and Staff-role boot rules (`Vocabulary::validate_references`):
+//! every route/menu/setting capability reference exists with the right
+//! audience, and Staff opens no page under Administration.
+use crate::vocabulary::{invalid, Audience, Vocabulary, STAFF_ROLE};
+use bilibi_module_registry::{Entry, Result};
 
 impl Vocabulary {
+    /// Validate capability references without importing their owners. A typo in
+    /// navigation/route/settings metadata must fail at boot, not hide a page.
+    pub fn validate_references(&self, catalog: &bilibi_module_registry::Catalog) -> Result<()> {
+        use bilibi_module_registry::contributions::{
+            Access, Download, Embed, Route, DOWNLOADS, EMBEDS, ROUTES,
+        };
+        let check = |key: &str| {
+            if self.capabilities.contains_key(key) {
+                Ok(())
+            } else {
+                Err(invalid(format!("undeclared capability reference {key}")))
+            }
+        };
+        // A portal access names a portal capability and a staff access never
+        // does (ADR 16), so a typo cannot open a portal page to staff or a
+        // staff page to customers.
+        let audience = |entry: &Entry, key: &str, portal: bool| {
+            check(key)?;
+            if (self.capabilities[key].definition.audience == Audience::Portal) == portal {
+                Ok(())
+            } else {
+                Err(invalid(format!(
+                    "{} at {}:{} names {key}, which is {} capability",
+                    entry.id,
+                    entry.provenance.source,
+                    entry.provenance.line,
+                    if portal { "not a portal" } else { "a portal" }
+                )))
+            }
+        };
+        let access = |entry: &Entry, value: Access| match value.base() {
+            Access::Capability(key) | Access::OperatorCapability(key) => {
+                audience(entry, key, false)
+            }
+            Access::AnyOf(keys) => keys.iter().try_for_each(|key| audience(entry, key, false)),
+            Access::Portal(key) => audience(entry, key, true),
+            _ => Ok(()),
+        };
+        for entry in catalog.entries::<Route>(ROUTES)? {
+            access(entry, entry.get::<Route>()?.access)?;
+        }
+        for entry in catalog.entries::<Embed>(EMBEDS)? {
+            access(entry, entry.get::<Embed>()?.access)?;
+        }
+        for entry in catalog.entries::<Download>(DOWNLOADS)? {
+            access(entry, entry.get::<Download>()?.access)?;
+        }
+        let menu = bilibi_menu::Menu::from_catalog(catalog)?;
+        for entry in catalog.entries::<bilibi_menu::MenuItem>(bilibi_menu::ITEMS)? {
+            let item = entry.get::<bilibi_menu::MenuItem>()?;
+            let portal = menu.in_portal(item.id);
+            for key in item.requirement.keys() {
+                audience(entry, key, portal)?;
+            }
+        }
+        for entry in catalog.entries::<bilibi_settings::Setting>(bilibi_settings::DEFINITIONS)? {
+            let setting = entry.get::<bilibi_settings::Setting>()?;
+            if let Some(definition) = setting.definition() {
+                if let Some(key) = definition
+                    .editor
+                    .as_ref()
+                    .and_then(|editor| editor.capability)
+                {
+                    check(key)?;
+                }
+            }
+            if let Some(key) = setting.principal_read_capability() {
+                check(key)?;
+            }
+            if let Some(key) = setting.manage_capability() {
+                check(key)?;
+                if self.capabilities[key].definition.audience != Audience::Tenant {
+                    return Err(invalid(format!(
+                        "{} at {}:{} delegates company setting management to {key}, which is not a tenant capability",
+                        entry.id, entry.provenance.source, entry.provenance.line
+                    )));
+                }
+            }
+        }
+        self.validate_staff(catalog, &menu)
+    }
+
     /// Staff never opens a page under Administration: no Staff capability may
     /// be one an Administration menu item, the page it links or a page below
     /// that page's path asks for. Each module adds its own keys to Staff, so

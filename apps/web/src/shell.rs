@@ -374,12 +374,8 @@ async fn context<'a>(
         }
     }
     // Display only and unlogged: the editor and its save authorize for real.
-    let manage_instance = platform_operator
-        && capabilities.contains(bilibi_base::system::INSTANCE_MANAGE)
-        && app
-            .services
-            .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)?
-            .is_core_administrator(db, scope)
+    let special =
+        crate::page_search::special_access(db, app, scope, platform_operator, &capabilities)
             .await?;
     let pages = crate::page_search::pages(
         app,
@@ -389,7 +385,7 @@ async fn context<'a>(
             operator: platform_operator,
             owner,
         },
-        manage_instance,
+        special,
         operator_company_missing,
     );
     let served = app.user.pin_routes();
@@ -453,7 +449,7 @@ async fn context<'a>(
             Html::EMPTY
         },
         instance_status: instance
-            .status(manage_instance)
+            .status(special.manage_instance)
             .map_err(|_| Error::Internal)?,
         instance_title: instance.label,
         listen_address: if instance.role == bilibi_base::system::Role::Dev {

@@ -117,9 +117,15 @@ pub(crate) async fn plan_for_target(
     target: Target,
 ) -> bilibi_agent_api::Result<Plan> {
     authorize_target(bound, client, scope, target).await?;
-    crate::form::plan(client, &bound.settings, scope, target)
-        .await
-        .map_err(Into::into)
+    crate::form::plan(
+        client,
+        &bound.settings,
+        scope,
+        target,
+        crate::form::Mode::Operator,
+    )
+    .await
+    .map_err(Into::into)
 }
 
 pub(crate) async fn require_setting_step_up(
