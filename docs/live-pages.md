@@ -269,13 +269,7 @@ variants.
 
 ## Server-declared panels and background updates
 
-`LiveState::panels` returns up to 32 unique `PanelSpec`s: stable HTML element ID,
-contributed embed ID and owner-supplied path/query arguments. Live embeds use a
-`PageService<Scope, Error>` service and implement mount; their render body must
-contain the root element named by the panel ID. The owner must validate the
-embed's subject arguments on every update. Shell embeds use the same contract; Web
-renders them into the shell with `Page::render` and mounts them with
-`Page::mount` (`apps/web/src/shell.rs`, `live.rs`).
+`LiveState::panels` returns up to 32 unique `PanelSpec`s (`PanelSpec::MAX_PER_PAGE`), each with a stable HTML element ID, a contributed embed ID and owner-supplied path and query arguments. Live embeds implement `Page::mount` using `PageService<Scope, Error>` for staff or `PageService<PortalScope, Error>` for the customer portal. The rendered fragment must contain the root element named by the panel ID. The owner must validate the embed's subject arguments on every update. Shell embeds use the same contract. Web renders them into the shell with `Page::render` and mounts them with `Page::mount` (`apps/web/src/shell.rs`, `live.rs`).
 
 On record pages, render `bilibi_ui::LivePanelStack` with the rendered sections as `parts` and only the bottom-stack `PanelSpec::id` values as `panel_ids`, both in display order. Render each panel target once. Use `bilibi_ui::LivePanelAnchor` for header History and other standalone targets. Keep the page header and host dialogs outside the stack.
 
@@ -283,12 +277,7 @@ Each bottom-stack provider renders its own card without an outer margin. The wid
 
 Give each conditional host section a stable ID on its outer element so inserting or removing it keeps neighbouring panels in place during a parent refresh. The shared anchor puts `data-live-ignore` on the keyed `<id>-slot` wrapper and leaves the inner `<id>` target available for fragment patches.
 
-Each instance owns separate state, even for the same embed/service. An unchanged
-spec preserves that state across parent refresh; a changed or removed spec drops
-it. Parent-route access and panel access are rechecked before panel events and
-background callbacks. A panel refusal removes its state and sensitive HTML while
-retaining an empty DOM anchor, leaving the parent and siblings usable. A restored
-permission can mount it again during a parent refresh.
+Each instance owns separate state, even for the same embed or service. An unchanged spec preserves that state across a parent refresh. A changed or removed spec drops it. Web checks each panel's access on mount and refresh. It rechecks both the parent route and panel access before panel events and background callbacks. A panel refusal removes its state and sensitive HTML while retaining an empty DOM anchor, leaving the parent and siblings usable. A restored permission can mount it again during a parent refresh.
 
 An embedded list can override `LiveState::query_prefix` with its `ListSpec.param_prefix` (a stable namespace ending in `_`) and return `ListState::to_params()` as `LiveBody.query`. Web replaces only that namespace, preserving the page and sibling panels' keys. Prefixes must not overlap, and a page cannot return panel-owned keys. Web sends `Params` before a new panel's first render and on history restoration; replace only `ListState`, retaining mounted columns and the subject from `PanelSpec.path`. Ordinary parent refreshes send `Refresh`. Shell panels cannot own query keys. Empty prefixes keep local-only state. Prefer `omit_defaults` for embedded lists so an untouched sibling adds no defaults to the address. The `users_` list state works without making the parent depend on discovered owners.
 

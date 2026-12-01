@@ -1445,7 +1445,7 @@ impl<S: Side> Session<S> {
         scope: &S::Context,
     ) -> Result<Vec<Value>> {
         let specs = self.page.as_ref().ok_or(Error::Invalid)?.state.panels();
-        if specs.len() > 32 {
+        if specs.len() > PanelSpec::MAX_PER_PAGE {
             return Err(Error::Invalid);
         }
         let mut ids = std::collections::HashSet::new();

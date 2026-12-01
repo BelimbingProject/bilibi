@@ -25,9 +25,15 @@ The [capability rename migration](migrations/009-capability-rename.sql) updates 
 
 The walkthrough opens the staff page, saves and reopens the setup form, and verifies that public sign-in remains reachable on the configured hostname. [Site-boundary walkthrough](../../web/examples/site-boundary-walkthrough.rs)
 
-## Welcome notice
+## Welcome notice and home embeds
 
-The signed-in home page renders `core.portal.welcome_notice` through [Base Templates](../../base/templates/README.md#word-a-portal-notice). The customer's own company or tenant can choose the language and publish wording through the template operations. The text can name the portal and the customer's sign-in address. Administrators inspect, preview and restore published wording on **Administration → Customisations**.
+The signed-in home page (`/portal`) is a live page that renders `core.portal.welcome_notice` through [Base Templates](../../base/templates/README.md#word-a-portal-notice) alongside contributed `portal.home` embeds. The customer's own company or tenant can choose the language and publish wording through the template operations. The text can name the portal and the customer's sign-in address. Administrators inspect, preview and restore published wording on **Administration → Customisations**.
+
+- To add a panel to Core Portal’s `/portal` route, contribute an `Embed` with `EmbedContext::Portal`, the `portal.home` slot and an `Access::Portal(...)` capability. Core Portal shows only panels the signed-in customer can access and orders them by contribution ID.
+- Startup rejects a composition if the total number of `portal.home` contributions exceeds the [live page panel limit](../../../docs/live-pages.md#server-declared-panels-and-background-updates). The limit applies before any customer access checks.
+- Admitted embeds mount as live panels inside `LivePanelStack` below the welcome card. Use the anchor ID supplied as `panel` in `PanelSpec.path` for the root element of the fragment.
+
+See the [portal home walkthrough](../../web/examples/portal-reference.rs) for a working provider.
 
 ## Invitations
 

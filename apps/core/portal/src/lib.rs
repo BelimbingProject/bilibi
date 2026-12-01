@@ -183,6 +183,7 @@ inventory::submit! {
             Service { id: PORTAL_PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<PortalScope, bilibi_database::Error>(Arc::new(portal::Pages {
                 access: services.get(SERVICE)?,
                 users: services.get("core/user.accounts")?,
+                home_panels: portal::home_panels()?,
             })))) },
         ],
     }
