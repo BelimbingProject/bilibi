@@ -23,7 +23,10 @@ use bilibi_ui::{
     download::{
         Download as FileDownload, DownloadFuture, DownloadRequest, DownloadService, FileBody,
     },
-    page::{Page, PageBody, PageFuture, PageRequest, PageService},
+    page::{
+        LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
+        PageFuture, PageRequest, PageService,
+    },
     Card, Header, Html,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -37,7 +40,10 @@ use std::{
     time::Duration,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+use tokio_tungstenite::{
+    tungstenite::{client::IntoClientRequest, Message},
+    MaybeTlsStream, WebSocketStream,
+};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -49,6 +55,7 @@ const FIRST_PATH: &str = "/portal/onboarding-first";
 const SECOND_PATH: &str = "/portal/onboarding-first/second";
 const PROTECTED_PATH: &str = "/portal/onboarding-first/protected";
 const FACTOR_PROMPT: &str = "/portal/security-key/confirm";
+const RECHECK_PATH: &str = "/portal/gate-recheck";
 const FACTOR_SETUP: &str = "/portal/security-key/setup";
 const BEARER_PAGE: &str = "/portal/gate-fixture/{token}";
 const BEARER_FILE: &str = "/portal/gate-fixture/{token}/file";
@@ -149,6 +156,16 @@ impl Provider for FixtureFactor {
 
 struct GatePages;
 impl Page<PortalScope, Error> for GatePages {
+    fn mount<'a>(
+        &'a self,
+        request: PageRequest<'a, PortalScope>,
+    ) -> MountFuture<'a, PortalScope, Error> {
+        Box::pin(async move {
+            Ok((request.operation == "recheck")
+                .then(|| Box::new(GatePageState) as Box<dyn LiveState<PortalScope, Error>>))
+        })
+    }
+
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "first" => "Onboarding step 1",
@@ -182,6 +199,26 @@ impl Page<PortalScope, Error> for GatePages {
                 html: body.as_str().to_owned(),
                 live: false,
                 title: None,
+            })
+        })
+    }
+}
+
+struct GatePageState;
+
+impl LiveState<PortalScope, Error> for GatePageState {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, PortalScope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            if matches!(request.input, LiveInput::Event(_)) {
+                FIRST_REQUIRED.store(true, Ordering::SeqCst);
+                return Err(Error::StepUpRequired {
+                    operation: STEP_UP,
+                    reason: "window_expired",
+                });
+            }
+            Ok(LiveBody {
+                html: Html::text("Onboarding recheck fixture").as_str().to_owned(),
+                ..LiveBody::default()
             })
         })
     }
@@ -255,6 +292,20 @@ inventory::submit! { Contribution::new(ROUTES, "portal_gates.factor_prompt", pro
 inventory::submit! { Contribution::new(ROUTES, "portal_gates.factor_setup", provenance!(), &Route {
     company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: FACTOR_SETUP, service: PAGES, operation: "factor_setup",
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
+inventory::submit! { Contribution::new(ROUTES, "portal_gates.factor_setup_write", provenance!(), &Route {
+    company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Post, path: FACTOR_SETUP, service: PAGES, operation: "unrelated_write",
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
+inventory::submit! { Contribution::new(DOWNLOADS, "portal_gates.factor_setup_sibling", provenance!(), &Download {
+    path: "/portal/security-key/{report}", service: FILES, operation: "unrelated_download",
+    access: Access::Portal(PORTAL_ACCOUNT),
+}) }
+inventory::submit! { Contribution::new(ROUTES, "portal_gates.recheck", provenance!(), &Route {
+    company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: RECHECK_PATH, service: PAGES, operation: "recheck",
     access: Access::Portal(PORTAL_ACCOUNT), framed: false,
 }) }
 inventory::submit! { Contribution::new(ROUTES, "portal_gates.bearer_page", provenance!(), &Route {
@@ -449,7 +500,7 @@ async fn http_req(
     path: &str,
     cookie: Option<(&str, &str)>,
     body: Option<&str>,
-    origin: Option<&str>,
+    write: Option<(&str, &str)>,
 ) -> Result<(u16, Option<String>, String)> {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
@@ -462,8 +513,8 @@ async fn http_req(
     if body.is_some() {
         req.push_str("Content-Type: application/x-www-form-urlencoded\r\n");
     }
-    if let Some(origin) = origin {
-        req.push_str(&format!("Origin: {origin}\r\n"));
+    if let Some((origin, csrf)) = write {
+        req.push_str(&format!("Origin: {origin}\r\nX-CSRF-Token: {csrf}\r\n"));
     }
     if let Some((name, token)) = cookie {
         req.push_str(&format!("Cookie: {name}={token}\r\n"));
@@ -495,7 +546,9 @@ async fn http_req(
     Ok((status, location, body.to_owned()))
 }
 
-async fn ws_mount_reload(port: u16, host: &str, token: &str, path: &str) -> Result<String> {
+type PortalSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn ws_mount(port: u16, host: &str, token: &str, path: &str) -> Result<PortalSocket> {
     let mut req = format!("ws://127.0.0.1:{port}/portal/live")
         .into_client_request()
         .map_err(|_| Error::Internal)?;
@@ -524,20 +577,31 @@ async fn ws_mount_reload(port: u16, host: &str, token: &str, path: &str) -> Resu
         ))
         .await
         .map_err(|_| Error::Internal)?;
-    let reply = tokio::time::timeout(Duration::from_secs(5), async {
+    Ok(socket)
+}
+
+async fn ws_page_reply(socket: &mut PortalSocket) -> Result<Value> {
+    tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(Ok(Message::Text(text))) = socket.next().await {
             let msg: Value = serde_json::from_str(&text).map_err(|_| Error::Internal)?;
-            if msg.get("type").and_then(Value::as_str) == Some("page") {
-                if let Some(redirect) = msg.get("redirect").and_then(Value::as_str) {
-                    return Ok(redirect.to_owned());
-                }
+            match msg["type"].as_str() {
+                Some("page") => return Ok(msg),
+                Some("error") => return Err(Error::Internal),
+                _ => {}
             }
         }
         Err(Error::Internal)
     })
     .await
-    .map_err(|_| Error::Internal)??;
-    Ok(reply)
+    .map_err(|_| Error::Internal)?
+}
+
+async fn ws_mount_reload(port: u16, host: &str, token: &str, path: &str) -> Result<String> {
+    let mut socket = ws_mount(port, host, token, path).await?;
+    ws_page_reply(&mut socket).await?["redirect"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or(Error::Internal)
 }
 
 #[tokio::main]
@@ -694,6 +758,10 @@ async fn main() -> Result<std::process::ExitCode> {
             "/portal/onboarding-first?return=%2Fportal%2FSIGN-IN%2Freport",
         ),
         (
+            "/portal/security-key/%73etup",
+            "/portal/onboarding-first?return=%2Fportal%2Fsecurity-key%2F%2573etup",
+        ),
+        (
             SECOND_PATH,
             "/portal/onboarding-first?return=%2Fportal%2Fonboarding-first%2Fsecond",
         ),
@@ -769,6 +837,17 @@ async fn main() -> Result<std::process::ExitCode> {
         status, 200,
         "the chooser's factor setup opens during onboarding"
     );
+    let (status, _, _) = http_req(
+        public_port,
+        public_host,
+        "POST",
+        FACTOR_SETUP,
+        Some((CUSTOMER_COOKIE, &customer_token)),
+        Some(""),
+        Some((&public_origin, &customer_csrf)),
+    )
+    .await?;
+    assert_eq!(status, 403, "an unrelated write at a factor path is gated");
     println!("ok   gate route, 2FA and credential recovery stay reachable");
 
     // 4. Live socket mount on a gated page reloads into the gate.
@@ -867,6 +946,37 @@ async fn main() -> Result<std::process::ExitCode> {
     );
     println!("ok   all portal routes open once gates complete");
 
+    let (status, _, _) = http_req(
+        public_port,
+        public_host,
+        "GET",
+        "/portal/security-key/%73etup",
+        Some((CUSTOMER_COOKIE, &customer_token)),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        status, 200,
+        "the encoded address serves the download after onboarding"
+    );
+    let mut socket = ws_mount(public_port, public_host, &customer_token, RECHECK_PATH).await?;
+    assert!(ws_page_reply(&mut socket).await?["redirect"].is_null());
+    socket
+        .send(Message::Text(
+            json!({"type": "event", "request_id": 2, "payload": {"type": "require_step_up"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|_| Error::Internal)?;
+    let response = ws_page_reply(&mut socket).await?;
+    assert_eq!(
+        response["redirect"], "/portal/onboarding-first?return=%2Fportal%2Fgate-recheck",
+        "onboarding becomes mandatory during the action before its step-up recheck",
+    );
+    println!("ok   live step-up recheck preserves the onboarding reload");
+
     // 7. Sign-out works even while gates are required again.
     FIRST_REQUIRED.store(true, Ordering::SeqCst);
     let (status, loc, _) = http_req(
@@ -876,7 +986,7 @@ async fn main() -> Result<std::process::ExitCode> {
         "/portal/sign-out",
         Some((CUSTOMER_COOKIE, &customer_token)),
         Some(&format!("csrf={customer_csrf}")),
-        Some(&public_origin),
+        Some((&public_origin, &customer_csrf)),
     )
     .await?;
     assert_eq!(status, 303);

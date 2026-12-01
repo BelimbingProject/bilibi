@@ -195,7 +195,8 @@ impl App {
             bilibi_portal::portal_gates(services.catalog()?)?.into();
         let portal_factor_routes: Arc<[&'static str]> = step_up.portal_factor_routes()?.into();
         for &path in portal_factor_routes.iter() {
-            if path.contains('{')
+            if !path.starts_with("/portal/")
+                || path.contains('{')
                 || !routes.portal.iter().any(|bound| {
                     let route = bound.route;
                     route.method == bilibi_module_registry::contributions::Method::Get

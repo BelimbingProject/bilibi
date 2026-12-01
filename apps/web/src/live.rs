@@ -247,7 +247,7 @@ pub trait Side: Send + Sync + 'static {
     fn admit(
         db: &Db,
         app: &App,
-        access: Access,
+        route: &Route,
         token: &str,
         path: &str,
         address: &str,
@@ -305,13 +305,13 @@ impl Side for Staff {
     async fn admit(
         db: &Db,
         app: &App,
-        access: Access,
+        route: &Route,
         token: &str,
         _path: &str,
         _address: &str,
     ) -> Result<Gate<Scope>> {
         Ok(
-            match routes::admit(db, app, access, Some(token), None).await? {
+            match routes::admit(db, app, route.access, Some(token), None).await? {
                 routes::Admission::Admitted(scope) => Gate::Open(scope),
                 routes::Admission::StepUp(_) => Gate::StepUp,
             },
@@ -853,15 +853,13 @@ impl<S: Side> Session<S> {
         true
     }
     async fn scope(&mut self, db: &Db, app: &App, token: &str) -> Result<S::Context> {
-        let page = self.page.as_ref().ok_or(Error::Invalid)?;
+        let route = self.page_route.ok_or(Error::Invalid)?;
         let path = self.path.clone();
         let address = self.step_up.as_ref().map_or_else(
             || params::address(&self.path, &self.query),
             |gate| gate.return_to.clone(),
         );
-        let scope = self
-            .admit(db, app, page.access, token, &path, address)
-            .await?;
+        let scope = self.admit(db, app, route, token, &path, address).await?;
         self.bound(scope)
     }
     /// A page route's access for this socket. A step-up the session owes
@@ -872,12 +870,12 @@ impl<S: Side> Session<S> {
         &mut self,
         db: &Db,
         app: &App,
-        access: bilibi_module_registry::contributions::Access,
+        route: &Route,
         token: &str,
         path: &str,
         address: String,
     ) -> Result<S::Context> {
-        let admission = S::admit(db, app, access, token, path, &address).await;
+        let admission = S::admit(db, app, route, token, path, &address).await;
         match admission {
             Err(Error::Unauthorized) => {
                 // Unlike a page-owned refusal, an ended session must leave the
@@ -944,7 +942,7 @@ impl<S: Side> Session<S> {
             .admit(
                 db,
                 app,
-                bound.route.access,
+                bound.route,
                 token,
                 &path,
                 params::address(&path, &query),
@@ -1059,7 +1057,7 @@ impl<S: Side> Session<S> {
             .admit(
                 db,
                 app,
-                bound.route.access,
+                bound.route,
                 token,
                 path,
                 params::address(path, &self.query),
@@ -1069,9 +1067,6 @@ impl<S: Side> Session<S> {
         self.path = path.to_owned();
         self.route = bound.route.path.to_owned();
         self.page_route = Some(bound.route);
-        if let Some(page) = &mut self.page {
-            page.access = bound.route.access;
-        }
         Ok(Some((bound.params, scope)))
     }
     /// Mounts each shell embed the actor may see, once per socket, and drops
@@ -1552,7 +1547,7 @@ impl<S: Side> Session<S> {
                         bilibi_module_registry::server_log!(
                             Error,
                             "error: live panel {id} on {} failed: {error:?}",
-                            self.path
+                            crate::redacted(&app.credential_paths, &self.path)
                         );
                     }
                     self.panels.remove(&id);
@@ -2314,15 +2309,11 @@ pub async fn run<S: Side>(
         if result.is_err() {
             session.sent.clear();
         }
-        if session.stale || matches!(&result, Err(Error::Unauthorized)) {
-            reload(&mut socket, &session.path).await;
-            break;
-        }
         // An owner's facade asked for step-up during this event: the
         // browser confirms (or enrolls) and comes back to this address, where
         // the person repeats the action. Nothing acted.
         if let Err(Error::StepUpRequired { reason, .. }) = &result {
-            if *reason != "impersonating" {
+            if !session.stale && *reason != "impersonating" {
                 if let Some((destination, return_to)) = session.prompt(db, &app, &token).await {
                     if let Ok((path, query)) = routes::local_address(&destination) {
                         result = session
@@ -2341,6 +2332,11 @@ pub async fn run<S: Side>(
                 }
             }
         }
+        if session.stale || matches!(&result, Err(Error::Unauthorized)) {
+            drop(unit);
+            reload(&mut socket, &session.path).await;
+            break;
+        }
         let (mut messages, close) = match result {
             Ok(messages) => (messages, false),
             Err(error) => {
@@ -2348,15 +2344,19 @@ pub async fn run<S: Side>(
                     bilibi_module_registry::server_log!(
                         Error,
                         "error: live {target} event on {} failed: {error:?}",
-                        session.path
+                        crate::redacted(&app.credential_paths, &session.path)
                     );
                 }
                 let panel = target != "page" && target != "shell";
                 let clear = fatal(&error);
                 let parent_denied =
                     session.page.is_some() && session.scope(db, &app, &token).await.is_err();
-                let close =
-                    clear && (!panel || parent_denied || matches!(error, Error::Unauthorized));
+                if session.stale {
+                    drop(unit);
+                    reload(&mut socket, &session.path).await;
+                    break;
+                }
+                let close = clear && (!panel || parent_denied);
                 if panel && clear {
                     session.panels.remove(&target);
                     session.shell.remove(&target);

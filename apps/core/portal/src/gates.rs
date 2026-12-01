@@ -210,9 +210,6 @@ pub async fn evaluate_portal_gates(
     request_path: &str,
     return_to: Option<&str>,
 ) -> DbResult<Option<String>> {
-    if gates.is_empty() || is_exempt_portal_path(request_path) {
-        return Ok(None);
-    }
     for gate in gates {
         if request_path == gate.path {
             // Earlier gates already ran and passed; do not let a later gate

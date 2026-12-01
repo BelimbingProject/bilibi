@@ -17,7 +17,7 @@ use axum::{
 use bilibi_base::menu;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
-use bilibi_module_registry::contributions::{Access, Method};
+use bilibi_module_registry::contributions::{Access, Download, Method, Route};
 use bilibi_tenancy::PortalScope;
 use bilibi_ui::{
     download::DownloadRequest, page::PageRequest, Html, PortalDocument, PortalLayout, PortalLink,
@@ -64,17 +64,33 @@ pub(crate) async fn session(db: &Db, app: &App, credential: &str) -> Result<Port
     Ok(portal)
 }
 
+enum Handler<'a> {
+    Page(&'a Route),
+    Download(&'a Download),
+}
+
 async fn admit(
     db: &Db,
     app: &App,
-    access: Access,
+    handler: Handler<'_>,
     portal: &PortalScope,
     path: &str,
     address: &str,
     http: bool,
 ) -> Result<Admission> {
+    let (access, factor) = match handler {
+        Handler::Page(route) => (
+            route.access,
+            route.method == Method::Get
+                && (matches!(
+                    route.path,
+                    bilibi_portal::TWO_FACTOR_PATH | bilibi_portal::CONFIRM_PATH
+                ) || app.portal_factor_routes.contains(&route.path)),
+        ),
+        Handler::Download(download) => (download.access, false),
+    };
     let key = check_access(db, app, access, portal).await?;
-    let destination = if app.portal_gates.is_empty() || is_factor_route(app, path) {
+    let destination = if app.portal_gates.is_empty() || factor {
         None
     } else {
         let return_path = address.split_once('?').map_or(address, |(path, _)| path);
@@ -105,18 +121,6 @@ async fn admit(
     } else {
         Ok(Admission::StepUp)
     }
-}
-
-fn is_factor_route(app: &App, path: &str) -> bool {
-    let declared = &app.portal_factor_routes;
-    if path.contains('%') && !declared.is_empty() {
-        let decoded = path
-            .split('/')
-            .map(routes::decode_segment)
-            .collect::<Result<Vec<_>>>();
-        return decoded.is_ok_and(|segments| declared.contains(&segments.join("/").as_str()));
-    }
-    declared.contains(&path)
 }
 
 async fn check_access(
@@ -183,7 +187,7 @@ async fn step_up_page(
         admit(
             db,
             app,
-            prompt.route.access,
+            Handler::Page(prompt.route),
             portal,
             prompt_path,
             &destination,
@@ -271,14 +275,14 @@ impl live::Side for Portal {
     async fn admit(
         db: &Db,
         app: &App,
-        access: Access,
+        route: &Route,
         token: &str,
         path: &str,
         address: &str,
     ) -> Result<live::Gate<PortalScope>> {
         let portal = session(db, app, token).await?;
         Ok(
-            match admit(db, app, access, &portal, path, address, false).await? {
+            match admit(db, app, Handler::Page(route), &portal, path, address, false).await? {
                 Admission::Admitted => live::Gate::Open(Some(portal)),
                 Admission::StepUp => live::Gate::StepUp,
                 Admission::Onboarding(destination) => live::Gate::Reload(destination),
@@ -421,7 +425,7 @@ pub async fn dispatch(
     match admit(
         db,
         &app,
-        bound.route.access,
+        Handler::Page(bound.route),
         &portal,
         uri.path(),
         return_to,
@@ -731,7 +735,7 @@ pub async fn download(
     match admit(
         db,
         &app,
-        bound.download.access,
+        Handler::Download(bound.download),
         &portal,
         uri.path(),
         return_to,
