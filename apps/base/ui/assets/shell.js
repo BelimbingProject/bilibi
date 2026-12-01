@@ -57,10 +57,50 @@
       this.root = shell.el;
       this.pending = false;
       this.openPanelId = null;
+      this.tenantInitial = null;
+      this.tenantKeyboardPending = false;
       this.onClick = (event) => this.click(event);
       this.onKey = (event) => this.key(event);
       this.onInput = (event) => { if (event.target.matches('[data-company-filter]')) this.filterCompanies(event.target); };
-      this.onChange = (event) => { if (event.target.matches('#app-tenant-choice')) this.submitTenant(event.target.form); };
+      this.onPointerDown = (event) => {
+        if (event.target.matches('#app-tenant-choice')) this.tenantKeyboardPending = false;
+      };
+      this.onFocusIn = (event) => {
+        if (event.target.matches('#app-tenant-choice')) {
+          this.tenantInitial = event.target.value;
+          this.tenantKeyboardPending = false;
+        }
+      };
+      this.onFocusOut = (event) => {
+        if (!event.target.matches('#app-tenant-choice')) return;
+        const pending = this.tenantKeyboardPending;
+        const initial = this.tenantInitial;
+        this.tenantKeyboardPending = false;
+        this.tenantInitial = null;
+        if (pending && initial !== null && event.target.value !== initial) {
+          this.submitTenant(event.target.form);
+        }
+      };
+      this.onTenantKey = (event) => {
+        if (!event.target.matches('#app-tenant-choice')) return;
+        if (['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+          if (this.tenantInitial === null) this.tenantInitial = event.target.value;
+          this.tenantKeyboardPending = true;
+        } else if (event.key === 'Enter') {
+          this.tenantKeyboardPending = false;
+          if (this.tenantInitial !== null && event.target.value !== this.tenantInitial) {
+            event.preventDefault();
+            this.submitTenant(event.target.form);
+          }
+        } else if (event.key === 'Escape' && this.tenantKeyboardPending) {
+          if (this.tenantInitial !== null) event.target.value = this.tenantInitial;
+          this.tenantKeyboardPending = false;
+        }
+      };
+      this.onChange = (event) => {
+        if (!event.target.matches('#app-tenant-choice') || this.tenantKeyboardPending) return;
+        this.submitTenant(event.target.form);
+      };
       this.onSubmit = (event) => {
         if (event.target.matches('#app-company-form')) this.submitCompany(event.target);
         else if (event.target.matches('#app-tenant')) this.updateTenantReturn(event.target);
@@ -68,6 +108,10 @@
       document.addEventListener('click', this.onClick);
       document.addEventListener('keydown', this.onKey);
       this.root.addEventListener('input', this.onInput);
+      this.root.addEventListener('pointerdown', this.onPointerDown);
+      this.root.addEventListener('focusin', this.onFocusIn);
+      this.root.addEventListener('focusout', this.onFocusOut);
+      this.root.addEventListener('keydown', this.onTenantKey);
       this.root.addEventListener('change', this.onChange);
       this.root.addEventListener('submit', this.onSubmit);
       this.apply();
@@ -79,6 +123,10 @@
       document.removeEventListener('click', this.onClick);
       document.removeEventListener('keydown', this.onKey);
       this.root.removeEventListener('input', this.onInput);
+      this.root.removeEventListener('pointerdown', this.onPointerDown);
+      this.root.removeEventListener('focusin', this.onFocusIn);
+      this.root.removeEventListener('focusout', this.onFocusOut);
+      this.root.removeEventListener('keydown', this.onTenantKey);
       this.root.removeEventListener('change', this.onChange);
       this.root.removeEventListener('submit', this.onSubmit);
     }
