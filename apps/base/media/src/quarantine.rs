@@ -19,6 +19,7 @@ use bilibi_tenancy::{ReadClient, Scope};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+pub use crate::web::PATH;
 pub const VIEW: &str = "admin.media.quarantine.view";
 pub const MANAGE: &str = "admin.media.quarantine.manage";
 /// The system principal purged bytes are removed as. Media holds [`REMOVE`]
@@ -191,6 +192,35 @@ fn containing(text: &str) -> Option<String> {
 }
 
 impl Media {
+    /// The tenant's live staff accounts holding [`MANAGE`], at most
+    /// `bilibi_notifications::MAX_RECIPIENTS`: whom another module tells about
+    /// a file held from use. A customer never manages quarantine (ADR 16),
+    /// whatever its grants say. Reads on the caller's transaction.
+    pub async fn quarantine_managers(
+        &self,
+        tx: &MutationTransaction<'_>,
+        tenant: i64,
+    ) -> Result<Vec<i64>> {
+        let limit = i64::try_from(bilibi_notifications::MAX_RECIPIENTS).unwrap_or(500);
+        let holders = bilibi_authz::holders(tx.sql(), tenant, MANAGE, limit).await?;
+        let mut staff = Vec::new();
+        for user in holders {
+            if staff.contains(&user) {
+                continue;
+            }
+            if let Ok(account) = self
+                .authentication
+                .authenticate(tx.sql(), tenant, user, String::new())
+                .await
+            {
+                if account.actor().kind() == bilibi_tenancy::AccountKind::Staff {
+                    staff.push(user);
+                }
+            }
+        }
+        Ok(staff)
+    }
+
     /// This tenant's stored files in the query's states whose name contains
     /// its search, newest first, within its window, and how many match, up
     /// to [`LIST_CAP`]. A file whose contents a purge removed is listed only

@@ -10,11 +10,11 @@ use crate::{Revision, ScanStatus, WriteResult, REVISION_RECORD};
 use bilibi_authz::SystemScope;
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_media::{QUARANTINE_MANAGE, QUARANTINE_PATH};
+use bilibi_media::QUARANTINE_PATH;
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_notifications::{Notice, MAX_RECIPIENTS};
+use bilibi_notifications::Notice;
 use bilibi_queue::{EndingBinding, HandlerBinding, Worker, ENDINGS, HANDLERS, WORKERS};
-use bilibi_tenancy::{AccountKind, Scope};
+use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
 pub(crate) const PRINCIPAL: &str = "document-scanner";
@@ -196,33 +196,21 @@ impl Store<'_> {
         Ok(())
     }
 
-    /// The tenant's live staff accounts holding Media's quarantine manage
-    /// capability, less those already told as uploader or document manager
-    /// (`told`). A customer never manages quarantine (ADR 16), whatever its
-    /// grants say. Reads on the settlement's own connection.
+    /// The tenant's live staff quarantine managers (Media's rule), less
+    /// those already told as uploader or document manager (`told`). Reads on
+    /// the settlement's own connection.
     async fn quarantine_managers(
         &self,
         tx: &MutationTransaction<'_>,
         tenant: i64,
         told: &[i64],
     ) -> Result<Vec<i64>> {
-        let limit = i64::try_from(MAX_RECIPIENTS).unwrap_or(500);
-        let holders = bilibi_authz::holders(tx.sql(), tenant, QUARANTINE_MANAGE, limit).await?;
-        let mut staff = Vec::new();
-        for user in holders {
-            if told.contains(&user) || staff.contains(&user) {
-                continue;
-            }
-            if let Ok(account) = self
-                .authentication
-                .authenticate(tx.sql(), tenant, user, String::new())
-                .await
-            {
-                if account.actor().kind() == AccountKind::Staff {
-                    staff.push(user);
-                }
-            }
-        }
+        let mut staff = match self.media.quarantine_managers(tx, tenant).await {
+            Ok(staff) => staff,
+            Err(bilibi_media::Error::Database(error)) => return Err(error),
+            Err(error) => return Err(Error::Refused(format!("Media managers: {error}"))),
+        };
+        staff.retain(|user| !told.contains(user));
         self.notifications.eligible(tx, &staff).await
     }
 }

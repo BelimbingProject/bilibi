@@ -485,7 +485,6 @@ impl Documents {
             artifacts: &self.artifacts,
             queue: &self.queue,
             media: &self.media,
-            authentication: &self.authentication,
         }
     }
 
