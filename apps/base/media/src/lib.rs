@@ -33,7 +33,7 @@ pub use attachments::{
 pub use owner::{Subject, SubjectAction, SubjectOwner, Subjects, SUBJECTS};
 pub use quarantine::{
     QuarantinePage, QuarantineQuery, QuarantinedFile, ScanCounts, LIST_CAP as QUARANTINE_LIST_CAP,
-    MANAGE as QUARANTINE_MANAGE, VIEW as QUARANTINE_VIEW,
+    MANAGE as QUARANTINE_MANAGE, PATH as QUARANTINE_PATH, VIEW as QUARANTINE_VIEW,
 };
 pub use reconcile::{MissingFile, Reconciliation};
 pub use response::{Delivery, FileStream, StreamFile};

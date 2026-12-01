@@ -10,6 +10,7 @@ use crate::{Revision, ScanStatus, WriteResult, REVISION_RECORD};
 use bilibi_authz::SystemScope;
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_media::QUARANTINE_PATH;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::Notice;
 use bilibi_queue::{EndingBinding, HandlerBinding, Worker, ENDINGS, HANDLERS, WORKERS};
@@ -143,7 +144,12 @@ impl Store<'_> {
             ).await?.iter().map(|row| row.get::<_, i64>(0))
         );
         let recipients = self.notifications.eligible(tx, &recipients).await?;
-        if recipients.is_empty() {
+        let administrators = if matches!(state, ScanStatus::Failed | ScanStatus::Unscanned) {
+            self.quarantine_managers(tx, tenant, &recipients).await?
+        } else {
+            Vec::new()
+        };
+        if recipients.is_empty() && administrators.is_empty() {
             return Ok(());
         }
         let (title, body) = match state {
@@ -172,11 +178,40 @@ impl Store<'_> {
         let notice = Notice::new(title)
             .kind("core.document.scan")
             .body(body)
-            .url(crate::web::path(revision.document_id))
             .icon("document-text");
-        self.notifications
-            .notify(tx, scope, &recipients, &notice)
-            .await
+        if !recipients.is_empty() {
+            let notice = notice.clone().url(crate::web::path(revision.document_id));
+            self.notifications
+                .notify(tx, scope, &recipients, &notice)
+                .await?;
+        }
+        if !administrators.is_empty() {
+            let notice = notice
+                .body(format!("{body} Review it on the Malware scan page."))
+                .url(QUARANTINE_PATH);
+            self.notifications
+                .notify(tx, scope, &administrators, &notice)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The tenant's live staff quarantine managers (Media's rule), less
+    /// those already told as uploader or document manager (`told`). Reads on
+    /// the settlement's own connection.
+    async fn quarantine_managers(
+        &self,
+        tx: &MutationTransaction<'_>,
+        tenant: i64,
+        told: &[i64],
+    ) -> Result<Vec<i64>> {
+        let mut staff = match self.media.quarantine_managers(tx, tenant).await {
+            Ok(staff) => staff,
+            Err(bilibi_media::Error::Database(error)) => return Err(error),
+            Err(error) => return Err(Error::Refused(format!("Media managers: {error}"))),
+        };
+        staff.retain(|user| !told.contains(user));
+        self.notifications.eligible(tx, &staff).await
     }
 }
 pub(crate) struct ScanJob {
