@@ -65,7 +65,6 @@ input[type=checkbox] { width:16px; height:16px; accent-color:var(--action); }
 input[aria-invalid=true],textarea[aria-invalid=true],select[aria-invalid=true] { border-color:var(--danger); }
 textarea { resize:vertical; }
 #banner { padding:12px; border-left:5px solid var(--info); background:var(--info-surface); color:var(--info-ink); }
-#banner.production { border-color:var(--danger); background:var(--danger-surface); color:var(--danger-ink); }
 #banner.staging { border-color:var(--warning); background:var(--warning-surface); color:var(--warning-ink); }
 .identity { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-weight:700; font-size:14px; }
 .role { border:1px solid currentColor; border-radius:4px; font-size:11px; padding:2px 6px; text-transform:uppercase; letter-spacing:.05em; }
@@ -350,8 +349,11 @@ function newRow(input={},operation=state.data.operation) {
 }
 function banner(instance) {
   state.data.instance=clone(instance);
+  const prod=instance.production||instance.environment==='production';
+  $('banner').hidden=prod;
+  if(prod)return;
   $('instance').textContent=instance.label;$('role').textContent=instance.role;$('origin').textContent=instance.origin;$('notice').textContent=instance.notice;
-  $('banner').className=instance.production||instance.environment==='production'?'production':instance.environment==='staging'?'staging':'';
+  $('banner').className=instance.environment==='staging'?'staging':'';
 }
 async function opened(answer) {
   if(state.data||state.cancelled)return; // A host replay must never reset a completed or cancelled review.

@@ -1513,13 +1513,6 @@ impl View {
         } else {
             Html::text(&title)
         };
-        if matches!(review.kind, Kind::Install | Kind::Go)
-            && instance.role == bilibi_system::Role::Production
-        {
-            if let Some(first) = warnings.first_mut() {
-                first.0 = StatusKind::Error;
-            }
-        }
         let warnings: Vec<Html> = warnings
             .into_iter()
             .enumerate()

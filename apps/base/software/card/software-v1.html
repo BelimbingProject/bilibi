@@ -234,8 +234,13 @@ const ROLE_MESSAGE = {
   staging: 'Test copy. Changes here do not affect production.',
 };
 function banner(instance) {
+  const box = document.getElementById('banner');
+  if (instance.role === 'production') {
+    box.replaceChildren();
+    return;
+  }
   const tone = instance.colour || 'info';
-  document.getElementById('banner').replaceChildren(el('div', { class: 'banner', data: { tone }, id: 'instance-banner' }, [
+  box.replaceChildren(el('div', { class: 'banner', data: { tone }, id: 'instance-banner' }, [
     el('span', { class: 'role', text: ROLE_WORD[instance.role] || instance.role }),
     el('span', { class: 'label', text: instance.label }),
     ROLE_MESSAGE[instance.role] ? el('span', { class: 'message', text: ROLE_MESSAGE[instance.role] }) : null,
@@ -538,7 +543,7 @@ async function review(key, input, verb) {
     ...['auto', 'ask'].map((mode) => el('label', { class: 'row' }, [el('input', { type: 'radio', name: 'switch', value: mode, checked: state.switchMode === mode, onchange: () => { state.switchMode = mode; input.switch = mode; review(key, input, verb); } }), mode === 'auto' ? 'switch to it at once' : 'copy it now, ask me before the pause'])),
   ]) : null;
   const productionNote = instance().role === 'production' && key !== 'base.software.cancel'
-    ? alertBox('danger', 'This changes Production. Pick a quiet time: it pauses for about ' + plural(facts.pause_minutes || 1, 'minute') + '.', 'production-note') : null;
+    ? alertBox('warning', 'Pick a quiet time: this server pauses for about ' + plural(facts.pause_minutes || 1, 'minute') + '.', 'production-note') : null;
   show(
     el('h1', { text: verb + '?' }),
     instanceLine({ role: inst.environment || instance().role, label: inst.label || instance().label, colour: instance().colour }),
