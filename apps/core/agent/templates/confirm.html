@@ -12,9 +12,9 @@
 {% call ui::fact(title="Permissions", id="ai-confirm-permission") %}{{ permission_label }}{% endcall %}
 {% else %}
 {% call ui::fact(title="Action", id="ai-confirm-operation") %}{{ operation_label }}{% endcall %}
+{% endif %}
 {% if let Some(tenant_name) = step_up_tenant_name %}
 {% call ui::fact(title="Tenant", id="ai-confirm-tenant") %}{{ tenant_name }}{% endcall %}
-{% endif %}
 {% endif %}
 {% endcall %}
 {% if is_permission %}

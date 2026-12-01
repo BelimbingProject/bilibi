@@ -152,16 +152,19 @@ impl AgentAccess {
         }
         let cancelled = cancel_pending_kind_in(sql, connection.id, "permission", None).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
+        let (working_tenant, working_user) = connection
+            .acting
+            .unwrap_or((connection.tenant, connection.user));
         let row = sql
             .query_one(
-                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,expires_at) VALUES($1,$2,$3,$2,$3,$4,$5,$6,$7,'permission',$8,'code_required',$9,now()+make_interval(secs => $10::double precision)) RETURNING expires_at",
+                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,expires_at) VALUES($1,$2,$3,$4,$5,$6,$2,$3,$7,'permission',$8,'code_required',$9,now()+make_interval(secs => $10::double precision)) RETURNING expires_at",
                 &[
                     &id,
-                    &scope.tenant(),
-                    &scope.user(),
-                    &connection.id,
                     &connection.tenant,
                     &connection.user,
+                    &working_tenant,
+                    &working_user,
+                    &connection.id,
                     &session,
                     &STEP_UP_PERMISSION,
                     &requested.code(),
@@ -287,7 +290,7 @@ impl AgentAccess {
             let client = db.get().await?;
             let row = client
                 .query_opt(
-                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.connection_tenant_id,c.connection_user_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND c.tenant_id=$2 AND c.user_id=$3 AND c.connection_id=$4",
+                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.connection_tenant_id,c.connection_user_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND ((c.tenant_id=$2 AND c.user_id=$3) OR (c.kind='permission' AND c.tenant_id=c.connection_tenant_id AND c.user_id=c.connection_user_id)) AND c.connection_id=$4",
                     &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
                 )
                 .await?
@@ -597,8 +600,10 @@ impl AgentAccess {
 
         let working_tenant: i64 = conn.get::<_, Option<i64>>(2).unwrap_or(conn_tenant);
         let working_user: i64 = conn.get::<_, Option<i64>>(3).unwrap_or(conn_user);
-        let working_admitted = ((working_tenant, working_user) == (tenant, user)
-            || (conn_tenant, conn_user) == (tenant, user))
+        let working_admitted = (kind != "permission"
+            || (working_tenant, working_user) == (step_up_tenant, step_up_user))
+            && ((working_tenant, working_user) == (tenant, user)
+                || (conn_tenant, conn_user) == (tenant, user))
             && (working_tenant == conn_tenant
                 || self
                     .sessions
@@ -618,11 +623,7 @@ impl AgentAccess {
             return self.load_confirmation(db, scope, id).await;
         }
 
-        let proof_account = if kind == "permission" {
-            (working_tenant, working_user)
-        } else {
-            (step_up_tenant, step_up_user)
-        };
+        let proof_account = (step_up_tenant, step_up_user);
         let presenting = if proof_account != (tenant, user) {
             let (proof_tenant, proof_user) = proof_account;
             let admitted = if proof_tenant == conn_tenant {

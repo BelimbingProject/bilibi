@@ -237,7 +237,7 @@ impl AiStatus {
         let enabled = connections.iter().any(|connection| connection.enabled);
         let any_direct_save = connections
             .iter()
-            .any(|connection| connection.permission != "Review & approve");
+            .any(|connection| connection.enabled && connection.permission != "Review & approve");
         let tag_title = if !own_account {
             "AI apps are connected from your own account".to_owned()
         } else if any_direct_save {
