@@ -6,14 +6,11 @@
 //! their name, one outside it keeps `User <id>` rather than leaking a name
 //! across the boundary. Sorting the user column sorts `user_id`, not names.
 //!
-//! Terminating confirms through the shared dialog: the request holds the
-//! listed session whose consequence the dialog states, and `terminate` acts on
-//! that held session, never on a client-supplied id. Rows are keyed by a
-//! digest of the session id, so the bearer token never reaches the operator's
-//! DOM. The caller's own session is refused before any dialog opens; its
-//! control is never rendered, so only a forged event gets there. Every command
-//! re-asks Authz (`authorize_operator`, logged) before it acts; a refusal is a
-//! flash, never a page-clearing error.
+//! The shared dialog holds the listed session it describes. On confirmation,
+//! the page passes that session's key to `SessionWriter`, which re-authorizes
+//! the write and resolves the target. The key is a digest of the stored ID,
+//! so the bearer token stays out of the operator's DOM. The page refuses the
+//! caller's own session before opening a dialog.
 use crate::{
     client_name, contributions::PATH, ListQuery, OwnSummary, SessionWriteError, SessionWriter,
     Sessions, SortBy, Summary, LIST, MANAGE, OWN_SIGN_OUT, OWN_SIGN_OUT_OTHERS, PAGE_SIZES,

@@ -734,9 +734,9 @@ impl Sessions {
             .await?
             .get(0))
     }
-    /// One bounded page of payload-free metadata, platform-global like
-    /// `count`. Search matches the address or the user agent; every other
-    /// value is validated before SQL and no identifier comes from the caller.
+    /// One bounded page of payload-free metadata for active sessions,
+    /// platform-global like `count`. Search matches the address, place or
+    /// user agent. SQL identifiers come from the list definition.
     pub async fn list(
         &self,
         client: &(impl GenericClient + Sync),

@@ -4,7 +4,7 @@
 
 **Not for:** cookies, tokens or a sessions table of your own.
 
-`base/session.sessions` (`Sessions` in `src/lib.rs`) owns the durable session store: authentication of the opaque cookie token, the account and operator lists, termination commands, the termination broadcast, the session-ended notice seam, and the scheduled sweep. The account page (`/settings/sessions`), the operator page (`/system/sessions`), and the dashboard stats panel (`session.dashboard-stats`) are implemented by [`SessionPages`](src/agent.rs) and mounted by [`base/session_agent`](../session_agent/README.md), which connects them to shared AI Connect operation contracts via [`SessionWriter`](src/agent.rs).
+`base/session.sessions` (`Sessions` in `src/lib.rs`) owns the durable session store: authentication of the opaque cookie token, the account and operator lists, termination commands, the termination broadcast, the session-ended notice seam, and the scheduled sweep. For page hosting and AI Connect operation contracts, see [`base/session_agent`](../session_agent/README.md).
 
 ## Authentication authority
 
@@ -19,7 +19,7 @@ A tenant-SSO authority admits only its recorded tenant. Core User starts a targe
 **A session row stores only the SHA-256 of its cookie token, in lowercase hex (`session_id(token)`), never the token.** Whoever reads `sessions` (the SQL console, a backup, a replica, a slow-query log) cannot use a row to sign in.
 
 - Methods that take a `token` hash it once: `check`, `check_portal`, `activity`, `activity_portal`, `hold`, `switch`, `describe`, `delete`, the session `revoke` and `revoke_sign_in` keep, and `announce_tenant_switch`.
-- Methods that take an `id` take the stored digest, as listed rows carry it: `terminate`, `terminate_own`, `is_live`, `announce` and `Terminated::id`. The host hashes a socket's cookie once to match announcements.
+- Methods that take an `id` take the stored digest, as listed rows carry it: `terminate_maybe_current`, `terminate_own`, `is_live`, `announce` and `Terminated::id`. The host hashes a socket's cookie once to match announcements.
 - A module that writes a session row itself (Core User's sign-in and tenant switch) stores `session_id(token)`. The `sessions_id_digest` check (migration `009-token-digest`) refuses anything else; that migration also ended every earlier session.
 - The session hash Tenancy seals, and SSO's `user_external_sessions.session_hash`, is the token's SHA-256, which is `decode(sessions.id, 'hex')`.
 - The SQL console refuses a query that names `sessions` (`apps/base/audit/README.md`), and the Database Tables pages mask `id` and `csrf`.
@@ -99,27 +99,19 @@ The web proof of Base Step-up (`apps/base/step_up/README.md`) lives on the sessi
 
 ## Listing
 
-`/system/sessions` needs the platform operator identity and
-`admin.system.session.list`; terminating needs `admin.system.session.manage`
-too. The contributed system roles `auditor` and `system_viewer` list sessions.
-The list is platform-global, like `count`, because the store is not
-tenant-owned; it reads only metadata and never a payload. A session marked ended (below) is left out of both. Each row names its
-user through `base/principal_directory`: a user in the operator's tenant shows
-their name, one outside it shows `User <id>`, so no name crosses a tenant
-boundary. The user column sorts by `user_id`. Search matches the IP address, place or
-user agent recorded once at sign-in by `describe` (the host passes the proxy's
-`X-Forwarded-For`/`X-Real-IP` and `User-Agent`; a direct connection records no
-address). `sessions.signed_in_at` records admission time and has the same retention as the session row. `describe` also appends the sign-in (time, address, place, user agent and its device label) to `session_sign_ins`, keyed by tenant and user, which `previous_sign_in` reads for the latest sign-in before the current session; it survives sign-out, expiry and "sign out everywhere else", and the expiry sweep deletes rows older than 90 days. The UI says "No earlier sign-in on record" when none is found. Rows and termination requests are keyed by a digest of the session id (`Summary::key`), never by the bearer token.
+`/system/sessions` needs the platform operator identity and `admin.system.session.list`. Terminating a session needs `admin.system.session.manage` too. The contributed system roles `auditor` and `system_viewer` list sessions.
 
-The dashboard entry `base-dashboard-session-stats` (embed `session.dashboard-stats`,
-slot `dashboard.sessions`) shows the open count, reading only while
-`admin.system.session.list` is effective and otherwise an em dash.
+The platform-global list and `count` read only metadata for active sessions. Ended sessions and those past the idle or absolute expiry are excluded even before the sweep runs. Each row names its user through `base/principal_directory`. A user in the operator's tenant shows their name, and a user outside it shows `User <id>`, so no name crosses a tenant boundary. The user column sorts by `user_id`. Search matches the IP address, place or user agent recorded once at sign-in by `describe` (the host passes the proxy's `X-Forwarded-For`/`X-Real-IP` and `User-Agent`, and a direct connection records no address). Rows and termination requests use a digest of the stored session ID (`Summary::key`), which keeps the bearer token out of both.
+
+`sessions.signed_in_at` records admission time and has the same retention as the session row. `describe` also appends the sign-in (time, address, place, user agent and device label) to `session_sign_ins`, keyed by tenant and user. `previous_sign_in` reads the latest sign-in before the current session. This history survives sign-out, expiry and "sign out everywhere else", and the expiry sweep deletes rows older than 90 days. The UI says "No earlier sign-in on record" when none is found.
+
+The dashboard entry `base-dashboard-session-stats` (embed `session.dashboard-stats`, slot `dashboard.sessions`) shows the active count while `admin.system.session.list` is effective and an em dash otherwise.
 
 ## Your sessions
 
 `/settings/sessions` lists only the signed-in person's active staff sessions. Each row shows the device label derived from the user agent, IP address, rough place when one was recorded, sign-in time, last activity and whether it is this device. The account popup shows the previous sign-in from `session_sign_ins` (time, device, IP address and place), or "No earlier sign-in on record".
 
-An impersonating operator, portal customer, or system or setup-operator scope cannot open the page, read `own_sessions`, or end own sessions. A staff member's own AI connection shares `own_sessions`, `terminate_own`, and `terminate_others` through `base/session_agent`. A row command sends only `OwnSummary::key`; the mounted page keeps the stored id, and the mutation locks and deletes only a row with the sealed scope's tenant and user. Both the browser page and an agent scope identify the live browser session (`browser_session_fingerprint()` for AI connections), so that holder session has no sign-out command and **Sign out everywhere else** keeps it signed in.
+An impersonating operator, portal customer, system principal or setup operator cannot open the page, read `own_sessions`, or end own sessions. A row command sends only `OwnSummary::key`. The mutation locks and deletes only a row matching the tenant and user from the sealed scope. The current session has no sign-out command. **Sign out everywhere else** ends the account's other active sessions and keeps the current browser signed in.
 
 ## New-device sign-in email
 
@@ -141,7 +133,9 @@ An impersonating operator, portal customer, or system or setup-operator scope ca
 
 ## Ending a session
 
-`terminate_maybe_current(tx, id, current)` is the operator command: the caller's own session is refused before any row is read (`Termination::CurrentSession`) and expired sessions are left to the sweep. The delete is an audited mutation recording whose session ended and from where (the payload is marked redacted; the token is never written), and the termination is announced after the commit. `terminate_own` and `terminate_others` are the account commands: both re-bind every target to the sealed tenant and user, audit each ended session and keep the current session. `end_tenant(tx, tenant)` ends every session of one tenant inside the caller's transaction (Core Tenant's suspend operation, which holds the platform capability): each ended session is an audited change without its token, and every open page of it is told after the commit. `delete(tx, scope, token)` is logout, in the caller's transaction: the holder's own session, with no session audit row (the transaction's action row and the notice's event row remain). `revoke(tx, user, keep)` (`keep` the token of a session to leave open) runs inside an owner's mutation transaction, invokes every registered factor revocation hook and delegated-credential revoker, and returns the ended ids for `announce` after that commit, so a rolled-back credential change signs nobody out or disconnects an app. `revoke_sign_in(tx, user, elsewhere, keep)` is `revoke` for a credential the portable identity's memberships share (the holder's password change or mailbox reset): `elsewhere` lists the identity's accounts in other tenants as `(tenant, user)`, and each gets the delegated-credential revokers, loses its agent step-up windows and has its sessions marked ended, so the sweep records that tenant's notice. Customer administrators have no shared-credential write. Each delegated revoker receives a `RevocationAccount` carrying a `CredentialRevocationReason` taken from the transaction's action; unknown actions map to account changed.
+`terminate_maybe_current(tx, id, current)` is the operator command. If `id` matches `current`, it returns `Termination::CurrentSession` before reading the target row. The command leaves expired sessions to the sweep. It audits whose session ended and from where, marks the payload as redacted, and announces the termination after commit. `terminate_own` and `terminate_others` both re-bind every target to the sealed tenant and user and audit each ended session. All three methods take the optional stored session ID to protect as `current`. Use [`Sessions::current_id`](src/agent.rs) to resolve it from the sealed scope.
+
+`end_tenant(tx, tenant)` ends every session of one tenant inside the caller's transaction (Core Tenant's suspend operation, which holds the platform capability): each ended session is an audited change without its token, and every open page of it is told after the commit. `delete(tx, scope, token)` is logout, in the caller's transaction: the holder's own session, with no session audit row (the transaction's action row and the notice's event row remain). `revoke(tx, user, keep)` (`keep` the token of a session to leave open) runs inside an owner's mutation transaction, invokes every registered factor revocation hook and delegated-credential revoker, and returns the ended ids for `announce` after that commit, so a rolled-back credential change signs nobody out or disconnects an app. `revoke_sign_in(tx, user, elsewhere, keep)` is `revoke` for a credential the portable identity's memberships share (the holder's password change or mailbox reset): `elsewhere` lists the identity's accounts in other tenants as `(tenant, user)`, and each gets the delegated-credential revokers, loses its agent step-up windows and has its sessions marked ended, so the sweep records that tenant's notice. Customer administrators have no shared-credential write. Each delegated revoker receives a `RevocationAccount` carrying a `CredentialRevocationReason` taken from the transaction's action; unknown actions map to account changed.
 
 `subscribe_terminations()` is the broadcast the host consumes: every live
 socket subscribes once (`apps/web/src/live.rs`) and, when its own session is

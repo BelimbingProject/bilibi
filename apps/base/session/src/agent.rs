@@ -100,11 +100,10 @@ pub(crate) fn own_access(scope: &Scope) -> Result<()> {
 }
 
 impl Sessions {
-    /// Returns the stored digest ID of the caller's own live browser session
-    /// when the scope carries browser session provenance (either a browser
-    /// request or an AI agent scope carrying its holder session fingerprint),
-    /// or `None` for principal or setup-operator scopes that have no current
-    /// browser session.
+    /// Resolves the stored browser session ID to protect during sign-out.
+    /// An AI connection uses the sealed holder fingerprint, which still
+    /// identifies the holder when the agent acts in another membership.
+    /// Returns `None` for scopes without browser session provenance.
     pub async fn current_id(
         &self,
         client: &impl GenericClient,

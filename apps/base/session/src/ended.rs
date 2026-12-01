@@ -419,9 +419,9 @@ impl Sessions {
         Ok(Termination::Terminated)
     }
 
-    /// The account holder ends every own session except the one making the
-    /// request (or all own sessions when `current` is `None`). Each ended
-    /// session is a separate audited change; the account gets one notice for all of them.
+    /// Ends every active session for the account, preserving the session
+    /// named by `current` when supplied. Each ended session is audited
+    /// separately, and the account gets one notice for all of them.
     pub async fn terminate_others(
         &self,
         tx: &mut MutationTransaction<'_>,

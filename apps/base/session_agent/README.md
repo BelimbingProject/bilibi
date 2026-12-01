@@ -4,20 +4,24 @@
 
 **Not for:** cookie verification, step-up windows, or session storage (use `base/session`).
 
-[`base/session`](../session/README.md) sits below `base/agent_api` (`base/agent_api` depends on `base/session`), so `base/session_agent` sits one layer above both and wires `SessionPages` and `SessionWriter` through `PageContracts`. Browser confirmations and MCP/API calls invoke the exact same session lookup, authorization, termination, audit, and `core/user.session_ended` notice rules inside one `MutationBoundary` transaction.
+Because `base/agent_api` depends on [`base/session`](../session/README.md), `base/session_agent.pages` mounts `SessionPages` and connects `SessionWriter` to `PageContracts`. Each confirmed browser or AI Connect write uses the same operation contract and runs in one `MutationBoundary` transaction. See [Ending a session](../session/README.md#ending-a-session) for the audit and notice rules.
 
-| Operation | Access | Owner call | Scope |
-|---|---|---|---|
-| `base.session_agent.session.list` (read) | `admin.system.session.list` (+ Core Operator) | `Sessions::list` | Platform-global metadata (foreign users stay `User <id>`) |
-| `base.session_agent.session.terminate` | `admin.system.session.list` and `admin.system.session.manage` (+ Core Operator) | `Sessions::terminate_maybe_current` | Refuses caller's current browser session (or AI connection's holder session) |
-| `base.session_agent.own.list` (read) | Signed-in staff (not impersonating/portal/setup) | `Sessions::own_sessions` | Signed-in user's own active staff sessions |
-| `base.session_agent.own.sign_out` | Signed-in staff (not impersonating/portal/setup) | `Sessions::terminate_own` | One other session belonging to signed-in user |
-| `base.session_agent.own.sign_out_others` | Signed-in staff (not impersonating/portal/setup) | `Sessions::terminate_others` | All other own sessions (keeps current browser or AI holder session) |
+The operations follow the [operator listing and termination rules](../session/README.md#listing) and the [staff self-service rules](../session/README.md#your-sessions). An AI connection protects the browser session that holds it.
+
+| Operation | Use |
+|---|---|
+| `base.session_agent.session.list` | List active sessions across the installation |
+| `base.session_agent.session.terminate` | End one session using the key from the operator list |
+| `base.session_agent.own.list` | List your active staff sessions |
+| `base.session_agent.own.sign_out` | Sign out one of your other sessions using the key from your list |
+| `base.session_agent.own.sign_out_others` | Sign out all your other active sessions |
+
+The AI Connect preview counts other sessions at preview time. The write signs out every other session active when it runs, and the receipt reports how many it ended.
 
 ## Running proof
 
-On a migrated disposable PostgreSQL database seeded with `BILIBI_ENV=development cargo run -p bilibi-web --locked -- seed-production`:
+Use the walkthrough runner with a disposable PostgreSQL database.
 
 ```sh
-BILIBI_DISPOSABLE_SESSION_AGENT_DEMO=yes cargo run -p bilibi-session-agent --example session-agent-walkthrough --locked
+bash scripts/run-walkthroughs.sh session-agent
 ```
