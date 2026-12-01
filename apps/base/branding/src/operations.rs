@@ -298,7 +298,7 @@ fn review(before: &Stored, after: &Stored, logo_was_active: bool, summary: &str)
     if !unchanged {
         plan.insert(
             "shown_on".into(),
-            json!("staff sign-in, the top bar, tab titles and the email sender name"),
+            json!("staff sign-in, the sidebar, tab titles and the email sender name"),
         );
     }
     json!({
@@ -479,11 +479,11 @@ const fn provenance(line: u32) -> Provenance {
 inventory::submit! { Contribution::new(DEFINITIONS, "base/branding.agent", provenance(line!()), &Definitions {
     operations: &[
         Operation { key:"base.branding.get", title:"Read this installation's brand", summary:"Read the display name, logo and accent colour in effect, and whether each was changed.", keywords:&["brand","branding","logo","name","accent","colour","white label"], capability:SIGNED_IN, input:empty_input, output:get_output, handler:Handler::Read(&GET), channels:Channels::Every, step_up:&[] },
-        Operation { key:"base.branding.set", title:"Set this installation's brand", summary:"Review and set the display name, accent colour or logo shown on staff sign-in, the top bar, tab titles and email.", keywords:&["brand","branding","logo","name","accent","colour","white label","rename"], capability:MANAGE, input:set_input, output:write_output, handler:Handler::SafeWrite(&SET), channels:Channels::Every, step_up:&[] },
+        Operation { key:"base.branding.set", title:"Set this installation's brand", summary:"Review and set the display name, accent colour or logo shown on staff sign-in, the sidebar, tab titles and email.", keywords:&["brand","branding","logo","name","accent","colour","white label","rename"], capability:MANAGE, input:set_input, output:write_output, handler:Handler::SafeWrite(&SET), channels:Channels::Every, step_up:&[] },
         Operation { key:"base.branding.restore", title:"Restore the default brand", summary:"Review and return the display name, the logo or the accent colour to its default.", keywords:&["brand","branding","logo","name","accent","restore","default","undo"], capability:MANAGE, input:restore_input, output:write_output, handler:Handler::SafeWrite(&RESTORE), channels:Channels::Every, step_up:&[] },
     ],
     guides: &[Guide { key:"base.branding", title:"Installation brand", summary:"Show this installation's own name, logo and accent colour.", keywords:&["brand","branding","logo","accent","white label"], capability:MANAGE,
-        body:"Use base.branding.get to read the display name, logo and accent colour in effect; `can_manage` says whether this person may change them (the platform operator's administrators). Plan base.branding.set with any of `name` (up to 40 characters), `accent` (one of the listed accents) and `logo_asset_id`, show the returned before and after, then wait for approval. You cannot send image bytes: to change the logo, a person chooses the image on the Brand page (/admin/brand, under Administration › Customisations), which stores it at once; `logo_asset_id` takes only an image already stored in Media as this workspace's own. Plan base.branding.restore with `item` (name, logo or accent) to return one part to its default. The brand shows on staff sign-in, the top bar, tab titles and in branded email. A workspace can set its own From name, and a portal has its own title and logo." }],
+        body:"Use base.branding.get to read the display name, logo and accent colour in effect; `can_manage` says whether this person may change them (the platform operator's administrators). Plan base.branding.set with any of `name` (up to 40 characters), `accent` (one of the listed accents) and `logo_asset_id`, show the returned before and after, then wait for approval. You cannot send image bytes: to change the logo, a person chooses the image on the Brand page (/admin/brand, under Administration › Customisations), which stores it at once; `logo_asset_id` takes only an image already stored in Media as this workspace's own. Plan base.branding.restore with `item` (name, logo or accent) to return one part to its default. The brand shows on staff sign-in, the sidebar, tab titles and in branded email. A workspace can set its own From name, and a portal has its own title and logo." }],
 }) }
 
 fn customised_items(value: &Value) -> impl Iterator<Item = (Item, &Value)> {
@@ -525,7 +525,7 @@ fn choices(reads: &[Value]) -> Vec<bilibi_labels::Choice> {
             bilibi_labels::Choice {
                 subject: item.as_str().to_owned(),
                 title: format!("Brand: {}", item.title()),
-                keywords: "brand branding logo name accent colour color white label installation sign-in top bar email sender restore",
+                keywords: "brand branding logo name accent colour color white label installation sign-in sidebar email sender restore",
                 value: Some(row["value"].clone()),
                 default: Some(row["default"].clone()),
                 source: Some(if customised { "global" } else { "default" }.into()),

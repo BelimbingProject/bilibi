@@ -4,19 +4,19 @@
 //! `templates/components.html` owns the DOM and `.ui-wordmark` in
 //! `assets/css/app.css` the look.
 
-/// Where the wordmark is drawn: in the workspace top bar, or as the brand
-/// line of a credential page.
+/// Where the wordmark is drawn: at the top of the workspace sidebar, or as the
+/// brand line of a credential page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WordmarkSize {
     #[default]
-    Bar,
+    Sidebar,
     Credential,
 }
 
 impl WordmarkSize {
     pub fn class(&self) -> &'static str {
         match self {
-            Self::Bar => "ui-wordmark-bar",
+            Self::Sidebar => "ui-wordmark-sidebar",
             Self::Credential => "ui-wordmark-credential",
         }
     }
@@ -24,7 +24,7 @@ impl WordmarkSize {
     /// The mark's box in CSS pixels, reserved before the stylesheet loads.
     pub fn mark_pixels(&self) -> u8 {
         match self {
-            Self::Bar => 19,
+            Self::Sidebar => 16,
             Self::Credential => 35,
         }
     }

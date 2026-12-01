@@ -669,14 +669,14 @@ body {
   object-fit: contain;
 }
 
-.ui-wordmark-bar {
-  font-size: 1.125rem;
+.ui-wordmark-sidebar {
+  min-height: 1rem;
+  font-size: 0.75rem;
 }
 
-@media (width < 40rem) {
-  .ui-wordmark-bar {
-    font-size: 0.8125rem;
-  }
+.ui-wordmark-sidebar > img {
+  width: 1rem;
+  height: 1rem;
 }
 
 .ui-wordmark-credential {
@@ -685,7 +685,7 @@ body {
 
 /* An installation's own brand in the wordmark's place (`Brand::custom`): its
  * logo at the line's height, whatever its shape, then its name in the
- * interface face. A long name is cut with an ellipsis in the top bar and
+ * interface face. A long name is cut with an ellipsis in the sidebar and
  * wraps under the logo on a credential page; neither widens its page. */
 .ui-wordmark-own {
   min-width: 0;
@@ -706,16 +706,14 @@ body {
   text-overflow: ellipsis;
 }
 
-.ui-wordmark-bar.ui-wordmark-own {
-  max-width: 16rem;
-  font-size: 0.875rem;
+.ui-wordmark-sidebar.ui-wordmark-own {
+  font-size: 0.75rem;
 }
 
-@media (width < 40rem) {
-  .ui-wordmark-bar.ui-wordmark-own {
-    max-width: 9rem;
-    font-size: 0.8125rem;
-  }
+.ui-wordmark-sidebar.ui-wordmark-own > img {
+  width: auto;
+  max-width: 8em;
+  height: 1rem;
 }
 
 .ui-wordmark-credential.ui-wordmark-own {
@@ -1353,6 +1351,12 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
  * rule above collapses the drawer transition. On `lg+` the toggle hides
  * the whole menu and its resize handle; below `lg` it opens the drawer.
  * The toggle shows one of two glyphs, keyed on its `aria-expanded`. */
+@media (max-width: 639px) {
+  #app-topbar-identity:not(:has(#app-company, #app-tenant-choice, [data-instance])) {
+    display: contents;
+  }
+}
+
 @media (min-width: 1024px) {
   #app-shell[data-sidebar-hidden="true"] #app-sidebar,
   #app-shell[data-sidebar-hidden="true"] #app-sidebar-drag {

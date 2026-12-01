@@ -1,8 +1,9 @@
-{#- The top bar's desk label and switcher (src/shell.rs `company_bar`): the
-    selected workplace is always visible. Company-scoped pages disclose the
-    person's explicit desks when there is a choice; tenant-wide pages keep a
-    plain label. The host supplies the proved desks; this only draws them.
-    The choice posts as an ordinary form to
+{#- The top bar's desk label and switcher (src/shell.rs `company_bar`): shown
+    when a workplace is selected or the switcher has desks to pick from.
+    Company-scoped pages disclose the person's explicit desks when there is a
+    choice; tenant-wide pages keep a plain label. When `current` is None and
+    no switcher is shown, nothing is rendered. The host supplies the proved
+    desks; this only draws them. The choice posts as an ordinary form to
     `/session/company`. The panel opens only through assets/shell.js, like the
     other shell panels, which also adds the type-to-find filter and the exact
     return address. The
@@ -30,6 +31,6 @@
 </div>
 </div>
 </div>
-{% else %}
-<p id="app-company" class="inline-flex h-6 min-w-0 shrink items-center gap-1 px-1 text-xs font-medium text-ink" title="{% if let Some(name) = current %}Working in: {{ name }}{% if current_archived %} (archived, read-only){% endif %}{% else %}No desk{% endif %}">{{ current_image|safe }}<span id="app-company-name" class="max-w-36 truncate sm:max-w-48 lg:max-w-64">{% if let Some(name) = current %}{{ name }}{% else %}<span class="text-muted">No desk</span>{% endif %}</span>{% if current.is_some() && current_archived %}{% call ui::badge(dot=false, class="shrink-0") %}Archived{% endcall %}{% endif %}</p>
+{% elif let Some(name) = current %}
+<p id="app-company" class="inline-flex h-6 min-w-0 shrink items-center gap-1 px-1 text-xs font-medium text-ink" title="Working in: {{ name }}{% if current_archived %} (archived, read-only){% endif %}">{{ current_image|safe }}<span id="app-company-name" class="max-w-36 truncate sm:max-w-48 lg:max-w-64">{{ name }}</span>{% if current_archived %}{% call ui::badge(dot=false, class="shrink-0") %}Archived{% endcall %}{% endif %}</p>
 {% endif %}

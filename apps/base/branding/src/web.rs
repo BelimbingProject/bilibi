@@ -7,7 +7,7 @@
 //! (`bilibi_settings_editor::IMAGE_EMBED`): a contract takes no file bytes, so
 //! that panel stores the chosen image in Media and names it in the setting,
 //! under the brand's own capability (the `ImagePanel` in `lib.rs`). A saved
-//! change reloads the page, so the top bar, the tab and the accent around it
+//! change reloads the page, so the sidebar, the tab and the accent around it
 //! show the brand just saved.
 use crate::{operations, Branding, LOGO_KEY, NAME_MAX_CHARS};
 use askama::Template;
@@ -33,7 +33,7 @@ pub(crate) const INDEX: &str = "/admin/brand";
 pub(crate) const PAGES: &str = "base/branding.pages";
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str =
-    "Set the name, logo and accent colour shown on sign-in pages, in the top bar and in email.";
+    "Set the name, logo and accent colour shown on sign-in pages, in the sidebar and in email.";
 const DENIED: &str = "You do not have permission to change the brand.";
 const SAVED: &str = "Saved.";
 /// The element the logo panel is mounted on.
