@@ -590,8 +590,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(&trust, POLICY)?;
     for changed in [true, false] {
         let (opened, resume, writer) = fifo(&cache_path, cached.clone())?;
-        let (stop, receiver) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(software.clone().run_update_checks(pool.open(), receiver));
+        let check = software.clone();
+        let mut unit = pool.open();
+        let worker = tokio::spawn(async move { check.check_for_update(&mut unit).await });
         tokio::time::timeout(Duration::from_secs(5), opened).await??;
         slot(&pool).await?;
         if changed {
@@ -599,28 +600,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let _ = resume.send(());
         writer.join().map_err(|_| "FIFO writer panicked")??;
-        if changed {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        } else {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    let count: i64 = db
-                        .get()
-                        .await?
-                        .query_one("SELECT count(*) FROM base_software_update_notices", &[])
-                        .await?
-                        .get(0);
-                    db.release();
-                    if count == 1 {
-                        break Ok::<(), Error>(());
-                    }
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-            })
-            .await??;
-        }
-        stop.send(true)?;
-        tokio::time::timeout(Duration::from_secs(10), worker).await??;
+        tokio::time::timeout(Duration::from_secs(10), worker).await???;
         let count: i64 = db
             .get()
             .await?

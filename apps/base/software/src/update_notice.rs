@@ -27,7 +27,7 @@ impl Software {
         }
     }
 
-    async fn check_for_update(&self, db: &mut Db) -> Result<()> {
+    pub async fn check_for_update(&self, db: &mut Db) -> Result<()> {
         let Some(paths) = self.paths.clone() else {
             return Ok(());
         };
