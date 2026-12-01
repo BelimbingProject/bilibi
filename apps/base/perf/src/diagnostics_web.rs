@@ -14,8 +14,8 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    BuiltinColumn, Card, FlexRow, FlexTable, Header, Html, ListColumns, StatusbarCopy, StatusbarTag,
-    TableEmpty,
+    BuiltinColumn, Card, CopyTextButton, FlexRow, FlexTable, Header, Html, ListColumns,
+    StatusbarTag, TableEmpty,
 };
 use futures_util::FutureExt;
 use std::{collections::HashMap, sync::Arc};
@@ -81,13 +81,7 @@ pub(crate) fn providers(
         .map(|entry| entry.get::<Provider>())
         .collect()
 }
-fn copy_payload(
-    rows: &[Row],
-    errors: i64,
-    warnings: i64,
-    unavailable: bool,
-    display: &bilibi_datetime::DisplayContext,
-) -> Result<String> {
+fn copy_payload(rows: &[Row], errors: i64, warnings: i64, unavailable: bool) -> Result<String> {
     let mut lines = vec![
         "Bilibi server diagnostics".to_owned(),
         format!(
@@ -105,27 +99,13 @@ fn copy_payload(
     for (index, row) in rows.iter().enumerate() {
         let first = jiff::Timestamp::try_from(row.first_seen).map_err(|_| Error::Internal)?;
         let last = jiff::Timestamp::try_from(row.last_seen).map_err(|_| Error::Internal)?;
-        let first_text = display.render(
-            first,
-            bilibi_datetime::Format::DateTime,
-            bilibi_datetime::Precision::Minute,
-        );
-        let last_text = display.render(
-            last,
-            bilibi_datetime::Format::DateTime,
-            bilibi_datetime::Precision::Minute,
-        );
         lines.push(format!(
-            "{}. [{}] {} — {} (count: {}, first seen: {} / {}, last seen: {} / {})",
+            "{}. [{}] {} — {} (count: {}, first seen: {first}, last seen: {last})",
             index + 1,
             row.severity,
             row.source,
             row.message,
             row.count,
-            first_text.iso,
-            first_text.text,
-            last_text.iso,
-            last_text.text,
         ));
     }
     Ok(lines.join("\n"))
@@ -168,8 +148,8 @@ fn panel(
     let actions = if rows.is_empty() {
         Html::EMPTY
     } else {
-        let payload = copy_payload(&rows, errors, warnings, unavailable, display)?;
-        Html::render(&StatusbarCopy {
+        let payload = copy_payload(&rows, errors, warnings, unavailable)?;
+        Html::render(&CopyTextButton {
             id: "app-diagnostics-copy",
             text: &payload,
             label: "Copy",

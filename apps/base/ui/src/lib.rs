@@ -96,10 +96,10 @@ pub use components::{
 };
 pub use components::{
     ActionLink, AppFrame, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Chrome,
-    CreateButton, DayKind, DayMonth, DayTile, Fact, Facts, Fold, Header, Icon, IconButton,
-    IconContext, IconKind, IdentityImage, IdentityImageKind, IdentityImageSize, LivePanelAnchor,
-    LivePanelStack, Page, PageVariant, RecordFacts, SectionHeading, StatItem, StatKind, StatStrip,
-    Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
+    CopyTextButton, CreateButton, DayKind, DayMonth, DayTile, Fact, Facts, Fold, Header, Icon,
+    IconButton, IconContext, IconKind, IdentityImage, IdentityImageKind, IdentityImageSize,
+    LivePanelAnchor, LivePanelStack, Page, PageVariant, RecordFacts, SectionHeading, StatItem,
+    StatKind, StatStrip, Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
 };
 pub use error_page::{
     copy_for, debug_document, error_document, portal_copy_for, portal_error_document, DebugFrame,
@@ -138,7 +138,7 @@ pub use lists::{
 pub use page_search::{page_search, RecordGroup, RecordHit, SearchPage, SearchRecords};
 pub use settings::{SettingsTab, SETTINGS_LOCATION};
 pub use specimen::ComponentsSpecimen;
-pub use statusbar::{StatusbarCopy, StatusbarPanel, StatusbarTag};
+pub use statusbar::{StatusbarPanel, StatusbarTag};
 pub use step_up_gate::StepUpGate;
 pub use upload::{
     ChunkOutcome, ClientEntry, FileInput, Registration, UploadBudget, UploadEntry, UploadError,

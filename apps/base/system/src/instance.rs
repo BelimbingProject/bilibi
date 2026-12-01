@@ -421,7 +421,7 @@ impl Instance {
             title: &title,
         })
     }
-    /// The status bar always names the role, including Production.
+    /// The status bar names the role on Dev and Staging.
     pub fn status(&self, editable: bool) -> askama::Result<Html> {
         Html::render(&InstanceStatus {
             id: "app-env",

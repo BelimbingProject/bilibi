@@ -29,19 +29,6 @@ pub struct StatusbarTag<'a> {
     pub quiet: bool,
 }
 
-/// A compact copy button sized to sit beside a status-bar tag without growing
-/// the 24 px bar. Uses the shared `ClipboardCopy` hook in `assets/hooks.js`.
-#[derive(Template, Debug, Default)]
-#[template(
-    source = r#"{% import "components.html" as c %}<span data-hook="ClipboardCopy" class="inline-flex shrink-0"><span data-copy-text="{{ text }}" class="group inline-flex"><button type="button" id="{{ id }}" data-copy-button data-copy-label="{{ label }}" aria-label="{{ label }}" title="{{ label }}" class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm border border-line px-1.5 font-medium text-ink-muted transition hover:bg-surface-sunken hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong"><span class="inline-flex items-center gap-1 group-data-[copied]:hidden">{% call c::icon(name="document-duplicate", class="size-3") %}{% endcall %}<span>{{ label }}</span></span><span class="hidden items-center gap-1 text-success group-data-[copied]:inline-flex">{% call c::icon(name="check", class="size-3") %}{% endcall %}<span>Copied</span></span></button></span></span>"#,
-    ext = "html"
-)]
-pub struct StatusbarCopy<'a> {
-    pub id: &'a str,
-    pub text: &'a str,
-    pub label: &'a str,
-}
-
 /// A shell-mounted status bar tag and its shared disclosure panel. Keep the
 /// root even when empty so the live shell can show a newly arrived status.
 #[derive(Template, Debug, Default)]

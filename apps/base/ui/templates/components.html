@@ -144,7 +144,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 
 {#- Labelled clipboard action, using the same hook and feedback as copy_button. -#}
 {% macro copy_text_button(id, text, label="Copy") %}
-<span data-copy-text="{{ text }}" class="group inline-flex"><button type="button" id="{{ id }}" data-copy-button data-copy-label="{{ label }}" aria-label="{{ label }}" title="{{ label }}" class="ui-button inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-50 {{ bilibi_ui::ButtonVariant::Secondary.class() }}"><span class="group-data-[copied]:hidden">{{ label }}</span><span class="hidden group-data-[copied]:inline">Copied</span></button></span>
+<span data-hook="ClipboardCopy" data-copy-text="{{ text }}" class="group inline-flex shrink-0"><button type="button" id="{{ id }}" data-copy-button data-copy-label="{{ label }}" aria-label="{{ label }}" title="{{ label }}" class="ui-button inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-50 {{ bilibi_ui::ButtonVariant::Secondary.class() }}"><span class="group-data-[copied]:hidden">{{ label }}</span><span class="hidden group-data-[copied]:inline">Copied</span></button></span>
 {% endmacro %}
 
 {#- A read-only text the person copies whole, in the field look at body size

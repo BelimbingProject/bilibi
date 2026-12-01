@@ -545,8 +545,6 @@ async function review(key, input, verb) {
     ...['auto', 'ask'].map((mode) => el('label', { class: 'row' }, [el('input', { type: 'radio', name: 'switch', value: mode, checked: state.switchMode === mode, onchange: () => { state.switchMode = mode; input.switch = mode; review(key, input, verb); } }), mode === 'auto' ? 'switch to it at once' : 'copy it now, ask me before the pause'])),
   ]) : null;
   const role = inst.environment || instance().role;
-  const productionNote = role === 'production' && key !== 'base.software.cancel'
-    ? alertBox('warning', 'Pick a quiet time: this server pauses for about ' + plural(facts.pause_minutes || 1, 'minute') + '.', 'production-note') : null;
   show(
     el('h1', { text: verb + '?' }),
     instanceLine({ role, label: inst.label || instance().label, origin: inst.origin || instance().origin, colour: instance().colour }),
@@ -560,7 +558,6 @@ async function review(key, input, verb) {
       facts.steps ? el('details', {}, [el('summary', { text: plural(facts.steps.length, 'step') }), el('ol', { class: 'small' }, facts.steps.map((s) => el('li', { text: s.label + (s.pauses ? ' (the instance pauses from here)' : '') })))]) : null,
       switchRow,
     ]),
-    productionNote,
     needsSetup ? el('p', { class: 'small muted', id: 'twofa-setup' }, [el('a', { href: facts.two_factor_setup_url, target: '_blank', rel: 'noopener', text: 'Set up 2FA', onclick: (event) => { event.preventDefault(); request('ui/open-link', { url: facts.two_factor_setup_url }).catch(() => flash('warning', 'Open My settings in Bilibi and set up 2FA.')); } }), ' to make this change.']) : needsCode ? el('div', { class: 'twofa stack', id: 'twofa' }, [codeField]) : null,
     el('div', { class: 'row' }, [needsSetup ? null : confirm, el('button', { class: 'quiet', onclick: renderHome, text: 'Back' }), el('span', { class: 'grow' })]),
   );
