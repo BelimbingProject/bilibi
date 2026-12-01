@@ -17,6 +17,7 @@ use std::{
 use tokio::sync::broadcast;
 use tokio_postgres::GenericClient;
 
+mod agent;
 mod contributions;
 mod ended;
 mod expiry;
@@ -24,10 +25,14 @@ mod places;
 mod proxies;
 mod sign_ins;
 mod web;
+pub use agent::{
+    is_valid_session_key, SessionPages, SessionWrite, SessionWriteError, SessionWriter,
+    OWN_SIGN_OUT, OWN_SIGN_OUT_OTHERS, TERMINATE,
+};
 pub use contributions::{
-    LIFETIME_KEY, LIST, LIVE_CHUNKS_PER_MINUTE_KEY, LIVE_MESSAGES_PER_MINUTE_KEY,
+    EMBED, LIFETIME_KEY, LIST, LIVE_CHUNKS_PER_MINUTE_KEY, LIVE_MESSAGES_PER_MINUTE_KEY,
     LIVE_SOCKETS_PER_CUSTOMER_KEY, LIVE_SOCKETS_PER_SESSION_KEY, LIVE_SOCKETS_TOTAL_KEY,
-    LIVE_UPLOAD_BUFFER_BYTES_KEY, MANAGE, TOUCH_KEY,
+    LIVE_UPLOAD_BUFFER_BYTES_KEY, MANAGE, OWN_PATH, PATH, TOUCH_KEY,
 };
 pub use ended::{EndNotice, Ended, Ending, NoticeFuture, TenantProof};
 pub use places::DATABASE_PATH_KEY as PLACE_DATABASE_PATH_KEY;
@@ -37,6 +42,8 @@ pub use sign_ins::{
     client_name, NewDevice, PreviousSignIn, SignInAlertRecord, SignInExport, SignInRecord,
 };
 
+/// The registered service ID of [`Sessions`].
+pub const SERVICE: &str = "base/session.sessions";
 /// The operator list's page sizes.
 pub const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 pub const DEFAULT_PAGE_SIZE: u64 = 25;
@@ -168,16 +175,16 @@ impl AuthenticationAuthority {
 /// One active session owned by the signed-in account. Its stored id stays in
 /// the mounted page state; [`OwnSummary::key`] is the only row identity rendered.
 #[derive(Clone, Debug)]
-struct OwnSummary {
-    id: String,
-    ip_address: Option<String>,
-    place: Option<String>,
-    user_agent: Option<String>,
-    signed_in_at: SystemTime,
-    last_activity: SystemTime,
+pub struct OwnSummary {
+    pub id: String,
+    pub ip_address: Option<String>,
+    pub place: Option<String>,
+    pub user_agent: Option<String>,
+    pub signed_in_at: SystemTime,
+    pub last_activity: SystemTime,
 }
 impl OwnSummary {
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         session_key(&self.id)
     }
 }
@@ -690,22 +697,17 @@ impl Sessions {
         })
     }
 
-    async fn own_sessions(
+    /// Active staff sessions belonging to the signed-in account.
+    pub async fn own_sessions(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Vec<OwnSummary>> {
-        if scope.impersonator().is_some()
-            || scope.agent().is_some()
-            || scope.principal().is_some()
-            || scope.actor().kind() != AccountKind::Staff
-        {
-            return Err(Error::Forbidden);
-        }
+        agent::own_access(scope)?;
         let policy = self.policy(client).await?;
         Ok(client
             .query(
-                "SELECT id,ip_address,place,user_agent,signed_in_at,last_activity FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND impersonator_id IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $3::double precision) ORDER BY last_activity DESC,id",
+                "SELECT id,ip_address,place,user_agent,signed_in_at,last_activity FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $3::double precision) ORDER BY last_activity DESC,id",
                 &[&scope.tenant(), &scope.user(), &(policy.idle_seconds as f64)],
             )
             .await?
@@ -720,21 +722,26 @@ impl Sessions {
             })
             .collect())
     }
-    /// How many durable sessions exist right now, platform-wide: the store is
+    /// How many active sessions exist right now, platform-wide: the store is
     /// not tenant-owned, and the dashboard asks the operational question.
-    pub async fn count(&self, client: &impl GenericClient) -> Result<i64> {
+    pub async fn count(&self, client: &(impl GenericClient + Sync)) -> Result<i64> {
+        let idle = self.policy(client).await?.idle_seconds as f64;
         Ok(client
             .query_one(
-                "SELECT count(*) FROM sessions WHERE ended_reason IS NULL",
-                &[],
+                "SELECT count(*) FROM sessions WHERE ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $1::double precision)",
+                &[&idle],
             )
             .await?
             .get(0))
     }
-    /// One bounded page of payload-free metadata, platform-global like
-    /// `count`. Search matches the address or the user agent; every other
-    /// value is validated before SQL and no identifier comes from the caller.
-    pub async fn list(&self, client: &impl GenericClient, query: &ListQuery) -> Result<ListPage> {
+    /// One bounded page of payload-free metadata for active sessions,
+    /// platform-global like `count`. Search matches the address, place or
+    /// user agent. SQL identifiers come from the list definition.
+    pub async fn list(
+        &self,
+        client: &(impl GenericClient + Sync),
+        query: &ListQuery,
+    ) -> Result<ListPage> {
         if query.page == 0 || !PAGE_SIZES.contains(&query.page_size) {
             return Err(Error::Invalid);
         }
@@ -743,13 +750,25 @@ impl Sessions {
             Some(text) if !text.is_empty() => Some(format!("%{}%", like_escape(text))),
             _ => None,
         };
+        let idle = self.policy(client).await?.idle_seconds as f64;
+        let filter = "ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $2::double precision) AND ($1::text IS NULL OR ip_address ILIKE $1 OR place ILIKE $1 OR user_agent ILIKE $1)";
         let total: i64 = client
             .query_one(
-                "SELECT count(*) FROM sessions WHERE ended_reason IS NULL AND ($1::text IS NULL OR ip_address ILIKE $1 OR place ILIKE $1 OR user_agent ILIKE $1)",
-                &[&search],
+                &format!("SELECT count(*) FROM sessions WHERE {filter}"),
+                &[&search, &idle],
             )
             .await?
             .get(0);
+        let Some(offset) = (query.page - 1)
+            .checked_mul(query.page_size)
+            .and_then(|offset| i64::try_from(offset).ok())
+            .filter(|&offset| offset < total)
+        else {
+            return Ok(ListPage {
+                entries: Vec::new(),
+                total_entries: total as u64,
+            });
+        };
         let order = match (query.sort_by, query.descending) {
             (SortBy::LastActivity, true) => "last_activity DESC, id ASC",
             (SortBy::LastActivity, false) => "last_activity ASC, id ASC",
@@ -761,11 +780,12 @@ impl Sessions {
             (SortBy::UserAgent, false) => "user_agent ASC NULLS LAST, id ASC",
         };
         let sql = format!(
-            "SELECT id,tenant_id,user_id,ip_address,place,user_agent,floor(extract(epoch FROM now()-last_activity))::bigint FROM sessions WHERE ended_reason IS NULL AND ($1::text IS NULL OR ip_address ILIKE $1 OR place ILIKE $1 OR user_agent ILIKE $1) ORDER BY {order} LIMIT $2 OFFSET $3"
+            "SELECT id,tenant_id,user_id,ip_address,place,user_agent,floor(extract(epoch FROM now()-last_activity))::bigint FROM sessions WHERE {filter} ORDER BY {order} LIMIT $3 OFFSET $4"
         );
         let limit = query.page_size as i64;
-        let offset = query.page.saturating_sub(1).saturating_mul(query.page_size) as i64;
-        let rows = client.query(&sql, &[&search, &limit, &offset]).await?;
+        let rows = client
+            .query(&sql, &[&search, &idle, &limit, &offset])
+            .await?;
         Ok(ListPage {
             entries: rows
                 .iter()
@@ -779,7 +799,7 @@ impl Sessions {
                     idle_seconds: row.get::<_, i64>(6).max(0),
                 })
                 .collect(),
-            total_entries: total.max(0) as u64,
+            total_entries: total as u64,
         })
     }
     /// Moves a live session to another identity inside the caller's
@@ -1068,6 +1088,7 @@ inventory::submit! {
             ("base-session-009-token-digest", include_str!("../migrations/009-token-digest.sql")),
             ("base-session-010-sign-in-place", include_str!("../migrations/010-sign-in-place.sql")),
             ("base-session-011-authentication-authority", include_str!("../migrations/011-authentication-authority.sql")),
+            ("base-session-012-session-lookup", include_str!("../migrations/012-session-lookup.sql")),
         ],
         services: &[
             bilibi_module_registry::Service { id: "base/session.sessions", factory: |services| Ok(Arc::new(Sessions::new(services.get("base/tenancy.authentication")?, services.get("base/settings.store")?).with_factors(services.get(bilibi_step_up::SERVICE)?))) },
@@ -1077,26 +1098,9 @@ inventory::submit! {
 
                 boundary: services.get("base/database.mutations")?,
             })))) },
-            bilibi_module_registry::Service { id: "base/session.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages::new(
-                services.get("base/session.sessions")?,
-                services.get("base/database.mutations")?,
-                services.get("base/principal_directory.directory")?,
-                services.get("base/datetime.display")?,
-                services.get("base/locale.locales")?,
-            ))))) },
         ],
     }
 }
 
 // Core User binds the session-ended notice; no session may end without one.
 inventory::submit! { bilibi_module_registry::Ready { module: "base/session", check: |services| services.get::<Sessions>("base/session.sessions")?.notice_ready() } }
-
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
-inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/session.pages", bilibi_module_registry::Provenance { module: "base/session", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service: "base/session.pages",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["terminate", "sign_out"],
-        reason: "ADR 01 follow-up: Ending browser sessions.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
-}) }
