@@ -483,11 +483,10 @@ pub fn valid_label(label: &str) -> bool {
         && !label.trim().is_empty()
         && !label.chars().any(char::is_control)
 }
-/// Impersonated sessions and agent facets are refused from managing
-/// connections: a bearer request carries the agent facet, an impersonated
-/// browser session its operator. Refused here once, not at each caller.
-/// Only staff connect agents: a customer account is never issued or proved
-/// a grant (ADR 16).
+/// Impersonated, delegated, setup-operator and non-staff scopes are refused
+/// from managing a person's own connections (ADR 16). Shared AI Connect
+/// operations allow a staff agent facet here; `self_service` below also
+/// refuses agent facets for browser-only connection actions.
 pub(crate) fn own_connection_access(scope: &Scope) -> std::result::Result<(), OAuthError> {
     if scope.impersonator().is_some()
         || scope.principal().is_some()

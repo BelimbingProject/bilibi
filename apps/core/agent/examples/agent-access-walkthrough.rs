@@ -1889,7 +1889,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let listed_all = registry
         .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
         .await?;
-    let entries = listed_all["entries"].as_array().ok_or(Error::Internal)?;
+    let entries = listed_all["result"]["entries"]
+        .as_array()
+        .ok_or(Error::Internal)?;
     let row_a = entries
         .iter()
         .find(|entry| entry["id"] == conn_a_id)
@@ -1966,7 +1968,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             CommitReview::ReviewedCard,
         )
         .await?;
-    let sw_res = &switch_committed["results"][0]["result"];
+    let sw_res = &switch_committed["results"][0]["result"]["result"];
     if sw_res["enabled"] != false || sw_res["status"] != "off" {
         return Err(Error::Internal.into());
     }
@@ -1980,7 +1982,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let after_sw = registry
         .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
         .await?;
-    if after_sw["entries"]
+    if after_sw["result"]["entries"]
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["id"] == conn_b_id))
         .is_none_or(|r| r["status"] != "off" || r["enabled"] != false)
@@ -2018,7 +2020,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             CommitReview::ReviewedCard,
         )
         .await?;
-    let rev_res = &revoke_committed["results"][0]["result"];
+    let rev_res = &revoke_committed["results"][0]["result"]["result"];
     if rev_res["revoked"] != true
         || rev_res["status"] != "revoked"
         || rev_res["end_reason"] != "turned_off"
@@ -2045,7 +2047,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &json!({"include_revoked": false}),
         )
         .await?;
-    if only_live["entries"]
+    if only_live["result"]["entries"]
         .as_array()
         .is_none_or(|rows| rows.iter().any(|r| r["id"] == conn_b_id))
     {
@@ -2169,7 +2171,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let after_replace = registry
         .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
         .await?;
-    let replaced_entry = after_replace["entries"]
+    let replaced_entry = after_replace["result"]["entries"]
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["id"] == replaced_id))
         .ok_or(Error::Internal)?;
