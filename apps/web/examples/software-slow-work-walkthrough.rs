@@ -173,7 +173,10 @@ async fn proxy() -> Result<(Arc<ProxyGate>, String), Box<dyn std::error::Error>>
                     request.extend_from_slice(&buf[..n]);
                 }
                 if !request.starts_with(b"CONNECT api.github.com:443 ") {
-                    eprintln!("unexpected proxy request: {}", String::from_utf8_lossy(&request));
+                    eprintln!(
+                        "unexpected proxy request: {}",
+                        String::from_utf8_lossy(&request)
+                    );
                     return;
                 }
                 eprintln!("proxy: CONNECT api.github.com:443");
@@ -228,7 +231,13 @@ fn fifo(path: &Path, payload: Vec<u8>) -> Result<Fifo, Box<dyn std::error::Error
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (gate, proxy_url) = proxy().await?;
-    for key in ["ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "REQUEST_METHOD"] {
+    for key in [
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "REQUEST_METHOD",
+    ] {
         std::env::remove_var(key);
     }
     for key in ["HTTPS_PROXY", "https_proxy"] {
@@ -450,14 +459,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     gate.release.notify_one();
     let review = tokio::time::timeout(Duration::from_secs(10), preview).await???;
     assert_eq!(review["results"][0]["error"]["code"], "missing_capability");
-    db.get().await?.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=6 AND capability=$1", &[&MANAGE]).await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=6 AND capability=$1",
+            &[&MANAGE],
+        )
+        .await?;
     db.release();
 
     eprintln!("stage: install-preview-fifo");
     let cache_path = root.join("data/github-listing.json");
     let cached = cache();
     std::fs::write(&cache_path, &cached)?;
-    let baseline = plans.preview(&mut db, &*owner_browser, &[install_op()]).await?;
+    let baseline = plans
+        .preview(&mut db, &*owner_browser, &[install_op()])
+        .await?;
     assert_eq!(
         baseline["valid"], true,
         "valid release must preview before revocation: {baseline}"
@@ -481,7 +498,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let review = tokio::time::timeout(Duration::from_secs(10), preview).await???;
     assert_eq!(review["valid"], false);
     assert_eq!(review["results"][0]["error"]["code"], "missing_capability");
-    db.get().await?.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=6 AND capability=$1", &[&MANAGE]).await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=6 AND capability=$1",
+            &[&MANAGE],
+        )
+        .await?;
     db.release();
     std::fs::remove_file(&cache_path)?;
 

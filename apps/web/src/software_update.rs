@@ -275,7 +275,12 @@ fn prompt_code() -> Result<String> {
 }
 
 /// Follow an installer job until it reaches a terminal state.
-pub async fn follow_job(registry: &Registry, db: &mut Db, scope: &Scope, job_id: i64) -> Result<()> {
+pub async fn follow_job(
+    registry: &Registry,
+    db: &mut Db,
+    scope: &Scope,
+    job_id: i64,
+) -> Result<()> {
     let mut seen = std::collections::BTreeMap::<String, String>::new();
     loop {
         let reply = match registry
