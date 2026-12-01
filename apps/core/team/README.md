@@ -50,6 +50,7 @@ Resolve `Arc<Teams>` from `bilibi_team::SERVICE` (`core/team.teams`). Every call
 | --- | --- |
 | `get`, `list`, `names`, `choices` | Team facts under `teams.view`, for the teams the reader may see; lists are bounded |
 | `members`, `leads`, `leads_above`, `member_ids`, `teams_of` | Membership reads under `teams.view`, for the teams the reader may see |
+| `teams_of_many`, `named` | Bulk reads under `teams.view`: each person's teams (what `teams_of` answers for each), and the names of the visible teams among many ids (a hidden or unknown id is left out). One query per 500 ids, on the caller's connection |
 | `preview_create`, `create` | A team and its leads as its first members; `teams.manage` |
 | `preview_update`, `update` | Name, kind, parent team or company, with the version read; `teams.manage` |
 | `plan_members`, `change_members` | Add, remove, or turn a member's lead on or off; `teams.manage`, and the grant checks above for an addition to a team that gives roles |
@@ -97,4 +98,4 @@ Run `./bilibi start`, sign in, and use `/teams`: give a team a role and take it 
 
 `scripts/run-walkthroughs.sh team-roles` runs `examples/team-roles-walkthrough.rs`: a full-access role and a role whose permissions the team manager lacks are refused, a grant asks for step-up outside development, members hold the role at the next check and lose it on leaving, a direct deny wins, a company team gives its role in its company only, and the decision log and role display say "via team" (a log reader without a desk in the team's company does not see its name).
 
-`scripts/run-walkthroughs.sh team-reads` runs `examples/team-reads-walkthrough.rs` on a fresh database: a reader with `teams.view` but no desk in a team's company does not see that team in the list, cannot get it or its members, and sees neither its company name nor its people, while a team without a company and a team of a company they work in stay visible.
+`scripts/run-walkthroughs.sh team-reads` runs `examples/team-reads-walkthrough.rs` on a fresh database: a reader with `teams.view` but no desk in a team's company does not see that team in the list, cannot get it or its members, and sees neither its company name nor its people, while a team without a company and a team of a company they work in stay visible. It also checks that `teams_of_many` and `named` answer, for that reader and for one who sees every team, exactly what `teams_of` and `get` answer one by one.

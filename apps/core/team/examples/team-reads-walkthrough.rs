@@ -198,6 +198,48 @@ async fn main() -> Result<(), Failure> {
             .iter()
             .all(|m| m.team_id != hidden),
     )?;
+    // The bulk reads answer exactly what the single reads answer, person by
+    // person and team by team, for a reader who cannot see one team and for
+    // one who sees all three. Sam (3) is in every team, Lee (2) only in the
+    // hidden one; 0 and 999999 belong to no team.
+    for (who, scope, visible) in [("reader", &reader, 2), ("admin", &admin, 3)] {
+        let many = teams
+            .teams_of_many(&**client, scope, &[3, 2, 3, 0, 999_999])
+            .await?;
+        let mut same = many.keys().copied().eq([0, 2, 3, 999_999]);
+        for (user, memberships) in &many {
+            same &= *memberships == teams.teams_of(&**client, scope, *user).await?;
+        }
+        prove(
+            &format!("teams_of_many answers the {who} what teams_of answers for each person"),
+            same,
+        )?;
+        let asked = [hidden, open, mine, hidden, 999_999];
+        let named = teams.named(&**client, scope, &asked).await?;
+        let mut same = named.len() == visible;
+        for id in asked {
+            same &= match teams.get(&**client, scope, id).await {
+                Ok(team) => named.get(&id) == Some(&team.name),
+                Err(Error::NotFound) => !named.contains_key(&id),
+                Err(error) => return Err(error.into()),
+            };
+        }
+        prove(
+            &format!("named answers the {who} the names get reads, and nothing get refuses"),
+            same,
+        )?;
+    }
+    prove(
+        "the bulk reads neither name the hidden team nor list it among a person's teams",
+        !teams
+            .named(&**client, &reader, &[hidden])
+            .await?
+            .contains_key(&hidden)
+            && teams.teams_of_many(&**client, &reader, &[2, 3]).await?[&2].is_empty()
+            && teams.teams_of_many(&**client, &reader, &[3]).await?[&3]
+                .iter()
+                .all(|m| m.team_id != hidden),
+    )?;
 
     let version = teams.get(&**client, &admin, open).await?.version;
     let mut tx = boundary

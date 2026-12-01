@@ -104,7 +104,7 @@ pub struct LeadAbove {
     pub name: String,
 }
 /// A team a person belongs to, for the `core/team.teams_of` port.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Membership {
     pub team_id: i64,
     pub name: String,
