@@ -31,10 +31,17 @@ pub(crate) struct FileRetention {
 }
 
 impl FileRetention {
-    fn deadline(self, attached_at: SystemTime) -> Result<Option<SystemTime>> {
+    fn deadline(self, attached_at: SystemTime, now: SystemTime) -> Result<Option<SystemTime>> {
         match self.expiry {
             Some(until) => Ok(Some(until)),
-            None if self.policy.days > 0 => self.policy.attachment_end(attached_at).map(Some),
+            None if self.policy.days > 0 => {
+                let anchor = if self.policy.from_expiry {
+                    attached_at
+                } else {
+                    now
+                };
+                self.policy.attachment_end(anchor).map(Some)
+            }
             None => Ok(None),
         }
     }
@@ -182,28 +189,34 @@ impl Store<'_> {
         horizon: ExpiryHorizon,
     ) -> WriteResult<FileRetention> {
         let policy = self.retention_policy(client, scope).await?;
-        self.retention_with_policy(client, scope, company, expires_on, policy, horizon)
-            .await
+        let expiry =
+            if let Some(date) = expires_on.filter(|_| policy.from_expiry && policy.days > 0) {
+                let zone = self.company_timezone(client, scope, company).await?;
+                Some((date, zone))
+            } else {
+                None
+            };
+        Self::retention_with_policy(
+            policy,
+            expiry.as_ref().map(|(date, zone)| (*date, zone.as_str())),
+            Retention::latest_deadline(SystemTime::now()),
+            horizon,
+        )
     }
 
-    async fn retention_with_policy(
-        &self,
-        client: &dyn ReadClient,
-        scope: &Scope,
-        company: OrganisationId,
-        expires_on: Option<Date>,
+    fn retention_with_policy(
         policy: Policy,
+        expiry: Option<(Date, &str)>,
+        latest: SystemTime,
         horizon: ExpiryHorizon,
     ) -> WriteResult<FileRetention> {
-        let Some(expires_on) = expires_on.filter(|_| policy.from_expiry && policy.days > 0) else {
+        let Some((expires_on, zone)) = expiry else {
             return Ok(FileRetention {
                 policy,
                 expiry: None,
             });
         };
-        let zone = self.company_timezone(client, scope, company).await?;
-        let deadline = expiry_end(expires_on, policy.days, &zone)?;
-        let latest = Retention::latest_deadline(SystemTime::now());
+        let deadline = expiry_end(expires_on, policy.days, zone)?;
         let expiry = match (deadline, horizon) {
             (Some(deadline), _) if deadline <= latest => deadline,
             (_, ExpiryHorizon::Reject) => {
@@ -245,7 +258,11 @@ impl Store<'_> {
             )
             .await?;
         let now = SystemTime::now();
-        if pending && retention.deadline(now)?.is_some_and(|until| until > now) {
+        if pending
+            && retention
+                .deadline(now, now)?
+                .is_some_and(|until| until > now)
+        {
             self.require_retention_workplace(on, scope, company).await?;
         }
         Ok(retention)
@@ -286,20 +303,19 @@ impl Store<'_> {
         if !policy.from_expiry || policy.days == 0 {
             return Ok(None);
         }
-        let changed = self
-            .retention_with_policy(
-                client,
-                scope,
-                company,
-                after.expires_on,
-                policy,
-                if later {
-                    ExpiryHorizon::Reject
-                } else {
-                    ExpiryHorizon::Existing
-                },
-            )
-            .await?;
+        let zone = self.company_timezone(client, scope, company).await?;
+        let now = SystemTime::now();
+        let latest = Retention::latest_deadline(now);
+        let changed = Self::retention_with_policy(
+            policy,
+            after.expires_on.map(|date| (date, zone.as_str())),
+            latest,
+            if later {
+                ExpiryHorizon::Reject
+            } else {
+                ExpiryHorizon::Existing
+            },
+        )?;
         let target = if later && has_artifact {
             changed.future_expiry()
         } else {
@@ -307,20 +323,17 @@ impl Store<'_> {
         };
         let mut needs_desk = target.is_some();
         if let Some(pending) = pending.filter(|_| !needs_desk) {
-            let previous = self
-                .retention_with_policy(
-                    client,
-                    scope,
-                    company,
-                    before.expires_on,
-                    policy,
-                    ExpiryHorizon::Existing,
-                )
-                .await?;
-            let now = SystemTime::now();
+            let previous = Self::retention_with_policy(
+                policy,
+                before.expires_on.map(|date| (date, zone.as_str())),
+                latest,
+                ExpiryHorizon::Existing,
+            )?;
             for attached_at in pending {
-                let next = changed.deadline(attached_at)?;
-                if next.is_some_and(|until| until > now) && next > previous.deadline(attached_at)? {
+                let next = changed.deadline(attached_at, now)?;
+                if next.is_some_and(|until| until > now)
+                    && next > previous.deadline(attached_at, now)?
+                {
                     needs_desk = true;
                     break;
                 }
@@ -357,9 +370,10 @@ impl Store<'_> {
         };
         let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
         let owned = self.artifacts.for_owner(scope, company, &files::FILES);
+        let now = SystemTime::now();
         if let Some(until) = retention
-            .deadline(attached_at)?
-            .filter(|until| *until > SystemTime::now())
+            .deadline(attached_at, now)?
+            .filter(|until| *until > now)
         {
             let reason = if retention.expiry.is_some() {
                 Some("tenant document retention rule (expiry-anchored)")

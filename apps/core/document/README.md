@@ -143,7 +143,7 @@ Settings › Documents offers **Keep new document files for (days)** (`core.docu
 
 When a tenant chooses a positive retention period (1–36500 days), Bilibi applies it to each private file revision when the file is attached or a pending scan clears it.
 
-- With **Count file retention from expiry date** off, retention runs from the time the revision was attached, even if the scan finishes later.
+- With **Count file retention from expiry date** off, retention starts when a clean file is attached or when a pending file clears its scan.
 - With the setting on and an expiry date set, retention runs until midnight after the configured number of full calendar days following expiry. For example, with an expiry of 31 March and 30 days of retention, the lock ends on 1 May at 00:00. Bilibi uses the time zone of the filing company, then the tenant time zone, then UTC. With no expiry date, the period runs from the time the revision was attached, even if the scan finishes later. If the window has already passed, Bilibi keeps the file readable without a retention lock or temporary expiry.
 - With expiry-based retention on, adding an expiry date or moving it later extends the lock on each clean revision when the new deadline is in the future and later than any existing lock. The same rule applies to clean revisions moved into a surviving document with an expiry date during a merge. Moving the expiry earlier, clearing it or lowering the retention period leaves any existing lock in place. External HTTPS links have no private file to retain.
 

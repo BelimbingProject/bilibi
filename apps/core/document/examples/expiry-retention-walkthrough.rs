@@ -1184,6 +1184,96 @@ async fn main() -> Result<()> {
         "both confirmations record the manager and finish deleting the documents and their files",
     );
 
+    let mut tx = h
+        .app
+        .mutations
+        .begin(
+            db.get_mut().await?,
+            h.scope.mutation_context("core.document.proof.expiry_off"),
+        )
+        .await?;
+    settings
+        .put(
+            &mut tx,
+            &h.scope,
+            Target::Tenant,
+            RETENTION_FROM_EXPIRY,
+            json!(false),
+        )
+        .await?;
+    tx.commit().await?;
+    let pending = h
+        .documents
+        .store_file(
+            db,
+            &h.scope,
+            Upload {
+                file_name: "clearance-anchor.txt",
+                bytes: b"scan clearance anchors retention when expiry mode is off",
+            },
+        )
+        .await?;
+    let document = h
+        .create_file_doc(
+            db,
+            "Scan clearance anchor",
+            pending.artifact_id,
+            Some(exp_past),
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_document_revisions SET created_at=now()-interval '40 days'
+         WHERE tenant_id=$1 AND document_id=$2",
+            &[&tenant, &document.id],
+        )
+        .await?;
+
+    let before_clearance = Timestamp::now().as_second();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(
+        Executor::from_services(
+            &h.app.services,
+            &pool,
+            Config {
+                concurrency: 2,
+                poll_interval: Duration::from_millis(50),
+                ..Config::default()
+            },
+        )?
+        .run(stopped),
+    );
+    let mut bound = None;
+    for _ in 0..80 {
+        bound = db
+            .get()
+            .await?
+            .query_opt(
+                "SELECT extract(epoch from a.retain_until)::bigint
+             FROM core_document_revisions r JOIN base_artifacts a
+                ON a.tenant_id=r.tenant_id AND a.public_id=r.artifact_id
+             WHERE r.tenant_id=$1 AND r.document_id=$2",
+                &[&tenant, &document.id],
+            )
+            .await?;
+        if bound.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let after_clearance = Timestamp::now().as_second() + 1;
+    stop.send(true)?;
+    worker.await??;
+    let retention_days = 31 * 86_400;
+    h.check(
+        pending.scan_status == ScanStatus::Pending
+            && bound.and_then(|row| row.get::<_, Option<i64>>(0)).is_some_and(|bound| {
+                (before_clearance..=after_clearance).contains(&(bound - retention_days))
+            }),
+        "with expiry mode off, a scan that clears after attachment still gives the file a full 31-day lock",
+    );
+
     if h.failures > 0 {
         return Err(format!("{} checks failed", h.failures).into());
     }
