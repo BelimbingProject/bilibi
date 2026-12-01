@@ -308,6 +308,18 @@ impl Plans {
                 vec!["must be a bounded non-empty list of key/input objects".into()],
             )])));
         }
+        if operations.len() > 1
+            && operations.iter().any(|op| {
+                self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+                    matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.reduces_agent_permission())
+                })
+            })
+        {
+            return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
+                "operations".into(),
+                vec!["Change connection permission or switch tenant in a separate plan.".into()],
+            )])));
+        }
         let encoded = canonical(
             &serde_json::to_value(operations).map_err(|_| bilibi_database::Error::Invalid)?,
         )
@@ -709,15 +721,16 @@ impl Plans {
                 authority.verify(tx.sql()).await.map_err(Error::from)
             })
             .await?;
-        let reducing_permission = operations.iter().any(|op| {
-            self.registry
-                .operations
-                .get(op.key.as_str())
-                .is_some_and(|registered| match registered.definition.handler {
-                    Handler::SafeWrite(owner) => owner.reduces_agent_permission(),
-                    _ => false,
-                })
-        });
+        let reducing_permission = operations.len() == 1
+            && operations.iter().any(|op| {
+                self.registry
+                    .operations
+                    .get(op.key.as_str())
+                    .is_some_and(|registered| match registered.definition.handler {
+                        Handler::SafeWrite(owner) => owner.reduces_agent_permission(),
+                        _ => false,
+                    })
+            });
         if save_without_review
             && !reducing_permission
             && !final_identity

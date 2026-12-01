@@ -602,6 +602,104 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Internal.into());
     }
     println!("Full access still requires the target tenant's sign-in factor: true");
+    let permission = PlannedOperation {
+        key: "core.agent.permission.set".into(),
+        input: json!({"level": "review"}),
+    };
+    let version = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .get::<_, i64>(0);
+    for context_change in [permission.clone(), switch[0].clone()] {
+        for mixed in [
+            vec![context_change.clone(), reference_operation(88, version)],
+            vec![reference_operation(88, version), context_change.clone()],
+        ] {
+            if !matches!(
+                plans.preview(db, &authority, &mixed).await,
+                Err(bilibi_agent_api::Error::InvalidInput(_))
+            ) || !matches!(
+                plans.commit(db, &full_scope, &authority, &mixed).await,
+                Err(bilibi_agent_api::Error::InvalidInput(_))
+            ) {
+                return Err(Error::Internal.into());
+            }
+        }
+    }
+    let row = db.get().await?.query_one(
+        "SELECT permission_level, acting_tenant_id, (SELECT version FROM base_agent_api_reference WHERE tenant_id=1) FROM core_agent_connections WHERE id=$1",
+        &[&connection_id],
+    ).await?;
+    if row.get::<_, String>(0) != "full"
+        || row.get::<_, Option<i64>>(1).is_some()
+        || row.get::<_, i64>(2) != version
+    {
+        return Err(Error::Internal.into());
+    }
+    plans
+        .commit(db, &full_scope, &authority, &[permission])
+        .await?;
+    let lowered = grants.seal(db, &full_claims, "lowered", None).await?;
+    if lowered.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(Error::Internal.into());
+    }
+    if plans
+        .preview(db, &authority, &[reference_operation(88, version)])
+        .await?["permission"]
+        != "review"
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=2",
+            &[],
+        )
+        .await?;
+    plans.commit(db, &full_scope, &authority, &switch).await?;
+    let switched = grants.seal(db, &full_claims, "switched", None).await?;
+    if switched.tenant() != 2
+        || switched.agent().map(|agent| agent.permission())
+            != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(Error::Internal.into());
+    }
+    if plans
+        .preview(
+            db,
+            &authority,
+            &[PlannedOperation {
+                key: "core.agent.permission.set".into(),
+                input: json!({"level": "review"}),
+            }],
+        )
+        .await?["permission"]
+        != "review"
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get().await?.execute(
+        "UPDATE core_agent_connections SET acting_tenant_id=NULL, acting_user_id=NULL, acting_company_id=NULL, permission_level='full' WHERE id=$1",
+        &[&connection_id],
+    ).await?;
+    println!(
+        "Context changes must be committed alone and take effect on subsequent requests: true"
+    );
     db.get().await?.batch_execute("DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=2; DELETE FROM user_two_factor WHERE identity_id=1; DELETE FROM users WHERE id=9001 AND tenant_id=2;").await?;
     println!(
         "wrong resource:   {}",
