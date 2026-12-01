@@ -751,6 +751,15 @@ async fn main() -> Result<()> {
     trail.start(db).await?;
     documents.read_file(db, &scope, filed.id, 1).await?;
     trail.finish(db, "download / preview", &[filed.id]).await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+             VALUES($1,$2,'core.document.download',false)
+             ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&scope.tenant(), &viewer],
+        )
+        .await?;
     let viewer_before = app
         .user
         .login(
@@ -760,11 +769,13 @@ async fn main() -> Result<()> {
         )
         .await?;
     let viewer_before: Scope = app.security.guard(db, &viewer_before.token).await?;
-    let viewer_may_download_before = documents.may_download(db, &viewer_before).await?;
+    if documents.may_download(db, &viewer_before).await? {
+        return Err("may_download allowed explicitly denied viewer download".into());
+    }
     {
         let held = db.get().await?;
-        if documents.may_download_on(&**held, &viewer_before).await? != viewer_may_download_before {
-            return Err("may_download_on disagreed with may_download".into());
+        if documents.may_download_on(&**held, &viewer_before).await? {
+            return Err("may_download_on allowed explicitly denied viewer download".into());
         }
     }
     db.release();
