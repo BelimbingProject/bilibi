@@ -692,6 +692,7 @@ dependencies = [
  "bilibi-search",
  "bilibi-security",
  "bilibi-session",
+ "bilibi-session-agent",
  "bilibi-settings",
  "bilibi-settings-editor",
  "bilibi-setup-packs",
@@ -1948,6 +1949,32 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "uuid",
+]
+
+[[package]]
+name = "bilibi-session-agent"
+version = "0.2.1"
+dependencies = [
+ "bilibi-agent-api",
+ "bilibi-authz",
+ "bilibi-base",
+ "bilibi-core",
+ "bilibi-database",
+ "bilibi-database-pool",
+ "bilibi-datetime",
+ "bilibi-locale",
+ "bilibi-module-registry",
+ "bilibi-principal-directory",
+ "bilibi-session",
+ "bilibi-tenancy",
+ "bilibi-ui",
+ "bilibi-walkthrough-fixture",
+ "bilibi-web",
+ "inventory",
+ "jiff",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
 ]
 
 [[package]]

@@ -17,6 +17,7 @@ use std::{
 use tokio::sync::broadcast;
 use tokio_postgres::GenericClient;
 
+mod agent;
 mod contributions;
 mod ended;
 mod expiry;
@@ -24,10 +25,14 @@ mod places;
 mod proxies;
 mod sign_ins;
 mod web;
+pub use agent::{
+    is_valid_session_key, SessionPages, SessionWrite, SessionWriteError, SessionWriter,
+    OWN_SIGN_OUT, OWN_SIGN_OUT_OTHERS, TERMINATE,
+};
 pub use contributions::{
-    LIFETIME_KEY, LIST, LIVE_CHUNKS_PER_MINUTE_KEY, LIVE_MESSAGES_PER_MINUTE_KEY,
+    EMBED, LIFETIME_KEY, LIST, LIVE_CHUNKS_PER_MINUTE_KEY, LIVE_MESSAGES_PER_MINUTE_KEY,
     LIVE_SOCKETS_PER_CUSTOMER_KEY, LIVE_SOCKETS_PER_SESSION_KEY, LIVE_SOCKETS_TOTAL_KEY,
-    LIVE_UPLOAD_BUFFER_BYTES_KEY, MANAGE, TOUCH_KEY,
+    LIVE_UPLOAD_BUFFER_BYTES_KEY, MANAGE, OWN_PATH, PATH, TOUCH_KEY,
 };
 pub use ended::{EndNotice, Ended, Ending, NoticeFuture, TenantProof};
 pub use places::DATABASE_PATH_KEY as PLACE_DATABASE_PATH_KEY;
@@ -37,6 +42,8 @@ pub use sign_ins::{
     client_name, NewDevice, PreviousSignIn, SignInAlertRecord, SignInExport, SignInRecord,
 };
 
+/// The registered service ID of [`Sessions`].
+pub const SERVICE: &str = "base/session.sessions";
 /// The operator list's page sizes.
 pub const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 pub const DEFAULT_PAGE_SIZE: u64 = 25;
@@ -168,16 +175,16 @@ impl AuthenticationAuthority {
 /// One active session owned by the signed-in account. Its stored id stays in
 /// the mounted page state; [`OwnSummary::key`] is the only row identity rendered.
 #[derive(Clone, Debug)]
-struct OwnSummary {
-    id: String,
-    ip_address: Option<String>,
-    place: Option<String>,
-    user_agent: Option<String>,
-    signed_in_at: SystemTime,
-    last_activity: SystemTime,
+pub struct OwnSummary {
+    pub id: String,
+    pub ip_address: Option<String>,
+    pub place: Option<String>,
+    pub user_agent: Option<String>,
+    pub signed_in_at: SystemTime,
+    pub last_activity: SystemTime,
 }
 impl OwnSummary {
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         session_key(&self.id)
     }
 }
@@ -690,22 +697,17 @@ impl Sessions {
         })
     }
 
-    async fn own_sessions(
+    /// Active staff sessions belonging to the signed-in account.
+    pub async fn own_sessions(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Vec<OwnSummary>> {
-        if scope.impersonator().is_some()
-            || scope.agent().is_some()
-            || scope.principal().is_some()
-            || scope.actor().kind() != AccountKind::Staff
-        {
-            return Err(Error::Forbidden);
-        }
+        agent::own_access(scope)?;
         let policy = self.policy(client).await?;
         Ok(client
             .query(
-                "SELECT id,ip_address,place,user_agent,signed_in_at,last_activity FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND impersonator_id IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $3::double precision) ORDER BY last_activity DESC,id",
+                "SELECT id,ip_address,place,user_agent,signed_in_at,last_activity FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $3::double precision) ORDER BY last_activity DESC,id",
                 &[&scope.tenant(), &scope.user(), &(policy.idle_seconds as f64)],
             )
             .await?
@@ -1077,26 +1079,9 @@ inventory::submit! {
 
                 boundary: services.get("base/database.mutations")?,
             })))) },
-            bilibi_module_registry::Service { id: "base/session.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages::new(
-                services.get("base/session.sessions")?,
-                services.get("base/database.mutations")?,
-                services.get("base/principal_directory.directory")?,
-                services.get("base/datetime.display")?,
-                services.get("base/locale.locales")?,
-            ))))) },
         ],
     }
 }
 
 // Core User binds the session-ended notice; no session may end without one.
 inventory::submit! { bilibi_module_registry::Ready { module: "base/session", check: |services| services.get::<Sessions>("base/session.sessions")?.notice_ready() } }
-
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
-inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/session.pages", bilibi_module_registry::Provenance { module: "base/session", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service: "base/session.pages",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["terminate", "sign_out"],
-        reason: "ADR 01 follow-up: Ending browser sessions.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
-}) }

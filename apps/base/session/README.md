@@ -4,7 +4,7 @@
 
 **Not for:** cookies, tokens or a sessions table of your own.
 
-`base/session.sessions` (`Sessions` in `src/lib.rs`) owns the durable session store: authentication of the opaque cookie token, the account and operator lists, termination commands, the termination broadcast, the session-ended notice seam, and the scheduled sweep. The account page is at `/settings/sessions`; the operator page is at `/system/sessions`, with a dashboard stats panel.
+`base/session.sessions` (`Sessions` in `src/lib.rs`) owns the durable session store: authentication of the opaque cookie token, the account and operator lists, termination commands, the termination broadcast, the session-ended notice seam, and the scheduled sweep. The account page (`/settings/sessions`), the operator page (`/system/sessions`), and the dashboard stats panel (`session.dashboard-stats`) are implemented by [`SessionPages`](src/agent.rs) and mounted by [`base/session_agent`](../session_agent/README.md), which connects them to shared AI Connect operation contracts via [`SessionWriter`](src/agent.rs).
 
 ## Authentication authority
 
@@ -119,7 +119,7 @@ slot `dashboard.sessions`) shows the open count, reading only while
 
 `/settings/sessions` lists only the signed-in person's active staff sessions. Each row shows the device label derived from the user agent, IP address, rough place when one was recorded, sign-in time, last activity and whether it is this device. The account popup shows the previous sign-in from `session_sign_ins` (time, device, IP address and place), or "No earlier sign-in on record".
 
-An impersonating operator, agent bearer or system principal cannot open the page or read the previous-sign-in summary. A row command sends only `OwnSummary::key`; the mounted page keeps the stored id, and the mutation locks and deletes only a row with the sealed scope's tenant and user. The current session has no sign-out command. **Sign out everywhere else** excludes it.
+An impersonating operator, portal customer, or system or setup-operator scope cannot open the page, read `own_sessions`, or end own sessions. A staff member's own AI connection shares `own_sessions`, `terminate_own`, and `terminate_others` through `base/session_agent`. A row command sends only `OwnSummary::key`; the mounted page keeps the stored id, and the mutation locks and deletes only a row with the sealed scope's tenant and user. Both the browser page and an agent scope identify the live browser session (`browser_session_fingerprint()` for AI connections), so that holder session has no sign-out command and **Sign out everywhere else** keeps it signed in.
 
 ## New-device sign-in email
 
