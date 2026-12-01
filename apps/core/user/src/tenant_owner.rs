@@ -178,8 +178,7 @@ impl UserService {
                         }
                     }
                 }
-                TenantOwnerTarget::Reissue { tenant } if *tenant > 0 => (*tenant, None),
-                TenantOwnerTarget::Reissue { .. } => return Err(Error::Invalid.into()),
+                TenantOwnerTarget::Reissue { tenant } => (*tenant, None),
             };
             sql.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
