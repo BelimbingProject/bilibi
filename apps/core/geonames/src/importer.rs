@@ -1,15 +1,8 @@
 //! GeoNames file import.
 //!
-//! Policy: each dataset import is atomic. The file is read line by line and
-//! parsed into `BATCH`-row batches off the pooled database connection up to a
-//! bounded prefetch budget (`PREFETCH_MAX_BYTES` / `PREFETCH_MAX_BATCHES`),
-//! then written in one transaction; any remainder beyond that budget streams
-//! in `BATCH`-row chunks inside the same transaction so memory stays bounded
-//! and a late read or database failure rolls the whole dataset back. A file
-//! with no valid row is refused before any write (and without a database
-//! checkout), so a truncated or malformed payload never passes for a
-//! successful empty import. A row the schema would refuse (bad ISO code,
-//! out-of-range coordinate, over-long text) is skipped, not fatal.
+//! See the import section of `README.md` for read limits and transaction
+//! guarantees. The unfinished batch from the initial read carries into the
+//! streamed tail so the read cutoff cannot change same-batch deduplication.
 //!
 //! The tables are reference data imported wholesale, so the import writes
 //! outside mutation capture, as these tables are excluded from audit.
@@ -199,6 +192,8 @@ async fn atomic_import<R: Rows>(
     Ok(counts)
 }
 
+/// A denial commits only the decision log. Dropping the transaction here
+/// would erase the decision that refused the import.
 async fn authorized_transaction<'a>(
     client: &'a mut bilibi_database::ClientWrapper,
     scope: Option<&Scope>,

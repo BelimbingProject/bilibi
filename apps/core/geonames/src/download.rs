@@ -1,11 +1,6 @@
 //! ETag-aware download cache.
 //!
-//! A cached file with a stored ETag is revalidated with `If-None-Match`; a 304
-//! keeps it. A cached file without an ETag is trusted for `ttl_days` by its
-//! modification time and makes no request. A body and its ETag are staged
-//! privately for the importer to publish after commit. When the server is unreachable
-//! or answers 429/500/502/503/504, an existing non-empty cache is used and the
-//! outcome says so, with the cache's age; `force` turns that fallback off.
+//! See the import section of `README.md` for cache behavior.
 use bilibi_integration::{Call, Failure, Integration, Origin, Outgoing};
 use std::{
     path::{Path, PathBuf},

@@ -1,13 +1,5 @@
-//! Manual postcode walkthrough against an explicitly supplied disposable,
-//! migrated database. No test harness or assertions; prints each outcome.
-//!
-//! Serves the checked-in `sample/` payloads from a local GeoNames stand-in
-//! and runs the importer with Malaysia's postcodes opted in, then the
-//! operator corrections: the capability gate, a created row, a refused draft,
-//! an inline place-name correction, a stale revision, a refresh that keeps
-//! both corrections, an upstream change that appears beside the operator's
-//! record, a no-valid-rows payload with the cache restored, a country not
-//! imported, a malformed `--postcodes`, and the audit trail of the sidecar.
+//! Postcode import and correction walkthrough against a disposable, migrated database.
+//! See the running proof section of `README.md` for setup and coverage.
 use bilibi_database::Db;
 #[path = "support/fixture.rs"]
 mod fixture;

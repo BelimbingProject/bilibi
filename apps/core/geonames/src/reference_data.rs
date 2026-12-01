@@ -1,13 +1,6 @@
 //! Download-and-import of the GeoNames reference datasets.
 //!
-//! Datasets run in dependency order (countries, Admin1, cities), then the
-//! opted-in countries' postcodes, each atomic on its own; the first failure
-//! stops the run and earlier targets stay committed. A cache lock serializes
-//! attempts for each target. Downloads and new extractions stay private until
-//! the database commits the import.
-//!
-//! Postcodes are opt-in per country (`--postcodes MY,SG`): their size varies
-//! from a few rows to millions, so nothing imports them unasked.
+//! See the import section of `README.md` for the import and cache contract.
 use crate::{
     download::{self, DownloadFailure, DownloadStatus, Request},
     importer::{self, ImportFailure, ImporterError},
@@ -459,6 +452,8 @@ impl Drop for Staging {
     }
 }
 
+/// An empty ETag sidecar during the swap disables both conditional validation
+/// and ETag-less freshness if publication stops before the swap completes.
 fn publish_cache(
     candidate: Option<&Path>,
     destination: &Path,

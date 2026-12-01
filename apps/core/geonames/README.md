@@ -30,19 +30,17 @@ to millions, so nothing imports postcodes unasked and no seed ever will. A
 country must be imported before its postcodes; its rows are replaced wholesale
 (GeoNames gives postcodes no upstream identity), a line naming another country
 is skipped, and the operator's corrections (below) are materialized again
-before the transaction commits. `ReferenceImport` (registry service
-`core/geonames.import`) is the API: `run` for the operator command, `run_as`
-for a screen, which checks `admin.geonames.update` on the sealed scope first;
-`import_as` does the same for one `Target`, so a screen can report each
-country as it runs. A run reports one `DatasetReport` per `Target` (a dataset
-or one country's postcodes), in that order.
+before the transaction commits.
 
-- **Bounded reads and atomic writes.** Bilibi downloads, extracts and reads the first 16 MiB of input or 100 batches without holding a database connection. It writes each dataset in one transaction, streaming any remaining input in the same 500-valid-row batches. Scoped imports recheck `admin.geonames.update` inside that transaction before changing rows. A read or database error rolls back the entire dataset. Bilibi skips blank, comment and malformed lines and refuses files with no valid rows or a line over 64 KiB. The run stops at the first failing dataset and keeps earlier datasets committed.
+`ReferenceImport` (registry service `core/geonames.import`) offers `run` for the operator command and `run_as` for screens. `import_as` runs one `Target` so a screen can report each country as it runs. A run reports one `DatasetReport` per `Target` (a dataset or one country's postcodes), in that order. Both screen entry points normalize postcode country codes and return `ImportError::InvalidCountryIso` before any cache access or network request for the malformed target.
+
+- **Bounded reads and atomic writes.** Bilibi releases its database connection for downloads, extraction and the initial file read. It reads complete lines up to the end of the file or until it reaches 16 MiB of input or 100 batches of 500 valid rows. It writes each target in one transaction, streaming any remaining input in the same batches. A read or database error rolls back that target and ends the run. Earlier targets stay committed. Bilibi skips blank, comment and malformed lines, including rows that fail parser validation. It refuses files with no valid rows or a line over 64 KiB, counting the line ending.
+- **Final checks.** Scoped imports check `admin.geonames.update` before preparing each target and again inside its write transaction. A denial at the final check is recorded in the authorization log. Before replacing postcodes, Bilibi confirms the country still exists and takes a lock that prevents deletion or a change to its ISO key until the transaction ends.
 - **Local names survive.** A re-import refreshes every upstream fact but never
   replaces a country's `country` or an Admin1 `name`.
 - **A moved Admin1 code.** When upstream gives a division a new code, the import adds the new code. The old code's row stays, for the records that name it, and gives up its GeoNames ID.
-- **ETag cache.** Downloads go through `base/integration` as system exchanges. Use a durable `--cache-dir` in production. The default is `GEONAMES_CACHE_DIR` or `$TMPDIR/bilibi/geonames`. Bilibi sends the stored ETag for revalidation and keeps the cached file on a 304. A cached file without an ETag is trusted for 7 days. If the server is unreachable or answers 429, 500, 502, 503 or 504, Bilibi imports from the cache and reports the age of the file. Use `--force` to download again with cache fallback disabled.
-- **Cache publication.** A new payload, ETag and extracted entry stay private until the database commits the import. Each cache target handles one import at a time. A refused import keeps the previous cache.
+- **ETag cache.** Downloads go through `base/integration` as system exchanges. Use a durable `--cache-dir` in production. The default is `GEONAMES_CACHE_DIR` or `$TMPDIR/bilibi/geonames`. Bilibi sends the stored ETag in `If-None-Match` and keeps the cached file on a 304. A cached file with no ETag sidecar is trusted for 7 days by default. If the server is unreachable or answers 429, 500, 502, 503 or 504, Bilibi uses a non-empty cached file if available and reports its age. Use `--force` to download again with cache fallback disabled.
+- **Cache publication.** A new payload, ETag and extracted entry stay in staging until the database commits the import. Bilibi serializes imports of the same target within a cache directory. A refused import keeps the previous cache. If saving the cache fails after commit, Bilibi reports the import as successful and writes a warning to standard error.
 - `--base-url` points at a mirror with GeoNames' `export/dump` layout;
   `--postcodes-url` at one with the `export/zip` layout (`<CC>.zip` holding
   `<CC>.txt`).
@@ -175,22 +173,16 @@ DATABASE_URL=<disposable migrated db> BILIBI_DISPOSABLE_GEONAMES_DEMO=yes \
   cargo run -p bilibi-geonames --example geonames-import-walkthrough
 ```
 
-Serves `sample/` (small GeoNames-format payloads, see its README) from a local
-ETag fixture (`examples/support/fixture.rs`) and runs the importer through
-first import, 304 revalidation, local-name preservation, a moved Admin1 code, 503/unreachable
-fallback, `force`, a no-valid-rows payload, a database failure in a late batch, the ETag-less cache lifetime and the capability gate. The walkthrough uses Python 3 and a Linux file lease to pause a cached-file read while another lookup uses the only database connection.
+Serves the files in [`sample/`](sample/README.md) with a local ETag fixture. It exercises first import, 304 revalidation, local-name preservation, a moved Admin1 code, 503 and unreachable-server fallback, `--force`, a file with no valid rows, the ETag-less cache lifetime and the permission check. It also checks city rollback on a database error beyond the initial read and deduplication across the read cutoff. During a paused download, it revokes permission and checks the denial log, committed data and cache.
 
 ```bash
 DATABASE_URL=<disposable migrated db> BILIBI_DISPOSABLE_GEONAMES_DEMO=yes \
   cargo run -p bilibi-geonames --example geonames-postcodes-walkthrough
 ```
 
-Imports countries, Admin1 and the opted-in `MY` postcodes from the same
-fixture, then walks the corrections: the capability gate, a created row, a
-draft refused with every field error, an inline place-name correction, a
-stale revision, a refresh that materializes both corrections again, an
-upstream change that appears beside the operator's record, a no-valid-rows
-payload with the previous cache preserved, a country not imported, a malformed `--postcodes` and the sidecar's audit trail. The walkthrough uses Python 3 and a Linux file lease to pause a cached-file read. It also checks that a late read failure preserves the committed rows and the operator's corrections.
+Imports countries, Admin1 and the opted-in `MY` postcodes from the same fixture. It checks permissions, new rows, field errors, inline corrections, stale revisions, a refresh that reapplies corrections, upstream changes beside corrected records, a file with no valid rows that leaves the cache intact, a missing country, a malformed `--postcodes` and the audit trail for corrections. It pauses downloads to check a concurrent correction, a country deleted before replacement and permission revoked before replacement. It also compares committed rows, corrections and cache before and after a late read failure.
+
+Both import walkthroughs use Python 3 and a filesystem that supports Linux file leases to pause a valid cached-file import while another lookup uses the only pooled database connection.
 
 To try the command itself offline, zip `sample/cities15000.txt` as
 `cities15000.zip` and `sample/MY.txt` as `MY.zip` beside the other two files,

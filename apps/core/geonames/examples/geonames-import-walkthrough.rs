@@ -1,12 +1,5 @@
-//! Manual importer walkthrough against an explicitly supplied disposable,
-//! migrated database. No test harness or assertions; prints each outcome.
-//!
-//! Serves the checked-in `sample/` payloads from a local HTTP fixture with
-//! ETags (cities zipped on the fly, as GeoNames ships them) and runs the real
-//! importer through: first import, 304 revalidation, local-name preservation
-//! across an upstream change, an Admin1 division moved to another code, 503
-//! and unreachable fallbacks, `force` refusing fallback, a payload with no valid rows, a database failure in a late batch,
-//! the ETag-less cache lifetime and the capability-gated screen entry point.
+//! Importer walkthrough against a disposable, migrated database.
+//! See the running proof section of `README.md` for setup and coverage.
 use bilibi_database::Db;
 #[path = "support/fixture.rs"]
 mod fixture;
