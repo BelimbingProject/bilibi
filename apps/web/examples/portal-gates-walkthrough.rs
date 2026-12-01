@@ -59,6 +59,8 @@ const RECHECK_PATH: &str = "/portal/gate-recheck";
 const FACTOR_SETUP: &str = "/portal/security-key/setup";
 const BEARER_PAGE: &str = "/portal/gate-fixture/{token}";
 const BEARER_FILE: &str = "/portal/gate-fixture/{token}/file";
+const BROAD_CREDENTIAL_PATH: &str = "/portal/redaction/{token}/{value}";
+const LITERAL_CREDENTIAL_PATH: &str = "/portal/redaction/fixed/{token}";
 const PROTECTED_FILE: &str = "/portal/onboarding-first/file";
 const FILES: &str = "extensions/portal_gates_walkthrough.files";
 const STEP_UP: &str = "extensions.portal_gates_walkthrough.protected.read";
@@ -176,6 +178,9 @@ impl Page<PortalScope, Error> for GatePages {
     fn render<'a>(&'a self, request: PageRequest<'a, PortalScope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let _portal = request.scope.ok_or(Error::Unauthorized)?;
+            if request.operation == "credential_overlap" {
+                return Err(Error::Internal);
+            }
             let mut body = Html::render(&Header {
                 title: Html::text(self.title(request.operation).unwrap_or("Onboarding")),
                 subtitle: "Complete this step to continue.",
@@ -313,6 +318,18 @@ inventory::submit! { Contribution::new(ROUTES, "portal_gates.bearer_page", prove
     method: Method::Get, path: BEARER_PAGE, service: PAGES, operation: "bearer",
     access: Access::Portal(PORTAL_ACCOUNT), framed: false,
 }) }
+inventory::submit! { Contribution::new(ROUTES, "portal_gates.overlap_broad", provenance!(), &Route {
+    company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: BROAD_CREDENTIAL_PATH, service: PAGES, operation: "credential_overlap",
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
+inventory::submit! { Contribution::new(ROUTES, "portal_gates.overlap_literal", provenance!(), &Route {
+    company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: LITERAL_CREDENTIAL_PATH, service: PAGES, operation: "credential_overlap",
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
+inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "portal_gates.overlap_broad", provenance!(), &CredentialPath { path: BROAD_CREDENTIAL_PATH }) }
+inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "portal_gates.overlap_literal", provenance!(), &CredentialPath { path: LITERAL_CREDENTIAL_PATH }) }
 inventory::submit! { Contribution::new(DOWNLOADS, "portal_gates.bearer_file", provenance!(), &Download {
     path: BEARER_FILE, service: FILES, operation: "bearer", access: Access::Portal(PORTAL_ACCOUNT),
 }) }
@@ -507,7 +524,7 @@ async fn http_req(
         .map_err(|_| Error::Internal)?;
     let payload = body.unwrap_or("");
     let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html\r\nContent-Length: {}\r\nConnection: close\r\n",
         payload.len()
     );
     if body.is_some() {
@@ -960,6 +977,25 @@ async fn main() -> Result<std::process::ExitCode> {
         status, 200,
         "the encoded address serves the download after onboarding"
     );
+    if cfg!(debug_assertions) {
+        for literal in ["fixed", "%66ixed"] {
+            let (status, _, report) = http_req(
+                public_port,
+                public_host,
+                "GET",
+                &format!("/portal/redaction/{literal}/fixture-only-marker"),
+                Some((CUSTOMER_COOKIE, &customer_token)),
+                None,
+                None,
+            )
+            .await?;
+            assert_eq!(status, 500);
+            assert!(report.contains("/portal/redaction/[redacted]/[redacted]"));
+            assert!(!report.contains("fixture-only-marker"));
+            assert!(!report.contains("%66ixed"));
+        }
+        println!("ok   overlapping credential paths mask both tokens in diagnostics");
+    }
     let mut socket = ws_mount(public_port, public_host, &customer_token, RECHECK_PATH).await?;
     assert!(ws_page_reply(&mut socket).await?["redirect"].is_null());
     socket

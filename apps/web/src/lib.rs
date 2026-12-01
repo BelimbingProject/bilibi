@@ -716,6 +716,7 @@ impl CredentialPaths {
 /// `path` with a credential link's token replaced; any other path as it is.
 fn redacted<'a>(paths: &CredentialPaths, path: &'a str) -> std::borrow::Cow<'a, str> {
     let given: Vec<&str> = path.split('/').collect();
+    let mut masked = None;
     for pattern in &paths.0 {
         let shape: Vec<&str> = pattern.split('/').collect();
         let matches = shape.len() == given.len()
@@ -726,22 +727,18 @@ fn redacted<'a>(paths: &CredentialPaths, path: &'a str) -> std::borrow::Cow<'a, 
                         && routes::decode_segment(given).is_ok_and(|value| value == *shape))
             });
         if matches {
-            return shape
-                .iter()
-                .zip(&given)
-                .map(|(shape, given)| {
-                    if *shape == "{token}" {
-                        "[redacted]"
-                    } else {
-                        given
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("/")
-                .into();
+            let segments = masked.get_or_insert_with(|| given.clone());
+            for (segment, shape) in segments.iter_mut().zip(shape) {
+                if shape == "{token}" {
+                    *segment = "[redacted]";
+                }
+            }
         }
     }
-    path.into()
+    match masked {
+        Some(segments) => segments.join("/").into(),
+        None => path.into(),
+    }
 }
 /// Whether `path` is a contributed bearer credential path.
 fn credential_path(paths: &CredentialPaths, path: &str) -> bool {
