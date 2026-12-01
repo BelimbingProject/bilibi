@@ -6,7 +6,7 @@
 use crate::custom;
 use crate::files::{self, TakenFile};
 use crate::model::{self, Custom, Draft, FieldError, Patch, RevisionInput, ScanStatus, Source};
-use crate::retention::{ExpiryHorizon, FileRetention};
+use crate::retention::FileRetention;
 use crate::{
     contributions::ACTIVE, AccessGrant, Deleted, Document, Filter, Link, Page, Reference, Revision,
     ShareInput, Sort, WriteError, WriteResult, LINK_RECORD, LIST_CATEGORY, LIST_STATUS,
@@ -432,6 +432,7 @@ struct Values {
 /// What a write checks against the database: records, pick-lists, people
 /// and the reader's zone.
 pub(crate) struct Store<'s> {
+    pub authentication: &'s bilibi_tenancy::Authentication,
     pub records: &'s Records,
     pub picklists: &'s PickLists,
     pub display: &'s DisplayPolicy,
@@ -1320,12 +1321,13 @@ impl Store<'_> {
             }
         }
         let retention = if file.as_ref().is_some_and(TakenFile::can_retain) {
-            self.file_retention(
-                client,
+            self.prepare_attachment_retention(
+                on,
                 scope,
                 company,
                 values.expires_on,
-                ExpiryHorizon::Reject,
+                file.as_ref()
+                    .is_some_and(|file| file.scan_status() == ScanStatus::Pending),
             )
             .await?
         } else {
@@ -1693,12 +1695,13 @@ impl Store<'_> {
         }
         let retention = if file.as_ref().is_some_and(TakenFile::can_retain) {
             let company = OrganisationId::new(before.company_id).map_err(|_| Error::Internal)?;
-            self.file_retention(
-                on.client(),
+            self.prepare_attachment_retention(
+                on,
                 scope,
                 company,
                 before.expires_on,
-                ExpiryHorizon::Reject,
+                file.as_ref()
+                    .is_some_and(|file| file.scan_status() == ScanStatus::Pending),
             )
             .await?
         } else {

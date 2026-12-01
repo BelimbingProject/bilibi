@@ -626,7 +626,7 @@ impl Store<'_> {
             None
         };
         if retention.is_some() {
-            crate::retention::require_retention_workplace(client, scope, company).await?;
+            self.require_retention_workplace(on, scope, company).await?;
         }
         Ok(MergeCheck {
             survivor: survivor_document,

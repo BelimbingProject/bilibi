@@ -481,6 +481,7 @@ impl Documents {
     }
     fn store(&self) -> store::Store<'_> {
         store::Store {
+            authentication: &self.authentication,
             records: &self.records,
             picklists: &self.picklists,
             display: &self.display,

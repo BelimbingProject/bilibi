@@ -31,6 +31,14 @@ pub(crate) struct FileRetention {
 }
 
 impl FileRetention {
+    fn deadline(self, attached_at: SystemTime) -> Result<Option<SystemTime>> {
+        match self.expiry {
+            Some(until) => Ok(Some(until)),
+            None if self.policy.days > 0 => self.policy.attachment_end(attached_at).map(Some),
+            None => Ok(None),
+        }
+    }
+
     pub(crate) fn future_expiry(self) -> Option<SystemTime> {
         self.expiry.filter(|until| *until > SystemTime::now())
     }
@@ -40,6 +48,7 @@ impl FileRetention {
 pub(crate) enum ExpiryHorizon {
     Reject,
     ClampAfterScan,
+    Existing,
 }
 
 pub(crate) fn expiry_end(expires_on: Date, days: i64, zone: &str) -> Result<Option<SystemTime>> {
@@ -54,21 +63,45 @@ pub(crate) fn expiry_end(expires_on: Date, days: i64, zone: &str) -> Result<Opti
     Ok(Some(SystemTime::from(instant)))
 }
 
-pub(crate) async fn require_retention_workplace(
-    client: &dyn ReadClient,
-    scope: &Scope,
-    company: OrganisationId,
-) -> WriteResult<()> {
-    if scope.principal().is_none()
-        && scope.actor().kind() == AccountKind::Staff
-        && !reaches_work_company(client, scope, company).await?
-    {
-        return Err(WriteError::Forbidden);
-    }
-    Ok(())
-}
-
 impl Store<'_> {
+    pub(crate) async fn require_retention_workplace(
+        &self,
+        on: On<'_>,
+        scope: &Scope,
+        company: OrganisationId,
+    ) -> WriteResult<()> {
+        if scope.principal().is_none() && scope.actor().kind() == AccountKind::Staff {
+            let desk = match on {
+                On::Commit(tx) => {
+                    self.authentication
+                        .require_work_company(tx, scope, company)
+                        .await
+                }
+                On::Preview(client) => {
+                    let live = self.authentication.reprove(client, scope).await?;
+                    if reaches_work_company(client, &live, company).await? {
+                        Ok(())
+                    } else {
+                        Err(Error::Forbidden)
+                    }
+                }
+            };
+            desk.map_err(|error| match error {
+                Error::Forbidden => WriteError::Forbidden,
+                error => error.into(),
+            })?;
+            bilibi_company::require_writable(on.client(), scope, company.get(), on.locks())
+                .await
+                .map_err(|error| match error {
+                    bilibi_company::WriteError::Archived => WriteError::Forbidden,
+                    bilibi_company::WriteError::NotFound => WriteError::NotFound,
+                    bilibi_company::WriteError::Access(error) => error.into(),
+                    _ => Error::Internal.into(),
+                })?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn retention_policy(
         &self,
         client: &dyn ReadClient,
@@ -149,6 +182,19 @@ impl Store<'_> {
         horizon: ExpiryHorizon,
     ) -> WriteResult<FileRetention> {
         let policy = self.retention_policy(client, scope).await?;
+        self.retention_with_policy(client, scope, company, expires_on, policy, horizon)
+            .await
+    }
+
+    async fn retention_with_policy(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        company: OrganisationId,
+        expires_on: Option<Date>,
+        policy: Policy,
+        horizon: ExpiryHorizon,
+    ) -> WriteResult<FileRetention> {
         let Some(expires_on) = expires_on.filter(|_| policy.from_expiry && policy.days > 0) else {
             return Ok(FileRetention {
                 policy,
@@ -173,11 +219,36 @@ impl Store<'_> {
                 );
                 latest
             }
+            (_, ExpiryHorizon::Existing) => latest,
         };
         Ok(FileRetention {
             policy,
             expiry: Some(expiry),
         })
+    }
+
+    pub(crate) async fn prepare_attachment_retention(
+        &self,
+        on: On<'_>,
+        scope: &Scope,
+        company: OrganisationId,
+        expires_on: Option<Date>,
+        pending: bool,
+    ) -> WriteResult<FileRetention> {
+        let retention = self
+            .file_retention(
+                on.client(),
+                scope,
+                company,
+                expires_on,
+                ExpiryHorizon::Reject,
+            )
+            .await?;
+        let now = SystemTime::now();
+        if pending && retention.deadline(now)?.is_some_and(|until| until > now) {
+            self.require_retention_workplace(on, scope, company).await?;
+        }
+        Ok(retention)
     }
 
     pub(crate) async fn prepare_update_retention(
@@ -187,37 +258,76 @@ impl Store<'_> {
         before: &Document,
         after: &Document,
     ) -> WriteResult<Option<SystemTime>> {
-        if after.source != Source::Internal || after.expires_on <= before.expires_on {
+        if after.source != Source::Internal || after.expires_on == before.expires_on {
             return Ok(None);
         }
         let client = on.client();
         let row = client
             .query_opt(
-                "SELECT f.subject::text AS subject
+                "SELECT max(f.subject::text) AS subject,
+                        array_agg(r.created_at) FILTER (WHERE r.scan_status='pending') AS pending,
+                        count(r.artifact_id)>0 AS has_artifact
                  FROM core_document_revisions r
                  LEFT JOIN core_document_files f ON f.tenant_id=r.tenant_id AND f.artifact_id=r.artifact_id
-                 WHERE r.tenant_id=$1 AND r.document_id=$2 AND (r.scan_status='pending' OR r.artifact_id IS NOT NULL)
-                 ORDER BY f.subject IS NULL,r.id
-                 LIMIT 1",
+                 WHERE r.tenant_id=$1 AND r.document_id=$2 AND (r.scan_status='pending' OR r.artifact_id IS NOT NULL)",
                 &[&scope.tenant(), &after.id],
             )
-            .await?;
-        let Some(row) = row else {
+            .await?
+            .ok_or(Error::Internal)?;
+        let pending: Option<Vec<SystemTime>> = row.get("pending");
+        let later = after.expires_on > before.expires_on;
+        let has_artifact: bool = row.get("has_artifact");
+        if pending.is_none() && (!later || !has_artifact) {
             return Ok(None);
-        };
+        }
+
         let company = OrganisationId::new(after.company_id).map_err(|_| Error::Internal)?;
-        let retention = self
-            .file_retention(
+        let policy = self.retention_policy(client, scope).await?;
+        if !policy.from_expiry || policy.days == 0 {
+            return Ok(None);
+        }
+        let changed = self
+            .retention_with_policy(
                 client,
                 scope,
                 company,
                 after.expires_on,
-                ExpiryHorizon::Reject,
+                policy,
+                if later {
+                    ExpiryHorizon::Reject
+                } else {
+                    ExpiryHorizon::Existing
+                },
             )
             .await?;
-        let target = retention.future_expiry();
-        if target.is_some() {
-            require_retention_workplace(client, scope, company).await?;
+        let target = if later && has_artifact {
+            changed.future_expiry()
+        } else {
+            None
+        };
+        let mut needs_desk = target.is_some();
+        if let Some(pending) = pending.filter(|_| !needs_desk) {
+            let previous = self
+                .retention_with_policy(
+                    client,
+                    scope,
+                    company,
+                    before.expires_on,
+                    policy,
+                    ExpiryHorizon::Existing,
+                )
+                .await?;
+            let now = SystemTime::now();
+            for attached_at in pending {
+                let next = changed.deadline(attached_at)?;
+                if next.is_some_and(|until| until > now) && next > previous.deadline(attached_at)? {
+                    needs_desk = true;
+                    break;
+                }
+            }
+        }
+        if needs_desk {
+            self.require_retention_workplace(on, scope, company).await?;
         }
         if let (On::Preview(_), Some(_), Some(subject)) =
             (on, target, row.get::<_, Option<String>>("subject"))
@@ -246,23 +356,16 @@ impl Store<'_> {
             return Ok(());
         };
         let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-        let now = SystemTime::now();
-        let policy = retention.policy;
-        let (until, reason) = if let Some(expiry) = retention.expiry {
-            (
-                Some(expiry),
-                Some("tenant document retention rule (expiry-anchored)"),
-            )
-        } else if policy.days > 0 {
-            (
-                Some(policy.attachment_end(if policy.from_expiry { attached_at } else { now })?),
-                Some("tenant document retention rule"),
-            )
-        } else {
-            (None, None)
-        };
         let owned = self.artifacts.for_owner(scope, company, &files::FILES);
-        if let Some(until) = until.filter(|until| *until > SystemTime::now()) {
+        if let Some(until) = retention
+            .deadline(attached_at)?
+            .filter(|until| *until > SystemTime::now())
+        {
+            let reason = if retention.expiry.is_some() {
+                Some("tenant document retention rule (expiry-anchored)")
+            } else {
+                Some("tenant document retention rule")
+            };
             owned
                 .retain_in(tx, artifact_id, until, reason)
                 .await

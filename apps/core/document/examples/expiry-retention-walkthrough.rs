@@ -602,7 +602,7 @@ async fn main() -> Result<()> {
             db,
             "Pending scan doc",
             art_pending.artifact_id,
-            Some(early_expiry),
+            Some(exp_past),
         )
         .await?;
     let invalid_update = h
@@ -663,12 +663,41 @@ async fn main() -> Result<()> {
             &patch,
         )
         .await;
+    let cleared = Patch {
+        expires_on: Some(None),
+        ..Patch::default()
+    };
+    let clear_preview = h
+        .documents
+        .preview_update(
+            tx.sql(),
+            &h.scope,
+            doc_pending.id,
+            doc_pending.version,
+            &cleared,
+        )
+        .await;
+    let clear_write = h
+        .documents
+        .update(
+            &mut tx,
+            &h.scope,
+            doc_pending.id,
+            doc_pending.version,
+            &cleared,
+        )
+        .await;
     tx.rollback().await?;
     h.check(
         removed == 1
             && matches!(preview_refused, Err(WriteError::Forbidden))
             && matches!(write_refused, Err(WriteError::Forbidden)),
         "the manage grant alone cannot preview or extend a pending file’s retention without the filing-company desk",
+    );
+    h.check(
+        matches!(clear_preview, Err(WriteError::Forbidden))
+            && matches!(clear_write, Err(WriteError::Forbidden)),
+        "clearing an elapsed expiry cannot start a pending file’s attachment-based lock without the filing-company desk",
     );
     {
         let client = db.get_mut().await?;
