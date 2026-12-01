@@ -833,6 +833,25 @@ async fn main() -> Result<()> {
         tx2.commit().await?;
         src
     };
+    let invalid_merge = h
+        .documents
+        .preview_merge(
+            &**db.get().await?,
+            &h.scope,
+            MergeSource {
+                id: doc_clamped.id,
+                version: doc_clamped.version,
+            },
+            &[MergeSource {
+                id: doc_src.id,
+                version: doc_src.version,
+            }],
+        )
+        .await;
+    h.check(
+        refuses_expiry(invalid_merge),
+        "merge preview refuses an out-of-range deadline for a moved clean file",
+    );
     {
         let client = db.get_mut().await?;
         let mut tx = h
@@ -870,7 +889,7 @@ async fn main() -> Result<()> {
         .upload_clean(db, &pool, "past.txt", "already expired")
         .await?;
     let doc_past = h
-        .create_file_doc(db, "Past-expiry doc", art_past, Some(exp_past))
+        .create_file_doc(db, "Past-expiry doc", art_past.clone(), Some(exp_past))
         .await?;
     let (r_past, e_past) = h.latest_retention(db, doc_past.id).await?;
     h.check(
@@ -965,7 +984,7 @@ async fn main() -> Result<()> {
             .protect_revision(
                 &mut tx,
                 &h.scope,
-                doc_past.id,
+                undated[1].0,
                 1,
                 &Reference::new("company", "1"),
                 "Preserve the company evidence",
@@ -985,7 +1004,6 @@ async fn main() -> Result<()> {
         event: "delete",
         contract: "core.document.delete",
     };
-    let input = json!({"id": doc2.id, "version": current.version});
     let aged_files = h.revision_retentions(db, doc2.id).await?;
     let clock = Timestamp::now().checked_add(SignedDuration::from_hours(48))?;
     poll_past_retention(&h, db, &pool, clock).await?;
@@ -1002,20 +1020,47 @@ async fn main() -> Result<()> {
             && after_poll == aged_files,
         "the scheduler and executor leave the due document and its files readable and unchanged",
     );
-    pages.preview(db, &call, input.clone()).await?;
+    let natural = h.documents.get(db, &h.scope, doc_past.id).await?;
+    let natural_file = h.documents.read_file(db, &h.scope, doc_past.id, 1).await?;
+    let natural_retention = h.latest_retention(db, doc_past.id).await?;
+    let deleting_ids = vec![doc2.id, doc_past.id];
+    let job_documents: Vec<String> = deleting_ids.iter().map(ToString::to_string).collect();
+    let no_delete_queued: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT NOT EXISTS (SELECT 1 FROM base_queue_jobs WHERE tenant_id=$1
+           AND worker_id='core/document-delete' AND args->>'document'=ANY($2))",
+            &[&h.scope.tenant(), &job_documents],
+        )
+        .await?
+        .get(0);
+    h.check(
+        natural.version == doc_past.version
+            && natural.deleting_at.is_none()
+            && natural_file.bytes == b"already expired"
+            && natural_retention == (r_past, e_past)
+            && no_delete_queued,
+        "the scheduler leaves the naturally elapsed file and document intact without queuing a delete",
+    );
     h.check(
         due.retention_due_at.contains_key(&doc2.id)
-            && !due.retention_due_at.contains_key(&doc_past.id)
+            && due.retention_due_at.contains_key(&doc_past.id)
+            && !due.retention_due_at.contains_key(&undated[1].0)
             && !due.retention_due_at.contains_key(&doc_surv.id),
-        "the worker leaves the aged document in Retention due until confirmation and the list excludes pinned and retained documents",
+        "Retention due includes both elapsed documents and excludes pinned and retained documents",
     );
-    pages.commit(db, &call, input).await?;
+    for document in [current, natural] {
+        let input = json!({"id": document.id, "version": document.version});
+        pages.preview(db, &call, input.clone()).await?;
+        pages.commit(db, &call, input).await?;
+    }
     let mut completed = false;
     for _ in 0..80 {
         completed = db.get().await?.query_one(
-            "SELECT EXISTS (SELECT 1 FROM base_queue_jobs WHERE tenant_id=$1
-                AND worker_id='core/document-delete' AND args->>'document'=$2 AND state='completed')",
-            &[&h.scope.tenant(), &doc2.id.to_string()],
+            "SELECT count(DISTINCT args->>'document')=2 FROM base_queue_jobs WHERE tenant_id=$1
+                AND worker_id='core/document-delete' AND args->>'document'=ANY($2) AND state='completed'",
+            &[&h.scope.tenant(), &job_documents],
         ).await?.get(0);
         if completed {
             break;
@@ -1029,24 +1074,35 @@ async fn main() -> Result<()> {
         .get()
         .await?
         .query_one(
-            "SELECT NOT EXISTS (SELECT 1 FROM core_documents WHERE tenant_id=$1 AND id=$2),
+            "SELECT NOT EXISTS (SELECT 1 FROM core_documents WHERE tenant_id=$1 AND id=ANY($2)),
             (SELECT count(*) FROM base_artifacts WHERE tenant_id=$1 AND public_id=ANY($3)
              AND deleted_at IS NOT NULL AND purged_at IS NOT NULL),
-            EXISTS (SELECT 1 FROM base_audit_mutations WHERE tenant_id=$1
-                AND auditable_type='core.document.document' AND auditable_id=$2::bigint::text
-                AND actor_type='user' AND actor_id=$4 AND event='updated'
+            (SELECT count(DISTINCT auditable_id) FROM base_audit_mutations WHERE tenant_id=$1
+                AND auditable_type='core.document.document' AND auditable_id=ANY($4)
+                AND actor_type='user' AND actor_id=$5 AND event='updated'
                 AND (new_values->>'deleting')::boolean)",
-            &[&tenant, &doc2.id, &vec![art2, art2_r2], &h.scope.user()],
+            &[
+                &tenant,
+                &deleting_ids,
+                &vec![art2, art2_r2, art_past],
+                &job_documents,
+                &h.scope.user(),
+            ],
         )
         .await?;
     let removed: bool = evidence.get(0);
     let purged: i64 = evidence.get(1);
-    let audited: bool = evidence.get(2);
+    let audited: i64 = evidence.get(2);
     let due_after = h.documents.list(db, &h.scope, &filter).await?;
     h.check(
-        completed && removed && purged == 2 && audited
-            && !due_after.retention_due_at.contains_key(&doc2.id),
-        "confirmed deletion records the manager, completes the job, and removes the document and both files",
+        completed
+            && removed
+            && purged == 3
+            && audited == 2
+            && deleting_ids
+                .iter()
+                .all(|id| !due_after.retention_due_at.contains_key(id)),
+        "both confirmations record the manager and finish deleting the documents and their files",
     );
 
     if h.failures > 0 {

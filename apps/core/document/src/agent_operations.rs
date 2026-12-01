@@ -1195,7 +1195,7 @@ fn list_schema() -> Value {
         "related":reference_schema("Only documents linked to this record."),
         "mark":{"type":"string","enum":["favourites","following"],"description":"Only your own favourites or the documents you follow."},
         "expiry":{"type":"string","enum":["expired","soon"],"description":"Only documents past their expiry date, or expiring within 30 days."},
-        "retention_due":{"type":"boolean","description":"Only private documents you may manage whose every file revision has passed its Base retention date and has no legal hold. Returns retention_due_at for each."},
+        "retention_due":{"type":"boolean","description":"Only private documents you may manage where every file revision is clean and past its retention window, and no revision is pinned or under legal hold. Returns the latest elapsed deadline as retention_due_at."},
         "sort":{"type":"string","enum":["last_revision","name","publish_date","created"],"description":"Newest revision first by default."},
         "page":{"type":"integer","minimum":1},
         "page_size":{"type":"integer","minimum":1,"maximum":100}
@@ -1236,7 +1236,7 @@ const KEYWORDS: &[&str] = &[
 ];
 inventory::submit! { Contribution::new(DEFINITIONS, "core/document.operations", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[
-        Operation { key: "core.document.list", title: "List documents", summary: "Documents you may see, including private documents due after every file revision's retention period.", keywords: KEYWORDS, capability: VIEW, input: list_schema, output: list_output, handler: Handler::Read(&LIST), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.document.list", title: "List documents", summary: "Documents you may see, including private documents past all file retention windows and clear of holds and pinned revisions.", keywords: KEYWORDS, capability: VIEW, input: list_schema, output: list_output, handler: Handler::Read(&LIST), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.get", title: "Read a document", summary: "One document with its revisions and related records.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: document_output, handler: Handler::Read(&GET), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.access", title: "List document access", summary: "The people explicitly allowed to use one document. Needs sharing permission on that document.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: review_output, handler: Handler::Read(&ACCESS), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.share", title: "Share a document", summary: "Give an active account explicit document access.", keywords: KEYWORDS, capability: MANAGE, input: share_schema, output: review_output, handler: Handler::SafeWrite(&SHARE), channels: Channels::Every, step_up: &[] },

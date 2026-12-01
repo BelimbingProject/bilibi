@@ -796,6 +796,9 @@ impl TakenFile {
             .clone()
             .unwrap_or_else(|| format!("upload:{}", self.0.subject))
     }
+    pub(crate) fn company_id(&self) -> i64 {
+        self.0.company_id
+    }
     pub(crate) fn can_retain(&self) -> bool {
         matches!(self.scan_status(), ScanStatus::Clean | ScanStatus::Pending)
     }

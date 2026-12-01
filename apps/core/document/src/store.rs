@@ -1587,9 +1587,7 @@ impl Store<'_> {
         .await
         .map_err(write_error)?;
         if let Some(target) = retention {
-            let artifacts = self
-                .expiry_artifacts(tx.sql(), scope, updated.id, 0)
-                .await?;
+            let artifacts = self.expiry_artifacts(tx.sql(), scope, updated.id).await?;
             self.extend_expiry_retention(tx, scope, updated.company_id, artifacts, target)
                 .await?;
         }
@@ -1646,7 +1644,13 @@ impl Store<'_> {
                         match files::take(on.client(), scope, &artifact, "artifact_id", on.locks())
                             .await
                         {
-                            Ok(taken) => file = Some(taken),
+                            Ok(taken) if taken.company_id() == before.company_id => {
+                                file = Some(taken);
+                            }
+                            Ok(_) => errors.push(FieldError::new(
+                                "artifact_id",
+                                "must be uploaded under the document’s filing company",
+                            )),
                             Err(WriteError::Invalid(mut refused)) => errors.append(&mut refused),
                             Err(error) => return Err(error),
                         }

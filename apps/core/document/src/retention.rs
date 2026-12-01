@@ -30,6 +30,12 @@ pub(crate) struct FileRetention {
     expiry: Option<SystemTime>,
 }
 
+impl FileRetention {
+    pub(crate) fn future_expiry(self) -> Option<SystemTime> {
+        self.expiry.filter(|until| *until > SystemTime::now())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum ExpiryHorizon {
     Reject,
@@ -115,9 +121,7 @@ impl Store<'_> {
                 .filter(|z| bilibi_datetime::valid_timezone(z))
                 .unwrap_or(bilibi_datetime::DEFAULT_TIMEZONE)
                 .to_owned()),
-            Err(Error::Forbidden | Error::NotFound | Error::Invalid) => {
-                Ok(bilibi_datetime::DEFAULT_TIMEZONE.to_owned())
-            }
+            Err(Error::Invalid) => Ok(bilibi_datetime::DEFAULT_TIMEZONE.to_owned()),
             Err(error) => Err(error),
         }
     }
@@ -197,7 +201,7 @@ impl Store<'_> {
                 ExpiryHorizon::Reject,
             )
             .await?;
-        let target = retention.expiry.filter(|until| *until > SystemTime::now());
+        let target = retention.future_expiry();
         if let (On::Preview(_), Some(_), Some(subject)) =
             (on, target, row.get::<_, Option<String>>("subject"))
         {
@@ -260,50 +264,16 @@ impl Store<'_> {
         client: &dyn ReadClient,
         scope: &Scope,
         document: i64,
-        after_revision: i32,
     ) -> Result<Vec<String>> {
         Ok(client
             .query(
-                "SELECT artifact_id FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2 AND revision>$3 AND scan_status='clean' AND artifact_id IS NOT NULL ORDER BY id",
-                &[&scope.tenant(), &document, &after_revision],
+                "SELECT artifact_id FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2 AND scan_status='clean' AND artifact_id IS NOT NULL ORDER BY id",
+                &[&scope.tenant(), &document],
             )
             .await?
             .into_iter()
             .map(|row| row.get(0))
             .collect())
-    }
-
-    pub(crate) async fn extend_merged_retention(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        document: &Document,
-        after_revision: i32,
-    ) -> WriteResult<()> {
-        if document.source != Source::Internal || document.expires_on.is_none() {
-            return Ok(());
-        }
-        let artifacts = self
-            .expiry_artifacts(tx.sql(), scope, document.id, after_revision)
-            .await?;
-        if artifacts.is_empty() {
-            return Ok(());
-        }
-        let company = OrganisationId::new(document.company_id).map_err(|_| Error::Internal)?;
-        let retention = self
-            .file_retention(
-                tx.sql(),
-                scope,
-                company,
-                document.expires_on,
-                ExpiryHorizon::Reject,
-            )
-            .await?;
-        if let Some(target) = retention.expiry.filter(|until| *until > SystemTime::now()) {
-            self.extend_expiry_retention(tx, scope, document.company_id, artifacts, target)
-                .await?;
-        }
-        Ok(())
     }
 
     pub(crate) async fn extend_expiry_retention(

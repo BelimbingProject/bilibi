@@ -1455,11 +1455,11 @@ impl Detail {
                         "Legal hold"
                     }
                 } else if state.due {
-                    "Due since "
+                    "Retention window ended "
                 } else if at.is_some() {
                     "Keep until "
                 } else {
-                    "No tenant retention"
+                    "No retention lock"
                 };
                 let mut value = Html::text(label);
                 if let Some(at) = at {
