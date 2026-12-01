@@ -1,6 +1,9 @@
 //! Manual mail walkthrough.
 //! Uses only example.test addresses and prints no credentials or tokens.
-use bilibi_mail::{render, Address, Attachment, Limits, ListUnsubscribe, Mailbox, Mailer, Message};
+use bilibi_mail::{
+    parse, render, Address, Attachment, Limits, ListUnsubscribe, Mailbox, Mailer, Message,
+    ParseLimits,
+};
 use std::{io::Write, sync::Arc};
 
 #[tokio::main]
@@ -29,6 +32,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Your statement · October",
         "Your statement is attached.\nhttps://example.test/a?long=one&value=two\n",
     );
+    message
+        .to
+        .push(Address::new(Some("Accounts"), "accounts@example.test")?);
     message.from = Some(sender.clone());
     message.reply_to = Some(Address::new(None, "replies@example.test")?);
     message.cc.push(Address::new(None, "copy@example.test")?);
@@ -125,6 +131,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             replay.bytes == sent.bytes
         );
     }
+    let parsed = parse(&sent.bytes, &ParseLimits::default())?;
+    let to: Vec<&str> = parsed.to.iter().map(|a| a.email.as_str()).collect();
+    assert_eq!(to, ["customer@example.test", "accounts@example.test"]);
+    assert_eq!(
+        sent.bytes
+            .windows(4)
+            .filter(|window| window.eq_ignore_ascii_case(b"\nTo:"))
+            .count(),
+        1,
+        "every To recipient shares one To header"
+    );
+    println!("To header recipients: {to:?}");
     std::io::stdout().write_all(&sent.bytes)?;
     println!("\n== refused input ==");
     let show = |label, result: bilibi_mail::Result<bilibi_mail::Rendered>| {
@@ -139,8 +157,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let limits = Limits::default();
     let mut invalid = message.clone();
-    invalid.to.name = Some("Customer\r\nBcc: attacker@example.test".into());
-    show("name injection", render(&invalid, &sender, limits));
+    invalid.to[1].name = Some("Accounts\r\nBcc: attacker@example.test".into());
+    show(
+        "name injection in a second To",
+        render(&invalid, &sender, limits),
+    );
+    invalid = message.clone();
+    invalid.to.clear();
+    show("no To recipient", render(&invalid, &sender, limits));
     invalid = message.clone();
     invalid.subject.push_str("\nBcc: attacker@example.test");
     show("subject injection", render(&invalid, &sender, limits));
@@ -161,12 +185,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     );
     show(
-        "recipient limit including Bcc",
+        "recipient limit counting every To, Cc and Bcc",
         render(
             &message,
             &sender,
             Limits {
-                max_recipients: 2,
+                max_recipients: 3,
                 ..limits
             },
         ),

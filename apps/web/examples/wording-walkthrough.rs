@@ -293,7 +293,7 @@ async fn main() -> Result<()> {
     fs::write(output.join("mail-preview.html"), preview)?;
     println!("PASS localized mail with escaped fact, trusted link, plain alternative, accent and embedded logo");
     let mut large = Message::text(
-        message.to.clone(),
+        message.to[0].clone(),
         "Meeting invitation",
         "Meeting description. ".repeat(250),
     );

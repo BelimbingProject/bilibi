@@ -18,6 +18,7 @@ let mut message = Message::text(
     "Your statement",
     "Your statement is attached.",
 );
+message.to.push(Address::new(Some("Accounts"), "accounts@example.test")?); // more To recipients
 message.html = Some("<p>Your statement is attached.</p>".into());
 let sent = mailer.deliver(&message).await?;
 // Archive sent.bytes; sent.message_id identifies this exact message.
@@ -27,7 +28,7 @@ let sent = mailer.deliver(&message).await?;
 
 | Message field | Meaning |
 | --- | --- |
-| `to`, `subject`, `text` | Required primary recipient, subject and plain body |
+| `to`, `subject`, `text` | One or more `To` recipients (`Vec<Address>`; `Message::text` starts it with one), subject and plain body. All of them share one `To` header and the envelope; an empty `to` is refused |
 | `from` | Optional sender for a Domain mailbox; otherwise the installation sender |
 | `reply_to`, `cc`, `bcc` | Reply address and additional recipients; Bcc appears only in the envelope |
 | `html` | Optional HTML part in `multipart/alternative`; the caller uses its own escaped template (`sanitise_html` is for received HTML, not for this) |
@@ -176,14 +177,14 @@ Mail creates the directory as `0700` and does not change an existing one; files 
 
 ## Walkthrough
 
-Use a private disposable output directory, without `MAIL_HOST`, to send text, HTML, two attachments and the supported threading headers:
+Use a private disposable output directory, without `MAIL_HOST`, to send text to two To recipients, HTML, two attachments and the supported threading headers:
 
 ```sh
 BILIBI_MAIL_DIR=/tmp/bilibi-mail-walkthrough \
   cargo run -p bilibi-mail --locked --example mail-walkthrough -- /tmp/bilibi-mail-wire.eml
 ```
 
-The walkthrough prints returned wire bytes, the complete envelope, and validation refusals. Open the stored `.eml` file in a mail client. With a configured local TLS SMTP sink, append `--also-smtp` to send the very same `Rendered` to both transports and confirm `dev_mailbox()` is `None` for SMTP. Compare the saved wire file with the sink’s raw DATA after SMTP dot unstuffing, without added receipt headers. A local certificate must be trusted by the TLS verifier.
+The walkthrough prints returned wire bytes, the complete envelope, and validation refusals. It checks that both To recipients parse back from one `To` header and that a message with no To recipient is refused. Open the stored `.eml` file in a mail client. With a configured local TLS SMTP sink, append `--also-smtp` to send the very same `Rendered` to both transports and confirm `dev_mailbox()` is `None` for SMTP. Compare the saved wire file with the sink’s raw DATA after SMTP dot unstuffing, without added receipt headers. A local certificate must be trusted by the TLS verifier.
 
 Prove that an installation without `MAIL_HOST` keeps mail in files only when it is development, on a freshly migrated disposable database (its stored role is then Production):
 
@@ -204,6 +205,7 @@ It prints what each message parsed to (a `render` round trip, attachments with a
 
 ## Upgrade notes for agents
 
+- `Message.to` is a `Vec<Address>`, like `cc` and `bcc`, and every entry is rendered in the one `To` header and the envelope. `Message::text(to, …)` is unchanged; add more recipients with `message.to.push(address)`, read `message.to[0]` or iterate where you read one address, and drop any single-`To` refusal of your own (for example `single_recipient_only`). `mail.max_recipients` counts every To, Cc and Bcc address.
 - Replace `Message { to, subject, text }` with `Message::text(to, subject, text)` and set optional fields afterward.
 - Replace `Message::render(&from)` with `render(&message, &from, limits)`, or use the configured `mailer.render(&message).await`.
 - Replace `Transport::send(&lettre::Message)` with `send_raw(&Envelope, &[u8])`. SMTP envelope addresses are now public Mail types.
