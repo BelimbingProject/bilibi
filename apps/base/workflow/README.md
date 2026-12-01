@@ -293,7 +293,7 @@ cargo run -p bilibi-workflow --example owner -- init
 cargo run -p bilibi-workflow --example owner -- available 4 1
 cargo run -p bilibi-workflow --example owner -- approve 4 1
 cargo run -p bilibi-workflow --example owner -- history 4 1
-DATABASE_POOL_SIZE=1 cargo run -p bilibi-workflow --example owner -- history-held 4 1
+cargo run -p bilibi-workflow --example owner -- history-registry 4 1
 ```
 
 To prove an unattended transition, use the reference principal from this disposable fixture:
