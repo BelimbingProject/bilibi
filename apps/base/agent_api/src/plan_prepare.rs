@@ -265,6 +265,11 @@ impl Plans {
                     settings_url: crate::settings_url(&instance),
                 });
             }
+            if scope.agent().map(|agent| agent.permission())
+                != identity.scope.agent().map(|agent| agent.permission())
+            {
+                return Err(bilibi_database::Error::Conflict.into());
+            }
             self.shape(&tx, operations).await?;
             let work_scope = self
                 .workplace_proof(&tx, self.plan_scope(&tx, scope, operations))
@@ -314,7 +319,12 @@ impl Plans {
                 .transaction()
                 .await
                 .map_err(bilibi_database::Error::from)?;
-            self.verified(&tx, scope, authority).await?;
+            let identity = self.verified(&tx, scope, authority).await?;
+            if scope.agent().map(|agent| agent.permission())
+                != identity.scope.agent().map(|agent| agent.permission())
+            {
+                return Err(bilibi_database::Error::Conflict.into());
+            }
             self.shape(&tx, operations).await?;
             let reservations = crate::PreviewReservations::default();
             self.preview_one(

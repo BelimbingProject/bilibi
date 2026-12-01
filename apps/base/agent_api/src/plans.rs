@@ -655,9 +655,8 @@ impl Plans {
                 settings_url: crate::settings_url(&instance),
             });
         }
-        if save_without_review
-            && scope.agent().map(|agent| agent.permission())
-                != identity.scope.agent().map(|agent| agent.permission())
+        if scope.agent().map(|agent| agent.permission())
+            != identity.scope.agent().map(|agent| agent.permission())
         {
             return Err(bilibi_database::Error::Conflict.into());
         }
@@ -731,8 +730,7 @@ impl Plans {
                 settings_url: crate::settings_url(&instance),
             });
         }
-        if save_without_review
-            && !reducing_permission
+        if !reducing_permission
             && scope.agent().map(|agent| agent.permission())
                 != final_identity.scope.agent().map(|agent| agent.permission())
         {
@@ -815,6 +813,11 @@ impl Plans {
             .await?;
         if scope_binding(scope) != scope_binding(&identity.scope) {
             return Err(bilibi_database::Error::Unauthorized.into());
+        }
+        if scope.agent().map(|agent| agent.permission())
+            != identity.scope.agent().map(|agent| agent.permission())
+        {
+            return Err(bilibi_database::Error::Conflict.into());
         }
         let binding = binding(&identity)?;
         self.shape(tx.sql(), std::slice::from_ref(op)).await?;

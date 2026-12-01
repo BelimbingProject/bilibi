@@ -8,7 +8,7 @@ use bilibi_agent::{
     code_challenge, normalize_user_code, AgentAccess, AgentClaims, AuthorizeParams,
     ClientRegistration, CodeExchange, Decision, OAuthError, Throttle, CLIENT_ID, SEEN_LIMIT,
 };
-use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
+use bilibi_agent_api::plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_audit::RequestInfo;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -386,6 +386,73 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         return Err(Error::Internal.into());
     }
+    db.get().await?.execute(
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'base.agent-api.reference.update') ON CONFLICT DO NOTHING",
+        &[],
+    ).await?;
+    let version = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .map_or(0, |row| row.get(0));
+    let reviewed = [reference_operation(77, version)];
+    if plans.preview(db, &authority, &reviewed).await?["valid"] != true {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='skip_review' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    if !matches!(
+        plans
+            .commit_with_review(
+                db,
+                &full_scope,
+                &authority,
+                &reviewed,
+                CommitReview::ReviewedCard
+            )
+            .await,
+        Err(bilibi_agent_api::Error::Backend(Error::Conflict))
+    ) {
+        return Err(Error::Internal.into());
+    }
+    let unchanged = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .map_or(0, |row| row.get::<_, i64>(0));
+    if unchanged != version {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    plans
+        .commit_with_review(
+            db,
+            &full_scope,
+            &authority,
+            &reviewed,
+            CommitReview::ReviewedCard,
+        )
+        .await?;
+    println!("Reviewed commit rejects a lowered connection permission: true");
     db.get().await?.execute(
         "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',1,'tenant',1,$1,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
         &[&json!({(bilibi_user::SIGN_IN): "on"})],
