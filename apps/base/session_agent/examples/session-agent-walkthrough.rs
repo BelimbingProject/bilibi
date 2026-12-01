@@ -256,6 +256,27 @@ async fn main() -> Result<()> {
         .to_owned();
     assert_eq!(linux_entry["is_current"], false);
 
+    for (connector, key) in [
+        (&operator, bilibi_session_agent::SESSION_LIST),
+        (&staff, bilibi_session_agent::OWN_LIST),
+    ] {
+        let first = connector.read(db, key, json!({})).await?;
+        let far = connector
+            .read(db, key, json!({ "page": 9_223_372_036_854_775_807_u64 }))
+            .await?;
+        assert_eq!(far["page"], 9_223_372_036_854_775_807_u64);
+        assert_eq!(far["total_entries"], first["total_entries"]);
+        assert_eq!(far["entries"], json!([]));
+        let overflow = connector
+            .raw_call(
+                db,
+                "read",
+                json!({ "key": key, "input": { "page": 9_223_372_036_854_775_808_u64 } }),
+            )
+            .await?;
+        assert_eq!(overflow["result"]["isError"], true);
+    }
+
     let denied_list = staff
         .raw_call(
             db,

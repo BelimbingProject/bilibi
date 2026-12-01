@@ -1,5 +1,5 @@
 //! Read operation handlers and query/resolution helpers for `base/session_agent`.
-use crate::Bound;
+use crate::{schemas::MAX_PAGE, Bound};
 use bilibi_agent_api::{invalid, OperationClient, OperationFuture, ReadHandler};
 use bilibi_authz::authorize_operator;
 use bilibi_database::Error;
@@ -51,15 +51,24 @@ fn parse_search(input: &Value) -> bilibi_agent_api::Result<Option<String>> {
 }
 
 fn parse_pagination(input: &Value) -> bilibi_agent_api::Result<(u64, u64)> {
-    let page = match input.get("page").and_then(Value::as_i64) {
+    let page = match input.get("page") {
         None => 1,
-        Some(n) if n >= 1 => n as u64,
-        Some(_) => return Err(invalid("page", "must be at least 1")),
+        Some(value) => value
+            .as_u64()
+            .filter(|page| (1..=MAX_PAGE).contains(page))
+            .ok_or_else(|| {
+                invalid(
+                    "page",
+                    format!("must be a whole number from 1 to {MAX_PAGE}"),
+                )
+            })?,
     };
-    let page_size = match input.get("page_size").and_then(Value::as_i64) {
+    let page_size = match input.get("page_size") {
         None => 25,
-        Some(n) if n > 0 && PAGE_SIZES.contains(&(n as u64)) => n as u64,
-        Some(_) => return Err(invalid("page_size", "must be 25, 50, 100, or 300")),
+        Some(value) => value
+            .as_u64()
+            .filter(|size| PAGE_SIZES.contains(size))
+            .ok_or_else(|| invalid("page_size", "must be 25, 50, 100, or 300"))?,
     };
     Ok((page, page_size))
 }
@@ -246,11 +255,13 @@ async fn own_list(
         visible.reverse();
     }
     let total_entries = visible.len() as u64;
-    let start =
-        usize::try_from(page.saturating_sub(1).saturating_mul(page_size)).unwrap_or(usize::MAX);
-    let shown: Vec<Value> = visible
-        .into_iter()
-        .skip(start)
+    let remaining = (page - 1)
+        .checked_mul(page_size)
+        .and_then(|offset| usize::try_from(offset).ok())
+        .and_then(|offset| visible.get(offset..))
+        .unwrap_or_default();
+    let shown: Vec<Value> = remaining
+        .iter()
         .take(page_size as usize)
         .map(|row| own_summary_json(row, current.as_deref()))
         .collect::<bilibi_agent_api::Result<_>>()?;

@@ -722,13 +722,14 @@ impl Sessions {
             })
             .collect())
     }
-    /// How many durable sessions exist right now, platform-wide: the store is
+    /// How many active sessions exist right now, platform-wide: the store is
     /// not tenant-owned, and the dashboard asks the operational question.
-    pub async fn count(&self, client: &impl GenericClient) -> Result<i64> {
+    pub async fn count(&self, client: &(impl GenericClient + Sync)) -> Result<i64> {
+        let idle = self.policy(client).await?.idle_seconds as f64;
         Ok(client
             .query_one(
-                "SELECT count(*) FROM sessions WHERE ended_reason IS NULL",
-                &[],
+                "SELECT count(*) FROM sessions WHERE ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $1::double precision)",
+                &[&idle],
             )
             .await?
             .get(0))
@@ -736,7 +737,11 @@ impl Sessions {
     /// One bounded page of payload-free metadata, platform-global like
     /// `count`. Search matches the address or the user agent; every other
     /// value is validated before SQL and no identifier comes from the caller.
-    pub async fn list(&self, client: &impl GenericClient, query: &ListQuery) -> Result<ListPage> {
+    pub async fn list(
+        &self,
+        client: &(impl GenericClient + Sync),
+        query: &ListQuery,
+    ) -> Result<ListPage> {
         if query.page == 0 || !PAGE_SIZES.contains(&query.page_size) {
             return Err(Error::Invalid);
         }
@@ -745,13 +750,25 @@ impl Sessions {
             Some(text) if !text.is_empty() => Some(format!("%{}%", like_escape(text))),
             _ => None,
         };
+        let idle = self.policy(client).await?.idle_seconds as f64;
+        let filter = "ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $2::double precision) AND ($1::text IS NULL OR ip_address ILIKE $1 OR place ILIKE $1 OR user_agent ILIKE $1)";
         let total: i64 = client
             .query_one(
-                "SELECT count(*) FROM sessions WHERE ended_reason IS NULL AND ($1::text IS NULL OR ip_address ILIKE $1 OR place ILIKE $1 OR user_agent ILIKE $1)",
-                &[&search],
+                &format!("SELECT count(*) FROM sessions WHERE {filter}"),
+                &[&search, &idle],
             )
             .await?
             .get(0);
+        let Some(offset) = (query.page - 1)
+            .checked_mul(query.page_size)
+            .and_then(|offset| i64::try_from(offset).ok())
+            .filter(|&offset| offset < total)
+        else {
+            return Ok(ListPage {
+                entries: Vec::new(),
+                total_entries: total as u64,
+            });
+        };
         let order = match (query.sort_by, query.descending) {
             (SortBy::LastActivity, true) => "last_activity DESC, id ASC",
             (SortBy::LastActivity, false) => "last_activity ASC, id ASC",
@@ -763,11 +780,12 @@ impl Sessions {
             (SortBy::UserAgent, false) => "user_agent ASC NULLS LAST, id ASC",
         };
         let sql = format!(
-            "SELECT id,tenant_id,user_id,ip_address,place,user_agent,floor(extract(epoch FROM now()-last_activity))::bigint FROM sessions WHERE ended_reason IS NULL AND ($1::text IS NULL OR ip_address ILIKE $1 OR place ILIKE $1 OR user_agent ILIKE $1) ORDER BY {order} LIMIT $2 OFFSET $3"
+            "SELECT id,tenant_id,user_id,ip_address,place,user_agent,floor(extract(epoch FROM now()-last_activity))::bigint FROM sessions WHERE {filter} ORDER BY {order} LIMIT $3 OFFSET $4"
         );
         let limit = query.page_size as i64;
-        let offset = query.page.saturating_sub(1).saturating_mul(query.page_size) as i64;
-        let rows = client.query(&sql, &[&search, &limit, &offset]).await?;
+        let rows = client
+            .query(&sql, &[&search, &idle, &limit, &offset])
+            .await?;
         Ok(ListPage {
             entries: rows
                 .iter()
@@ -781,7 +799,7 @@ impl Sessions {
                     idle_seconds: row.get::<_, i64>(6).max(0),
                 })
                 .collect(),
-            total_entries: total.max(0) as u64,
+            total_entries: total as u64,
         })
     }
     /// Moves a live session to another identity inside the caller's
@@ -1070,6 +1088,7 @@ inventory::submit! {
             ("base-session-009-token-digest", include_str!("../migrations/009-token-digest.sql")),
             ("base-session-010-sign-in-place", include_str!("../migrations/010-sign-in-place.sql")),
             ("base-session-011-authentication-authority", include_str!("../migrations/011-authentication-authority.sql")),
+            ("base-session-012-session-lookup", include_str!("../migrations/012-session-lookup.sql")),
         ],
         services: &[
             bilibi_module_registry::Service { id: "base/session.sessions", factory: |services| Ok(Arc::new(Sessions::new(services.get("base/tenancy.authentication")?, services.get("base/settings.store")?).with_factors(services.get(bilibi_step_up::SERVICE)?))) },

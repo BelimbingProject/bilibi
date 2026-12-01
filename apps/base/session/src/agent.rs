@@ -116,11 +116,12 @@ impl Sessions {
         {
             let row = client
                 .query_opt(
-                    "SELECT id FROM sessions WHERE user_id=$1 AND ended_reason IS NULL AND sha256(convert_to(id, 'UTF8'))=$2",
-                    &[&scope.user(), &fingerprint],
+                    "SELECT id FROM sessions WHERE ended_reason IS NULL AND sha256(id::bytea)=$1",
+                    &[&fingerprint],
                 )
-                .await?;
-            return Ok(row.map(|row| row.get(0)));
+                .await?
+                .ok_or(Error::Unauthorized)?;
+            return Ok(Some(row.get(0)));
         }
         if scope.agent().is_some()
             || scope.principal().is_some()
@@ -135,16 +136,17 @@ impl Sessions {
     /// Resolves a single active session by its 24-character public `Summary::key`.
     pub async fn find_by_key(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         key: &str,
     ) -> Result<Option<Summary>> {
         if !is_valid_session_key(key) {
             return Err(Error::Invalid);
         }
+        let idle = self.policy(client).await?.idle_seconds as f64;
         let rows = client
             .query(
-                "SELECT id,tenant_id,user_id,ip_address,place,user_agent,floor(extract(epoch FROM now()-last_activity))::bigint FROM sessions WHERE ended_reason IS NULL AND left(encode(sha256(convert_to(id, 'UTF8')), 'hex'), 24)=$1 LIMIT 2",
-                &[&key],
+                "SELECT id,tenant_id,user_id,ip_address,place,user_agent,floor(extract(epoch FROM now()-last_activity))::bigint FROM sessions WHERE ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $2::double precision) AND left(encode(sha256(id::bytea), 'hex'), 24)=$1 LIMIT 2",
+                &[&key, &idle],
             )
             .await?;
         match rows.as_slice() {
@@ -177,7 +179,7 @@ impl Sessions {
         let policy = self.policy(client).await?;
         let rows = client
             .query(
-                "SELECT id,ip_address,place,user_agent,signed_in_at,last_activity FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $3::double precision) AND left(encode(sha256(convert_to(id, 'UTF8')), 'hex'), 24)=$4 LIMIT 2",
+                "SELECT id,ip_address,place,user_agent,signed_in_at,last_activity FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $3::double precision) AND left(encode(sha256(id::bytea), 'hex'), 24)=$4 LIMIT 2",
                 &[
                     &scope.tenant(),
                     &scope.user(),

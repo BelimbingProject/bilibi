@@ -1,6 +1,8 @@
 //! JSON input and output schemas for `base/session_agent` operations.
 use serde_json::{json, Value};
 
+pub(crate) const MAX_PAGE: u64 = i64::MAX as u64;
+
 pub(crate) fn empty_schema() -> Value {
     json!({
         "type": "object",
@@ -31,6 +33,7 @@ pub(crate) fn session_list_schema() -> Value {
             "page": {
                 "type": "integer",
                 "minimum": 1,
+                "maximum": MAX_PAGE,
                 "description": "1-based page number (defaults to 1)."
             },
             "page_size": {
@@ -124,6 +127,7 @@ pub(crate) fn own_list_schema() -> Value {
             "page": {
                 "type": "integer",
                 "minimum": 1,
+                "maximum": MAX_PAGE,
                 "description": "1-based page number (defaults to 1)."
             },
             "page_size": {

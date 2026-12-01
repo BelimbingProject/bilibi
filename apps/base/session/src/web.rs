@@ -763,7 +763,7 @@ impl Own {
                         let count = value
                             .get("signed_out_count")
                             .and_then(Value::as_u64)
-                            .unwrap_or(0);
+                            .ok_or(Error::Internal)?;
                         self.flash(
                             StatusKind::Success,
                             if count == 1 {

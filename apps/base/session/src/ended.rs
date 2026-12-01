@@ -237,25 +237,9 @@ impl Sessions {
         });
     }
 
-    /// An operator ends one listed session. The caller already authorized
-    /// `admin.system.session.manage`; the audit row records whose session ended
-    /// and from where, never the token. Announced after the commit, so a rolled
-    /// back termination signs nobody out. A session of another tenant is
-    /// marked ended rather than deleted; the expiry sweep records its notice.
-    pub async fn terminate(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        id: &str,
-        current: &str,
-    ) -> Result<Termination> {
-        if current.is_empty() {
-            return Err(Error::Invalid);
-        }
-        self.terminate_maybe_current(tx, id, Some(current)).await
-    }
-
-    /// Terminates a listed session by stored digest, skipping self-termination
-    /// refusal when `current` is `None` (agent/service calls without a cookie).
+    /// Ends one active session by stored digest after the caller authorizes
+    /// operator list and manage access. `current` identifies the session to keep
+    /// when the caller has a browser session.
     pub async fn terminate_maybe_current(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -270,7 +254,7 @@ impl Sessions {
         }
         let idle = self.policy(tx.sql()).await?.idle_seconds as f64;
         let Some(row) = tx.sql().query_opt(
-            "SELECT tenant_id,user_id,impersonator_id,ip_address,place,user_agent,last_activity::text,expires_at<=now() OR last_activity<=now()-make_interval(secs => $2::double precision) FROM sessions WHERE id=$1 AND ended_reason IS NULL FOR UPDATE",
+            "SELECT tenant_id,user_id,impersonator_id,ip_address,place,user_agent,last_activity::text FROM sessions WHERE id=$1 AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $2::double precision) FOR UPDATE",
             &[&id, &idle],
         ).await? else {
             return Ok(Termination::NotFound);
@@ -278,11 +262,6 @@ impl Sessions {
         let tenant: i64 = row.get(0);
         let user: i64 = row.get(1);
         let account = row.get::<_, Option<i64>>(2).unwrap_or(user);
-        let reason = if row.get(7) {
-            Ending::Expired
-        } else {
-            Ending::Terminated
-        };
         let old = json!({
             "tenant_id": tenant, "user_id": user,
             "ip_address": row.get::<_, Option<String>>(3),
@@ -291,7 +270,7 @@ impl Sessions {
             "last_activity": row.get::<_, String>(6), "payload": "[redacted]",
         });
         let now = Self::records_now(tx, tenant);
-        let marked = (reason == Ending::Terminated).then_some(reason.as_str());
+        let marked = Ending::Terminated.as_str();
         let ended = id.to_owned();
         tx.mutate(move |sql| {
             Box::pin(async move {
@@ -318,7 +297,7 @@ impl Sessions {
         })
         .await?;
         if now {
-            self.notify(tx, [(account, reason)]).await?;
+            self.notify(tx, [(account, Ending::Terminated)]).await?;
         }
         self.announce_after(tx, vec![id.to_owned()]);
         Ok(Termination::Terminated)
@@ -411,9 +390,10 @@ impl Sessions {
         let tenant = scope.tenant();
         let user = scope.user();
         let id = id.to_owned();
+        let idle = self.policy(tx.sql()).await?.idle_seconds as f64;
         let Some(row) = tx.sql().query_opt(
-            "SELECT ip_address,place,user_agent,signed_in_at::text,last_activity::text FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND id=$3 AND impersonator_id IS NULL AND ended_reason IS NULL FOR UPDATE",
-            &[&tenant, &user, &id],
+            "SELECT ip_address,place,user_agent,signed_in_at::text,last_activity::text FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND id=$3 AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $4::double precision) FOR UPDATE",
+            &[&tenant, &user, &id, &idle],
         ).await? else {
             return Ok(Termination::NotFound);
         };

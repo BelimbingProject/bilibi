@@ -8,7 +8,7 @@ mod writes;
 
 use bilibi_agent_api::{
     page::{Call, PageContracts},
-    Channels, Definitions, Guide, Handler, Operation, DEFINITIONS, SIGNED_IN,
+    Channels, Definitions, Handler, Operation, DEFINITIONS, SIGNED_IN,
 };
 use bilibi_database::{Db, Error};
 use bilibi_datetime::DisplayPolicy;
@@ -22,8 +22,8 @@ use bilibi_module_registry::{
 };
 use bilibi_principal_directory::PrincipalDirectory;
 use bilibi_session::{
-    SessionPages, SessionWrite, SessionWriter, Sessions, EMBED, LIST, MANAGE, OWN_PATH,
-    OWN_SIGN_OUT, OWN_SIGN_OUT_OTHERS, PATH, SERVICE as SESSIONS_SERVICE, TERMINATE,
+    SessionPages, SessionWrite, SessionWriteError, SessionWriter, Sessions, EMBED, LIST, MANAGE,
+    OWN_PATH, OWN_SIGN_OUT, OWN_SIGN_OUT_OTHERS, PATH, SERVICE as SESSIONS_SERVICE, TERMINATE,
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::PageService;
@@ -75,11 +75,16 @@ impl SessionWriter for PageWriter {
                 event,
                 contract,
             };
-            self.0
+            let envelope = self
+                .0
                 .submit(db, &call, input)
                 .await
-                .map(|envelope| envelope.get("result").cloned().unwrap_or(envelope))
-                .map_err(writes::map_page_error)
+                .map_err(writes::map_page_error)?;
+            envelope
+                .get("result")
+                .filter(|result| result.is_object())
+                .cloned()
+                .ok_or(SessionWriteError::Database(Error::Internal))
         })
     }
 }
@@ -147,16 +152,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, ID, provenance!(), &Definiti
             step_up: &[],
         },
     ],
-    guides: &[
-        Guide {
-            key: "base.session_agent.sessions",
-            title: "Managing active sessions (operator)",
-            summary: "List and terminate active platform sessions as a Core Operator.",
-            keywords: &["sessions", "terminate", "sign out", "devices", "operator"],
-            capability: LIST,
-            body: "Operators with admin.system.session.list / .manage use base.session_agent.session.list and .terminate (keyed by 24-character session_key, never cookies or session tokens). Non-operators and signed-in staff users inspect and end their own browser sessions with base.session_agent.own.list, .own.sign_out, and .own.sign_out_others.",
-        },
-    ],
+    guides: &[],
 }) }
 
 inventory::submit! { Contribution::new(ROUTES, "session.index", provenance!(), &Route {

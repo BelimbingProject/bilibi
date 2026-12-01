@@ -8,7 +8,9 @@ use bilibi_agent_api::{
 };
 use bilibi_authz::authorize_operator;
 use bilibi_database::{Error, MutationTransaction};
-use bilibi_session::{client_name, is_valid_session_key, SessionWriteError, Termination, MANAGE};
+use bilibi_session::{
+    client_name, is_valid_session_key, SessionWriteError, Summary, Termination, LIST, MANAGE,
+};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
@@ -75,12 +77,13 @@ fn parse_session_key(input: &Value) -> bilibi_agent_api::Result<String> {
     Ok(key)
 }
 
-async fn preview_terminate(
+async fn operator_target(
     bound: &Bound,
-    client: &tokio_postgres::Client,
+    client: &(impl GenericClient + Sync),
     scope: &Scope,
     input: &Value,
-) -> bilibi_agent_api::Result<Value> {
+) -> bilibi_agent_api::Result<(Option<String>, Summary)> {
+    authorize_operator(client, scope, LIST).await?;
     authorize_operator(client, scope, MANAGE).await?;
     let key = parse_session_key(input)?;
     let current = bound.sessions.current_id(client, scope).await?;
@@ -89,6 +92,16 @@ async fn preview_terminate(
         .find_by_key(client, &key)
         .await?
         .ok_or(AgentError::NotFound)?;
+    Ok((current, target))
+}
+
+async fn preview_terminate(
+    bound: &Bound,
+    client: &tokio_postgres::Client,
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    let (current, target) = operator_target(bound, client, scope, input).await?;
     if current.as_deref() == Some(target.id.as_str()) {
         return Err(invalid("session_key", CURRENT_OPERATOR));
     }
@@ -114,14 +127,7 @@ async fn commit_terminate(
     scope: &Scope,
     input: &Value,
 ) -> bilibi_agent_api::Result<Value> {
-    authorize_operator(tx.sql(), scope, MANAGE).await?;
-    let key = parse_session_key(input)?;
-    let current = bound.sessions.current_id(tx.sql(), scope).await?;
-    let target = bound
-        .sessions
-        .find_by_key(tx.sql(), &key)
-        .await?
-        .ok_or(AgentError::NotFound)?;
+    let (current, target) = operator_target(bound, tx.sql(), scope, input).await?;
     match bound
         .sessions
         .terminate_maybe_current(tx, &target.id, current.as_deref())
@@ -203,41 +209,22 @@ async fn preview_own_sign_out_others(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
 ) -> bilibi_agent_api::Result<Value> {
-    let current = bound.sessions.current_id(client, scope).await?;
+    let current = bound
+        .sessions
+        .current_id(client, scope)
+        .await?
+        .ok_or(Error::Unauthorized)?;
     let rows = bound.sessions.own_sessions(client, scope).await?;
-    let others: Vec<Value> = rows
-        .iter()
-        .filter(|row| current.as_deref() != Some(row.id.as_str()))
-        .map(|row| {
-            json!({
-                "session_key": row.key(),
-                "device": client_name(row.user_agent.as_deref()),
-                "ip_address": row.ip_address,
-                "place": row.place,
-            })
-        })
-        .collect();
-    let count = others.len();
-    let consequence = if scope.agent().is_some() {
-        if current.is_some() {
-            if count == 1 {
-                "1 other browser session will be signed out; the browser session holding this AI connection stays signed in.".to_owned()
-            } else {
-                format!("{count} other browser sessions will be signed out; the browser session holding this AI connection stays signed in.")
-            }
-        } else {
-            format!("{count} active browser session(s) will be signed out; any AI connection switched on in one of those browser sessions will also switch off.")
-        }
-    } else if count == 1 {
-        "1 other session will be signed out; this device stays signed in.".to_owned()
+    let count = rows.iter().filter(|row| row.id != current).count();
+    let kept = if scope.agent().is_some() {
+        "The browser session holding this AI connection stays signed in."
     } else {
-        format!("{count} other sessions will be signed out; this device stays signed in.")
+        "This device stays signed in."
     };
     Ok(json!({
         "count": count,
-        "keeps_current_browser_session": current.is_some(),
-        "sessions": others,
-        "consequence": consequence,
+        "keeps_current_browser_session": true,
+        "consequence": format!("Every other active session will be signed out. {kept} Other active sessions at preview time: {count}."),
     }))
 }
 
@@ -246,10 +233,14 @@ async fn commit_own_sign_out_others(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
 ) -> bilibi_agent_api::Result<Value> {
-    let current = bound.sessions.current_id(tx.sql(), scope).await?;
+    let current = bound
+        .sessions
+        .current_id(tx.sql(), scope)
+        .await?
+        .ok_or(Error::Unauthorized)?;
     let ended = bound
         .sessions
-        .terminate_others(tx, scope, current.as_deref())
+        .terminate_others(tx, scope, Some(&current))
         .await?;
     Ok(json!({
         "signed_out_count": ended.len(),

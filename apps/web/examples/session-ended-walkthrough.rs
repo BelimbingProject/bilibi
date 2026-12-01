@@ -123,7 +123,7 @@ impl Proof {
             .await?;
         let outcome = self
             .sessions
-            .terminate(&mut tx, &target.id, &operator.id)
+            .terminate_maybe_current(&mut tx, &target.id, Some(&operator.id))
             .await?;
         tx.commit().await?;
         println!("   operator termination: {outcome:?}");
