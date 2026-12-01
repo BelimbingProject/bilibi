@@ -6,9 +6,13 @@
 //! such step says so. Raw codes and tokens are never printed in full.
 use bilibi_agent::{
     code_challenge, normalize_user_code, AgentAccess, AgentClaims, AuthorizeParams,
-    ClientRegistration, CodeExchange, Decision, OAuthError, Throttle, CLIENT_ID, SEEN_LIMIT,
+    ClientRegistration, CodeExchange, Decision, OAuthError, Throttle, CLIENT_ID, LIST_CONNECTIONS,
+    REVOKE_CONNECTION, SEEN_LIMIT, SWITCH_OFF_CONNECTION,
 };
-use bilibi_agent_api::plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans};
+use bilibi_agent_api::{
+    plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    Registry,
+};
 use bilibi_audit::RequestInfo;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -214,6 +218,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     )?;
     services.install(&modules)?;
     let grants = services.get::<AgentAccess>("core/agent.grants")?;
+    let registry = services.get::<Registry>("base/agent_api.registry")?;
     let plans = services.get::<Plans>("base/agent_api.plans")?;
     let companies =
         services.get::<bilibi_core::company::CompanyService>(bilibi_core::company::SERVICE)?;
@@ -1868,6 +1873,263 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .map(|_| throttle.allow("device:203.0.113.9", 3))
         .collect();
     println!("four requests with limit 3 per minute: {decisions:?}");
+
+    println!("\n== shared AI Connect connection operations ==");
+    sign_in_session(&**db.get().await?, 1, 1).await?;
+    let (conn_a_id, conn_a) = connect(db, &grants, &actor, "Primary MCP").await?;
+    let (conn_b_id, conn_b) = connect(db, &grants, &actor, "Secondary MCP").await?;
+    let (foreign_id, _) = connect(db, &grants, &other, "Foreign tenant MCP").await?;
+    let claims_a = grants.authenticate(db, &conn_a.access_token, None).await?;
+    let agent_scope_a = grants.seal(db, &claims_a, "conn-ops", None).await?;
+    let auth_a = AgentPlan {
+        grants: &grants,
+        claims: &claims_a,
+    };
+
+    let listed_all = registry
+        .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
+        .await?;
+    let entries = listed_all["entries"].as_array().ok_or(Error::Internal)?;
+    let row_a = entries
+        .iter()
+        .find(|entry| entry["id"] == conn_a_id)
+        .ok_or(Error::Internal)?;
+    let row_b = entries
+        .iter()
+        .find(|entry| entry["id"] == conn_b_id)
+        .ok_or(Error::Internal)?;
+    if row_a["current"] != true
+        || row_a["status"] != "on"
+        || row_b["current"] != false
+        || row_b["status"] != "on"
+        || entries.iter().any(|entry| entry["id"] == foreign_id)
+    {
+        return Err(Error::Internal.into());
+    }
+    let impersonated = authentication
+        .authenticate_session(
+            &**db.get().await?,
+            1,
+            1,
+            Some(3),
+            None,
+            "walkthrough".into(),
+        )
+        .await?;
+    if !matches!(
+        registry
+            .read(db, &impersonated, LIST_CONNECTIONS, &json!({}))
+            .await,
+        Err(bilibi_agent_api::Error::Forbidden)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    println!("list as agent ok (self current=true, other current=false, impersonation forbidden)");
+
+    let self_switch = [PlannedOperation {
+        key: SWITCH_OFF_CONNECTION.into(),
+        input: json!({"id": conn_a_id}),
+    }];
+    let self_switch_plan = plans.preview(db, &auth_a, &self_switch).await?;
+    if self_switch_plan["valid"] != false
+        || self_switch_plan["results"][0]["error"]["fields"]["id"]
+            .as_array()
+            .is_none_or(|arr| arr.is_empty())
+    {
+        return Err(Error::Internal.into());
+    }
+    let foreign_switch = [PlannedOperation {
+        key: SWITCH_OFF_CONNECTION.into(),
+        input: json!({"id": foreign_id}),
+    }];
+    let foreign_switch_plan = plans.preview(db, &auth_a, &foreign_switch).await?;
+    if foreign_switch_plan["valid"] != false
+        || foreign_switch_plan["results"][0]["error"]["code"] != "not_found"
+    {
+        return Err(Error::Internal.into());
+    }
+
+    let switch_b = [PlannedOperation {
+        key: SWITCH_OFF_CONNECTION.into(),
+        input: json!({"id": conn_b_id}),
+    }];
+    let switch_plan = plans.preview(db, &auth_a, &switch_b).await?;
+    if switch_plan["valid"] != true {
+        return Err(Error::Internal.into());
+    }
+    let switch_committed = plans
+        .commit_with_review(
+            db,
+            &agent_scope_a,
+            &auth_a,
+            &switch_b,
+            CommitReview::ReviewedCard,
+        )
+        .await?;
+    let sw_res = &switch_committed["results"][0]["result"];
+    if sw_res["enabled"] != false || sw_res["status"] != "off" {
+        return Err(Error::Internal.into());
+    }
+    let claims_b = grants.authenticate(db, &conn_b.access_token, None).await?;
+    if !matches!(
+        grants.seal(db, &claims_b, "after-switch-off", None).await,
+        Err(OAuthError::InvalidToken)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    let after_sw = registry
+        .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
+        .await?;
+    if after_sw["entries"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == conn_b_id))
+        .is_none_or(|r| r["status"] != "off" || r["enabled"] != false)
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("switch_off of other live connection via plan+commit verified");
+
+    let self_revoke = [PlannedOperation {
+        key: REVOKE_CONNECTION.into(),
+        input: json!({"id": conn_a_id}),
+    }];
+    let self_revoke_plan = plans.preview(db, &auth_a, &self_revoke).await?;
+    if self_revoke_plan["valid"] != false
+        || self_revoke_plan["results"][0]["error"]["fields"]["id"]
+            .as_array()
+            .is_none_or(|arr| arr.is_empty())
+    {
+        return Err(Error::Internal.into());
+    }
+    let revoke_b = [PlannedOperation {
+        key: REVOKE_CONNECTION.into(),
+        input: json!({"id": conn_b_id}),
+    }];
+    let revoke_plan = plans.preview(db, &auth_a, &revoke_b).await?;
+    if revoke_plan["valid"] != true {
+        return Err(Error::Internal.into());
+    }
+    let revoke_committed = plans
+        .commit_with_review(
+            db,
+            &agent_scope_a,
+            &auth_a,
+            &revoke_b,
+            CommitReview::ReviewedCard,
+        )
+        .await?;
+    let rev_res = &revoke_committed["results"][0]["result"];
+    if rev_res["revoked"] != true
+        || rev_res["status"] != "revoked"
+        || rev_res["end_reason"] != "turned_off"
+    {
+        return Err(Error::Internal.into());
+    }
+    if !matches!(
+        grants.authenticate(db, &conn_b.access_token, None).await,
+        Err(OAuthError::InvalidToken)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    let repeat_revoke = plans.preview(db, &auth_a, &revoke_b).await?;
+    if repeat_revoke["valid"] != false
+        || repeat_revoke["results"][0]["error"]["code"] != "not_found"
+    {
+        return Err(Error::Internal.into());
+    }
+    let only_live = registry
+        .read(
+            db,
+            &agent_scope_a,
+            LIST_CONNECTIONS,
+            &json!({"include_revoked": false}),
+        )
+        .await?;
+    if only_live["entries"]
+        .as_array()
+        .is_none_or(|rows| rows.iter().any(|r| r["id"] == conn_b_id))
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("revoke of switched-off connection via plan+commit verified");
+
+    let (conn_c_id, _) = connect(db, &grants, &actor, "Page contracts MCP").await?;
+    let mut ai_status_live = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "ai_status",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let switch_off_evt = json!({"type": "switch_off", "id": conn_c_id.to_string()});
+    ai_status_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&switch_off_evt),
+            db,
+        })
+        .await?;
+    let mut conns_page_live = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "connections",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let switch_on_evt = json!({"type": "switch_on", "id": conn_c_id.to_string()});
+    conns_page_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&switch_on_evt),
+            db,
+        })
+        .await?;
+    conns_page_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&switch_off_evt),
+            db,
+        })
+        .await?;
+    let revoke_open = json!({"type": "revoke", "id": conn_c_id.to_string()});
+    let revoke_confirm = json!({"type": "confirm_revoke"});
+    conns_page_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&revoke_open),
+            db,
+        })
+        .await?;
+    let revoked_view = conns_page_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&revoke_confirm),
+            db,
+        })
+        .await?;
+    if !revoked_view.html.contains("Connection revoked.") {
+        return Err(Error::Internal.into());
+    }
+    println!(
+        "browser PageContracts switch_off (ai_status & connections) and confirm_revoke verified"
+    );
 
     println!("\n== audit evidence ==");
     for row in db.get().await?

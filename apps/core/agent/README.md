@@ -49,10 +49,7 @@ compare a credential yourself.
   self-reported and grants no authority. It keeps the request's
   `SelfReport` (ADR 01) the same way in `self_reported_agents`; `seal` and
   `prove` put it on the agent facet, so audit records it with every write.
-- `list_connections` and `revoke` are the person's own connections only.
-  Impersonated sessions and agent facets are refused there. The one gate
-  `self_service` refuses a scope carrying the agent facet or an impersonating
-  operator (`access_denied`).
+- `list_connections`, `switch_off` and `revoke` act only on the staff person's own connections in the current tenant. `core.agent.connection.list`, `core.agent.connection.switch_off` and `core.agent.connection.revoke` (`Channels::Every`) expose listing, switching off and revoking through `base/agent_api` while preventing the calling AI connection from switching off or revoking itself; `core/agent.pages` routes both `/settings/ai-connections` (`confirm_revoke`, `switch_off`) and `#app-ai` (`switch_off`) through those shared contracts with no temporary page-write allowances. Direct Rust facade calls (`list_connections`, `set_enabled`, `revoke`) and the one gate `own_connection_access` / `self_service` refuse impersonated sessions, non-staff accounts (`access_denied`), and agent facets where browser-only.
 - MCP apps register themselves through `POST /oauth/register` (RFC 7591) or an HTTPS client ID metadata document. No operator-maintained client list or client secret is needed. See [Client registration](#client-registration).
 - PKCE S256 and the MCP resource are mandatory; the scope is always `bilibi`. `agent_access.authorization_code_seconds` bounds the code (120 by default). `agent_access.oauth_requests_per_minute` is the host's per-sender, per-endpoint limit on each node. Changing these settings needs `admin.system.agent-access.manage`.
 

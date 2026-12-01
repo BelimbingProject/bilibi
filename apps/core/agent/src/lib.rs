@@ -11,6 +11,7 @@ mod ai_status;
 mod auto_save;
 mod confirm_page;
 mod confirmations;
+mod connections_ops;
 mod contributions;
 mod device_page;
 mod oauth_client;
@@ -25,6 +26,7 @@ mod secrets;
 mod setup_prompt;
 mod throttle;
 mod web;
+pub use connections_ops::{LIST_CONNECTIONS, REVOKE_CONNECTION, SWITCH_OFF_CONNECTION};
 pub use contributions::MANAGE;
 pub use oauth_client::{proof, AuthorizationRequest, AuthorizeParams, ClientRegistration};
 pub use plugin::{
@@ -229,6 +231,13 @@ pub struct ConnectionSummary {
     /// The other tenant this connection works in (`core.agent.tenant.switch`),
     /// by name; `None` while it works in the person's own tenant.
     pub working_in: Option<String>,
+}
+const CONNECTION_SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,t.name,c.permission_level,c.acting_tenant_id,c.acting_user_id FROM core_agent_connections c LEFT JOIN tenants t ON t.id=c.acting_tenant_id";
+
+pub(crate) struct ConnectionWriteOutcome {
+    pub id: i64,
+    pub agent_id: String,
+    pub label: String,
 }
 /// Form fields of a PKCE code redemption, as the host decodes them.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -460,7 +469,7 @@ fn newest(entries: &Value, name: String, now: &str) -> Value {
             .collect(),
     )
 }
-fn change(kind: &str, id: i64, old: Value, new: Value) -> Change {
+pub(crate) fn change(kind: &str, id: i64, old: Value, new: Value) -> Change {
     Change {
         kind: kind.into(),
         id,
@@ -479,14 +488,21 @@ pub fn valid_label(label: &str) -> bool {
 /// browser session its operator. Refused here once, not at each caller.
 /// Only staff connect agents: a customer account is never issued or proved
 /// a grant (ADR 16).
-fn self_service(scope: &Scope) -> std::result::Result<(), OAuthError> {
-    if scope.agent().is_some()
-        || scope.impersonator().is_some()
+pub(crate) fn own_connection_access(scope: &Scope) -> std::result::Result<(), OAuthError> {
+    if scope.impersonator().is_some()
+        || scope.principal().is_some()
+        || scope.setup_operator().is_some()
         || scope.actor().kind() != AccountKind::Staff
     {
         return Err(OAuthError::AccessDenied);
     }
     Ok(())
+}
+fn self_service(scope: &Scope) -> std::result::Result<(), OAuthError> {
+    if scope.agent().is_some() {
+        return Err(OAuthError::AccessDenied);
+    }
+    own_connection_access(scope)
 }
 /// `https://host[:port]` with nothing else: no credentials, path, query or
 /// fragment. A trailing `/` is accepted.
@@ -1354,77 +1370,101 @@ impl AgentAccess {
     ) -> std::result::Result<Vec<ConnectionSummary>, OAuthError> {
         self_service(scope)?;
         let client = db.get().await?;
+        self.list_connections_on(&**client, scope).await
+    }
+    pub(crate) async fn list_connections_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+    ) -> std::result::Result<Vec<ConnectionSummary>, OAuthError> {
+        own_connection_access(scope)?;
+        let query = format!("{CONNECTION_SUMMARY_SELECT} WHERE c.tenant_id=$1 AND c.user_id=$2 ORDER BY (c.revoked_at IS NULL) DESC,c.id DESC");
         let rows = client
-            .query(
-                "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,t.name,c.permission_level,c.acting_tenant_id,c.acting_user_id FROM core_agent_connections c LEFT JOIN tenants t ON t.id=c.acting_tenant_id WHERE c.tenant_id=$1 AND c.user_id=$2 ORDER BY (c.revoked_at IS NULL) DESC,c.id DESC",
-                &[&scope.tenant(), &scope.user()],
-            )
+            .query(&query, &[&scope.tenant(), &scope.user()])
             .await?;
         let mut summaries = Vec::with_capacity(rows.len());
         for row in &rows {
-            let session: Option<String> = row.get(10);
-            let enabled = match session.as_deref() {
-                Some(session) => {
-                    self.sessions
-                        .is_live(&**client, scope.tenant(), scope.user(), session)
-                        .await?
-                }
-                None => false,
-            };
-            let permission_code: String = row.get(12);
-            let permission = permission_from_code(&permission_code)?;
-            let working_available = match row
-                .get::<_, Option<i64>>(13)
-                .zip(row.get::<_, Option<i64>>(14))
-            {
-                Some((tenant, user)) => {
-                    let admitted = match session.as_deref() {
-                        Some(session) => self
-                            .sessions
-                            .authority_of(&**client, scope.tenant(), scope.user(), session)
-                            .await?
-                            .is_some_and(|authority| authority.admits_tenant(tenant)),
-                        None => false,
-                    };
-                    if admitted {
-                        match self
-                            .users
-                            .acting_scope(&**client, scope, tenant, user)
-                            .await
-                        {
-                            Ok(_) => true,
-                            Err(
-                                Error::Unauthorized
-                                | Error::Forbidden
-                                | Error::NotFound
-                                | Error::Invalid,
-                            ) => false,
-                            Err(error) => return Err(error.into()),
-                        }
-                    } else {
-                        false
-                    }
-                }
-                None => true,
-            };
-            summaries.push(ConnectionSummary {
-                id: row.get(0),
-                agent_id: row.get(1),
-                label: row.get(2),
-                seen_agent_ids: serde_json::from_value(row.get(3)).unwrap_or_default(),
-                revoked_at: row.get(4),
-                end_reason: row.get(5),
-                self_reported_agents: serde_json::from_value(row.get(6)).unwrap_or_default(),
-                observed_clients: serde_json::from_value(row.get(7)).unwrap_or_default(),
-                created_at: row.get(8),
-                approved_client: bilibi_session::client_name(Some(&row.get::<_, String>(9))),
-                enabled,
-                permission,
-                working_available,
-                working_in: row.get(11),
-            });
+            summaries.push(self.summarize_connection_row(client, scope, row).await?);
         }
         Ok(summaries)
+    }
+    pub(crate) async fn live_connection_summary_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> std::result::Result<ConnectionSummary, OAuthError> {
+        own_connection_access(scope)?;
+        let query = format!("{CONNECTION_SUMMARY_SELECT} WHERE c.id=$1 AND c.tenant_id=$2 AND c.user_id=$3 AND c.revoked_at IS NULL");
+        let row = client
+            .query_opt(&query, &[&id, &scope.tenant(), &scope.user()])
+            .await?
+            .ok_or(OAuthError::NotFound)?;
+        self.summarize_connection_row(client, scope, &row).await
+    }
+    async fn summarize_connection_row(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        row: &tokio_postgres::Row,
+    ) -> std::result::Result<ConnectionSummary, OAuthError> {
+        let session: Option<String> = row.get(10);
+        let enabled = match session.as_deref() {
+            Some(s) => {
+                self.sessions
+                    .is_live(client, scope.tenant(), scope.user(), s)
+                    .await?
+            }
+            None => false,
+        };
+        let permission_code: String = row.get(12);
+        let permission = permission_from_code(&permission_code)?;
+        let working_available = match row
+            .get::<_, Option<i64>>(13)
+            .zip(row.get::<_, Option<i64>>(14))
+        {
+            Some((tenant, user)) => {
+                let admitted = match session.as_deref() {
+                    Some(s) => self
+                        .sessions
+                        .authority_of(client, scope.tenant(), scope.user(), s)
+                        .await?
+                        .is_some_and(|a| a.admits_tenant(tenant)),
+                    None => false,
+                };
+                if admitted {
+                    match self.users.acting_scope(client, scope, tenant, user).await {
+                        Ok(_) => true,
+                        Err(
+                            Error::Unauthorized
+                            | Error::Forbidden
+                            | Error::NotFound
+                            | Error::Invalid,
+                        ) => false,
+                        Err(error) => return Err(error.into()),
+                    }
+                } else {
+                    false
+                }
+            }
+            None => true,
+        };
+        Ok(ConnectionSummary {
+            id: row.get(0),
+            agent_id: row.get(1),
+            label: row.get(2),
+            seen_agent_ids: serde_json::from_value(row.get(3)).unwrap_or_default(),
+            revoked_at: row.get(4),
+            end_reason: row.get(5),
+            self_reported_agents: serde_json::from_value(row.get(6)).unwrap_or_default(),
+            observed_clients: serde_json::from_value(row.get(7)).unwrap_or_default(),
+            created_at: row.get(8),
+            approved_client: bilibi_session::client_name(Some(&row.get::<_, String>(9))),
+            enabled,
+            permission,
+            working_available,
+            working_in: row.get(11),
+        })
     }
 
     /// Prove the browser may use the review's originating connection. When
@@ -1719,31 +1759,16 @@ impl AgentAccess {
                 scope.mutation_context("agent_access.connection.revoke"),
             )
             .await?;
-        let (tenant, user) = (scope.tenant(), scope.user());
-        let revoked = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let (changes, cancelled) =
-                        revoke_rows(sql, tenant, user, Some(id), "turned_off").await?;
-                    if changes.is_empty() {
-                        return Err(Error::NotFound);
-                    }
-                    Ok((cancelled, changes))
-                })
-            })
-            .await;
-        match revoked {
-            Ok(cancelled) => {
+        match self.revoke_in_tx(&mut tx, scope, id).await {
+            Ok(_) => {
                 tx.commit().await?;
-                self.notify_confirmations(cancelled);
-                self.connections_changed(scope);
                 Ok(())
             }
-            Err(Error::NotFound) => {
+            Err(OAuthError::NotFound) => {
                 tx.rollback().await?;
                 Err(OAuthError::NotFound)
             }
-            Err(error) => Err(error.into()),
+            Err(error) => Err(error),
         }
     }
     pub(crate) fn ensure_session_bridge(&self) {
@@ -1974,7 +1999,7 @@ impl AgentAccess {
 
 /// The one token-and-connection revocation path, used by owner revocation,
 /// refresh-token replay and account-wide credential reset.
-async fn revoke_rows(
+pub(crate) async fn revoke_rows(
     sql: &Transaction<'_>,
     tenant: i64,
     user: i64,
@@ -2135,6 +2160,7 @@ inventory::submit! {
             services.get::<bilibi_session::Sessions>("base/session.sessions")?.register_credential_revoker("core.agent", access.clone())?;
             working::bind(access.clone())?;
             auto_save::bind(access.clone())?;
+            connections_ops::bind(access.clone(), services.get(bilibi_agent_api::page::SERVICE)?)?;
             Ok(access) } }, bilibi_module_registry::Service { id: "core/agent.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(web::Pages {
             access: services.get("core/agent.grants")?,
             display: services.get("base/datetime.display")?,
@@ -2162,35 +2188,3 @@ inventory::submit! {
         })))) }],
     }
 }
-
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
-inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/agent.pages", bilibi_module_registry::Provenance { module: "core/agent", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service: "core/agent.pages",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Multiple(&[
-        bilibi_module_registry::contributions::Pending::Temporary {
-            events: &["confirm_revoke", "switch_off"],
-            reason: "Connection revocation and switch-off still use the owner facade.",
-            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-        },
-        bilibi_module_registry::contributions::Pending::HumanOnly {
-            events: &[
-                "lookup",
-                "approve",
-                "deny",
-                "switch_on",
-                "app-frame",
-                "confirm",
-                "cancel",
-                "permission",
-                "cancel_permission",
-                "confirm_permission",
-                "rename",
-                "cancel_rename",
-                "confirm_rename",
-            ],
-            reason: "Connection consent, switch-on, 2FA confirmation and review card decisions belong to the person.",
-        },
-    ]),
-}) }

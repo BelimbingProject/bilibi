@@ -462,21 +462,26 @@ impl LiveState<Scope, Error> for AiStatus {
                             .ok_or(Error::Invalid)
                     };
                     match event_type {
-                        "switch_on" | "switch_off" => {
+                        "switch_on" => {
                             let id = parse_id()?;
                             self.pages
                                 .access
-                                .set_enabled(
-                                    request.db,
-                                    request.scope,
-                                    id,
-                                    event_type == "switch_on",
-                                )
+                                .set_enabled(request.db, request.scope, id, true)
                                 .await
                                 .map_err(|error| match error {
                                     crate::OAuthError::Other(error) => error,
                                     _ => Error::Forbidden,
                                 })?;
+                        }
+                        "switch_off" => {
+                            let id = parse_id()?;
+                            crate::connections_ops::switch_off_from_page(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                id,
+                            )
+                            .await?;
                         }
                         "permission" => {
                             let id = parse_id()?;
