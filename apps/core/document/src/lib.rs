@@ -99,6 +99,7 @@ pub struct Document {
     pub custom: Custom,
     pub sync_id: Option<String>,
     pub related_document_id: Option<i64>,
+    pub related_revision_id: Option<i64>,
     pub relation: Option<String>,
     /// The latest revision's number.
     pub revision: i32,
@@ -1384,6 +1385,7 @@ inventory::submit! { Module {
         ("core-document-014-custom-search", include_str!("../migrations/014-custom-search.sql")),
         ("core-document-015-title-trigrams", include_str!("../migrations/015-title-trigrams.sql")),
         ("core-document-016-revision-protections", include_str!("../migrations/016-revision-protections.sql")),
+        ("core-document-017-related-revision", include_str!("../migrations/017-related-revision.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         files::bind(s.get("base/tenancy.parties")?)?;

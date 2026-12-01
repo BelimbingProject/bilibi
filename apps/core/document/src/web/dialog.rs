@@ -77,6 +77,7 @@ fn label_of(field: &str) -> &'static str {
         "status" => "Status",
         "sync_id" => "Integration sync ID",
         "related_document_id" => "Related document",
+        "related_revision_id" => "Related revision",
         "relation" => "Relation",
         "revision_label" | "label" => "Revision label",
         "replaces_revision_id" => "Replaces revision",
@@ -502,6 +503,7 @@ impl NewDocument {
                 "status",
                 "sync_id",
                 "related_document_id",
+                "related_revision_id",
                 "relation",
                 "revision_label",
             ],
@@ -576,6 +578,16 @@ impl NewDocument {
             {
                 input["related_document_id"] = json!(id);
             }
+            if !self.state.value("related_revision_id").trim().is_empty() {
+                if let Ok(rev) = self
+                    .state
+                    .value("related_revision_id")
+                    .trim()
+                    .parse::<i64>()
+                {
+                    input["related_revision_id"] = json!(rev);
+                }
+            }
             input["relation"] = json!(self.state.value("relation"));
         }
         match self.source() {
@@ -618,6 +630,23 @@ impl NewDocument {
                 vec!["needs a positive document ID".into()],
             );
             return Ok(None);
+        }
+        let related_rev = self.state.value("related_revision_id").trim();
+        if !related_rev.is_empty() {
+            if related_rev.parse::<i64>().ok().is_none_or(|id| id <= 0) {
+                self.state.errors.insert(
+                    "related_revision_id".into(),
+                    vec!["needs a positive revision ID".into()],
+                );
+                return Ok(None);
+            }
+            if related.is_empty() {
+                self.state.errors.insert(
+                    "related_revision_id".into(),
+                    vec!["needs a related document".into()],
+                );
+                return Ok(None);
+            }
         }
         let call = pages.call(scope, credential, "create", "core.document.create");
         match pages.contracts.submit(db, &call, self.input()).await {
@@ -704,6 +733,16 @@ impl NewDocument {
                 )
                 .kind(InputKind::Number)
                 .hint("Optional document you can view."),
+            state
+                .field(
+                    words,
+                    "documents",
+                    prefix,
+                    "related_revision_id",
+                    "Related revision ID",
+                )
+                .kind(InputKind::Number)
+                .hint("Optional revision ID of the related document."),
             select(
                 state.field(words, "documents", prefix, "relation", "Relation"),
                 choices(&[

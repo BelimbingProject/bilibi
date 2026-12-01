@@ -276,7 +276,7 @@ static GRID: GridContribution = GridContribution {
             "documents",
             "Documents",
             VIEW,
-            Source::tenant("SELECT d.id,d.company_id,d.name,d.publish_date,d.source,d.external_url,d.category,d.sub_category,d.document_type,d.status,d.expires_on,d.sync_id,d.related_document_id,d.relation,d.revision,d.last_revision_at,d.created_by,d.created_at,d.updated_at,d.search_vector,d.custom_fields,d.custom_search_vector FROM core_documents d WHERE d.tenant_id=$1 AND d.deleting_at IS NULL AND EXISTS (SELECT 1 FROM core_document_access a WHERE a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.user_id=$2 AND a.can_view AND (a.expires_at IS NULL OR a.expires_at > now()))"),
+            Source::tenant("SELECT d.id,d.company_id,d.name,d.publish_date,d.source,d.external_url,d.category,d.sub_category,d.document_type,d.status,d.expires_on,d.sync_id,d.related_document_id,d.related_revision_id,d.relation,d.revision,d.last_revision_at,d.created_by,d.created_at,d.updated_at,d.search_vector,d.custom_fields,d.custom_search_vector FROM core_documents d WHERE d.tenant_id=$1 AND d.deleting_at IS NULL AND EXISTS (SELECT 1 FROM core_document_access a WHERE a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.user_id=$2 AND a.can_view AND (a.expires_at IS NULL OR a.expires_at > now()))"),
             "id",
             &[
                 Field::new("id", "ID", FieldType::Integer).protected(),
@@ -296,6 +296,7 @@ static GRID: GridContribution = GridContribution {
                 Field::new("expires_on", "Expiry date", FieldType::Date).protected(),
                 Field::new("sync_id", "Integration sync ID", FieldType::String).protected(),
                 Field::new("related_document_id", "Related document ID", FieldType::Integer).protected(),
+                Field::new("related_revision_id", "Related revision ID", FieldType::Integer).protected(),
                 Field::choice("relation", "Relation", &["supersedes", "replaces"]).protected(),
                 Field::new("revision", "Revision", FieldType::Integer).protected(),
                 Field::new("last_revision_at", "Last revision", FieldType::DateTime).protected(),

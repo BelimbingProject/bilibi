@@ -493,6 +493,7 @@ impl Files {
                 "status",
                 "sync_id",
                 "related_document_id",
+                "related_revision_id",
                 "relation",
                 "revision",
                 "latest_scan_status",
@@ -546,6 +547,9 @@ fn row(
         d.status.clone(),
         text(&d.sync_id),
         d.related_document_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        d.related_revision_id
             .map(|id| id.to_string())
             .unwrap_or_default(),
         text(&d.relation),

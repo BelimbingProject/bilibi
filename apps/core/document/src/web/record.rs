@@ -53,6 +53,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("expires_on", "Expires"),
     ("sync_id", "Integration sync ID"),
     ("related_document_id", "Related document"),
+    ("related_revision_id", "Related revision"),
     ("relation", "Relation"),
 ];
 fn label(field: &str) -> &'static str {
@@ -144,26 +145,37 @@ impl Detail {
             .and_then(|v| v.parse::<i64>().ok())
             .ok_or(Error::Invalid)?;
         let mut patch = json!({});
-        patch[field] = if field == "related_document_id" && !submitted.trim().is_empty() {
+        patch[field] = if (field == "related_document_id" || field == "related_revision_id")
+            && !submitted.trim().is_empty()
+        {
             match submitted.trim().parse::<i64>() {
                 Ok(id) if id > 0 => json!(id),
                 _ => {
                     self.statuses.put(
                         field,
-                        CommitStatus::Error(
-                            "Related document needs a positive document ID.".into(),
-                        ),
+                        CommitStatus::Error(if field == "related_document_id" {
+                            "Related document needs a positive document ID.".into()
+                        } else {
+                            "Related revision needs a positive revision ID.".into()
+                        }),
                     );
                     return Ok(());
                 }
             }
-        } else if field == "related_document_id" && submitted.trim().is_empty() {
+        } else if (field == "related_document_id" || field == "related_revision_id")
+            && submitted.trim().is_empty()
+        {
             Value::Null
         } else {
             json!(submitted)
         };
         if field == "related_document_id" {
             let current = self.pages.documents.get(db, scope, self.id).await?;
+            if submitted.trim().is_empty()
+                || submitted.trim().parse::<i64>().ok() != current.related_document_id
+            {
+                patch["related_revision_id"] = Value::Null;
+            }
             patch["relation"] = if submitted.trim().is_empty() {
                 json!("")
             } else {
@@ -172,6 +184,7 @@ impl Detail {
         }
         if field == "relation" && submitted.trim().is_empty() {
             patch["related_document_id"] = Value::Null;
+            patch["related_revision_id"] = Value::Null;
         }
         let status = match self
             .pages
@@ -1329,6 +1342,54 @@ impl Detail {
             })?);
         }
         items.push(("Related document", "related-document", related));
+        let rev_choices = if related_visible {
+            if let Some(id) = d.related_document_id {
+                pages
+                    .documents
+                    .revisions(db, scope, id)
+                    .await?
+                    .into_iter()
+                    .map(|r| {
+                        Choice::new(
+                            format!(
+                                "Revision {}{}",
+                                r.revision,
+                                r.label
+                                    .as_ref()
+                                    .map(|l| format!(" — {l}"))
+                                    .unwrap_or_default()
+                            ),
+                            r.id.to_string(),
+                        )
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let related_rev_id = d
+            .related_revision_id
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let related_rev_label = rev_choices
+            .iter()
+            .find(|c| c.value == related_rev_id)
+            .map(|c| c.label.clone())
+            .unwrap_or_else(|| related_rev_id.clone());
+        items.push((
+            "Related revision",
+            "related-revision",
+            self.choice(
+                words,
+                d,
+                "related_revision_id",
+                (&related_rev_id, &related_rev_label),
+                rev_choices,
+                editable && related_visible,
+            )?,
+        ));
         items.push((
             "Relation",
             "relation",
@@ -1389,6 +1450,7 @@ impl Detail {
                             "expires-on" => "expires_on",
                             "sync-id" => "sync_id",
                             "related-document" => "related_document_id",
+                            "related-revision" => "related_revision_id",
                             _ => key,
                         },
                         title,

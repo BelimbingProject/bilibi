@@ -705,9 +705,152 @@ async fn main() -> Result<()> {
             &link("Audit coverage B", "https://example.test/b")
         )
         .await?);
+    let a_revs = documents.revisions(db, &scope, a.id).await?;
+    let b_revs = documents.revisions(db, &scope, b.id).await?;
+    let b_rev1 = b_revs[0].id;
+    let missing_doc_err = write!(db, app, scope, "core.document.create", |tx| documents
+        .create(
+            &mut tx,
+            &scope,
+            &Draft {
+                related_revision_id: Some(b_rev1),
+                ..link("Orphan rev ref", "https://example.test/orphan")
+            },
+        )
+        .await);
+    if !matches!(missing_doc_err, Err(WriteError::Invalid(ref errs)) if errs.iter().any(|e| e.field == "related_revision_id"))
+    {
+        return Err(format!(
+            "expected related_revision_id refusal without document: {missing_doc_err:?}"
+        )
+        .into());
+    }
+    let wrong_doc_err = write!(db, app, scope, "core.document.create", |tx| documents
+        .create(
+            &mut tx,
+            &scope,
+            &Draft {
+                related_document_id: Some(b.id),
+                related_revision_id: Some(a_revs[0].id),
+                relation: Some("replaces".into()),
+                ..link("Wrong rev ref", "https://example.test/wrong-rev")
+            },
+        )
+        .await);
+    if !matches!(wrong_doc_err, Err(WriteError::Invalid(ref errs)) if errs.iter().any(|e| e.field == "related_revision_id"))
+    {
+        return Err(format!("expected related_revision_id refusal for another document's revision: {wrong_doc_err:?}").into());
+    }
+
+    let obs = write!(db, app, scope, "core.document.create", |tx| documents
+        .create(
+            &mut tx,
+            &scope,
+            &Draft {
+                related_document_id: Some(b.id),
+                related_revision_id: Some(b_rev1),
+                relation: Some("replaces".into()),
+                ..link("Observer of B", "https://example.test/obs")
+            },
+        )
+        .await?);
+    if obs.related_document_id != Some(b.id) || obs.related_revision_id != Some(b_rev1) {
+        return Err("create did not store related_revision_id".into());
+    }
+    write!(db, app, scope, "core.document.share", |tx| documents
+        .share(
+            &mut tx,
+            &scope,
+            obs.id,
+            &ShareInput {
+                user_id: manager,
+                can_download: true,
+                can_manage: true,
+                can_share: false,
+                until: None,
+                email: false,
+            },
+        )
+        .await?);
+    // Changing related_document_id without specifying related_revision_id auto-clears it.
+    let obs = write!(db, app, scope, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope,
+            obs.id,
+            obs.version,
+            &Patch {
+                related_document_id: Some(Some(a.id)),
+                ..Patch::default()
+            },
+        )
+        .await?);
+    if obs.related_revision_id.is_some() {
+        return Err(
+            "changing related_document_id without a revision did not clear related_revision_id"
+                .into(),
+        );
+    }
+    let obs = write!(db, app, scope, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope,
+            obs.id,
+            obs.version,
+            &Patch {
+                related_document_id: Some(Some(b.id)),
+                ..Patch::default()
+            },
+        )
+        .await?);
+    let hidden_rev_err = write!(db, app, delegate, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &delegate,
+            obs.id,
+            obs.version,
+            &Patch {
+                related_revision_id: Some(Some(b_rev1)),
+                ..Patch::default()
+            },
+        )
+        .await);
+    if !matches!(hidden_rev_err, Err(WriteError::Invalid(ref errs)) if errs.iter().any(|e| e.field == "related_revision_id"))
+    {
+        return Err(format!(
+            "expected view-access refusal on related_revision_id: {hidden_rev_err:?}"
+        )
+        .into());
+    }
+    let obs = write!(db, app, scope, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope,
+            obs.id,
+            obs.version,
+            &Patch {
+                related_revision_id: Some(Some(b_rev1)),
+                ..Patch::default()
+            },
+        )
+        .await?);
     let a = documents.get(db, &scope, a.id).await?;
+    let a = write!(db, app, scope, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope,
+            a.id,
+            a.version,
+            &Patch {
+                related_document_id: Some(Some(b.id)),
+                related_revision_id: Some(Some(b_rev1)),
+                relation: Some(Some("supersedes".into())),
+                ..Patch::default()
+            },
+        )
+        .await?);
     trail.start(db).await?;
-    write!(db, app, scope, "core.document.merge", |tx| documents
+    let merged_doc = write!(db, app, scope, "core.document.merge", |tx| documents
         .merge(
             &mut tx,
             &scope,
@@ -721,7 +864,21 @@ async fn main() -> Result<()> {
             }],
         )
         .await?);
-    trail.finish(db, "merge", &[a.id, b.id]).await?;
+    trail.finish(db, "merge", &[a.id, b.id, obs.id]).await?;
+    let obs_after_merge = documents.get(db, &scope, obs.id).await?;
+    if merged_doc.survivor.related_document_id.is_some()
+        || merged_doc.survivor.related_revision_id.is_some()
+        || merged_doc.survivor.relation.is_some()
+    {
+        return Err("merge did not clear survivor self-relation".into());
+    }
+    if obs_after_merge.related_document_id != Some(a.id)
+        || obs_after_merge.related_revision_id != Some(b_rev1)
+    {
+        return Err(
+            "merge did not preserve related_revision_id when repointing to survivor".into(),
+        );
+    }
 
     // A file: store, create, download (which Preview also is), then delete.
     trail.start(db).await?;
@@ -877,7 +1034,27 @@ async fn main() -> Result<()> {
             .await?
     });
 
-    for (action, id) in [("delete (link)", copy.id), ("delete (file)", filed.id)] {
+    let copy_rev1 = documents.revisions(db, &scope, copy.id).await?[0].id;
+    let obs_before_del = documents.get(db, &scope, obs.id).await?;
+    write!(db, app, scope, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope,
+            obs_before_del.id,
+            obs_before_del.version,
+            &Patch {
+                related_document_id: Some(Some(copy.id)),
+                related_revision_id: Some(Some(copy_rev1)),
+                relation: Some(Some("supersedes".into())),
+                ..Patch::default()
+            },
+        )
+        .await?);
+
+    for (action, id, audited_ids) in [
+        ("delete (link)", copy.id, vec![copy.id, obs.id]),
+        ("delete (file)", filed.id, vec![filed.id]),
+    ] {
         let document = documents.get(db, &scope, id).await?;
         trail.start(db).await?;
         write!(db, app, scope, "core.document.delete", |tx| documents
@@ -900,7 +1077,14 @@ async fn main() -> Result<()> {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        trail.finish(db, action, &[id]).await?;
+        trail.finish(db, action, &audited_ids).await?;
+    }
+    let obs_after_del = documents.get(db, &scope, obs.id).await?;
+    if obs_after_del.related_document_id.is_some()
+        || obs_after_del.related_revision_id.is_some()
+        || obs_after_del.relation.is_some()
+    {
+        return Err("deleting referenced document did not clear related_revision_id".into());
     }
 
     let _ = stop.send(true);

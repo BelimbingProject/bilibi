@@ -915,7 +915,7 @@ pub(crate) async fn finalize_document_delete(
         ).await? {
             let old = crate::store::from_row(&row)?;
             let row = sql.query_one(
-                &format!("UPDATE core_documents d SET related_document_id=NULL,relation=NULL,version=d.version+1,updated_at=now() WHERE d.tenant_id=$1 AND d.id=$2 RETURNING {}", crate::store::COLUMNS),
+                &format!("UPDATE core_documents d SET related_document_id=NULL,related_revision_id=NULL,relation=NULL,version=d.version+1,updated_at=now() WHERE d.tenant_id=$1 AND d.id=$2 RETURNING {}", crate::store::COLUMNS),
                 &[&tenant, &old.id],
             ).await?;
             let new = crate::store::from_row(&row)?;

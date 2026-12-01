@@ -173,6 +173,7 @@ fn draft(input: &Value) -> bilibi_agent_api::Result<Draft> {
         custom: custom_input(&mut reader, "custom"),
         sync_id: reader.text("sync_id"),
         related_document_id: input["related_document_id"].as_i64(),
+        related_revision_id: input["related_revision_id"].as_i64(),
         relation: reader.text("relation"),
         revision_label: reader.text("revision_label"),
         change_log: reader.text("change_log"),
@@ -194,6 +195,7 @@ fn patch(input: &Value) -> bilibi_agent_api::Result<Patch> {
         custom: custom_input(&mut reader, "custom"),
         sync_id: reader.clearable_text("sync_id"),
         related_document_id: reader.at().get("related_document_id").map(Value::as_i64),
+        related_revision_id: reader.at().get("related_revision_id").map(Value::as_i64),
         relation: reader.clearable_text("relation"),
     };
     if reader
@@ -293,6 +295,7 @@ pub(crate) fn record(d: &Document) -> Value {
         "expires_on": d.expires_on.map(|d| d.to_string()),
         "sync_id": d.sync_id,
         "related_document_id": d.related_document_id,
+        "related_revision_id": d.related_revision_id,
         "relation": d.relation,
         "revision": d.revision,
         "last_revision_at": d.last_revision_at.to_string(),
@@ -353,6 +356,7 @@ fn draft_record(d: &Draft) -> Value {
         "status": d.status.as_ref().map_or(json!("the list's default"), |s| json!(s)),
         "sync_id": d.sync_id,
         "related_document_id": d.related_document_id,
+        "related_revision_id": d.related_revision_id,
         "relation": d.relation,
         "revision_label": d.revision_label,
         "change_log": d.change_log,
@@ -1087,6 +1091,7 @@ fn create_schema() -> Value {
         "custom":custom_schema(),
         "sync_id":{"type":"string","maxLength":255,"description":"Optional external integration identifier, unique within this tenant."},
         "related_document_id":{"type":"integer","minimum":1,"description":"A document you may view."},
+        "related_revision_id":{"type":"integer","minimum":1,"description":"Optional revision ID belonging to related_document_id."},
         "relation":{"type":"string","enum":["supersedes","replaces"],"description":"How this document relates to related_document_id."},
         "revision_label":{"type":"string","maxLength":100,"description":"Optional label for revision 1."},
         "change_log":{"type":"string","maxLength":2000,"description":"Revision 1's change log; \"Document created\" when omitted."},
@@ -1107,7 +1112,8 @@ fn update_schema() -> Value {
             "expires_on":{"type":"string","maxLength":10,"description":"A date such as 2026-12-31. An empty string clears the expiry date and removes the reminder."},
             "custom":custom_schema(),
             "sync_id":{"type":"string","maxLength":255,"description":"Empty clears it; unique within this tenant."},
-            "related_document_id":{"type":"integer","minimum":1,"nullable":true,"description":"Null clears it."},
+            "related_document_id":{"type":"integer","minimum":1,"nullable":true,"description":"Null clears it and clears related_revision_id when changed without specifying a new revision."},
+            "related_revision_id":{"type":"integer","minimum":1,"nullable":true,"description":"Optional revision ID belonging to the related document. Null clears it."},
             "relation":{"type":"string","enum":["","supersedes","replaces"],"description":"Empty clears it."}
         }}
     }})
@@ -1202,7 +1208,7 @@ fn list_schema() -> Value {
     }})
 }
 fn document_output() -> Value {
-    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, revision, last_revision_at, company_id, created_by, created_at, updated_at, version and path. get adds revisions (newest first, each with scan_status; download_path only for clean files, and manager-visible Base retention state) and related records {kind, id, label, path}."})
+    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, expires_on, sync_id, related_document_id, related_revision_id, relation, revision, last_revision_at, company_id, created_by, created_at, updated_at, version and path. get adds revisions (newest first, each with scan_status; download_path only for clean files, and manager-visible Base retention state) and related records {kind, id, label, path}."})
 }
 fn list_output() -> Value {
     json!({"type":"object","description":"documents (each with latest_scan_status and, when due, retention_due_at), total, page and page_size."})
