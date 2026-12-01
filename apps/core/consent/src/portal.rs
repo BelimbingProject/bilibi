@@ -9,12 +9,14 @@
 //! opened with `PortalScope::mutation_context` and audit as the customer
 //! (`actor_role = customer`) with `Source::Portal` and `Capture::Web`.
 use crate::{
-    invalid, lock_writable, model, store, Capture, Channel, Consent, Contact, Decision,
-    DecisionInput, NewAddress, Source, WriteError, WriteResult, PORTAL_MANAGE, PURPOSES,
+    invalid, lock_writable, store, Capture, Channel, Consent, Contact, Decision, DecisionInput,
+    NewAddress, Source, WriteError, WriteResult, PORTAL_MANAGE, PURPOSES,
 };
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::{PortalScope, Scope};
 use tokio_postgres::{GenericClient, IsolationLevel, Transaction};
+
+const PORTAL_EVIDENCE: &str = "given through the portal";
 
 /// One consent decision a signed-in portal customer records for themselves.
 /// The person is always derived from [`PortalScope::person`], the sending
@@ -25,7 +27,6 @@ pub struct PortalDecisionInput {
     pub purpose: String,
     pub channel: Channel,
     pub granted: bool,
-    pub evidence: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -205,12 +206,12 @@ impl Consent {
         let mut errors = Vec::new();
         self.purpose(tx.sql(), &scope, &input.purpose, &mut errors)
             .await?;
-        let evidence = model::evidence(input.evidence.as_deref()).unwrap_or_else(|e| {
-            errors.push(e);
-            None
-        });
         invalid(errors)?;
         self.lock_purpose(tx, &scope, &input.purpose).await?;
+        bilibi_user::customer_account(tx.sql(), &scope, scope.user(), true)
+            .await?
+            .ok_or(Error::Unauthorized)?;
+        let portal = live(self, tx.sql(), &portal).await?;
         let decision = DecisionInput {
             company_id,
             contact: Contact {
@@ -222,7 +223,7 @@ impl Consent {
             granted: input.granted,
             source: Source::Portal,
             captured_on: Capture::Web,
-            evidence,
+            evidence: Some(PORTAL_EVIDENCE.into()),
         };
         Ok(store::record(tx, &scope, &decision).await?)
     }

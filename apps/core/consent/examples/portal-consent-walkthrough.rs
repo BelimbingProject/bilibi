@@ -183,7 +183,6 @@ async fn main() -> Result<(), Failure> {
                     purpose: "marketing".into(),
                     channel: Channel::Email,
                     granted: true,
-                    evidence: Some("policy v1".into()),
                 },
             )
             .await;
@@ -211,7 +210,6 @@ async fn main() -> Result<(), Failure> {
                     purpose: "marketing".into(),
                     channel: Channel::Email,
                     granted: true,
-                    evidence: None,
                 },
             )
             .await;
@@ -220,24 +218,18 @@ async fn main() -> Result<(), Failure> {
     println!("ok   portal_record_in refuses non-customer mutation context");
 
     // 4. Customer 1 records per-purpose, per-channel decisions audited as customer.
-    let record =
-        |purpose: &str, channel: Channel, granted: bool, evidence: &str| PortalDecisionInput {
-            purpose: purpose.into(),
-            channel,
-            granted,
-            evidence: Some(evidence.into()),
-        };
+    let record = |purpose: &str, channel: Channel, granted: bool| PortalDecisionInput {
+        purpose: purpose.into(),
+        channel,
+        granted,
+    };
     let d1 = {
         let client = db.get_mut().await?;
         let mut tx = boundary
             .begin(client, c1.mutation_context("core.consent.portal.record"))
             .await?;
         let d = consent
-            .portal_record_in(
-                &mut tx,
-                &c1,
-                &record("marketing", Channel::Email, true, "onboarding v1"),
-            )
+            .portal_record_in(&mut tx, &c1, &record("marketing", Channel::Email, true))
             .await?;
         tx.commit().await?;
         d
@@ -269,9 +261,9 @@ async fn main() -> Result<(), Failure> {
 
     // Record additional channels & update marketing/email to v2 (withdrawn).
     for input in [
-        record("marketing", Channel::Sms, false, "no sms"),
-        record("service", Channel::Any, true, "service notices"),
-        record("marketing", Channel::Email, false, "opted out"),
+        record("marketing", Channel::Sms, false),
+        record("service", Channel::Any, true),
+        record("marketing", Channel::Email, false),
     ] {
         let client = db.get_mut().await?;
         let mut tx = boundary
@@ -315,11 +307,7 @@ async fn main() -> Result<(), Failure> {
             .begin(client, c2.mutation_context("core.consent.portal.record"))
             .await?;
         let decision = consent
-            .portal_record_in(
-                &mut tx,
-                &c2,
-                &record("service", Channel::Voice, true, "phone notices"),
-            )
+            .portal_record_in(&mut tx, &c2, &record("service", Channel::Voice, true))
             .await?;
         tx.commit().await?;
         decision.id
@@ -414,7 +402,7 @@ async fn main() -> Result<(), Failure> {
             .portal_record_in(
                 &mut tx,
                 &c1,
-                &record("nonexistent_purpose", Channel::Email, true, "bad"),
+                &record("nonexistent_purpose", Channel::Email, true),
             )
             .await;
         assert!(matches!(res, Err(WriteError::Invalid(_))));
@@ -439,54 +427,157 @@ async fn main() -> Result<(), Failure> {
             c1.mutation_context("core.consent.portal.record"),
         )
         .await?;
-    let withdrawal_pid: i32 = withdrawal
-        .sql()
-        .query_one("SELECT pg_backend_pid()", &[])
-        .await?
-        .get(0);
-    let input = record("service", Channel::Email, false, "withdrew during transfer");
+    let withdrawal_pid = backend_pid(withdrawal.sql()).await?;
+    let input = record("service", Channel::Email, false);
     let withdrawal_result = consent.portal_record_in(&mut withdrawal, &c1, &input);
     let decision = {
         tokio::pin!(withdrawal_result);
-        let wait_for_transfer = async {
-            loop {
-                let blocked: bool = transfer
-                    .sql()
-                    .query_one(
-                        "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))",
-                        &[&withdrawal_pid],
-                    )
-                    .await?
-                    .get(0);
-                if blocked {
-                    return Ok::<(), Error>(());
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
         tokio::select! {
             _ = &mut withdrawal_result => return Err("withdrawal finished before the transfer committed".into()),
-            result = tokio::time::timeout(Duration::from_secs(5), wait_for_transfer) => result??,
+            result = wait_blocked(transfer.sql(), withdrawal_pid) => result?,
         }
         transfer.commit().await?;
         tokio::time::timeout(Duration::from_secs(5), withdrawal_result).await??
     };
     withdrawal.commit().await?;
-    let (company, granted): (i64, bool) = {
-        let row = db
-            .get()
-            .await?
-            .query_one(
-                "SELECT d.company_id,d.granted
-                 FROM core_consent_decisions d
-                 JOIN tenant_primary_companies p ON p.tenant_id=d.tenant_id AND p.company_id=d.company_id
-                 WHERE d.tenant_id=1 AND d.id=$1",
-                &[&decision.id],
-            )
-            .await?;
-        (row.get(0), row.get(1))
-    };
-    assert_eq!((company, granted), (next_primary, false));
+    assert_eq!(
+        decision_company(db, decision.id).await?,
+        (next_primary, false)
+    );
     println!("ok   withdrawal waits for a primary transfer and lands on the new primary");
+
+    let last_primary = 2_i64;
+    let mut withdrawal = boundary
+        .begin(
+            db.get_mut().await?,
+            c1.mutation_context("core.consent.portal.record"),
+        )
+        .await?;
+    let decision = consent
+        .portal_record_in(
+            &mut withdrawal,
+            &c1,
+            &record("service", Channel::Email, true),
+        )
+        .await?;
+    let mut transfer = boundary
+        .begin(
+            &mut transfer_client,
+            staff.mutation_context("company.primary.assign"),
+        )
+        .await?;
+    let transfer_pid = backend_pid(transfer.sql()).await?;
+    {
+        let assignment = bilibi_company::assign(&mut transfer, staff.tenant(), last_primary, true);
+        tokio::pin!(assignment);
+        tokio::select! {
+            _ = &mut assignment => return Err("transfer finished before the withdrawal committed".into()),
+            result = wait_blocked(withdrawal.sql(), transfer_pid) => result?,
+        }
+        withdrawal.commit().await?;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), assignment).await??,
+            bilibi_company::AssignmentStatus::Transferred
+        );
+    }
+    transfer.commit().await?;
+    assert_eq!(
+        decision_company(db, decision.id).await?,
+        (next_primary, true)
+    );
+    println!(
+        "ok   primary transfer waits for a withdrawal and the decision lands on the old primary"
+    );
+
+    let mut revoker_client = bilibi_walkthrough_fixture::checking().await?;
+    let revoke = revoker_client.transaction().await?;
+    revoke
+        .execute(
+            "UPDATE users SET status='suspended' WHERE tenant_id=1 AND id=912",
+            &[],
+        )
+        .await?;
+    let mut write = boundary
+        .begin(
+            db.get_mut().await?,
+            c2.mutation_context("core.consent.portal.record"),
+        )
+        .await?;
+    let write_pid = backend_pid(write.sql()).await?;
+    let revoked_input = record("marketing", Channel::Email, true);
+    let write_result = consent.portal_record_in(&mut write, &c2, &revoked_input);
+    let refused = {
+        tokio::pin!(write_result);
+        tokio::select! {
+            _ = &mut write_result => return Err("write finished before the revocation committed".into()),
+            result = wait_blocked(&revoke, write_pid) => result?,
+        }
+        revoke.commit().await?;
+        tokio::time::timeout(Duration::from_secs(5), write_result).await?
+    };
+    assert!(matches!(
+        refused,
+        Err(WriteError::Access(Error::Unauthorized | Error::Forbidden))
+    ));
+    drop(write);
+    let revoked_rows: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM core_consent_decisions WHERE tenant_id=1 AND person_id=$1 AND purpose='marketing'",
+            &[&person2_id],
+        )
+        .await?
+        .get(0);
+    assert_eq!(revoked_rows, 0);
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='active' WHERE tenant_id=1 AND id=912",
+            &[],
+        )
+        .await?;
+    println!("ok   write racing a revocation is refused and records nothing");
     Ok(())
+}
+
+async fn backend_pid(client: &impl tokio_postgres::GenericClient) -> Result<i32, Failure> {
+    Ok(client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await?
+        .get(0))
+}
+
+async fn wait_blocked(
+    holder: &impl tokio_postgres::GenericClient,
+    waiter: i32,
+) -> Result<(), Failure> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let blocked: bool = holder
+                .query_one(
+                    "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))",
+                    &[&waiter],
+                )
+                .await?
+                .get(0);
+            if blocked {
+                return Ok::<(), Failure>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+}
+
+async fn decision_company(db: &bilibi_database::Db, decision: i64) -> Result<(i64, bool), Failure> {
+    let row = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT company_id,granted FROM core_consent_decisions WHERE tenant_id=1 AND id=$1",
+            &[&decision],
+        )
+        .await?;
+    Ok((row.get(0), row.get(1)))
 }

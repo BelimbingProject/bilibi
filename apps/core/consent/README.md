@@ -104,7 +104,7 @@ The crate root exports `Consent`, its inputs and its result types. Every method 
 | `suppressions` | Read the company suppression list (`core.consent.suppressions.view`) |
 | `suppressions_on` | `suppressions` on the caller's connection or transaction, for a sender checking them in its dispatch transaction; same access rule and answer |
 | `portal_for_person`, `portal_history`, `portal_purposes` | With `core.consent.portal.manage`, customers can read active purposes, their current decisions and the default, and their decision history for the primary sending company. Each decision shows the purpose, channel, version, choice, time, source, and capture method. |
-| `portal_record_in` | Customer-scoped `PortalScope` write in the caller's `MutationTransaction` (`PortalScope::mutation_context`), recording the customer's own per-purpose, per-channel decision against the tenant's primary sending company with `Source::Portal`, `Capture::Web`, and `actor_role = customer` (`core.consent.portal.manage`) |
+| `portal_record_in` | Customer-scoped `PortalScope` write in the caller's `MutationTransaction` (`PortalScope::mutation_context`), recording the customer's own per-purpose, per-channel decision against the tenant's primary sending company with `Source::Portal`, `Capture::Web`, the fixed evidence "given through the portal" and `actor_role = customer` (`core.consent.portal.manage`); it locks the customer's account and re-proves it before the insert, so a revoked customer records nothing |
 
 The public capability keys:
 
