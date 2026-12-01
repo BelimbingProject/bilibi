@@ -14,8 +14,8 @@ mod fixture;
 use bilibi_database::{Error, Result};
 use bilibi_database_pool::{pool_with, Pool, PoolLimits};
 use bilibi_geonames::{
-    Dataset, Geonames, ImportError, ImportFailure, ImportOptions, ReferenceImport, Target,
-    IMPORT_SERVICE, SERVICE, UPDATE,
+    Dataset, DownloadStatus, Geonames, ImportError, ImportFailure, ImportOptions, ReferenceImport,
+    Target, IMPORT_SERVICE, SERVICE, UPDATE,
 };
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
@@ -55,8 +55,13 @@ async fn counts(db: &bilibi_database::Db) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    fixture::walkthrough_runtime()
+        .map_err(|_| Error::Internal)?
+        .block_on(walkthrough())
+}
+
+async fn walkthrough() -> Result<()> {
     if std::env::var("BILIBI_DISPOSABLE_GEONAMES_DEMO").as_deref() != Ok("yes") {
         return Err(Error::Invalid);
     }
@@ -273,7 +278,7 @@ async fn main() -> Result<()> {
     );
     run(
         db,
-        "a payload with no valid rows is refused and the cache restored",
+        "a payload with no valid rows is refused and the existing cache kept",
         &importer,
         &ImportOptions {
             datasets: vec![Dataset::Countries],
@@ -320,7 +325,7 @@ async fn main() -> Result<()> {
     fixture.lock().unwrap().files = sample_files();
     run(
         db,
-        "the restored cache is revalidated (304) and re-extracted",
+        "the existing cache is revalidated (304)",
         &importer,
         &ImportOptions {
             datasets: vec![Dataset::Cities],
@@ -420,42 +425,42 @@ async fn slow_work_proof(
     println!("  stage: cached-read-off-connection");
     let cached_dir = options.cache_dir.join("cached-only");
     std::fs::create_dir_all(&cached_dir).map_err(|_| Error::Internal)?;
-    std::fs::write(
-        cached_dir.join("countryInfo.txt"),
-        b"# comments only\n# cached without etag\n",
-    )
-    .map_err(|_| Error::Internal)?;
+    let payload = cached_dir.join("countryInfo.txt");
+    let cached = String::from_utf8(sample("countryInfo.txt"))
+        .unwrap()
+        .replace("Kuala Lumpur", "CachedCapital");
+    std::fs::write(&payload, cached).map_err(|_| Error::Internal)?;
     let cached_options = ImportOptions {
         datasets: vec![Dataset::Countries],
         cache_dir: cached_dir.clone(),
         ..options.clone()
     };
     let requests_before = fixture.lock().unwrap().requests;
-    let holder = pool.open();
-    let _ = holder.get().await?;
     let mut import_db = pool.open();
-    let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
+    let reports = fixture::while_cached_read_waits(
+        &payload,
         importer.run(&mut import_db, &cached_options),
+        async {
+            let other = pool.open();
+            let during = geo
+                .get_country(&other, "MY")
+                .await?
+                .and_then(|row| row.capital);
+            assert_ne!(during.as_deref(), Some("CachedCapital"));
+            Ok(())
+        },
     )
-    .await
-    .map_err(|_| Error::Internal)?;
-    assert!(
-        matches!(
-            outcome,
-            Err(ImportError::Import(
-                Target::Dataset(Dataset::Countries),
-                ImportFailure::NoValidRows
-            ))
-        ),
-        "cached read must reject empty payload while 1-slot pool is held: {outcome:?}"
-    );
-    assert_eq!(
-        fixture.lock().unwrap().requests,
-        requests_before,
-        "ETag-less fresh cache must make zero HTTP requests"
-    );
-    drop(holder);
+    .await?
+    .expect("valid cached data must import");
+    assert_eq!(reports[0].download, DownloadStatus::Fresh);
+    assert_eq!(fixture.lock().unwrap().requests, requests_before);
+    let mut check_db = pool.open();
+    let updated = geo
+        .get_country(&check_db, "MY")
+        .await?
+        .and_then(|row| row.capital);
+    assert_eq!(updated.as_deref(), Some("CachedCapital"));
+    check_db.release();
     let _ = std::fs::remove_dir_all(&cached_dir);
 
     println!("  stage: paused-download-revoked-permission");
@@ -469,13 +474,16 @@ async fn slow_work_proof(
         force: true,
         ..options.clone()
     };
-    let mut check_db = pool.open();
     let before_capital = geo
         .get_country(&check_db, "MY")
         .await?
         .and_then(|c| c.capital);
+    let before_etag = std::fs::read(options.cache_dir.join("countryInfo.txt.etag"))
+        .map_err(|_| Error::Internal)?;
     let before_cache =
         std::fs::read(options.cache_dir.join("countryInfo.txt")).map_err(|_| Error::Internal)?;
+    let log_before = fixture::decision_count(&check_db, false).await?;
+    let allows_before = fixture::decision_count(&check_db, true).await?;
     check_db.release();
     {
         let mut f = fixture.lock().unwrap();
@@ -491,8 +499,9 @@ async fn slow_work_proof(
     let imp = importer.clone();
     let scope = admin.clone();
     let opts = force_two;
+    let pool_for_import = pool.clone();
     let mut task = tokio::spawn(async move {
-        let mut db = import_db;
+        let mut db = pool_for_import.open();
         imp.run_as(&mut db, &scope, &opts).await
     });
     wait_for_pause(&pause, &mut task).await?;
@@ -533,9 +542,22 @@ async fn slow_work_proof(
         .and_then(|c| c.capital);
     assert_eq!(after_capital, before_capital);
     assert_eq!(
+        fixture::decision_count(&check_db, false).await?,
+        log_before + 1
+    );
+    assert_eq!(
+        fixture::decision_count(&check_db, true).await?,
+        allows_before + 1
+    );
+    assert_eq!(
+        std::fs::read(options.cache_dir.join("countryInfo.txt.etag"))
+            .map_err(|_| Error::Internal)?,
+        before_etag,
+    );
+    assert_eq!(
         std::fs::read(options.cache_dir.join("countryInfo.txt")).map_err(|_| Error::Internal)?,
         before_cache,
-        "known-good cache must be restored after refused import"
+        "refused import must preserve the approved cache"
     );
     check_db
         .get()
@@ -602,6 +624,8 @@ async fn slow_work_proof(
         .get(0);
     let before_zip =
         std::fs::read(options.cache_dir.join("cities15000.zip")).map_err(|_| Error::Internal)?;
+    let before_entry =
+        std::fs::read(options.cache_dir.join("cities15000.txt")).map_err(|_| Error::Internal)?;
     check_db.release();
     let pad = "a".repeat(16 * 1024);
     let mut spillover = String::with_capacity(18 << 20);
@@ -648,11 +672,59 @@ async fn slow_work_proof(
         cities_after, cities_before,
         "every prefetched and streamed batch must roll back atomically"
     );
-    assert!(!options.cache_dir.join("cities15000.txt").exists());
+    assert_eq!(
+        std::fs::read(options.cache_dir.join("cities15000.txt")).map_err(|_| Error::Internal)?,
+        before_entry,
+    );
     assert_eq!(
         std::fs::read(options.cache_dir.join("cities15000.zip")).map_err(|_| Error::Internal)?,
         before_zip
     );
+    check_db.release();
+
+    println!("  stage: duplicate-city-across-prefetch-cutoff");
+    let padding = "a".repeat(16 * 1024);
+    let mut cities = String::new();
+    let mut rows = 0;
+    while cities.len() < (16 << 20) - (32 << 10) {
+        cities.push_str(&format!(
+            "{}\tBatch Town\tBatch Town\t{padding}\t3.1\t101.6\tP\tPPL\tMY\t\t14\t\t\t\t1\t\t1\tUTC\t2024-01-01\n",
+            7_000_000 + rows,
+        ));
+        rows += 1;
+    }
+    assert!(rows % 500 < 499);
+    cities.push_str(&format!(
+        "7999999\tWrong City\tWrong City\t{padding}{padding}\t1.0\t1.0\tP\tPPL\tZZ\t\t\t\t\t\t1\t\t1\tUTC\t2024-01-01\n"
+    ));
+    cities.push_str(
+        "7999999\tCorrected City\tCorrected City\t\t3.1\t101.6\tP\tPPL\tMY\t\t14\t\t\t\t1\t\t1\tUTC\t2024-01-01\n",
+    );
+    fixture.lock().unwrap().files.insert(
+        "cities15000.zip".into(),
+        zip("cities15000.txt", cities.as_bytes()),
+    );
+    let mut import_db = pool.open();
+    importer
+        .run(
+            &mut import_db,
+            &ImportOptions {
+                datasets: vec![Dataset::Cities],
+                ..options.clone()
+            },
+        )
+        .await
+        .expect("the later city must replace the invalid duplicate in the same batch");
+    let name: String = check_db
+        .get()
+        .await?
+        .query_one(
+            "SELECT name FROM geonames_cities WHERE geoname_id=7999999",
+            &[],
+        )
+        .await?
+        .get(0);
+    assert_eq!(name, "Corrected City");
     println!("  all 1-slot pool slow-work proofs passed");
     Ok(())
 }
