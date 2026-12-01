@@ -235,24 +235,6 @@ impl Mailer {
         LoadedBrand { logo_key, logo }
     }
 
-    /// Whether `loaded` still matches the installation's readable logo on
-    /// `client` (no disk I/O). Returns `false` only when a different readable
-    /// logo is now active and a caller that can retry should reload off-connection.
-    pub async fn brand_logo_current_on(
-        &self,
-        client: &tokio_postgres::Client,
-        loaded: &LoadedBrand,
-    ) -> bool {
-        if self.settings.is_none() {
-            return true;
-        }
-        let Some(source) = self.brand.get() else {
-            return true;
-        };
-        let current = source.current(client).await;
-        current.logo_key.is_none() || current.logo_key == loaded.logo_key
-    }
-
     /// Renders `message` on the caller's connection or transaction using
     /// branding artwork previously loaded off-connection by [`Mailer::load_brand`].
     /// Re-reads live installation sender, limits, display name, accent and logo

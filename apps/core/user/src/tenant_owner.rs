@@ -148,16 +148,6 @@ impl UserService {
             let client: &mut tokio_postgres::Client = db.get_mut().await.map_err(Error::from)?;
             let sql = client.transaction().await?;
             self.mailer.ready_on(sql.client()).await?;
-            if attempt == 0
-                && !self
-                    .mailer
-                    .brand_logo_current_on(sql.client(), &loaded_brand)
-                    .await
-            {
-                drop(sql);
-                db.release();
-                continue;
-            }
             let (tenant, created) = match &target {
                 TenantOwnerTarget::Create { name, company } => {
                     let name = name.trim();
