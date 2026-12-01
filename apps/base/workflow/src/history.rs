@@ -117,14 +117,32 @@ impl Engine {
         after: Option<i64>,
         limit: i64,
     ) -> Result<Page> {
+        let client = db.get_mut().await?;
+        let sql = client.transaction().await?;
+        let page = self.history_on(&sql, scope, kind, id, after, limit).await?;
+        sql.commit().await?;
+        Ok(page)
+    }
+    /// [`history`](Engine::history) inside the caller's transaction, for a read
+    /// that already holds the unit's connection (a read gathered by
+    /// `Registry::call_in` or `call_on`, ADR 38) and so has no `Db` to lend.
+    /// Same limit check, live-scope proof, owner `Read` authorization and
+    /// tenant-bound keyset query; it takes no connection and never commits.
+    pub async fn history_on(
+        &self,
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        kind: &str,
+        id: i64,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<Page> {
         if !(1..=500).contains(&limit) || after.is_some_and(|v| v <= 0) {
             return Err(Error::Invalid);
         }
-        let client = db.get_mut().await?;
-        let sql = client.transaction().await?;
-        let scope = self.live(&sql, scope).await?;
+        let scope = self.live(sql, scope).await?;
         let (owner, flow) = self.registry.subject(kind)?;
-        self.load(&sql, &scope, owner, id, Load::Read, Operation::Read)
+        self.load(sql, &scope, owner, id, Load::Read, Operation::Read)
             .await?;
         let rows=sql.query("SELECT h.id,h.from_status,h.status,h.kind,h.subject_version,h.actor_type,h.actor_id,h.impersonator,h.comment,h.comment_tag,h.assignees,h.attachments,h.metadata,h.tat,to_char(h.transitioned_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM base_workflow_status_history h JOIN base_workflow_bindings b ON b.id=h.binding_id WHERE b.tenant_id=$1 AND b.subject_type=$2 AND b.subject_id=$3 AND b.owner=$4 AND b.flow=$5 AND h.id>coalesce($6::bigint,0) ORDER BY h.id LIMIT $7",&[&scope.tenant(),&owner.key,&id,&owner.owner,&flow.code,&after,&(limit+1)]).await?;
         let more = rows.len() > limit as usize;
@@ -134,7 +152,6 @@ impl Engine {
         } else {
             None
         };
-        sql.commit().await?;
         Ok(Page {
             entries,
             next_cursor,

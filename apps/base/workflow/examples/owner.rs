@@ -11,9 +11,46 @@ use bilibi_workflow::{
 };
 use serde_json::json;
 use std::sync::Arc;
+use std::time::Duration;
 mod reference;
 use reference::DRIFTED_V1;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+
+const HISTORY_KEY: &str = "base.workflow.reference.history";
+static HISTORY_ENGINE: std::sync::OnceLock<std::sync::Arc<Engine>> = std::sync::OnceLock::new();
+/// A registered read that holds its door's transaction and reads a subject's
+/// status history on it.
+struct HistoryRead;
+impl bilibi_agent_api::ReadHandler for HistoryRead {
+    fn owner(&self) -> &'static str {
+        "base/workflow"
+    }
+    fn requires_transaction(&self) -> bool {
+        true
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn bilibi_agent_api::OperationClient,
+        scope: &'a Scope,
+        input: &'a serde_json::Value,
+    ) -> bilibi_agent_api::OperationFuture<'a> {
+        Box::pin(async move {
+            let engine = HISTORY_ENGINE.get().ok_or(Error::Internal)?;
+            let tx = client.transaction().ok_or(Error::Internal)?;
+            let id = input["id"].as_i64().ok_or(Error::Invalid)?;
+            let page = engine
+                .history_on(tx, scope, "ReferenceRecord", id, None, 50)
+                .await?;
+            Ok(bilibi_agent_api::json::Output::Data(
+                bilibi_agent_api::json::Data::from(json!({"entries": page.entries.len()})),
+            ))
+        })
+    }
+}
+inventory::submit! { Registration::new(bilibi_agent_api::DEFINITIONS, "workflow.reference-history", bilibi_module_registry::Provenance {module:"base/workflow",source:file!(),line:line!()}, &bilibi_agent_api::Definitions {
+    operations:&[bilibi_agent_api::Operation {key:HISTORY_KEY,title:"Read reference history",summary:"Read a reference record's status history on the door's transaction",keywords:&["reference","history"],capability:"workflow.approvals.view",input:||json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1}}}),output:||json!({"type":"object"}),handler:bilibi_agent_api::Handler::Read(&HistoryRead),channels:bilibi_agent_api::Channels::Every,step_up:&[]}],
+    guides:&[],
+}) }
 /// One line per run and work item: the facts an operator checks between commands.
 fn print_view(view: &RunView) {
     let run = &view.run;
@@ -505,6 +542,37 @@ async fn main() -> Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&page.entries).map_err(|_| Error::Internal)?
             );
+        }
+        "history-registry" => {
+            // A real registered read with `requires_transaction`, reached
+            // through the registry doors on a one-connection pool.
+            let _ = HISTORY_ENGINE.set(engine.clone());
+            let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+            pool.resize(1);
+            let input = json!({"id": id});
+            let by_read = tokio::time::timeout(
+                Duration::from_secs(5),
+                registry.read(db, &scope, HISTORY_KEY, &input),
+            )
+            .await
+            .map_err(|_| Error::Internal)?;
+            match by_read {
+                Ok(value) => println!("read door entries={}", value["result"]["entries"]),
+                Err(error) => println!("read door refused: {error}"),
+            }
+            let client = db.get_mut().await?;
+            let tx = client.transaction().await?;
+            let by_call_in = tokio::time::timeout(
+                Duration::from_secs(5),
+                registry.call_in(&tx, &scope, HISTORY_KEY, &input),
+            )
+            .await
+            .map_err(|_| Error::Internal)?;
+            tx.commit().await?;
+            match by_call_in {
+                Ok(value) => println!("call_in entries={}", value["result"]["entries"]),
+                Err(error) => println!("call_in refused: {error}"),
+            }
         }
         "attribution" => {
             let client = db.get().await?;
