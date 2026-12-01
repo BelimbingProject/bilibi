@@ -57,7 +57,7 @@ An owner may override `RecordOwner::select` (and `select_many`) to refuse a new 
 | Need | Call |
 | --- | --- |
 | Accept a new reference | `check(client, scope, kind, id)` on the connection you already hold: your write's `tx.sql()` in a commit, and in a preview the `OperationClient` the plan hands you. Store the `Reference` it returns. |
-| Check visibility for a list | `readable_many(client, scope, kind, &ids)` (one kind) or `readable_references(client, scope, &references)` (mixed kinds) on the connection you already hold: follows redirects and calls each owner's batched `authorize_many` in chunks of `MAX_PER_KIND` (100), returning the readable input ids/references with no Grid projection and no second pool checkout. |
+| Check visibility for a list | `readable_many(client, scope, kind, &ids)` (one kind) or `readable_references(client, scope, &references)` (mixed kinds) on the connection you already hold: follows redirects and calls each owner's batched `authorize_many` in chunks of `MAX_PER_KIND` (100), returning the readable input ids/references with no Grid projection and no second pool checkout. Unlike `resolve`, this does not apply Grid's label and table restrictions. |
 | Show references | `resolve(db, scope, &references)` → `Resolved { label, path, … }`, in the order given; `resolved.pill(id, framed)` gives the `RelatedRecord`. Holding a pooled connection already: `resolve_on(&tx, scope, &references)` on your `REPEATABLE READ` transaction. |
 | Pick a record | `search(scope, &kinds, text)` → hits; `records.picker_hits(&hits)` feeds `RecordPicker`, with a singular kind label only when the hits span several kinds. |
 | Filter your own counts and pages by an existing reference | `matching(tx, scope, kind, id)` → an owner-built `ReferenceMatch` subquery, or `None` for an unavailable source; see below. |
@@ -209,7 +209,7 @@ Add `APP_ORIGIN` and `BIND_ADDR` to serve the app afterwards, with the notes pag
 
 ### Batched authorization and visibility proof
 
-`apps/web/examples/records-batch-authz.rs` proves on an empty disposable database with `DATABASE_POOL_SIZE=1` that a 100-record list through `Records::resolve`, `Records::resolve_on`, `Records::readable_many`, `Records::readable_references`, `Records::search` and Grid `report_page`/`report_summary` with report subjects runs one batched `authorize_many` / `select_many` call per kind, stays within a small fixed number of table scans matching a 10-record list, and matches single-record `RecordOwner::authorize`/`select` across readable, denied, list-only/view-denied, reach-restricted (`own`/`team`/`all`), retired, soft-deleted, merged, leading-zero, malformed, cross-tenant, unmounted and Core records:
+`apps/web/examples/records-batch-authz.rs` checks batched authorization and selection on an empty disposable database with `DATABASE_POOL_SIZE=1`. It compares 100-record and 10-record resolve scans, checks other list and report paths, and compares batched decisions with single-record `RecordOwner::authorize` / `select` across readable, denied, reach-restricted, retired, soft-deleted, merged, malformed, cross-tenant, unmounted and Core records:
 
 ```sh
 BILIBI_BATCH_AUTHZ=disposable DATABASE_POOL_SIZE=1 DATABASE_URL=… cargo run -p bilibi-web --example records-batch-authz

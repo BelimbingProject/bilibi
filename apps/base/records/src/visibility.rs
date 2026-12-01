@@ -53,8 +53,8 @@ impl Records {
 
     /// Which of `ids` of `kind` this reader may view, checked in batches of
     /// [`MAX_PER_KIND`] on the caller's connection (no pool checkout, no
-    /// transaction control). Follows the exact same rules as
-    /// [`Records::resolve`] and single-record checks: unknown or unmounted
+    /// transaction control). Uses the owner's read rule without the Grid
+    /// projection that [`Records::resolve`] also applies: unknown or unmounted
     /// kinds, malformed ids, removed or other-tenant records, and records the
     /// owner refuses are omitted, never errors. Merged records follow
     /// redirects to their survivor; each readable input id is returned in the
