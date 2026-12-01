@@ -287,8 +287,8 @@ async fn received(
         .await?)
 }
 /// The export's `export.json`, as text.
-async fn export_text(privacy: &Privacy, client: &mut Client, scope: &Scope, id: i64) -> String {
-    match privacy.request_document(client, scope, id, None).await {
+async fn export_text(privacy: &Privacy, db: &mut Db, scope: &Scope, id: i64) -> String {
+    match privacy.request_document(db, scope, id, None).await {
         Ok((_, bytes, _)) => {
             use std::io::Read;
             let mut text = String::new();
@@ -778,7 +778,7 @@ async fn main() -> Result<()> {
         .await?;
     summary(&settle(&privacy, &client, &admin.scope, erasure.id, 180).await?);
     summary(&settle(&privacy, &client, &admin.scope, access.id, 240).await?);
-    let text = export_text(&privacy, &mut client, &admin.scope, access.id).await;
+    let text = export_text(&privacy, db, &admin.scope, access.id).await;
     println!(
         "access export holds the erased email: {}; holds [erased]: {}",
         text.contains("ann-race@example.test"),
@@ -857,7 +857,7 @@ async fn main() -> Result<()> {
         .await?;
     drop(guard);
     summary(&settle(&privacy, &client, &admin.scope, access.id, 300).await?);
-    let text = export_text(&privacy, &mut client, &admin.scope, access.id).await;
+    let text = export_text(&privacy, db, &admin.scope, access.id).await;
     println!(
         "access export holds the erased email: {}; holds [erased]: {}",
         text.contains("ben-race@example.test"),
@@ -1141,7 +1141,7 @@ async fn main() -> Result<()> {
     let held_export = access.export_artifact.clone().unwrap_or_default();
     println!(
         "export while held holds her email: {}",
-        export_text(&privacy, &mut client, &admin.scope, access.id)
+        export_text(&privacy, db, &admin.scope, access.id)
             .await
             .contains("eve-held@example.test")
     );
@@ -1165,7 +1165,7 @@ async fn main() -> Result<()> {
     .await?;
     println!(
         "download after the cleanup: {}",
-        export_text(&privacy, &mut client, &admin.scope, access.id).await
+        export_text(&privacy, db, &admin.scope, access.id).await
     );
 
     println!("== B5: a person hold keeps what their requests recorded and their exports (#563)");
@@ -1364,7 +1364,7 @@ async fn main() -> Result<()> {
             &bilibi_core::person::FILES,
         )
         .put_retained(
-            &mut client,
+            db,
             bilibi_base::artifacts::Reference {
                 subject: rita.get().to_string(),
                 kind: "evidence".into(),
@@ -1673,7 +1673,7 @@ async fn main() -> Result<()> {
             .await?;
         let access = settle(&privacy, &client, &admin.scope, access.id, 180).await?;
         summary(&access);
-        let text = export_text(&privacy, &mut client, &admin.scope, access.id).await;
+        let text = export_text(&privacy, db, &admin.scope, access.id).await;
         println!(
             "M-12: export carries the address's raw input: {}; source reference: {}",
             text.contains("12 Jalan Fay, PJ (as typed)"),
@@ -1731,7 +1731,7 @@ async fn main() -> Result<()> {
                 OrganisationId::new(1)?,
                 &bilibi_core::person::FILES,
             )
-            .read(&mut client, &document.id)
+            .read(db, &document.id)
             .await
             .map(|read| String::from_utf8_lossy(&read.bytes).into_owned()),
     );
@@ -2056,7 +2056,7 @@ async fn main() -> Result<()> {
             &bilibi_core::person::FILES,
         )
         .put(
-            &mut client,
+            db,
             bilibi_base::artifacts::Reference {
                 subject: jon.get().to_string(),
                 kind: "evidence".into(),

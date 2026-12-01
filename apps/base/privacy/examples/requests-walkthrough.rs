@@ -429,7 +429,7 @@ async fn main() -> Result<()> {
     let document = artifacts
         .for_owner(&admin, one, &person_files::FILES)
         .put(
-            &mut client,
+            db,
             Reference {
                 subject: "1".into(),
                 kind: "evidence".into(),
@@ -663,7 +663,7 @@ async fn main() -> Result<()> {
         artifacts
             .for_owner(&admin, one, &bilibi_base::bulk_data::FILES)
             .put(
-                &mut client,
+                db,
                 Reference {
                     subject: format!("export:{saved_export}"),
                     kind: "export".into(),
@@ -679,7 +679,7 @@ async fn main() -> Result<()> {
             artifacts
                 .for_owner(&admin, one, &person_files::FILES)
                 .put(
-                    &mut client,
+                    db,
                     Reference {
                         subject: subject.into(),
                         kind: "evidence".into(),
@@ -716,7 +716,7 @@ async fn main() -> Result<()> {
         let owned = artifacts.for_owner(&admin, one, &person_files::FILES);
         let retained = owned
             .put_retained(
-                &mut client,
+                db,
                 Reference {
                     subject: "1".into(),
                     kind: "evidence".into(),
@@ -775,10 +775,7 @@ async fn main() -> Result<()> {
         .await?;
     let access = settle(&privacy, &client, &admin, access.id, 60).await?;
     summary(&access);
-    match privacy
-        .request_document(&mut client, &admin, access.id, None)
-        .await
-    {
+    match privacy.request_document(db, &admin, access.id, None).await {
         Ok((content_type, bytes, name)) => {
             let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone()))?;
             let entries: Vec<String> = (0..zip.len())
@@ -858,14 +855,14 @@ async fn main() -> Result<()> {
     show(
         "download with no reason",
         privacy
-            .request_document(&mut client, &admin, access.id, None)
+            .request_document(db, &admin, access.id, None)
             .await
             .map(|(_, bytes, _)| bytes.len()),
     );
     show(
         "download with a reason",
         privacy
-            .request_document(&mut client, &admin, access.id, Some("Ticket 9001"))
+            .request_document(db, &admin, access.id, Some("Ticket 9001"))
             .await
             .map(|(_, bytes, _)| bytes.len()),
     );
@@ -907,7 +904,7 @@ async fn main() -> Result<()> {
         .await?;
     let portable = settle(&privacy, &client, &admin, portable.id, 60).await?;
     let (_, bytes, _) = privacy
-        .request_document(&mut client, &admin, portable.id, None)
+        .request_document(db, &admin, portable.id, None)
         .await?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     let bundle: Value = serde_json::from_reader(zip.by_name("export.json")?)?;
@@ -1294,7 +1291,7 @@ async fn main() -> Result<()> {
     println!("failure removed; waiting for the retry");
     let erasure = settle(&privacy, &client, &admin, erasure.id, 120).await?;
     summary(&erasure);
-    certificate(&privacy, &mut client, &admin, erasure.id).await?;
+    certificate(&privacy, db, &admin, erasure.id).await?;
 
     println!("== state after erasure");
     invitations::erased(&client).await?;
@@ -1310,7 +1307,7 @@ async fn main() -> Result<()> {
         "direct Artifacts read of old Contacts CSV",
         artifacts
             .for_owner(&admin, one, &bilibi_base::bulk_data::FILES)
-            .read(&mut client, &saved_artifact)
+            .read(db, &saved_artifact)
             .await
             .map(|file| file.bytes.len()),
     );
@@ -1617,7 +1614,7 @@ async fn main() -> Result<()> {
     .await?;
     let held = settle(&privacy, &client, &admin, held.id, 60).await?;
     summary(&held);
-    certificate(&privacy, &mut client, &admin, held.id).await?;
+    certificate(&privacy, db, &admin, held.id).await?;
     rows(&client, "held identity", "SELECT i.email||' deleted='||(i.deleted_at IS NOT NULL) FROM user_identities i JOIN users u ON u.identity_id=i.id WHERE u.tenant_id=1 AND u.id=7").await?;
     rows(
         &client,
@@ -2036,7 +2033,17 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    withheld_and_held(&privacy, &media, &boundary, &mut client, &admin, one, &root).await?;
+    withheld_and_held(
+        &privacy,
+        &media,
+        &boundary,
+        db,
+        &mut client,
+        &admin,
+        one,
+        &root,
+    )
+    .await?;
 
     stop.send(true)?;
     let _ = workers.await;
@@ -2050,6 +2057,7 @@ async fn withheld_and_held(
     privacy: &Privacy,
     media: &Media,
     boundary: &MutationBoundary,
+    db: &mut Db,
     client: &mut Client,
     admin: &Scope,
     one: OrganisationId,
@@ -2147,7 +2155,7 @@ async fn withheld_and_held(
     let request = settle(privacy, client, admin, request.id, 60).await?;
     summary(&request);
     let (_, bytes, _) = privacy
-        .request_document(client, admin, request.id, None)
+        .request_document(db, admin, request.id, None)
         .await?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     let bundle: Value = serde_json::from_reader(zip.by_name("export.json")?)?;
@@ -2307,8 +2315,8 @@ async fn withheld_and_held(
     Ok(())
 }
 /// Downloads a certificate and prints the readable lines of its PDF text.
-async fn certificate(privacy: &Privacy, client: &mut Client, scope: &Scope, id: i64) -> Result<()> {
-    match privacy.request_document(client, scope, id, None).await {
+async fn certificate(privacy: &Privacy, db: &mut Db, scope: &Scope, id: i64) -> Result<()> {
+    match privacy.request_document(db, scope, id, None).await {
         Ok((content_type, bytes, name)) => {
             println!("certificate {name} {content_type} {} bytes", bytes.len());
             // The A4 renderer embeds fonts; read the text back with pdftotext.

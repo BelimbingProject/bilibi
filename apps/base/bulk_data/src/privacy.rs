@@ -13,7 +13,7 @@
 //! bounded batches, so a tenant with a long import history does not make the
 //! erasure's own transaction long.
 use crate::{files::FILES, store::ERASED_FILE_NAME, BulkData};
-use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_personal_data::{Action, Erased, Erasure, Kept, KeptReason, Progress};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -185,7 +185,7 @@ impl BulkData {
     /// next erasure too.
     pub async fn remove_erased_exports(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         scope: &Scope,
         grant: &Erasure,
         record_type: &str,
@@ -193,38 +193,53 @@ impl BulkData {
     ) -> Result<()> {
         grant.check(scope)?;
         let person = grant.person().ok_or(Error::Forbidden)?.get();
-        let rows = client
+        let rows: Vec<i64> = db
+            .get()
+            .await?
             .query(
                 "SELECT id FROM base_bulk_data_exports \
              WHERE tenant_id=$1 AND record_type=$2 AND $3=ANY(erased_for) AND cleaned_at IS NULL ORDER BY id",
                 &[&scope.tenant(), &record_type, &person],
             )
-            .await?;
-        for row in rows {
-            let id: i64 = row.get(0);
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        for id in rows {
             let subject = format!("export:{id}");
             if self
-                .remove_files(client, scope, grant, &subject, "bulk_data_export", progress)
+                .remove_files(db, scope, grant, &subject, "bulk_data_export", progress)
                 .await?
             {
-                self.cleaned(client, scope, "base/bulk_data.export", EXPORT_CLEANED, id)
-                    .await?;
+                self.cleaned(
+                    db.get_mut().await?,
+                    scope,
+                    "base/bulk_data.export",
+                    EXPORT_CLEANED,
+                    id,
+                )
+                .await?;
             }
         }
         let types = self.erasure_types(record_type);
-        let runs = client
+        let runs: Vec<(i64, i32)> = db
+            .get()
+            .await?
             .query(
                 "SELECT id,row_count FROM base_bulk_data_runs \
              WHERE tenant_id=$1 AND record_type=ANY($2) AND $3=ANY(erased_for) AND cleaned_at IS NULL ORDER BY id",
                 &[&scope.tenant(), &types, &person],
             )
-            .await?;
-        for row in runs {
-            let (id, count): (i64, i32) = (row.get(0), row.get(1));
-            self.clear_rows(client, scope, id, count).await?;
+            .await?
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        for (id, count) in runs {
+            self.clear_rows(db.get_mut().await?, scope, id, count)
+                .await?;
             if self
                 .remove_files(
-                    client,
+                    db,
                     scope,
                     grant,
                     &id.to_string(),
@@ -233,8 +248,14 @@ impl BulkData {
                 )
                 .await?
             {
-                self.cleaned(client, scope, "base/bulk_data.run", RUN_CLEANED, id)
-                    .await?;
+                self.cleaned(
+                    db.get_mut().await?,
+                    scope,
+                    "base/bulk_data.run",
+                    RUN_CLEANED,
+                    id,
+                )
+                .await?;
             }
         }
         Ok(())
@@ -244,7 +265,7 @@ impl BulkData {
     /// or a legal hold kept one.
     async fn remove_files(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         scope: &Scope,
         grant: &Erasure,
         subject: &str,
@@ -253,7 +274,7 @@ impl BulkData {
     ) -> Result<bool> {
         let documents = self
             .artifacts
-            .erasable_documents(client, scope, grant, &FILES, subject)
+            .erasable_documents(&**db.get().await?, scope, grant, &FILES, subject)
             .await
             .map_err(crate::artifact)?;
         let mut gone = true;
@@ -263,7 +284,7 @@ impl BulkData {
             match self
                 .artifacts
                 .for_erasure(scope, company, &FILES, grant, subject)
-                .delete(client, &artifact)
+                .delete(db, &artifact)
                 .await
             {
                 Ok(()) => step.count(kind, Action::Deleted, 1),
@@ -290,7 +311,7 @@ impl BulkData {
                 Err(bilibi_artifacts::Error::Database(error)) => return Err(error),
                 Err(_) => return Err(Error::Internal),
             }
-            progress.record(client, step).await?;
+            progress.record(db, step).await?;
         }
         Ok(gone)
     }

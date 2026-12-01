@@ -269,7 +269,7 @@ impl Handler for Cases {
     }
     fn file<'a>(
         &'a self,
-        client: &'a mut Client,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         grant: &'a Disclosure,
         reference: &'a str,
@@ -277,7 +277,13 @@ impl Handler for Cases {
         Box::pin(async move {
             let (case, public_id) = reference.split_once(':').ok_or(Error::NotFound)?;
             media()?
-                .disclosed_attachment(&*client, scope, grant, self::subject(case), public_id)
+                .disclosed_attachment(
+                    &**db.get().await?,
+                    scope,
+                    grant,
+                    self::subject(case),
+                    public_id,
+                )
                 .await
                 .map_err(media_error)
         })
@@ -328,7 +334,7 @@ impl Handler for Cases {
     }
     fn after_erase<'a>(
         &'a self,
-        client: &'a mut Client,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         subject: &'a Subject,
         grant: &'a Erasure,
@@ -337,11 +343,11 @@ impl Handler for Cases {
     ) -> HandlerFuture<'a, ()> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let (own, other) = cases(&*client, scope, subject.person).await?;
+            let (own, other) = cases(&**db.get().await?, scope, subject.person).await?;
             if let Some(other) = other {
                 let id = other.to_string();
                 let result = media()?
-                    .remove_erased_bytes(client, scope, grant, self::subject(&id))
+                    .remove_erased_bytes(db.get_mut().await?, scope, grant, self::subject(&id))
                     .await;
                 refuse("remove bytes", other, result)?;
             }
@@ -349,7 +355,7 @@ impl Handler for Cases {
                 let id = case.to_string();
                 loop {
                     let removal = media()?
-                        .remove_erased_bytes(client, scope, grant, self::subject(&id))
+                        .remove_erased_bytes(db.get_mut().await?, scope, grant, self::subject(&id))
                         .await
                         .map_err(media_error)?;
                     if !removal.more {

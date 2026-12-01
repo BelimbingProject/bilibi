@@ -356,14 +356,9 @@ async fn hurry(client: &Client, worker: &str, request: i64, last: bool) -> Resul
     Ok(())
 }
 /// `export.json` of a completed access request, read as the operator does.
-async fn export_json(
-    privacy: &Privacy,
-    client: &mut Client,
-    scope: &Scope,
-    id: i64,
-) -> Result<Value> {
+async fn export_json(privacy: &Privacy, db: &mut Db, scope: &Scope, id: i64) -> Result<Value> {
     let (_, bytes, _) = privacy
-        .request_document(client, scope, id, Some("Walkthrough check"))
+        .request_document(db, scope, id, Some("Walkthrough check"))
         .await?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     let mut text = String::new();
@@ -602,7 +597,7 @@ async fn main() -> Result<()> {
             MATCHES - 3
         ),
     )?;
-    let export = export_json(&privacy, &mut client, &admin.scope, paged.id).await?;
+    let export = export_json(&privacy, db, &admin.scope, paged.id).await?;
     let entry = store_entry(&export, STORE).ok_or("export.json has no probe store")?;
     check(
         entry["unconfirmed_matches"].as_i64() == Some(MATCHES as i64 - 3),
@@ -887,7 +882,7 @@ async fn main() -> Result<()> {
             state("wt_gone/gone.records")
         ),
     )?;
-    let export = export_json(&privacy, &mut client, &admin.scope, moved.id).await?;
+    let export = export_json(&privacy, db, &admin.scope, moved.id).await?;
     check(
         export["stores_not_installed"] == json!(["wt_gone/gone.records"])
             && store_entry(&export, STORE).is_some(),

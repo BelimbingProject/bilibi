@@ -497,9 +497,7 @@ impl BulkData {
         if scope.principal().is_some() {
             return Err(Error::Forbidden);
         }
-        let object = db.get_mut().await?;
-        let client: &mut tokio_postgres::Client = object;
-        let run = store::load(&*client, &scope, id, false).await?;
+        let run = store::load(&**db.get().await?, &scope, id, false).await?;
         if !matches!(run.state, RunState::Previewing | RunState::Running)
             || run.pass != Some(pass)
             || run.job_id != Some(execution.job_id)
@@ -516,11 +514,11 @@ impl BulkData {
         let document = self
             .artifacts
             .for_owner(&scope, company, &FILES)
-            .read(client, &source)
+            .read(db, &source)
             .await
             .map_err(crate::artifact)?;
         let parsed = csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
-        let (offered, _) = self.offered(&*client, &scope, registered).await?;
+        let (offered, _) = self.offered(&**db.get().await?, &scope, registered).await?;
         db.release();
         let mut work = Work {
             bulk: self,

@@ -3,6 +3,7 @@
 mod contributions;
 mod engine;
 mod install;
+mod lifecycle;
 pub mod pdf;
 mod protect;
 mod queued;
@@ -138,7 +139,7 @@ pub enum Operation {
     Purge,
     Retain,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
     pub subject: String,
     pub kind: String,
@@ -166,6 +167,20 @@ pub trait Owner: Send + Sync + 'static {
         _company: OrganisationId,
     ) -> ProofFuture<'a, ()> {
         Box::pin(async { Ok(()) })
+    }
+    /// Lock the mutable owner records that `authorize` depends on for these
+    /// `references` (the target, and copy source when protecting a copy),
+    /// before `base_artifacts` rows are locked. Defaults to
+    /// [`Owner::lock_access`].
+    fn lock_for<'a>(
+        &'a self,
+        tx: &'a MutationTransaction<'_>,
+        scope: &'a Scope,
+        company: OrganisationId,
+        _operation: Operation,
+        _references: &'a [Reference],
+    ) -> ProofFuture<'a, ()> {
+        self.lock_access(tx, scope, company)
     }
     /// Check the owner's current policy on the operation's own connection or
     /// transaction. This client can also read settings and other owner data.
@@ -559,14 +574,9 @@ impl<O: PdfOwner> Owned<'_, O> {
             .owner
             .pdf_data(&**client, self.scope, self.company, &reference, data)
             .await?;
-        db.release();
+        lifecycle::release_if_idle(db);
         let bytes = self.owner.render_pdf(facts).await?;
-        self.store_pdf(
-            db.get_mut().await.map_err(bilibi_database::Error::from)?,
-            reference,
-            &bytes,
-        )
-        .await
+        self.store_pdf(db, reference, &bytes).await
     }
 }
 impl<O: Owner> Owned<'_, O> {
@@ -574,12 +584,12 @@ impl<O: Owner> Owned<'_, O> {
     /// the same structural validation; `put` rechecks authority.
     pub async fn store_pdf(
         &self,
-        client: &mut Client,
+        db: &mut bilibi_database::Db,
         reference: Reference,
         bytes: &[u8],
     ) -> Result<Metadata> {
         pdf::validate(bytes)?;
-        self.put(client, reference, bytes, PDF).await
+        self.put(db, reference, bytes, PDF).await
     }
 }
 impl Artifacts {
@@ -636,23 +646,17 @@ impl<O: Owner> Owned<'_, O> {
             None => None,
             Some((user, owner)) => {
                 let tool = self.store.protect_tool(client).await?;
-                db.release();
+                lifecycle::release_if_idle(db);
                 Some(protect::encrypt(&tool, bytes, user, owner).await?)
             }
         };
         let bytes = protected.as_deref().unwrap_or(bytes);
-        self.publish_pdf(
-            db.get_mut().await.map_err(bilibi_database::Error::from)?,
-            reference,
-            bytes,
-            options,
-        )
-        .await
+        self.publish_pdf(db, reference, bytes, options).await
     }
 
     pub async fn persist_unprotected_pdf(
         &self,
-        client: &mut Client,
+        db: &mut bilibi_database::Db,
         reference: Reference,
         bytes: &[u8],
         options: &PdfOptions,
@@ -662,30 +666,26 @@ impl<O: Owner> Owned<'_, O> {
             return Err(Error::Invalid);
         }
         pdf::validate(bytes)?;
-        self.publish_pdf(client, reference, bytes, options).await
+        self.publish_pdf(db, reference, bytes, options).await
     }
 
     async fn publish_pdf(
         &self,
-        client: &mut Client,
+        db: &mut bilibi_database::Db,
         reference: Reference,
         bytes: &[u8],
         options: &PdfOptions,
     ) -> Result<PdfArtifact> {
-        self.authorize(&*client, Operation::Create, Some(&reference))
-            .await?;
         let metadata = match (options.retention(), options.expiry()) {
             (Some(retention), _) => {
-                self.put_retained(client, reference, bytes, PDF, retention.clone())
+                self.put_retained(db, reference, bytes, PDF, retention.clone())
                     .await?
             }
-            (None, Some(days)) => {
-                self.put_expiring(client, reference, bytes, PDF, days)
-                    .await?
-            }
-            (None, None) => self.put(client, reference, bytes, PDF).await?,
+            (None, Some(days)) => self.put_expiring(db, reference, bytes, PDF, days).await?,
+            (None, None) => self.put(db, reference, bytes, PDF).await?,
         };
-        let produced_at = self.clock(&*client).await?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        let produced_at = self.clock(client).await?;
         Ok(PdfArtifact::new(
             metadata,
             options,
@@ -702,21 +702,22 @@ impl<O: Owner> Owned<'_, O> {
         user: &Secret,
         owner: Option<&Secret>,
     ) -> Result<PdfArtifact> {
-        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-        let document = self.read(client, &source.document.id).await?;
+        let document = self.read(db, &source.document.id).await?;
         if document.metadata.content_type != PDF {
             return Err(Error::InvalidPdf);
         }
         let reference = document.metadata.reference.clone();
-        self.authorize(&**client, Operation::Create, Some(&reference))
-            .await?;
-        let tool = self.store.protect_tool(client).await?;
-        db.release();
+        let tool = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            self.authorize(&**client, Operation::Create, Some(&reference))
+                .await?;
+            self.store.protect_tool(client).await?
+        };
+        lifecycle::release_if_idle(db);
         let encrypted = protect::encrypt(&tool, &document.bytes, user, owner).await?;
-        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let metadata = self
             .store(
-                client,
+                db,
                 reference,
                 &encrypted,
                 PDF,
@@ -724,7 +725,8 @@ impl<O: Owner> Owned<'_, O> {
                 Some(&document.metadata),
             )
             .await?;
-        let produced_at = self.clock(&*client).await?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        let produced_at = self.clock(client).await?;
         Ok(source.encrypted_copy(metadata, self.scope.user(), produced_at))
     }
     async fn clock(&self, client: &Client) -> Result<String> {
@@ -973,410 +975,6 @@ impl<O: Owner> Owned<'_, O> {
         })
         .await?;
         Ok(next)
-    }
-    /// Reserve metadata durably, write private bytes exclusively, then publish
-    /// under the row lock. A failure/ambiguous commit leaves tracked metadata;
-    /// recovery never removes bytes belonging to a ready document.
-    pub async fn put(
-        &self,
-        client: &mut Client,
-        reference: Reference,
-        bytes: &[u8],
-        content_type: &str,
-    ) -> Result<Metadata> {
-        self.store(client, reference, bytes, content_type, (None, None), None)
-            .await
-    }
-    /// Like `put`, for a document wanted only briefly (a prepared report
-    /// export, a data-subject export): it expires after `days`, never later
-    /// than `artifacts.retention_days` would, so an owner can shorten a
-    /// document's life but not extend it.
-    pub async fn put_expiring(
-        &self,
-        client: &mut Client,
-        reference: Reference,
-        bytes: &[u8],
-        content_type: &str,
-        days: i64,
-    ) -> Result<Metadata> {
-        if days <= 0 {
-            return Err(Error::Invalid);
-        }
-        self.store(
-            client,
-            reference,
-            bytes,
-            content_type,
-            (None, Some(days)),
-            None,
-        )
-        .await
-    }
-    /// Like `put`, but the document is records-grade from publication: it has a
-    /// retain-until (and optionally a legal hold) instead of an expiry. The
-    /// owner must also authorize `Operation::Retain`. Retention is applied in
-    /// the publication transaction, so a failed upload stays an ordinary
-    /// reservation that recovery can tombstone.
-    pub async fn put_retained(
-        &self,
-        client: &mut Client,
-        reference: Reference,
-        bytes: &[u8],
-        content_type: &str,
-        retention: Retention,
-    ) -> Result<Metadata> {
-        retention.validate()?;
-        self.store(
-            client,
-            reference,
-            bytes,
-            content_type,
-            (Some(retention), None),
-            None,
-        )
-        .await
-    }
-    async fn store(
-        &self,
-        client: &mut Client,
-        reference: Reference,
-        bytes: &[u8],
-        content_type: &str,
-        policy: (Option<Retention>, Option<i64>),
-        source: Option<&Metadata>,
-    ) -> Result<Metadata> {
-        let (retention, expiry_days) = policy;
-        if !bounded(&reference.subject, 255)
-            || !bounded(&reference.kind, 100)
-            || !bounded(content_type, 255)
-            || bytes.is_empty()
-            || bytes.len() > storage::MAX_BYTES
-        {
-            return Err(Error::Invalid);
-        }
-        let mut tx = self.begin(client, "artifacts.reserve").await?;
-        self.owner
-            .lock_access(&tx, self.scope, self.company)
-            .await?;
-        self.authorize(tx.sql(), Operation::Create, Some(&reference))
-            .await?;
-        if retention.is_some() {
-            self.authorize(tx.sql(), Operation::Retain, Some(&reference))
-                .await?;
-        }
-        let root = self
-            .store
-            .settings
-            .get_global(tx.sql(), "artifacts.storage_root")
-            .await?
-            .as_str()
-            .ok_or(Error::Policy)?
-            .to_owned();
-        let days = self
-            .store
-            .settings
-            .get_global(tx.sql(), "artifacts.retention_days")
-            .await?
-            .as_i64()
-            .filter(|d| *d > 0 && *d <= 36500)
-            .ok_or(Error::Policy)?;
-        let days = expiry_days.map_or(days, |shorter| shorter.min(days));
-        let max = self
-            .store
-            .settings
-            .get_global(tx.sql(), "artifacts.max_bytes")
-            .await?
-            .as_u64()
-            .ok_or(Error::Policy)?;
-        if bytes.len() as u64 > max {
-            return Err(Error::Invalid);
-        }
-        storage::io(|| storage::prepare_root(&root))?;
-        let id = uuid::Uuid::new_v4().to_string();
-        let size = bytes.len() as i64;
-        let sha256 = digest(bytes);
-        let row = tx.sql().query_one(&format!("INSERT INTO base_artifacts(public_id,tenant_id,company_id,owner_id,owner_adapter,subject,kind,content_type,byte_size,sha256,storage_root,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,clock_timestamp()+$12::bigint * interval '1 day') RETURNING {COLUMNS}"), &[&id,&self.scope.tenant(),&self.company.get(),&self.owner.owner_id(),&type_name::<O>(),&reference.subject,&reference.kind,&content_type,&size,&sha256,&root,&days]).await?;
-        let row = stored(row);
-        tx.record(Change {
-            kind: "base/artifacts.document".into(),
-            id: row.key,
-            old: Value::Null,
-            new: evidence(&row),
-        })
-        .await?;
-        self.audit(&tx, &row, "artifacts.reserve").await?;
-        tx.commit().await?;
-        let mut tx = self.begin(client, "artifacts.publish").await?;
-        self.owner
-            .lock_access(&tx, self.scope, self.company)
-            .await?;
-        if let Some(source) = source {
-            self.check_copy_source(&tx, source).await?;
-        }
-        let row = self.fetch(&tx, &id).await?;
-        self.authorize(tx.sql(), Operation::Create, Some(&row.metadata.reference))
-            .await?;
-        if row.deleted || row.ready || row.expired {
-            return Err(Error::NotFound);
-        }
-        // Keep this IO synchronous: cancellation must not leave an in-flight
-        // writer running after the DB lock is dropped and recovery purges it.
-        storage::io(|| storage::write(&row.root, &id, bytes))?;
-        if let Some(source) = source {
-            self.check_copy_source(&tx, source).await?;
-        }
-        self.authorize(tx.sql(), Operation::Create, Some(&row.metadata.reference))
-            .await?;
-        let mut row = self.transition(&mut tx, &row, "ready").await?;
-        if let Some(retention) = &retention {
-            self.authorize(tx.sql(), Operation::Retain, Some(&row.metadata.reference))
-                .await?;
-            row = self.retain_published(&mut tx, row, retention).await?;
-        }
-        self.audit(&tx, &row, "artifacts.publish").await?;
-        tx.commit().await?;
-        Ok(row.metadata)
-    }
-
-    async fn check_copy_source(
-        &self,
-        tx: &MutationTransaction<'_>,
-        expected: &Metadata,
-    ) -> Result<()> {
-        let row = self.fetch(tx, &expected.id).await?;
-        self.authorize(tx.sql(), Operation::Read, Some(&row.metadata.reference))
-            .await?;
-        if !row.ready || row.deleted || row.expired || row.purged {
-            return Err(Error::NotFound);
-        }
-        if row.metadata.sha256 != expected.sha256
-            || row.metadata.content_type != expected.content_type
-            || row.metadata.byte_size != expected.byte_size
-            || row.metadata.reference.subject != expected.reference.subject
-            || row.metadata.reference.kind != expected.reference.kind
-        {
-            return Err(Error::InvalidPdf);
-        }
-        Ok(())
-    }
-    /// Lock, reauthorize, verify byte count/digest, and commit read evidence
-    /// before returning any bytes. Never cache this result for another caller.
-    pub async fn read(&self, client: &mut Client, id: &str) -> Result<Document> {
-        self.read_in(client, false, id, &(), |_, _| Box::pin(async { Ok(()) }))
-            .await
-    }
-
-    pub async fn read_checked<C: Sync>(
-        &self,
-        client: &mut Client,
-        id: &str,
-        context: &C,
-        check: for<'a> fn(
-            &'a C,
-            &'a tokio_postgres::Transaction<'_>,
-        ) -> bilibi_tenancy::ProofFuture<'a, ()>,
-    ) -> Result<Document> {
-        let mut retries_left = 2;
-        loop {
-            let result = self.read_in(client, true, id, context, check).await;
-            let serialization_failure = match &result {
-                Err(Error::Database(error)) => error.is_serialization_failure(),
-                Err(Error::Sql(error)) => {
-                    error.code()
-                        == Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE)
-                }
-                _ => false,
-            };
-            if !serialization_failure || retries_left == 0 {
-                return result;
-            }
-            retries_left -= 1;
-        }
-    }
-
-    /// `repeatable` reads in one repeatable-read snapshot, for `read_checked`.
-    async fn read_in<C: Sync>(
-        &self,
-        client: &mut Client,
-        repeatable: bool,
-        id: &str,
-        context: &C,
-        check: for<'a> fn(
-            &'a C,
-            &'a tokio_postgres::Transaction<'_>,
-        ) -> bilibi_tenancy::ProofFuture<'a, ()>,
-    ) -> Result<Document> {
-        let tx = self.begin(client, "artifacts.read").await?;
-        if repeatable {
-            tx.sql()
-                .batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                .await?;
-        }
-        self.owner
-            .lock_access(&tx, self.scope, self.company)
-            .await?;
-        let row = self.fetch(&tx, id).await?;
-        let refused = self
-            .authorize(tx.sql(), Operation::Read, Some(&row.metadata.reference))
-            .await;
-        if let Err(error) = refused {
-            if matches!(error, Error::Database(bilibi_database::Error::Forbidden)) {
-                // The denial rolls back with the read, which must not commit
-                // as a read: decide again outside it, so the decision log
-                // keeps the refusal. The read stays refused either way.
-                drop(tx);
-                let _ = self
-                    .authorize(&*client, Operation::Read, Some(&row.metadata.reference))
-                    .await;
-            }
-            return Err(error);
-        }
-        if !row.ready || row.deleted || row.expired {
-            return Err(Error::NotFound);
-        }
-        check(context, tx.sql()).await?;
-        // The callback may wait (an owner's eligibility queries) past the
-        // deadline; judge expiry again on the live clock before bytes load.
-        if self.fetch(&tx, id).await?.expired {
-            return Err(Error::NotFound);
-        }
-        let bytes = storage::io(|| storage::read(&row.root, id, row.metadata.byte_size as usize))?;
-        if digest(&bytes) != row.metadata.sha256 {
-            return Err(Error::Integrity);
-        }
-        self.audit(&tx, &row, "artifacts.read").await?;
-        tx.commit().await?;
-        Ok(Document {
-            metadata: row.metadata,
-            bytes,
-        })
-    }
-    /// A tombstone commits before unlink. Failed unlink/commit is retried
-    /// idempotently; a missing file still requires successful audit to purge.
-    pub async fn delete(&self, client: &mut Client, id: &str) -> Result<()> {
-        let mut tx = self.begin(client, "artifacts.delete").await?;
-        let row = self.fetch(&tx, id).await?;
-        self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
-            .await?;
-        if !row.deleted {
-            if let Some(refusal) = row.refusal() {
-                // The refusal itself is evidence: commit it, then refuse.
-                self.audit_with(
-                    &tx,
-                    &row,
-                    "artifacts.delete_refused",
-                    json!({"reason":refusal.code()}),
-                )
-                .await?;
-                tx.commit().await?;
-                return Err(refusal);
-            }
-            let row = self.transition(&mut tx, &row, "deleted").await?;
-            self.audit(&tx, &row, "artifacts.delete").await?;
-        }
-        tx.commit().await?;
-        self.cleanup(client, id).await
-    }
-    /// Tombstones a set only after every document is authorized and free of
-    /// retention or legal hold. This prevents a multi-file owner from
-    /// deleting part of a record before a protected file refuses deletion.
-    /// Physical cleanup remains idempotent and may be retried with the same
-    /// set after an interruption.
-    pub async fn delete_batch(&self, client: &mut Client, ids: &[String]) -> Result<()> {
-        let mut ids = ids.to_vec();
-        ids.sort_unstable();
-        ids.dedup();
-        if ids.is_empty() {
-            return Ok(());
-        }
-        let mut tx = self.begin(client, "artifacts.delete_batch").await?;
-        let mut rows = Vec::with_capacity(ids.len());
-        for id in &ids {
-            let row = self.fetch(&tx, id).await?;
-            self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
-                .await?;
-            if !row.deleted {
-                if let Some(refusal) = row.refusal() {
-                    self.audit_with(
-                        &tx,
-                        &row,
-                        "artifacts.delete_refused",
-                        json!({"reason":refusal.code(),"batch":true}),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    return Err(refusal);
-                }
-            }
-            rows.push(row);
-        }
-        for row in &rows {
-            if !row.deleted {
-                let next = self.transition(&mut tx, row, "deleted").await?;
-                self.audit_with(&tx, &next, "artifacts.delete", json!({"batch":true}))
-                    .await?;
-            }
-        }
-        tx.commit().await?;
-        for id in &ids {
-            self.cleanup(client, id).await?;
-        }
-        Ok(())
-    }
-    async fn cleanup(&self, client: &mut Client, id: &str) -> Result<()> {
-        let mut tx = self.begin(client, "artifacts.purge").await?;
-        let row = self.fetch(&tx, id).await?;
-        self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
-            .await?;
-        if !row.deleted {
-            return Err(Error::Invalid);
-        }
-        if !row.purged {
-            storage::io(|| storage::delete(&row.root, id))?;
-            let row = self.transition(&mut tx, &row, "purged").await?;
-            self.audit(&tx, &row, "artifacts.purge").await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-    /// Owner-scoped bounded maintenance. Reconciles tombstones and reservations
-    /// older than one hour; ready documents are left to `purge_expired`'s
-    /// retention policy. Documents whose purge an operator must resolve
-    /// (`list_purge_holds`) are skipped. Candidate locking rechecks state so a
-    /// delayed writer cannot be purged.
-    pub async fn recover(&self, client: &mut Client, limit: i64) -> Result<Recovery> {
-        if !(1..=1000).contains(&limit) {
-            return Err(Error::Invalid);
-        }
-        self.authorize(&*client, Operation::Purge, None).await?;
-        let rows = client.query("SELECT public_id FROM base_artifacts WHERE tenant_id=$1 AND company_id=$2 AND owner_id=$3 AND owner_adapter=$4 AND purged_at IS NULL AND purge_held_at IS NULL AND (deleted_at IS NOT NULL OR (ready_at IS NULL AND created_at < clock_timestamp()-interval '1 hour')) ORDER BY created_at,id LIMIT $5", &[&self.scope.tenant(),&self.company.get(),&self.owner.owner_id(),&type_name::<O>(),&limit]).await?;
-        let mut report = Recovery::default();
-        for candidate in rows {
-            let id: String = candidate.get(0);
-            match self.recover_one(client, &id).await {
-                Ok(true) => report.purged.push(id),
-                Ok(false) => {}
-                Err(error) => report.failed.push((id, error)),
-            }
-        }
-        Ok(report)
-    }
-    async fn recover_one(&self, client: &mut Client, id: &str) -> Result<bool> {
-        let mut tx = self.begin(client, "artifacts.recover").await?;
-        let row = self.fetch(&tx, id).await?;
-        self.authorize(tx.sql(), Operation::Purge, None).await?;
-        self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
-            .await?;
-        if row.purged || (row.ready && !row.deleted) {
-            return Ok(false);
-        }
-        if !row.deleted {
-            let row = self.transition(&mut tx, &row, "deleted").await?;
-            self.audit(&tx, &row, "artifacts.delete").await?;
-        }
-        tx.commit().await?;
-        self.cleanup(client, id).await?;
-        Ok(true)
     }
 }
 inventory::submit! {

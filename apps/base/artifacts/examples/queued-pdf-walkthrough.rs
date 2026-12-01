@@ -434,8 +434,7 @@ async fn main() -> Result<()> {
     wait(db, 1, job).await?;
     let done = client.query_one("SELECT artifact_id,deliveries FROM walkthrough_pdf_completions WHERE request_id='req-inline'", &[]).await?;
     let (artifact, deliveries): (String, i32) = (done.get(0), done.get(1));
-    let mut c2 = bilibi_walkthrough_fixture::checking().await?;
-    let read = documents.read(&mut c2, &artifact).await?;
+    let read = documents.read(db, &artifact).await?;
     let file = out.join("queued-inline-protected.pdf");
     std::fs::write(&file, &read.bytes)?;
     let file = file.display().to_string();
@@ -478,7 +477,7 @@ async fn main() -> Result<()> {
             )
             .await?
             .get(0);
-        let read = documents.read(&mut c2, &artifact).await?;
+        let read = documents.read(db, &artifact).await?;
         let file = out
             .join(format!("queued-{mode}-protected.pdf"))
             .display()
@@ -505,7 +504,7 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
-    let read = documents.read(&mut c2, &artifact).await?;
+    let read = documents.read(db, &artifact).await?;
     let file = out.join("queued-plain.pdf").display().to_string();
     std::fs::write(&file, &read.bytes)?;
     println!("pdftotext: {}", tool("pdftotext", &[&file, "-"]));
@@ -627,7 +626,7 @@ async fn main() -> Result<()> {
         .protect_with_password(db, &plain, &user, Some(&owner_secret))
         .await?;
     println!("protected copy: {}", protected.to_map());
-    let again = documents.read(&mut c2, &plain.document.id).await?;
+    let again = documents.read(db, &plain.document.id).await?;
     println!(
         "source unchanged: sha256 matches={}",
         again.metadata.sha256 == plain.document.sha256
@@ -635,7 +634,7 @@ async fn main() -> Result<()> {
     let file = out.join("protected-copy.pdf").display().to_string();
     std::fs::write(
         &file,
-        &documents.read(&mut c2, &protected.document.id).await?.bytes,
+        &documents.read(db, &protected.document.id).await?.bytes,
     )?;
     println!(
         "user password opens: {}",
@@ -675,21 +674,24 @@ async fn main() -> Result<()> {
             .map(|a| a.document.id),
     );
     let peer_documents = store_service.for_owner(&peer, company, &owner);
-    let mut tx = boundary
-        .begin(&mut c2, peer.mutation_context("walkthrough.pdf.enqueue"))
-        .await?;
-    show(
-        "peer enqueue",
-        peer_documents
-            .enqueue_pdf(&mut tx, &reference(), "req-peer")
-            .await
-            .map(|j| j.id()),
-    );
-    drop(tx);
+    {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(client, peer.mutation_context("walkthrough.pdf.enqueue"))
+            .await?;
+        show(
+            "peer enqueue",
+            peer_documents
+                .enqueue_pdf(&mut tx, &reference(), "req-peer")
+                .await
+                .map(|j| j.id()),
+        );
+    }
 
     println!("== 9. job arguments are an exact allowlist");
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(&mut c2, actor.mutation_context("walkthrough.pdf.args"))
+        .begin(client, actor.mutation_context("walkthrough.pdf.args"))
         .await?;
     show("args carrying a password", queue.enqueue_for(&mut tx, &actor, WORKER, json!({"company_id":1,"subject":"statement-1","kind":"statement","request_id":"x","password":PASSWORD})).await.map(|j| j.id()));
     show(

@@ -141,29 +141,31 @@ impl DeleteJob {
         }
         let document = args["document"].as_i64().ok_or(Error::Invalid)?;
         let tenant = scope.tenant();
-        let client = db.get_mut().await?;
-        if client
-            .query_opt(
-                "SELECT 1 FROM core_documents WHERE tenant_id=$1 AND id=$2 AND deleting_at IS NOT NULL AND erased_at IS NULL",
-                &[&tenant, &document],
-            )
-            .await?
-            .is_none()
-        {
-            // Finished by an earlier job, or shown again.
-            return Ok(());
-        }
-        let files: Vec<String> = client
-            .query(
-                "SELECT artifact_id FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2 AND artifact_id IS NOT NULL ORDER BY revision",
-                &[&tenant, &document],
-            )
-            .await?
-            .into_iter()
-            .map(|row| row.get(0))
-            .collect();
+        let files: Vec<String> = {
+            let client = db.get().await?;
+            if client
+                .query_opt(
+                    "SELECT 1 FROM core_documents WHERE tenant_id=$1 AND id=$2 AND deleting_at IS NOT NULL AND erased_at IS NULL",
+                    &[&tenant, &document],
+                )
+                .await?
+                .is_none()
+            {
+                // Finished by an earlier job, or shown again.
+                return Ok(());
+            }
+            client
+                .query(
+                    "SELECT artifact_id FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2 AND artifact_id IS NOT NULL ORDER BY revision",
+                    &[&tenant, &document],
+                )
+                .await?
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect()
+        };
         let protected = match crate::files::discard_document(
-            &mut *client,
+            db,
             scope,
             &self.documents.artifacts,
             &files,
@@ -177,7 +179,7 @@ impl DeleteJob {
             Err(error) => return Err(Error::Refused(error.to_string())),
         };
         let mut tx = execution
-            .begin(&mut *client, "core.document.delete.finalize")
+            .begin(db.get_mut().await?, "core.document.delete.finalize")
             .await?;
         // Decide with `sql()` first: a write must report a change, so a
         // document finished or shown again meanwhile writes nothing.

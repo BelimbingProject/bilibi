@@ -893,10 +893,9 @@ async fn main() -> Result<(), Failure> {
     let artifacts = app
         .services
         .get::<bilibi_artifacts::Artifacts>("base/artifacts.store")?;
-    let mut client = bilibi_walkthrough_fixture::checking().await?;
     for run in 1..=2 {
         let report = artifacts
-            .sweep_expired(&mut client, &bilibi_bulk_data::FILES)
+            .sweep_expired(db, &bilibi_bulk_data::FILES)
             .await?;
         let state = |public: &String| {
             let (sql, public) = (&sql, public.clone());
@@ -923,7 +922,7 @@ async fn main() -> Result<(), Failure> {
     )
     .await?;
     let report = artifacts
-        .sweep_expired(&mut client, &bilibi_bulk_data::FILES)
+        .sweep_expired(db, &bilibi_bulk_data::FILES)
         .await?;
     println!(
         "tenant 2 allows the sweeper again: next run purged {}",
@@ -958,9 +957,8 @@ async fn main() -> Result<(), Failure> {
     let artifacts = app
         .services
         .get::<bilibi_artifacts::Artifacts>("base/artifacts.store")?;
-    let mut client = bilibi_walkthrough_fixture::checking().await?;
     let report = artifacts
-        .sweep_expired(&mut client, &bilibi_bulk_data::FILES)
+        .sweep_expired(db, &bilibi_bulk_data::FILES)
         .await?;
     let purged: bool = sql
         .query_one(

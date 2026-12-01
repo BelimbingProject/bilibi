@@ -6,7 +6,7 @@
 //! Reads ask only about the records in hand. With no source bound nothing can
 //! be held.
 use crate::{store::HandlerFuture, Cause, Erasure};
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{RegistryError, Result as RegistryResult};
 use bilibi_party_ids::PersonId;
 use bilibi_tenancy::{ReadClient, Scope};
@@ -62,12 +62,12 @@ impl Holds {
     /// Opens the guard for `grant`, in `scope`'s tenant: the request's
     /// subject, whose person hold keeps every record, or no person for a sweep.
     pub async fn acquire<'a>(
-        client: &'a mut Client,
+        db: &'a mut Db,
         scope: &Scope,
         grant: &Erasure,
-    ) -> Result<(Self, HoldGuard<'a>)> {
+    ) -> Result<(Self, DbHoldGuard<'a>)> {
         grant.check(scope)?;
-        let (session, guard) = open(client, grant.tenant()).await?;
+        let (session, guard) = open_db(db, grant.tenant()).await?;
         Ok((
             Self {
                 session,
@@ -176,6 +176,65 @@ impl RecordHolds {
             _ => Ok(BTreeMap::new()),
         }
     }
+}
+
+pub struct DbHoldGuard<'a> {
+    db: &'a mut Db,
+    session: Option<Arc<dyn HoldSession>>,
+    nested_session: bool,
+}
+
+impl DbHoldGuard<'_> {
+    pub fn db(&mut self) -> &mut Db {
+        self.db
+    }
+
+    pub async fn client(&mut self) -> Result<&mut Client> {
+        Ok(&mut **self.db.get_mut().await?)
+    }
+
+    pub async fn release(mut self) -> Result<()> {
+        if let Some(session) = self.session.take() {
+            let client = self.db.get().await?;
+            session.unlock(client).await?;
+            if !self.nested_session {
+                self.db.discard();
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DbHoldGuard<'_> {
+    fn drop(&mut self) {
+        if self.session.is_some() {
+            self.db.discard();
+        }
+    }
+}
+
+async fn open_db(
+    db: &mut Db,
+    tenant: i64,
+) -> Result<(Option<Arc<dyn HoldSession>>, DbHoldGuard<'_>)> {
+    let session: Option<Arc<dyn HoldSession>> = SOURCE
+        .get()
+        .map(|source| source.session(tenant).map(Arc::from))
+        .transpose()?;
+    let nested_session = db.has_session_state();
+    if session.is_some() {
+        db.mark_session_state();
+    }
+    let guard = DbHoldGuard {
+        db,
+        session: session.clone(),
+        nested_session,
+    };
+    if let Some(session) = &session {
+        let client = guard.db.get().await?;
+        session.lock(client).await?;
+    }
+    Ok((session, guard))
 }
 
 pub struct HoldGuard<'a> {
