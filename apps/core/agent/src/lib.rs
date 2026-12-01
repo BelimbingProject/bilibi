@@ -1508,7 +1508,7 @@ impl AgentAccess {
         let updated_session = session.clone();
         let (previous_session, cancelled) = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(
-                "WITH previous AS (SELECT enabled_session_id,permission_level FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE), updated AS (UPDATE core_agent_connections AS connection SET enabled_session_id=$4::text,permission_level=CASE WHEN $4::text IS NULL OR previous.enabled_session_id IS DISTINCT FROM $4::text THEN 'review' ELSE connection.permission_level END,updated_at=now() FROM previous WHERE connection.id=$1 RETURNING previous.enabled_session_id AS previous_session_id,connection.enabled_session_id AS current_session_id,previous.permission_level AS old_permission,connection.permission_level AS new_permission) SELECT previous_session_id,current_session_id,old_permission,new_permission FROM updated",
+                "WITH previous AS (SELECT enabled_session_id,permission_level FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE), updated AS (UPDATE core_agent_connections AS connection SET enabled_session_id=$4::text,updated_at=now() FROM previous WHERE connection.id=$1 RETURNING previous.enabled_session_id AS previous_session_id,connection.enabled_session_id AS current_session_id,previous.permission_level AS old_permission,connection.permission_level AS new_permission) SELECT previous_session_id,current_session_id,old_permission,new_permission FROM updated",
                 &[&id, &tenant, &user, &updated_session],
             ).await?;
             let Some(row) = row else { return Err(Error::NotFound); };
@@ -1649,10 +1649,14 @@ impl AgentAccess {
             tx.rollback().await?;
             return Err(OAuthError::NotFound);
         }
-        if requested >= connection.permission {
+        if requested == connection.permission {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        if requested > connection.permission {
             self.working(tx.sql(), &connection, scope.clone()).await?;
         }
-        if requested <= connection.permission {
+        if requested < connection.permission {
             self.set_permission_in(&mut tx, &connection, requested)
                 .await?;
             tx.commit().await?;

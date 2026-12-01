@@ -11,8 +11,10 @@ pub(crate) struct PendingPermission {
     pub id: i64,
     pub app: String,
     pub level: String,
+    pub current: AgentPermission,
     pub error: Option<String>,
     pub working_available: bool,
+    pub enabled: bool,
 }
 impl PendingPermission {
     pub(crate) fn open(
@@ -20,13 +22,16 @@ impl PendingPermission {
         app: String,
         current: AgentPermission,
         working_available: bool,
+        enabled: bool,
     ) -> Self {
         Self {
             id,
             app,
             level: current.code().to_owned(),
+            current,
             error: None,
             working_available,
+            enabled,
         }
     }
 }
@@ -74,20 +79,15 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
     let mut group = RadioGroup::new(
         format!("{prefix}-permission"),
         "level",
-        vec![
-            Choice::new(
-                AgentPermission::Review.label(),
-                AgentPermission::Review.code(),
-            )
-            .detail(consequence(AgentPermission::Review)),
-            Choice::new(
-                AgentPermission::SkipReview.label(),
-                AgentPermission::SkipReview.code(),
-            )
-            .detail(consequence(AgentPermission::SkipReview)),
-            Choice::new(AgentPermission::Full.label(), AgentPermission::Full.code())
-                .detail(consequence(AgentPermission::Full)),
-        ],
+        [
+            AgentPermission::Review,
+            AgentPermission::SkipReview,
+            AgentPermission::Full,
+        ]
+        .into_iter()
+        .filter(|level| (pending.enabled && pending.working_available) || *level <= pending.current)
+        .map(|level| Choice::new(level.label(), level.code()).detail(consequence(level)))
+        .collect(),
     );
     group.label = "Permissions".into();
     group.value = pending.level.clone();
@@ -117,7 +117,7 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
         id: &id,
         form_id: &form_id,
         title: format!("Permissions for {}", pending.app),
-        description: if pending.working_available { "Raising the level opens a Bilibi page where you confirm once with 2FA. Lowering the level needs no 2FA. Actions that always need 2FA still ask for it." } else { UNAVAILABLE },
+        description: if !pending.enabled { "AI cannot act while this connection is off. You can lower the stored permission now; switch the connection on before raising it." } else if !pending.working_available { UNAVAILABLE } else { "Raising the level opens a Bilibi page where you confirm once with 2FA. Lowering the level needs no 2FA. Actions that always need 2FA still ask for it." },
         error,
         choices,
         actions,

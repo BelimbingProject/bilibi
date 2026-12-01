@@ -1,9 +1,5 @@
 {% import "components.html" as ui %}
-{% if !enabled %}
-<span class="text-xs text-ink-subtle">Switch the connection on first</span>
-{% else %}
 <div class="flex flex-wrap items-center gap-2">
 {% call ui::badge(kind=bilibi_ui::BadgeKind::Plain) %}{{ label }}{% endcall %}
 {{ control }}
 </div>
-{% endif %}

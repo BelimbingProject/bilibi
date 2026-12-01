@@ -850,6 +850,82 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "UPDATE core_agent_connections SET acting_tenant_id=NULL, acting_user_id=NULL, acting_company_id=NULL, permission_level='full' WHERE id=$1",
         &[&connection_id],
     ).await?;
+    grants.set_enabled(db, &actor, connection_id, false).await?;
+    let disabled = grants
+        .list_connections(db, &actor)
+        .await?
+        .into_iter()
+        .find(|row| row.id == connection_id)
+        .ok_or(Error::Internal)?;
+    if disabled.enabled || disabled.permission != bilibi_tenancy::AgentPermission::Full {
+        return Err(Error::Internal.into());
+    }
+    let shown = status
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Refresh,
+            db,
+        })
+        .await?;
+    if !shown.html.contains("Full access")
+        || !shown
+            .html
+            .contains(&format!("app-ai-permission-{connection_id}"))
+    {
+        return Err(Error::Internal.into());
+    }
+    let chooser = page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&open),
+            db,
+        })
+        .await?;
+    if !chooser.html.contains("Full access")
+        || !chooser
+            .html
+            .contains("AI cannot act while this connection is off")
+    {
+        return Err(Error::Internal.into());
+    }
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&lower),
+        db,
+    })
+    .await?;
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&open),
+        db,
+    })
+    .await?;
+    let chooser = page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&raise),
+            db,
+        })
+        .await?;
+    let stored: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level FROM core_agent_connections WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?
+        .get(0);
+    if stored != "review" || chooser.redirect.is_some() {
+        return Err(Error::Internal.into());
+    }
+    println!("Disabled connection shows its permission and allows only lowering: true");
+    db.get().await?.execute("UPDATE core_agent_connections SET enabled_session_id=$2,permission_level='full' WHERE id=$1", &[&connection_id, &bilibi_base::session::session_id("walkthrough-1-1")]).await?;
     println!(
         "Context changes must be committed alone and take effect on subsequent requests: true"
     );

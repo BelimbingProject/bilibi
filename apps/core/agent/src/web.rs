@@ -948,7 +948,6 @@ pub struct ConnectionRow {
 #[derive(Template)]
 #[template(path = "auto_save_cell.html")]
 struct AutoSaveCell {
-    enabled: bool,
     label: &'static str,
     control: Html,
 }
@@ -1122,7 +1121,6 @@ impl ConnectionsPage {
                         })
                         .map_err(|_| Error::Internal)?;
                         Html::render(&AutoSaveCell {
-                            enabled: row.enabled,
                             label: row.permission.label(),
                             control,
                         })
@@ -1429,11 +1427,18 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .map_err(oauth_error)?
                                 .into_iter()
                                 .find(|row| row.id == id && row.revoked_at.is_none())
-                                .map(|row| (row.label, row.permission, row.working_available))
+                                .map(|row| {
+                                    (
+                                        row.label,
+                                        row.permission,
+                                        row.working_available,
+                                        row.enabled,
+                                    )
+                                })
                                 .ok_or(Error::NotFound)?;
                             self.pending_permission =
                                 Some(crate::save_without_asking_ui::PendingPermission::open(
-                                    id, app.0, app.1, app.2,
+                                    id, app.0, app.1, app.2, app.3,
                                 ));
                         }
                         ConnectionsEvent::CancelPermission => self.pending_permission = None,

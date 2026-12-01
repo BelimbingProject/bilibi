@@ -173,19 +173,15 @@ impl AiStatus {
                 let id = row.id.to_string();
                 let enabled = row.enabled;
                 let toggle_id = format!("app-ai-connection-{id}-toggle");
-                let permission_control = if enabled {
-                    Html::render(&Button {
-                        id: &format!("app-ai-permission-{id}"),
-                        event: "permission",
-                        name: "id",
-                        value: &id,
-                        body: Html::text("Change"),
-                        ..Button::default()
-                    })
-                    .map_err(|_| Error::Internal)?
-                } else {
-                    Html::EMPTY
-                };
+                let permission_control = Html::render(&Button {
+                    id: &format!("app-ai-permission-{id}"),
+                    event: "permission",
+                    name: "id",
+                    value: &id,
+                    body: Html::text("Change"),
+                    ..Button::default()
+                })
+                .map_err(|_| Error::Internal)?;
                 Ok(ConnectionView {
                     id: row.id,
                     name: row.label.clone(),
@@ -495,11 +491,18 @@ impl LiveState<Scope, Error> for AiStatus {
                                 })?
                                 .into_iter()
                                 .find(|row| row.id == id && row.revoked_at.is_none())
-                                .map(|row| (row.label, row.permission, row.working_available))
+                                .map(|row| {
+                                    (
+                                        row.label,
+                                        row.permission,
+                                        row.working_available,
+                                        row.enabled,
+                                    )
+                                })
                                 .ok_or(Error::NotFound)?;
                             self.pending_permission =
                                 Some(crate::save_without_asking_ui::PendingPermission::open(
-                                    id, app.0, app.1, app.2,
+                                    id, app.0, app.1, app.2, app.3,
                                 ));
                         }
                         "cancel_permission" => self.pending_permission = None,
