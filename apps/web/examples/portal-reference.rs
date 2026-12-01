@@ -19,6 +19,7 @@ use bilibi_authz::{
     VOCABULARY,
 };
 use bilibi_base::menu::{MenuItem, Requirement, ITEMS, PORTAL_ROOT};
+use bilibi_base::session::session_id;
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{
     contributions::{
@@ -30,17 +31,26 @@ use bilibi_module_registry::{
 use bilibi_tenancy::PortalScope;
 use bilibi_ui::{
     download::{self, DownloadFuture, DownloadRequest, DownloadService, FileBody},
-    page::{Page, PageBody, PageFuture, PageRequest, PageService},
-    Card, Header, Html,
+    page::{
+        LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
+        PageFuture, PageRequest, PageService,
+    },
+    Card, Header, Html, SectionHeading,
 };
-use std::sync::Arc;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::{future::IntoFuture, sync::Arc, time::Duration};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const MODULE: &str = "extensions/portal_reference";
 const VIEW: &str = "reference.portal.view";
+const EXTRA: &str = "reference.portal.extra";
 const PAGES: &str = "extensions/portal_reference.pages";
 const FILES: &str = "extensions/portal_reference.files";
+const CUSTOMER_COOKIE: &str = "__Host-bilibi_customer";
 
 macro_rules! provenance {
     () => {
@@ -53,9 +63,12 @@ macro_rules! provenance {
 }
 
 inventory::submit! { Contribution::new(VOCABULARY, "portal_reference.vocabulary", provenance!(), &VocabularyContribution {
-    domains: &["reference"], verbs: &["view"],
-    capabilities: &[CapabilityDefinition::portal(VIEW)],
-    roles: &[RoleDefinition { code: "portal_reference_member", name: "Portal reference member", description: "Fixture portal role", grant_all: false, capabilities: &[VIEW] }],
+    domains: &["reference"], verbs: &["view", "extra"],
+    capabilities: &[CapabilityDefinition::portal(VIEW), CapabilityDefinition::portal(EXTRA)],
+    roles: &[
+        RoleDefinition { code: "portal_reference_member", name: "Portal reference member", description: "Fixture portal role", grant_all: false, capabilities: &[VIEW] },
+        RoleDefinition { code: "portal_reference_extra", name: "Portal reference extra", description: "Second fixture portal role", grant_all: false, capabilities: &[EXTRA] },
+    ],
     system_principals: &[],
 }) }
 
@@ -73,16 +86,68 @@ fn mine(portal: &PortalScope) -> String {
 
 struct Reference {}
 impl Reference {
-    async fn authorize(&self, db: &Db, portal: &PortalScope) -> Result<()> {
+    async fn authorize(&self, db: &Db, portal: &PortalScope, key: &str) -> Result<()> {
         let client = db.get().await?;
-        authorize_portal(&**client, portal, VIEW).await
+        authorize_portal(&**client, portal, key).await
     }
 }
+
+struct HomeEmbed {
+    anchor: String,
+    operation: &'static str,
+    capability: &'static str,
+    heading: &'static str,
+}
+
+impl LiveState<PortalScope, Error> for HomeEmbed {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, PortalScope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            if matches!(request.input, LiveInput::Event(_)) {
+                return Err(Error::Invalid);
+            }
+            {
+                let client = request.db.get().await?;
+                authorize_portal(&**client, request.scope, self.capability).await?;
+            }
+            let heading_id = format!("{}-heading", self.anchor);
+            let mut body = Html::render(&SectionHeading {
+                id: &heading_id,
+                title: self.heading,
+                description: "Contributed portal.home embed.",
+                ..SectionHeading::default()
+            })
+            .map_err(|_| Error::Internal)?;
+            body.push(&Html::text(&format!(
+                "{}: {}",
+                self.operation,
+                mine(request.scope)
+            )));
+            let card = Html::render(&Card {
+                id: &self.anchor,
+                role: "region",
+                labelledby: &heading_id,
+                body,
+                ..Card::default()
+            })
+            .map_err(|_| Error::Internal)?;
+            Ok(LiveBody {
+                html: card.as_str().to_owned(),
+                ..LiveBody::default()
+            })
+        })
+    }
+}
+
 impl Page<PortalScope, Error> for Reference {
     fn render<'a>(&'a self, request: PageRequest<'a, PortalScope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let portal = request.scope.ok_or(Error::Unauthorized)?;
-            self.authorize(request.db, portal).await?;
+            let key = if request.operation == "extra" {
+                EXTRA
+            } else {
+                VIEW
+            };
+            self.authorize(request.db, portal, key).await?;
             let mut body = Html::render(&Header {
                 title: Html::text("Portal reference"),
                 subtitle: "Records of the signed-in customer only.",
@@ -104,6 +169,28 @@ impl Page<PortalScope, Error> for Reference {
             })
         })
     }
+    fn mount<'a>(
+        &'a self,
+        request: PageRequest<'a, PortalScope>,
+    ) -> MountFuture<'a, PortalScope, Error> {
+        Box::pin(async move {
+            let (operation, capability, heading) = match request.operation {
+                "home" => ("home", VIEW, "Portal reference"),
+                "extra" => ("extra", EXTRA, "Portal extra"),
+                _ => return Ok(None),
+            };
+            let portal = request.scope.ok_or(Error::Unauthorized)?;
+            self.authorize(request.db, portal, capability).await?;
+            let anchor = request.path.get("panel").ok_or(Error::Invalid)?.to_owned();
+            Ok(Some(Box::new(HomeEmbed {
+                anchor,
+                operation,
+                capability,
+                heading,
+            })
+                as Box<dyn LiveState<PortalScope, Error>>))
+        })
+    }
     fn title(&self, _operation: &str) -> Option<&'static str> {
         Some("Portal reference")
     }
@@ -111,7 +198,7 @@ impl Page<PortalScope, Error> for Reference {
 impl download::Download<PortalScope, Error> for Reference {
     fn serve<'a>(&'a self, request: DownloadRequest<'a, PortalScope>) -> DownloadFuture<'a, Error> {
         Box::pin(async move {
-            self.authorize(request.db, request.scope).await?;
+            self.authorize(request.db, request.scope, VIEW).await?;
             println!("download: served a statement for {}", mine(request.scope));
             Ok(FileBody::attachment(
                 format!("Statement for {}\n", mine(request.scope)).into_bytes(),
@@ -142,6 +229,9 @@ inventory::submit! { Contribution::new(DOWNLOADS, "portal_reference.statement", 
 }) }
 inventory::submit! { Contribution::new(EMBEDS, "portal_reference.home", provenance!(), &Embed {
     slot: "portal.home", context: EmbedContext::Portal, service: PAGES, operation: "home", access: Access::Portal(VIEW),
+}) }
+inventory::submit! { Contribution::new(EMBEDS, "portal_reference.extra", provenance!(), &Embed {
+    slot: "portal.home", context: EmbedContext::Portal, service: PAGES, operation: "extra", access: Access::Portal(EXTRA),
 }) }
 inventory::submit! { Contribution::new(ITEMS, "portal.reference", provenance!(), &MenuItem::page("portal.reference", "Reference", "/portal/reference")
 .under(PORTAL_ROOT).icon("document").requires(Requirement::Capability(VIEW))) }
@@ -399,10 +489,250 @@ fn refusals() -> std::process::ExitCode {
     }
 }
 
+async fn http_get(port: u16, host: &str, path: &str, token: &str) -> Result<(u16, String)> {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(|_| Error::Internal)?;
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: {CUSTOMER_COOKIE}={token}\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|_| Error::Internal)?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .await
+        .map_err(|_| Error::Internal)?;
+    let text = String::from_utf8_lossy(&raw);
+    let status = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .ok_or(Error::Internal)?;
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_owned())
+        .unwrap_or_default();
+    Ok((status, body))
+}
+
+async fn mount_portal_home(
+    port: u16,
+    host: &str,
+    token: &str,
+    expected_fragments: usize,
+) -> Result<Vec<(String, String)>> {
+    let mut req = format!("ws://127.0.0.1:{port}/portal/live")
+        .into_client_request()
+        .map_err(|_| Error::Internal)?;
+    let headers = req.headers_mut();
+    headers.insert("Host", host.parse().map_err(|_| Error::Internal)?);
+    headers.insert(
+        "Origin",
+        format!("http://{host}")
+            .parse()
+            .map_err(|_| Error::Internal)?,
+    );
+    headers.insert(
+        "Cookie",
+        format!("{CUSTOMER_COOKIE}={token}")
+            .parse()
+            .map_err(|_| Error::Internal)?,
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(req)
+        .await
+        .map_err(|_| Error::Internal)?;
+    socket
+        .send(Message::Text(
+            json!({"type": "mount", "request_id": 1, "path": "/portal", "params": {}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|_| Error::Internal)?;
+    let (mut saw_page, mut fragments) = (false, Vec::new());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        let wait = if saw_page && fragments.len() >= expected_fragments {
+            Duration::from_millis(200)
+        } else {
+            Duration::from_secs(5)
+        };
+        let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(wait, socket.next()).await
+        else {
+            if saw_page && fragments.len() >= expected_fragments {
+                break;
+            }
+            continue;
+        };
+        let msg: Value = serde_json::from_str(&text).map_err(|_| Error::Internal)?;
+        match msg.get("type").and_then(Value::as_str) {
+            Some("page") if msg["request_id"] == 1 => saw_page = true,
+            Some("fragment") => fragments.push((
+                msg.get("target")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                msg.get("html")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+            )),
+            _ => {}
+        }
+    }
+    let _ = socket.close(None).await;
+    assert!(saw_page, "mount page reply arrived on /portal/live");
+    Ok(fragments)
+}
+
+async fn grant_portal_role(db: &Db, customer_id: i64, code: &str) -> Result<()> {
+    let client = db.get().await?;
+    client
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id)
+             SELECT 1,$1,id FROM roles WHERE tenant_id=1 AND code=$2
+             ON CONFLICT DO NOTHING",
+            &[&customer_id, &code],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn home_embeds() -> Result<std::process::ExitCode> {
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let (host, origin) = (
+        "portal-home-embeds.localhost",
+        "http://portal-home-embeds.localhost",
+    );
+    let app = bilibi_web::App::new(&pool, origin)?;
+    app.services
+        .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
+        .reconcile(db)
+        .await?;
+    let _ = app
+        .services
+        .get::<bilibi_base::public::Public>(bilibi_base::public::SERVICE)?
+        .bind_hostname(db, &app.mutations, 1, host, true)
+        .await
+        .map_err(|_| Error::Internal)?;
+    let (customer_id, token) = {
+        let client = db.get_mut().await?;
+        let tx = client.transaction().await?;
+        tx.execute(
+            "UPDATE public_sites SET enabled = true WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+        let customer: i64 = tx
+            .query_one(
+                "WITH identity AS (
+                    INSERT INTO user_identities(kind,tenant_id,email,password_hash,email_verified_at)
+                    VALUES ('customer',1,'home-embeds@example.test','unused',now())
+                    ON CONFLICT (tenant_id,lower(email)) WHERE deleted_at IS NULL AND kind='customer'
+                    DO UPDATE SET email=EXCLUDED.email RETURNING id
+                )
+                INSERT INTO users(id,tenant_id,identity_id,kind,name,person_id)
+                SELECT 902,1,id,'customer','Home Embeds Customer',1 FROM identity
+                ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name RETURNING id",
+                &[],
+            )
+            .await?
+            .get(0);
+        tx.execute(
+            "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=$1",
+            &[&customer],
+        )
+        .await?;
+        tx.execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id)
+             SELECT 1,$1,id FROM roles WHERE tenant_id=1 AND code='portal_customer' ON CONFLICT DO NOTHING",
+            &[&customer],
+        )
+        .await?;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        tx.execute(
+            "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority)
+             VALUES($1,1,$2,$3,now()+interval '1 hour','portable')",
+            &[
+                &session_id(&token),
+                &customer,
+                &uuid::Uuid::new_v4().simple().to_string(),
+            ],
+        )
+        .await?;
+        tx.commit().await?;
+        (customer, token)
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|_| Error::Internal)?;
+    let port = listener.local_addr().map_err(|_| Error::Internal)?.port();
+    let server = tokio::spawn(
+        axum::serve(
+            listener,
+            bilibi_web::public_router(app.at_public_site(origin)),
+        )
+        .into_future(),
+    );
+    let home_anchor = "portal-home-panel-portal_reference-home";
+    let extra_anchor = "portal-home-panel-portal_reference-extra";
+
+    // 1. Customer without embed capabilities sees only the welcome card.
+    db.release();
+    let (code, body) = http_get(port, host, "/portal", &token).await?;
+    assert_eq!(code, 200);
+    assert!(
+        body.contains("data-live-socket=\"/portal/live\"") && body.contains("portal-home-welcome")
+    );
+    assert!(!body.contains(home_anchor) && !body.contains(extra_anchor));
+    assert!(mount_portal_home(port, host, &token, 0).await?.is_empty());
+    println!("ok   portal.home omits unauthorized embeds");
+
+    // 2. Customer with reference.portal.view sees only portal_reference.home.
+    grant_portal_role(db, customer_id, "portal_reference_member").await?;
+    db.release();
+    let (code, body) = http_get(port, host, "/portal", &token).await?;
+    assert_eq!(code, 200);
+    assert!(body.contains(home_anchor) && !body.contains(extra_anchor));
+    let fragments = mount_portal_home(port, host, &token, 1).await?;
+    assert_eq!(fragments.len(), 1);
+    assert_eq!(fragments[0].0, home_anchor);
+    assert!(fragments[0].1.contains("home: person 1, an individual"));
+    println!("ok   portal.home mounts authorized embed live");
+
+    // 3. Customer with both capabilities sees both panels in deterministic order.
+    grant_portal_role(db, customer_id, "portal_reference_extra").await?;
+    db.release();
+    let (code, body) = http_get(port, host, "/portal", &token).await?;
+    assert_eq!(code, 200);
+    assert!(body.find(extra_anchor).expect("extra") < body.find(home_anchor).expect("home"));
+    let fragments = mount_portal_home(port, host, &token, 2).await?;
+    assert_eq!(fragments.len(), 2);
+    assert_eq!(fragments[0].0, extra_anchor);
+    assert!(fragments[0].1.contains("extra: person 1, an individual"));
+    assert_eq!(fragments[1].0, home_anchor);
+    assert!(fragments[1].1.contains("home: person 1, an individual"));
+    println!("ok   portal.home orders multiple embeds deterministically");
+
+    server.abort();
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
 #[tokio::main]
 async fn main() -> std::result::Result<std::process::ExitCode, Error> {
     if std::env::args().any(|arg| arg == "--refusals") {
         return Ok(refusals());
+    }
+    if std::env::args().any(|arg| arg == "--home-embeds") {
+        return home_embeds().await;
     }
     let pool =
         bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;

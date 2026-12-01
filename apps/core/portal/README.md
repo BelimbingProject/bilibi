@@ -25,9 +25,13 @@ The [capability rename migration](migrations/009-capability-rename.sql) updates 
 
 The walkthrough opens the staff page, saves and reopens the setup form, and verifies that public sign-in remains reachable on the configured hostname. [Site-boundary walkthrough](../../web/examples/site-boundary-walkthrough.rs)
 
-## Welcome notice
+## Welcome notice and home embeds
 
-The signed-in home page renders `core.portal.welcome_notice` through [Base Templates](../../base/templates/README.md#word-a-portal-notice). The customer's own company or tenant can choose the language and publish wording through the template operations. The text can name the portal and the customer's sign-in address. Administrators inspect, preview and restore published wording on **Administration → Customisations**.
+The signed-in home page (`/portal`) is a live page that renders `core.portal.welcome_notice` through [Base Templates](../../base/templates/README.md#word-a-portal-notice) alongside contributed `portal.home` embeds. The customer's own company or tenant can choose the language and publish wording through the template operations. The text can name the portal and the customer's sign-in address. Administrators inspect, preview and restore published wording on **Administration → Customisations**.
+
+- **Portal home embeds:** Core Portal discovers `Embed` contributions with `EmbedContext::Portal` and `slot == "portal.home"`, sorted deterministically by contribution ID and filtered by each embed's `Access::Portal(...)` capability against the signed-in customer's `PortalScope`.
+- Admitted embeds mount as live panels inside `LivePanelStack` below the welcome card, with `panel` set to the panel's anchor ID (`portal-home-panel-<sanitized-id>`) in `PanelSpec.path`. Web reauthorizes every panel independently on mount, refresh and event, and leaves refused anchors empty.
+- Domains populate `/portal` by contributing `portal.home` embeds (implementing `Page::mount` on their `PageService<PortalScope, Error>`) without replacing Core Portal's home route.
 
 ## Invitations
 
