@@ -124,6 +124,7 @@ pub struct Draft {
     pub custom: Custom,
     pub sync_id: Option<String>,
     pub related_document_id: Option<i64>,
+    pub related_revision_id: Option<i64>,
     pub relation: Option<String>,
     pub revision_label: Option<String>,
     /// The first revision's change log; "Document created" when omitted.
@@ -149,6 +150,7 @@ pub struct Patch {
     pub custom: Custom,
     pub sync_id: Option<Option<String>>,
     pub related_document_id: Option<Option<i64>>,
+    pub related_revision_id: Option<Option<i64>>,
     pub relation: Option<Option<String>>,
 }
 impl Patch {
@@ -163,6 +165,7 @@ impl Patch {
             && self.custom.is_empty()
             && self.sync_id.is_none()
             && self.related_document_id.is_none()
+            && self.related_revision_id.is_none()
             && self.relation.is_none()
     }
 }

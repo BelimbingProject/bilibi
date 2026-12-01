@@ -754,14 +754,18 @@ impl Index {
             ..Card::default()
         })?);
         if let Some(dialog) = &self.dialog {
-            body.push(&dialog.render(
-                &self.pages,
-                &self.uploads,
-                (&words, &revision_words),
-                "documents-new",
-                "close_modal",
-                self.framed,
-            )?);
+            body.push(
+                &dialog
+                    .render(
+                        db,
+                        &self.pages,
+                        scope,
+                        &self.uploads,
+                        (&words, &revision_words),
+                        self.framed,
+                    )
+                    .await?,
+            );
         }
         if let Some(quick) = &self.quick {
             body.push(&quick.render(

@@ -444,6 +444,7 @@ impl Store<'_> {
             custom: source.custom,
             sync_id: None,
             related_document_id: None,
+            related_revision_id: None,
             relation: None,
             revision_label: None,
             change_log: None,
@@ -668,6 +669,13 @@ impl Store<'_> {
             .await?;
         let tenant = scope.tenant();
         let source_ids: Vec<i64> = check.sources.iter().map(|d| d.id).collect();
+        tx.sql()
+            .query(
+                "SELECT id FROM core_documents WHERE tenant_id=$1 AND related_document_id = ANY($2) ORDER BY id FOR UPDATE",
+                &[&tenant, &source_ids],
+            )
+            .await
+            .map_err(Error::from)?;
         // Only active accounts keep their grants; the rest go with the source.
         let grantees: Vec<i64> = tx
             .sql()
@@ -873,13 +881,13 @@ impl Store<'_> {
                         // Keep incoming document lineage pointed at the survivor.
                         // A survivor that pointed at this source cannot point to itself.
                         for row in sql.query(
-                            &format!("SELECT {COLUMNS} FROM core_documents d WHERE d.tenant_id=$1 AND d.related_document_id=$2 FOR UPDATE"),
+                            &format!("SELECT {COLUMNS} FROM core_documents d WHERE d.tenant_id=$1 AND d.related_document_id=$2"),
                             &[&tenant, &source.id],
                         ).await? {
                             let old = store::from_row(&row)?;
                             let target = (old.id != before.id).then_some(before.id);
                             let updated = sql.query_one(
-                                &format!("UPDATE core_documents d SET related_document_id=$3,relation=CASE WHEN $3::bigint IS NULL THEN NULL ELSE relation END,version=d.version+1,updated_at=now() WHERE d.tenant_id=$1 AND d.id=$2 RETURNING {COLUMNS}"),
+                                &format!("UPDATE core_documents d SET related_document_id=$3,related_revision_id=CASE WHEN $3::bigint IS NULL THEN NULL ELSE related_revision_id END,relation=CASE WHEN $3::bigint IS NULL THEN NULL ELSE relation END,version=d.version+1,updated_at=now() WHERE d.tenant_id=$1 AND d.id=$2 RETURNING {COLUMNS}"),
                                 &[&tenant, &old.id, &target],
                             ).await?;
                             let new = store::from_row(&updated)?;
