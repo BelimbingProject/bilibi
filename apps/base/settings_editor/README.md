@@ -114,7 +114,7 @@ A module can also delegate one exact, company-scoped editable setting to company
 - Stored secrets remain masked (`null` in agent responses, keep-current mask on the page) and strictly write-only for delegated administrators ("Show stored value" is never offered and forged reveal requests are refused and audited). Agent Set refuses encrypted settings so secrets are never echoed in plans; Agent Restore of an encrypted company setting requires `base.settings_editor.company.secret.change` step-up.
 - Archived companies remain readable through `base.settings_editor.company.list` and existing sessions, while every write and switch refuses with "This company is archived and read-only, so its settings were not changed."
 
-Run the `company-settings` [walkthrough](../../../docs/runtime-parity.md) to exercise delegated company-admin reads, secret writes, cross-module/global/sibling refusals, archived-company write refusals, and live capability/desk revocation across `/system/settings` and `base.settings_editor.company.*`.
+Run the `company-settings` walkthrough (`scripts/run-walkthroughs.sh company-settings`) to exercise delegated company-admin reads, secret writes, cross-module/global/sibling refusals, archived-company write refusals, and live capability/desk revocation across `/system/settings` and `base.settings_editor.company.*`.
 
 ## Manual walkthrough
 
