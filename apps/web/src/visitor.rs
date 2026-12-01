@@ -21,7 +21,7 @@ use axum::{
 };
 use bilibi_agent::Throttle;
 use bilibi_base::visitor::{
-    Channel, ChannelService, Frame, Hello, Policy, Revoked, Upload, VisitorScope, Visitors,
+    Channel, ChannelService, Frame, Hello, Policy, Revoked, Site, Upload, VisitorScope, Visitors,
     CHANNELS,
 };
 use bilibi_database::Db;
@@ -476,13 +476,13 @@ async fn open_session(
 
 /// A token proved for the browser origin that presents it, then the site
 /// proved again: the Domain still has it, for the same tenant, and the origin
-/// is still on its allow-list.
+/// is still on its allow-list. The site comes back for its file size limit.
 async fn authenticate(
     db: &mut Db,
     app: &App,
     token: &str,
     origin: Option<&str>,
-) -> Result<(VisitorScope, Arc<ChannelService>), Error> {
+) -> Result<(VisitorScope, Arc<ChannelService>, Site), Error> {
     let scope = {
         let client = db.get().await.map_err(Error::from)?;
         app.visitor.visitors.check(&**client, token, origin).await?
@@ -501,7 +501,7 @@ async fn authenticate(
         return Err(Error::Unauthorized);
     }
     site.admit(origin)?;
-    Ok((scope, channel))
+    Ok((scope, channel, site))
 }
 
 async fn renew(
@@ -551,7 +551,7 @@ async fn with_session(
     }
     let request: TokenRequest = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
     let origin = origin_of(headers);
-    let (scope, _) = authenticate(db, app, &request.token, origin).await?;
+    let (scope, _, _) = authenticate(db, app, &request.token, origin).await?;
     let client = db.get().await.map_err(Error::from)?;
     let body = if ending {
         boundary.visitors.end(&**client, &scope).await?;
@@ -715,7 +715,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
     }
     let mut hello = app.pool.open();
     let first = authenticate(&mut hello, &app, &token, Some(&origin)).await;
-    let Ok((mut scope, channel)) = first else {
+    let Ok((mut scope, channel, mut site)) = first else {
         drop(hello);
         return close(&mut socket, "refused").await;
     };
@@ -736,9 +736,11 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
     let mut renewed_at = Instant::now();
     let mut receiving: Option<Receiving> = None;
     let mut refusals = 0u32;
+    // The file size limit at this moment, the site's own if it is smaller:
+    // `0` tells the browser client to offer no attach button.
     if !send(
         &mut socket,
-        json!({"type": "ready", "session": scope.session(), "upload_max_bytes": policy.upload_max_bytes}),
+        json!({"type": "ready", "session": scope.session(), "upload_max_bytes": for_site(policy, &site).upload_max_bytes}),
     )
     .await
         || !deliver(&app, &channel, &scope, &mut cursor, &mut socket).await
@@ -815,7 +817,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                 // before any frame acts.
                 let checked = authenticate(&mut unit, &app, &token, Some(&origin)).await;
                 match checked {
-                    Ok((fresh, _)) => scope = fresh,
+                    Ok((fresh, _, now)) => (scope, site) = (fresh, now),
                     Err(_) => {
                         unit.release();
                         return close(&mut socket, "ended").await;
@@ -847,7 +849,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                     &slot,
                     &channel,
                     &scope,
-                    &policy,
+                    &for_site(policy, &site),
                     &text,
                     &mut receiving,
                 )
@@ -871,12 +873,13 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                 }
                 let checked = authenticate(&mut unit, &app, &token, Some(&origin)).await;
                 match checked {
-                    Ok((fresh, _)) => scope = fresh,
+                    Ok((fresh, _, now)) => (scope, site) = (fresh, now),
                     Err(_) => {
                         unit.release();
                         return close(&mut socket, "ended").await;
                     }
                 }
+                let policy = for_site(policy, &site);
                 chunked(&mut unit, &channel, &scope, &policy, &chunk, &mut receiving).await
             }
             Some(Ok(Message::Ping(data))) => {
@@ -937,6 +940,14 @@ async fn deliver(
     .await
 }
 
+/// The operator's limits with the site's own file size limit applied, which
+/// can only lower it.
+fn for_site(policy: Policy, site: &Site) -> Policy {
+    Policy {
+        upload_max_bytes: site.upload_max_bytes(policy.upload_max_bytes),
+        ..policy
+    }
+}
 /// Keys the per-session counters may hold in one minute: three for each
 /// session the server has room for, twice over for sessions that came and
 /// went, so raising `visitor.sockets_total` never starves a new session.
@@ -963,7 +974,8 @@ fn ack(id: Option<u64>, reply: Option<Value>) -> Value {
     json!({"type": "ack", "id": id, "reply": reply})
 }
 /// One text frame of an open session. A refusal never closes the socket; the
-/// session check before it does that.
+/// session check before it does that. `policy` carries the site's file size
+/// limit ([`for_site`]).
 async fn frame(
     db: &mut Db,
     slot: &Slot,
@@ -1038,7 +1050,9 @@ async fn frame(
 }
 /// One binary frame: `[entry id u32][offset u32][bytes]`, in order. The file
 /// reaches the channel only when every byte is here; its bytes are counted
-/// against the memory budget as they arrive ([`Reserved`]).
+/// against the memory budget as they arrive ([`Reserved`]). `policy` carries
+/// the site's file size limit ([`for_site`]): a file the site, as just read,
+/// no longer admits is dropped.
 async fn chunked(
     db: &mut Db,
     channel: &ChannelService,
@@ -1063,6 +1077,7 @@ async fn chunked(
         || bytes.is_empty()
         || bytes.len() > CHUNK
         || file.bytes.len() + bytes.len() > file.size
+        || file.size as u64 > policy.upload_max_bytes
     {
         *receiving = None;
         return Some(failure(Some(id.into()), Error::Invalid));

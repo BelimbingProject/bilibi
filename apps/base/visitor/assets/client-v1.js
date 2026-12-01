@@ -6,7 +6,7 @@
  * Contract: apps/base/visitor/README.md. */
 (function () {
   "use strict";
-  var VERSION = "1.0.1";
+  var VERSION = "1.1.0";
   if (window.BilibiVisitor) return;
   var script = document.currentScript;
   if (!script) return;
@@ -20,6 +20,9 @@
     details = {};
   }
   var title = script.getAttribute("data-title") || "Chat with us";
+  // The corner the window opens in: "left" or "right" (the default). A class
+  // in the shadow stylesheet places it, so a strict policy needs no inline style.
+  var corner = script.getAttribute("data-position") === "left" ? "left" : "right";
   var api = new URL(script.src).origin;
   var socketUrl = api.replace(/^http/, "ws") + "/visitor/v1/live";
   var storeKey = "bilibi-visitor:" + api + ":" + channel + ":" + site;
@@ -96,7 +99,8 @@
     ".launcher{position:fixed;right:16px;bottom:16px;z-index:2147483000;min-height:40px;padding:8px 16px;border:0;border-radius:8px;background:var(--action);color:var(--action-ink);font:inherit;font-weight:600;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25)}" +
     ".launcher:hover{filter:brightness(1.1)}" +
     ".panel{position:fixed;right:16px;bottom:16px;z-index:2147483001;display:flex;flex-direction:column;width:min(360px,calc(100vw - 32px));height:min(520px,calc(100vh - 32px));background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.3);overflow:hidden}" +
-    ".panel[hidden],.launcher[hidden]{display:none}" +
+    ".launcher.left,.panel.left{right:auto;left:16px}" +
+    ".panel[hidden],.launcher[hidden],button[hidden]{display:none}" +
     ".bar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--canvas);border-bottom:1px solid var(--line);border-top:3px solid var(--brand)}" +
     ".bar h2{flex:1;margin:0;font-size:14px;font-weight:600}" +
     ".state{font-size:12px;color:var(--muted)}" +
@@ -131,10 +135,10 @@
     if (text) node.textContent = text;
     return node;
   }
-  var launcher = el("button", "launcher", title);
+  var launcher = el("button", "launcher " + corner, title);
   launcher.type = "button";
   launcher.setAttribute("aria-haspopup", "dialog");
-  var panel = el("section", "panel");
+  var panel = el("section", "panel " + corner);
   panel.hidden = true;
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-label", title);
@@ -164,6 +168,9 @@
   var attach = el("button", "icon", "+");
   attach.type = "button";
   attach.setAttribute("aria-label", "Attach a file");
+  // Shown once the server says the site takes files (`ready` with an
+  // `upload_max_bytes` above 0), so a site that takes none never offers it.
+  attach.hidden = true;
   var picker = el("input");
   picker.type = "file";
   picker.className = "sr";
@@ -362,6 +369,7 @@
       state.online = true;
       state.attempts = 0;
       state.uploadMax = typeof frame.upload_max_bytes === "number" ? frame.upload_max_bytes : 0;
+      attach.hidden = state.uploadMax <= 0;
       if (linkNote) warn("");
       enable(true);
       say("Online");
@@ -433,7 +441,7 @@
     }
   });
   attach.addEventListener("click", function () {
-    picker.click();
+    if (state.uploadMax > 0) picker.click();
   });
   function size(bytes) {
     return bytes >= 1048576 ? Math.floor(bytes / 104857.6) / 10 + " MB" : Math.max(1, Math.floor(bytes / 1024)) + " KB";
@@ -444,7 +452,8 @@
     if (!file) return;
     if (state.uploading) return warn("One file at a time. Wait for the first file to finish.");
     if (!file.size) return warn("That file is empty, so it was not sent.");
-    if (state.uploadMax && file.size > state.uploadMax) {
+    if (state.uploadMax <= 0) return warn("This chat does not take files.");
+    if (file.size > state.uploadMax) {
       return warn("That file is too large. The limit is " + size(state.uploadMax) + ".");
     }
     var id = state.next++;
