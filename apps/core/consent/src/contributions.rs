@@ -50,7 +50,7 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &Vocab
         // The Suppressions page (`suppressions.view`) is Administration;
         // `manage` lifts suppressions and edits the Consent setting.
         RoleDefinition::staff(&[VIEW, RECORD, CHECK]),
-        RoleDefinition { code: "portal_customer", name: "Portal customer", description: "Every customer an invitation admits: its own consent preferences", grant_all: false, capabilities: &[PORTAL_MANAGE] }],
+        RoleDefinition::extension("portal_customer", &[PORTAL_MANAGE])],
     system_principals: &[],
 }) }
 

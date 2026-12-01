@@ -46,14 +46,14 @@ pub async fn primary_company(
     }))
 }
 
-async fn lock_tenant(sql: &Transaction<'_>, tenant: i64) -> Result<bool> {
+async fn lock_tenant(sql: &Transaction<'_>, tenant: i64) -> Result<Option<bool>> {
     Ok(sql
         .query_opt(
-            "SELECT id FROM tenants WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+            "SELECT status='active' FROM tenants WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
             &[&tenant],
         )
         .await?
-        .is_some())
+        .map(|row| row.get(0)))
 }
 
 pub async fn lock_primary_company(
@@ -61,8 +61,8 @@ pub async fn lock_primary_company(
     scope: &Scope,
 ) -> Result<Option<Identity>> {
     let tenant = scope.tenant();
-    if !lock_tenant(tx.sql(), tenant).await? {
-        return Ok(None);
+    if lock_tenant(tx.sql(), tenant).await? != Some(true) {
+        return Err(Error::Unauthorized);
     }
     primary_company(tx.sql(), tenant).await
 }
@@ -131,7 +131,7 @@ pub async fn assign(
     transfer: bool,
 ) -> std::result::Result<AssignmentStatus, AssignmentError> {
     let sql = tx.sql();
-    if !lock_tenant(sql, tenant).await? {
+    if lock_tenant(sql, tenant).await?.is_none() {
         return Err(AssignmentError::TenantNotFound);
     }
     let company = sql

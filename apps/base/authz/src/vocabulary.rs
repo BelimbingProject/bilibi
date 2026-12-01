@@ -151,6 +151,16 @@ pub struct RoleDefinition {
 /// Domain and the shared business records, and nothing under Administration.
 pub const STAFF_ROLE: &str = "staff";
 impl RoleDefinition {
+    pub const fn extension(code: &'static str, capabilities: &'static [&'static str]) -> Self {
+        Self {
+            code,
+            name: "",
+            description: "",
+            grant_all: false,
+            capabilities,
+        }
+    }
+
     /// Extends the Staff role with a module's everyday capabilities. A key
     /// that opens a page under Administration refuses boot
     /// (`Vocabulary::validate_references`).
@@ -262,6 +272,7 @@ pub(crate) fn invalid(reason: impl Into<String>) -> RegistryError {
 impl Vocabulary {
     pub fn from_entries(entries: &[Entry]) -> Result<Self> {
         let mut result = Self::default();
+        let mut extensions = Vec::new();
         for entry in entries {
             let v = entry.get::<VocabularyContribution>()?;
             for (values, target) in [
@@ -292,11 +303,21 @@ impl Vocabulary {
                 }
             }
             for role in v.roles {
-                if !segment(&role.code.replace('_', "-"))
-                    || role.name.is_empty()
-                    || role.name.len() > 200
-                {
+                if !segment(&role.code.replace('_', "-")) || role.name.len() > 200 {
                     return Err(invalid(format!("invalid system role {}", role.code)));
+                }
+                if role.name.is_empty() {
+                    if role.grant_all
+                        || !role.description.is_empty()
+                        || role.capabilities.is_empty()
+                    {
+                        return Err(invalid(format!(
+                            "invalid system role extension {}",
+                            role.code
+                        )));
+                    }
+                    extensions.push((role, entry.provenance));
+                    continue;
                 }
                 let existing = result.roles.entry(role.code).or_insert_with(|| SystemRole {
                     definition: *role,
@@ -334,6 +355,18 @@ impl Vocabulary {
                 result
                     .principal_modules
                     .insert(principal.name, entry.provenance.module);
+            }
+        }
+        for (extension, provenance) in extensions {
+            for key in extension.capabilities {
+                if !result.capabilities.contains_key(key) {
+                    return Err(invalid(format!("undeclared grant {key}")));
+                }
+            }
+            if let Some(role) = result.roles.get_mut(extension.code) {
+                role.sources.push(provenance);
+                role.capabilities
+                    .extend(extension.capabilities.iter().copied());
             }
         }
         for cap in result.capabilities.values() {

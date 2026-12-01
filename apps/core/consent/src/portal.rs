@@ -13,8 +13,8 @@ use crate::{
     DecisionInput, NewAddress, Source, WriteError, WriteResult, PORTAL_MANAGE, PURPOSES,
 };
 use bilibi_database::{Db, Error, MutationTransaction, Result};
-use bilibi_tenancy::{PortalScope, ReadClient, Scope};
-use tokio_postgres::GenericClient;
+use bilibi_tenancy::{PortalScope, Scope};
+use tokio_postgres::{GenericClient, IsolationLevel, Transaction};
 
 /// One consent decision a signed-in portal customer records for themselves.
 /// The person is always derived from [`PortalScope::person`], the sending
@@ -60,11 +60,32 @@ async fn live(
     Ok(live)
 }
 
-async fn primary_company(client: &dyn ReadClient, scope: &Scope) -> Result<i64> {
-    bilibi_company::primary_company(client, scope.tenant())
-        .await?
-        .map(|company| company.id.get())
-        .ok_or(Error::NotFound)
+async fn primary_read<'a>(
+    consent: &Consent,
+    db: &'a mut Db,
+    portal: &PortalScope,
+) -> Result<(Transaction<'a>, PortalScope, i64)> {
+    let client = db.get_mut().await?;
+    let tx = (**client)
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .start()
+        .await?;
+    let portal = match live(consent, &tx, portal).await {
+        Ok(portal) => portal,
+        Err(Error::Forbidden) => {
+            tx.commit().await?;
+            return Err(Error::Forbidden);
+        }
+        Err(error) => return Err(error),
+    };
+    match bilibi_company::primary_company(&tx, portal.scope().tenant()).await? {
+        Some(company) => Ok((tx, portal, company.id.get())),
+        None => {
+            tx.commit().await?;
+            Err(Error::NotFound)
+        }
+    }
 }
 
 fn check_context(tx: &MutationTransaction<'_>, scope: &Scope) -> Result<()> {
@@ -98,14 +119,18 @@ impl Consent {
     /// The signed-in portal customer's latest decision per purpose and
     /// channel under the primary sending company, plus the tenant's default.
     /// Re-seals `portal` and requires `core.consent.portal.manage`.
-    pub async fn portal_for_person(&self, db: &Db, portal: &PortalScope) -> Result<PortalStanding> {
-        let client = db.get().await?;
-        let portal = live(self, &**client, portal).await?;
+    pub async fn portal_for_person(
+        &self,
+        db: &mut Db,
+        portal: &PortalScope,
+    ) -> Result<PortalStanding> {
+        let (tx, portal, company_id) = primary_read(self, db, portal).await?;
         let scope = portal.scope();
-        let company_id = primary_company(&**client, scope).await?;
+        let current = store::current_for_person(&tx, scope, company_id, portal.person()).await?;
+        let default = self.default(&tx, scope).await?;
+        tx.commit().await?;
         Ok(PortalStanding {
-            current: store::current_for_person(&**client, scope, company_id, portal.person())
-                .await?
+            current: current
                 .into_iter()
                 .map(|entry| PortalDecision {
                     purpose: entry.purpose,
@@ -117,7 +142,7 @@ impl Consent {
                     captured_on: entry.captured_on,
                 })
                 .collect(),
-            default: self.default(&**client, scope).await?,
+            default,
         })
     }
 
@@ -127,24 +152,22 @@ impl Consent {
     /// Re-seals `portal` and requires `core.consent.portal.manage`.
     pub async fn portal_history(
         &self,
-        db: &Db,
+        db: &mut Db,
         portal: &PortalScope,
         purpose: Option<&str>,
         channel: Option<Channel>,
     ) -> Result<Vec<PortalDecision>> {
-        let client = db.get().await?;
-        let portal = live(self, &**client, portal).await?;
-        let scope = portal.scope();
-        let company_id = primary_company(&**client, scope).await?;
+        let (tx, portal, company_id) = primary_read(self, db, portal).await?;
         let history = store::history(
-            &**client,
-            scope,
+            &tx,
+            portal.scope(),
             company_id,
             portal.person(),
             purpose,
             channel,
         )
         .await?;
+        tx.commit().await?;
         Ok(history
             .into_iter()
             .map(|entry| PortalDecision {

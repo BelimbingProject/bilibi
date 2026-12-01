@@ -9,6 +9,7 @@ use bilibi_consent::{
 };
 use bilibi_database::{Context, Error, MutationBoundary};
 use bilibi_tenancy::{Authentication, PortalScope};
+use std::time::Duration;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -88,6 +89,17 @@ async fn main() -> Result<(), Failure> {
     {
         let client = db.get().await?;
         bilibi_picklists::provision_deployment(&**client, 1).await?;
+        let description: String = client
+            .query_one(
+                "SELECT description FROM roles WHERE tenant_id=1 AND code='portal_customer'",
+                &[],
+            )
+            .await?
+            .get(0);
+        assert_eq!(
+            description,
+            "Every customer an invitation admits: its own portal home and account, and its own contact details"
+        );
     }
     let consent = app.services.get::<Consent>(SERVICE)?;
     let boundary = app
@@ -297,6 +309,37 @@ async fn main() -> Result<(), Failure> {
         .portal_history(db, &c2, None, None)
         .await?
         .is_empty());
+    let second_decision_id = {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(client, c2.mutation_context("core.consent.portal.record"))
+            .await?;
+        let decision = consent
+            .portal_record_in(
+                &mut tx,
+                &c2,
+                &record("service", Channel::Voice, true, "phone notices"),
+            )
+            .await?;
+        tx.commit().await?;
+        decision.id
+    };
+    let recorded_person: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT person_id FROM core_consent_decisions WHERE tenant_id=1 AND id=$1",
+            &[&second_decision_id],
+        )
+        .await?
+        .get(0);
+    assert_eq!(recorded_person, person2_id);
+    let own = consent.portal_history(db, &c2, None, None).await?;
+    assert_eq!(own.len(), 1);
+    assert!(own[0].purpose == "service" && own[0].channel == Channel::Voice && own[0].granted);
+    let first = consent.portal_history(db, &c1, None, None).await?;
+    assert_eq!(first.len(), 4);
+    assert!(first.iter().all(|entry| entry.channel != Channel::Voice));
     println!("ok   cross-person isolation holds");
 
     // 7. Staff dispatch check observes customer's portal decisions.
@@ -377,5 +420,73 @@ async fn main() -> Result<(), Failure> {
         assert!(matches!(res, Err(WriteError::Invalid(_))));
     }
     println!("ok   invalid purpose rejected");
+
+    let next_primary = 4_i64;
+    let mut transfer_client = bilibi_walkthrough_fixture::checking().await?;
+    let mut transfer = boundary
+        .begin(
+            &mut transfer_client,
+            staff.mutation_context("company.primary.assign"),
+        )
+        .await?;
+    assert_eq!(
+        bilibi_company::assign(&mut transfer, staff.tenant(), next_primary, true).await?,
+        bilibi_company::AssignmentStatus::Transferred
+    );
+    let mut withdrawal = boundary
+        .begin(
+            db.get_mut().await?,
+            c1.mutation_context("core.consent.portal.record"),
+        )
+        .await?;
+    let withdrawal_pid: i32 = withdrawal
+        .sql()
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await?
+        .get(0);
+    let input = record("service", Channel::Email, false, "withdrew during transfer");
+    let withdrawal_result = consent.portal_record_in(&mut withdrawal, &c1, &input);
+    let decision = {
+        tokio::pin!(withdrawal_result);
+        let wait_for_transfer = async {
+            loop {
+                let blocked: bool = transfer
+                    .sql()
+                    .query_one(
+                        "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))",
+                        &[&withdrawal_pid],
+                    )
+                    .await?
+                    .get(0);
+                if blocked {
+                    return Ok::<(), Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            _ = &mut withdrawal_result => return Err("withdrawal finished before the transfer committed".into()),
+            result = tokio::time::timeout(Duration::from_secs(5), wait_for_transfer) => result??,
+        }
+        transfer.commit().await?;
+        tokio::time::timeout(Duration::from_secs(5), withdrawal_result).await??
+    };
+    withdrawal.commit().await?;
+    let (company, granted): (i64, bool) = {
+        let row = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT d.company_id,d.granted
+                 FROM core_consent_decisions d
+                 JOIN tenant_primary_companies p ON p.tenant_id=d.tenant_id AND p.company_id=d.company_id
+                 WHERE d.tenant_id=1 AND d.id=$1",
+                &[&decision.id],
+            )
+            .await?;
+        (row.get(0), row.get(1))
+    };
+    assert_eq!((company, granted), (next_primary, false));
+    println!("ok   withdrawal waits for a primary transfer and lands on the new primary");
     Ok(())
 }

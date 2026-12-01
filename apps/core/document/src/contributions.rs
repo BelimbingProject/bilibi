@@ -82,7 +82,7 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &Vocab
         RoleDefinition::staff(CAPABILITIES),
         // Every invited customer may read what staff shared with them; the
         // share, never the role, decides which documents that is.
-        RoleDefinition { code: bilibi_portal::PORTAL_ROLE, name: "Portal customer", description: "Every customer an invitation admits: the documents shared with them", grant_all: false, capabilities: &[crate::PORTAL_VIEW] },
+        RoleDefinition::extension(bilibi_portal::PORTAL_ROLE, &[crate::PORTAL_VIEW]),
     ],
     system_principals: &[
         SystemPrincipalDefinition { name: crate::email::MONITOR, capabilities: &[EMAIL_FAIL] },
