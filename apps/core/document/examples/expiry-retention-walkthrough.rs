@@ -197,7 +197,13 @@ async fn poll_past_retention(
     }
     let grants = h.app.services.get::<Grants>("base/authz.grants")?;
     grants
-        .set_system(db, &h.scope, schedule::PRINCIPAL, schedule::EXECUTE, Some(true))
+        .set_system(
+            db,
+            &h.scope,
+            schedule::PRINCIPAL,
+            schedule::EXECUTE,
+            Some(true),
+        )
         .await?;
     grants
         .set_system(
@@ -620,6 +626,50 @@ async fn main() -> Result<()> {
     let pending_end = format!("{year}-09-30T16:00:00Z")
         .parse::<Timestamp>()?
         .as_second();
+    let patch = Patch {
+        expires_on: Some(Some(pending_expiry)),
+        ..Patch::default()
+    };
+    let mut tx = h
+        .app
+        .mutations
+        .begin(
+            db.get_mut().await?,
+            h.scope.mutation_context("core.document.proof.no_desk"),
+        )
+        .await?;
+    let removed = tx.sql().execute(
+        "DELETE FROM user_desks d USING users u WHERE d.tenant_id=$1 AND u.tenant_id=d.tenant_id
+             AND u.id=$2 AND u.person_id=d.person_id AND d.company_id=$3",
+        &[&h.scope.tenant(), &h.scope.user(), &doc_pending.company_id],
+    ).await?;
+    let preview_refused = h
+        .documents
+        .preview_update(
+            tx.sql(),
+            &h.scope,
+            doc_pending.id,
+            doc_pending.version,
+            &patch,
+        )
+        .await;
+    let write_refused = h
+        .documents
+        .update(
+            &mut tx,
+            &h.scope,
+            doc_pending.id,
+            doc_pending.version,
+            &patch,
+        )
+        .await;
+    tx.rollback().await?;
+    h.check(
+        removed == 1
+            && matches!(preview_refused, Err(WriteError::Forbidden))
+            && matches!(write_refused, Err(WriteError::Forbidden)),
+        "the manage grant alone cannot preview or extend a pending file’s retention without the filing-company desk",
+    );
     {
         let client = db.get_mut().await?;
         let mut tx = h
@@ -636,10 +686,7 @@ async fn main() -> Result<()> {
                 &h.scope,
                 doc_pending.id,
                 doc_pending.version,
-                &Patch {
-                    expires_on: Some(Some(pending_expiry)),
-                    ..Patch::default()
-                },
+                &patch,
             )
             .await?;
         tx.commit().await?;

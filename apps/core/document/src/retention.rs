@@ -6,7 +6,7 @@ use bilibi_artifacts::{Operation, Owner, Reference, Retention};
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
-use bilibi_tenancy::{ReadClient, Scope};
+use bilibi_tenancy::{reaches_work_company, AccountKind, ReadClient, Scope};
 use jiff::{civil::Date, Span};
 use std::time::{Duration, SystemTime};
 
@@ -52,6 +52,20 @@ pub(crate) fn expiry_end(expires_on: Date, days: i64, zone: &str) -> Result<Opti
         .map_err(|_| Error::Internal)?
         .timestamp();
     Ok(Some(SystemTime::from(instant)))
+}
+
+pub(crate) async fn require_retention_workplace(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    company: OrganisationId,
+) -> WriteResult<()> {
+    if scope.principal().is_none()
+        && scope.actor().kind() == AccountKind::Staff
+        && !reaches_work_company(client, scope, company).await?
+    {
+        return Err(WriteError::Forbidden);
+    }
+    Ok(())
 }
 
 impl Store<'_> {
@@ -202,6 +216,9 @@ impl Store<'_> {
             )
             .await?;
         let target = retention.future_expiry();
+        if target.is_some() {
+            require_retention_workplace(client, scope, company).await?;
+        }
         if let (On::Preview(_), Some(_), Some(subject)) =
             (on, target, row.get::<_, Option<String>>("subject"))
         {
