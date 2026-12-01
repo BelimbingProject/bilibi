@@ -465,13 +465,7 @@ impl NewDocument {
         uploads: &mut Uploads,
     ) -> Result<bool> {
         match name {
-            "document_change" => {
-                let previous = self.related_document_id();
-                self.read(db, pages, scope, value).await?;
-                if self.related_document_id() != previous {
-                    self.state.values.remove("related_revision_id");
-                }
-            }
+            "document_change" => self.read(db, pages, scope, value).await?,
             "upload" => self.state.receive(db, pages, scope, uploads).await?,
             "pick_related" => {
                 let (kind, id) = value["record"]
@@ -518,11 +512,28 @@ impl NewDocument {
                 "status",
                 "sync_id",
                 "related_document_id",
+                "lineage_document_id",
                 "related_revision_id",
                 "relation",
                 "revision_label",
             ],
         )?;
+        let target_cleared = self.state.value("related_document_id").trim().is_empty();
+        let rendered_target = self.state.values.remove("lineage_document_id");
+        if rendered_target.is_some_and(|target| {
+            !target.is_empty()
+                && (target_cleared || target.parse::<i64>().ok() != self.related_document_id())
+        }) {
+            self.state.values.remove("related_revision_id");
+            if target_cleared
+                && matches!(
+                    self.state.value("relation").trim(),
+                    "supersedes" | "replaces"
+                )
+            {
+                self.state.values.remove("relation");
+            }
+        }
         // A new category clears the sub-category and offers its own.
         if self.state.value("category") != category {
             self.state.values.remove("sub_category");
@@ -650,10 +661,20 @@ impl NewDocument {
         let cancel_event = "close_modal";
         let (words, revision_words) = words;
         let state = &self.state;
-        let revision_options = match self.related_document_id() {
+        let related_document = self.related_document_id();
+        let revision_options = match related_document {
             Some(id) => pages.related_revision_choices(db, scope, id).await?,
             None => None,
         };
+        let lineage_document_id = related_document
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| {
+                if state.value("related_document_id").trim().is_empty() {
+                    String::new()
+                } else {
+                    "invalid".into()
+                }
+            });
         let revision = state.field(
             words,
             "documents",
@@ -730,6 +751,10 @@ impl NewDocument {
                 )
                 .kind(InputKind::Number)
                 .hint("Optional document you can view."),
+            Field::in_form(FORM, "lineage_document_id")
+                .id(format!("{prefix}-lineage-document-{lineage_document_id}"))
+                .kind(InputKind::Hidden)
+                .value(lineage_document_id),
             revision,
             select(
                 state.field(words, "documents", prefix, "relation", "Relation"),

@@ -909,6 +909,20 @@ async fn main() -> Result<()> {
             .await?);
     }
     let a = documents.get(db, &scope, a.id).await?;
+    let missing_kind = Patch {
+        related_document_id: Some(Some(b.id)),
+        related_revision_id: Some(Some(b_rev1)),
+        ..Patch::default()
+    };
+    let missing_kind_err = write!(db, app, scope, "core.document.update", |tx| documents
+        .update(&mut tx, &scope, a.id, a.version, &missing_kind)
+        .await);
+    if !matches!(missing_kind_err, Err(WriteError::Invalid(ref errs)) if errs.iter().any(|e| e.field == "relation"))
+    {
+        return Err(
+            format!("expected a relation kind to be required: {missing_kind_err:?}").into(),
+        );
+    }
     let a = write!(db, app, scope, "core.document.update", |tx| documents
         .update(
             &mut tx,
@@ -916,15 +930,11 @@ async fn main() -> Result<()> {
             a.id,
             a.version,
             &Patch {
-                related_document_id: Some(Some(b.id)),
-                related_revision_id: Some(Some(b_rev1)),
-                ..Patch::default()
+                relation: Some(Some("supersedes".into())),
+                ..missing_kind
             },
         )
         .await?);
-    if a.relation.as_deref() != Some("supersedes") {
-        return Err("adding a related document did not default to supersedes".into());
-    }
     trail.start(db).await?;
     let merged_doc = write!(db, app, scope, "core.document.merge", |tx| documents
         .merge(

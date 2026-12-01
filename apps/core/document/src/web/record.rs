@@ -125,7 +125,6 @@ impl Detail {
         })
     }
 
-    /// One field's save: the patch for that field alone.
     async fn save_field(
         &mut self,
         db: &mut Db,
@@ -169,6 +168,12 @@ impl Detail {
         } else {
             json!(submitted)
         };
+        if field == "related_document_id" && !patch[field].is_null() {
+            let current = self.pages.documents.get(db, scope, self.id).await?;
+            if current.related_document_id.is_none() {
+                patch["relation"] = json!("supersedes");
+            }
+        }
         let status = match self
             .pages
             .submit(

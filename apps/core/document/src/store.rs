@@ -1576,14 +1576,7 @@ impl Store<'_> {
             },
             related_document_id,
             related_revision_id,
-            relation: relation.unwrap_or_else(|| {
-                related_document_id.map(|_| {
-                    before
-                        .relation
-                        .clone()
-                        .unwrap_or_else(|| "supersedes".into())
-                })
-            }),
+            relation: relation.unwrap_or_else(|| related_document_id.and(before.relation.clone())),
         };
         if let Err(WriteError::Invalid(mut refused)) = stored {
             errors.append(&mut refused);

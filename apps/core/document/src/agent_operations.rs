@@ -1125,7 +1125,7 @@ fn update_schema() -> Value {
             "sync_id":{"type":"string","maxLength":255,"description":"Empty clears it; unique within this tenant."},
             "related_document_id":{"type":"integer","minimum":1,"maximum":i64::MAX,"nullable":true,"description":"Null clears the whole relation. Changing the document without specifying a revision clears the old revision."},
             "related_revision_id":{"type":"integer","minimum":1,"maximum":i64::MAX,"nullable":true,"description":"Optional revision ID belonging to the related document. Null clears the revision."},
-            "relation":{"type":"string","enum":["","supersedes","replaces"],"description":"Empty clears the whole relation. A new relation defaults to supersedes if omitted."}
+            "relation":{"type":"string","enum":["","supersedes","replaces"],"description":"Specify a kind when adding a relation. Empty clears the whole relation."}
         }}
     }})
 }
