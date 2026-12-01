@@ -1858,7 +1858,7 @@ impl Engine {
                         request_id: id,
                         request_label: facts.label.clone(),
                         stage_label: stage.label.clone(),
-                        reason: Some("Approval responsibility changed.".into()),
+                        reason: crate::approval_email::EmailReason::Reassigned,
                         recipients: routed.clone(),
                     },
                 );
@@ -1941,11 +1941,11 @@ impl Engine {
                         request_id: id,
                         request_label: facts.label.clone(),
                         stage_label: stage.label.clone(),
-                        reason: Some(if escalate {
-                            "This approval was escalated to you.".into()
+                        reason: if escalate {
+                            crate::approval_email::EmailReason::Escalated
                         } else {
-                            "Reminder: this approval is waiting for your decision.".into()
-                        }),
+                            crate::approval_email::EmailReason::Reminder
+                        },
                         recipients,
                     },
                 );
@@ -2207,7 +2207,7 @@ impl Engine {
                     request_id: id,
                     request_label: facts.label.clone(),
                     stage_label,
-                    reason: None,
+                    reason: crate::approval_email::EmailReason::Activated,
                     recipients,
                 },
             );

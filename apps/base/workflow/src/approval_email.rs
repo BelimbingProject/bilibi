@@ -73,7 +73,14 @@ inventory::submit! {
     Contribution::new(TENANT_ADMIN, EMAIL_NOTIFICATIONS, provenance!(), &TenantAdmin)
 }
 
-const TEMPLATE_ALL: &[&str] = &["subject", "intro", "reason_line", "link_label"];
+const TEMPLATE_ALL: &[&str] = &[
+    "subject",
+    "intro",
+    "reassigned_line",
+    "escalated_line",
+    "reminder_line",
+    "link_label",
+];
 inventory::submit! {
     Contribution::new(
         CATALOGUE,
@@ -87,18 +94,14 @@ inventory::submit! {
             slots: &[
                 Slot::subject(),
                 Slot::text("intro", "Opening line"),
-                Slot::text("reason_line", "Why this email was sent"),
+                Slot::text("reassigned_line", "Line when approval responsibility changed"),
+                Slot::text("escalated_line", "Line when the approval was escalated"),
+                Slot::text("reminder_line", "Line for a waiting reminder"),
                 Slot::text("link_label", "Text before the link"),
             ],
             variables: &[
                 Variable::text("request_label", "Request title", "Expense claim #42", TEMPLATE_ALL),
                 Variable::text("stage_label", "Waiting stage", "Manager review", TEMPLATE_ALL),
-                Variable::optional_text(
-                    "reason",
-                    "Reason for this notice",
-                    "Reminder: this approval is waiting for your decision.",
-                    &["reason_line"],
-                ),
             ],
             base_language: "en",
             defaults: &[DefaultText {
@@ -110,7 +113,12 @@ inventory::submit! {
                         "intro",
                         "{{request_label}} is waiting for your approval at {{stage_label}}.",
                     ),
-                    ("reason_line", "{{reason}}"),
+                    ("reassigned_line", "Approval responsibility changed."),
+                    ("escalated_line", "This approval was escalated to you."),
+                    (
+                        "reminder_line",
+                        "Reminder: this approval is waiting for your decision.",
+                    ),
                     ("link_label", "Review and decide, signed in:"),
                 ],
             }],
@@ -127,6 +135,34 @@ pub(crate) struct MailerServices {
     pub origin: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EmailReason {
+    Activated,
+    Reassigned,
+    Escalated,
+    Reminder,
+}
+
+impl EmailReason {
+    fn slot(self) -> Option<&'static str> {
+        match self {
+            Self::Activated => None,
+            Self::Reassigned => Some("reassigned_line"),
+            Self::Escalated => Some("escalated_line"),
+            Self::Reminder => Some("reminder_line"),
+        }
+    }
+
+    fn omitted(self) -> &'static [&'static str] {
+        match self {
+            Self::Activated => &["reassigned_line", "escalated_line", "reminder_line"],
+            Self::Reassigned => &["escalated_line", "reminder_line"],
+            Self::Escalated => &["reassigned_line", "reminder_line"],
+            Self::Reminder => &["reassigned_line", "escalated_line"],
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct EmailNotice {
     pub tenant: i64,
@@ -134,7 +170,7 @@ pub(crate) struct EmailNotice {
     pub request_id: i64,
     pub request_label: String,
     pub stage_label: String,
-    pub reason: Option<String>,
+    pub reason: EmailReason,
     pub recipients: Vec<i64>,
 }
 
@@ -372,16 +408,10 @@ async fn prepare_recipient_email(
         .await
         .ok()?;
     let company = OrganisationId::new(notice.company).ok();
-    let mut values = vec![
+    let values = [
         ("request_label", TemplateValue::Text(&notice.request_label)),
         ("stage_label", TemplateValue::Text(&notice.stage_label)),
     ];
-    let mut omitted = Vec::new();
-    if let Some(reason) = notice.reason.as_deref().filter(|text| !text.is_empty()) {
-        values.push(("reason", TemplateValue::Text(reason)));
-    } else {
-        omitted.push("reason_line");
-    }
     let wording = match email
         .templates
         .wording(
@@ -390,7 +420,7 @@ async fn prepare_recipient_email(
             EMAIL_TEMPLATE,
             company,
             locale.locale,
-            (&values, &omitted),
+            (&values, notice.reason.omitted()),
         )
         .await
     {
@@ -404,14 +434,10 @@ async fn prepare_recipient_email(
             return None;
         }
     };
-    let body = if notice
-        .reason
-        .as_deref()
-        .is_some_and(|text| !text.is_empty())
-    {
+    let body = if let Some(slot) = notice.reason.slot() {
         format!(
             "{}\n{}\n\n{}\n{link}\n",
-            wording["intro"], wording["reason_line"], wording["link_label"]
+            wording["intro"], wording[slot], wording["link_label"]
         )
     } else {
         format!(

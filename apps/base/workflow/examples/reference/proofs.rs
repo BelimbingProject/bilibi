@@ -290,8 +290,7 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
             if list.more { "+" } else { "" },
             list.items.len()
         ),
-    )?;
-    email(db, services, engine, scope).await
+    )
 }
 
 /// Approval email notifications respect tenant mail config, notification
@@ -738,5 +737,25 @@ pub async fn email(db: &mut Db, services: &Services, engine: &Engine, scope: &Sc
                 event["event"] == "decision" && event["detail"]["state"] == "rejected"
             }),
         &format!("emailed request {req_on} rejected with reason and recorded in history"),
-    )
+    )?;
+    {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                scope.mutation_context("reference.approval.email_cleanup"),
+            )
+            .await?;
+        settings
+            .delete(
+                &mut tx,
+                scope,
+                bilibi_base::settings::Target::Tenant,
+                bilibi_workflow::EMAIL_NOTIFICATIONS,
+            )
+            .await?;
+        tx.commit().await?;
+    }
+    db.release();
+    Ok(())
 }
