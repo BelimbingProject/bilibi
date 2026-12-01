@@ -6,6 +6,7 @@
 use crate::custom;
 use crate::files::{self, TakenFile};
 use crate::model::{self, Custom, Draft, FieldError, Patch, RevisionInput, ScanStatus, Source};
+use crate::retention::{ExpiryHorizon, FileRetention};
 use crate::{
     contributions::ACTIVE, AccessGrant, Deleted, Document, Filter, Link, Page, Reference, Revision,
     ShareInput, Sort, WriteError, WriteResult, LINK_RECORD, LIST_CATEGORY, LIST_STATUS,
@@ -370,6 +371,7 @@ pub(crate) struct CreatePlan {
     pub external_url: Option<String>,
     pub change_log: String,
     pub file: Option<TakenFile>,
+    retention: FileRetention,
     pub related: Vec<Reference>,
     pub revision_label: Option<String>,
 }
@@ -406,6 +408,7 @@ pub(crate) struct RevisionPlan {
     pub change_log: String,
     pub external_url: Option<String>,
     pub file: Option<TakenFile>,
+    retention: FileRetention,
     pub label: Option<String>,
     pub replaces_revision_id: Option<i64>,
 }
@@ -1316,6 +1319,18 @@ impl Store<'_> {
                 related.push(record);
             }
         }
+        let retention = if file.as_ref().is_some_and(TakenFile::can_retain) {
+            self.file_retention(
+                client,
+                scope,
+                company,
+                values.expires_on,
+                ExpiryHorizon::Reject,
+            )
+            .await?
+        } else {
+            FileRetention::default()
+        };
         Ok(CreatePlan {
             company: company.get(),
             values,
@@ -1324,6 +1339,7 @@ impl Store<'_> {
             external_url,
             change_log,
             file,
+            retention,
             related,
             revision_label,
         })
@@ -1353,7 +1369,7 @@ impl Store<'_> {
             .file
             .as_ref()
             .and_then(|file| file.artifact_id().map(str::to_owned));
-        let company = plan.company;
+        let (company, retention) = (plan.company, plan.retention);
         let (document, revision, links) = tx.mutate(move |sql| {
             Box::pin(async move {
                 let CreatePlan { company, values, source, external_url, change_log, file, related, revision_label, .. } = plan;
@@ -1399,7 +1415,7 @@ impl Store<'_> {
             scope,
             company,
             attached.as_deref(),
-            document.expires_on,
+            retention,
             revision.created_at.into(),
         )
         .await?;
@@ -1421,10 +1437,10 @@ impl Store<'_> {
         id: i64,
         version: i64,
         patch: &Patch,
-    ) -> WriteResult<(Document, Document)> {
+    ) -> WriteResult<(Document, Document, Option<SystemTime>)> {
         let before = self.editable(on, scope, id, Some(version), MANAGE).await?;
         if patch.is_empty() {
-            return Ok((before.clone(), before));
+            return Ok((before.clone(), before, None));
         }
         let mut errors = Vec::new();
         let optional = |errors: &mut Vec<FieldError>,
@@ -1525,11 +1541,10 @@ impl Store<'_> {
             relation: values.relation,
             ..before.clone()
         };
-        if matches!(on, On::Preview(_)) {
-            self.check_update_retention_access(on, scope, &before, &after)
-                .await?;
-        }
-        Ok((before, after))
+        let retention = self
+            .prepare_update_retention(on, scope, &before, &after)
+            .await?;
+        Ok((before, after, retention))
     }
 
     pub(crate) async fn update(
@@ -1540,7 +1555,7 @@ impl Store<'_> {
         version: i64,
         patch: &Patch,
     ) -> WriteResult<Document> {
-        let (before, after) = self
+        let (before, after, retention) = self
             .prepare_update(On::Commit(tx.sql()), scope, id, version, patch)
             .await?;
         if patch.is_empty() {
@@ -1571,8 +1586,12 @@ impl Store<'_> {
         })
         .await
         .map_err(write_error)?;
-        if updated.expires_on > before_expiry {
-            self.extend_expiry_retention(tx, scope, &updated, 0).await?;
+        if let Some(target) = retention {
+            let artifacts = self
+                .expiry_artifacts(tx.sql(), scope, updated.id, 0)
+                .await?;
+            self.extend_expiry_retention(tx, scope, updated.company_id, artifacts, target)
+                .await?;
         }
         if updated.expires_on != before_expiry
             || (updated.expires_on.is_some() && updated.name != before_name)
@@ -1668,12 +1687,26 @@ impl Store<'_> {
         if !errors.is_empty() {
             return Err(WriteError::Invalid(errors));
         }
+        let retention = if file.as_ref().is_some_and(TakenFile::can_retain) {
+            let company = OrganisationId::new(before.company_id).map_err(|_| Error::Internal)?;
+            self.file_retention(
+                on.client(),
+                scope,
+                company,
+                before.expires_on,
+                ExpiryHorizon::Reject,
+            )
+            .await?
+        } else {
+            FileRetention::default()
+        };
         Ok(RevisionPlan {
             document: before,
             revision: number,
             change_log: change_log.unwrap_or_default(),
             external_url,
             file,
+            retention,
             label,
             replaces_revision_id: input.replaces_revision_id,
         })
@@ -1771,10 +1804,10 @@ impl Store<'_> {
             .file
             .as_ref()
             .and_then(|file| file.artifact_id().map(str::to_owned));
-        let (company, expires_on) = (plan.document.company_id, plan.document.expires_on);
+        let (company, retention) = (plan.document.company_id, plan.retention);
         let revision = tx.mutate(move |sql| {
             Box::pin(async move {
-                let RevisionPlan { document: before, revision: number, change_log, external_url, file, label, replaces_revision_id } = plan;
+                let RevisionPlan { document: before, revision: number, change_log, external_url, file, label, replaces_revision_id, .. } = plan;
                 let row = sql
                     .query_opt(
                         &format!("UPDATE core_documents d SET revision=$4,last_revision_at=now(),external_url=COALESCE($5,d.external_url),version=d.version+1,updated_at=now()
@@ -1802,7 +1835,7 @@ impl Store<'_> {
             scope,
             company,
             attached.as_deref(),
-            expires_on,
+            retention,
             revision.created_at.into(),
         )
         .await?;

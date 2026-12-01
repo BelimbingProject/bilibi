@@ -326,7 +326,7 @@ impl ScanJob {
         let mut tx = execution
             .begin(&mut *client, "core.document.scan_settle")
             .await?;
-        if status == ScanStatus::Clean {
+        if let Some(artifact_id) = artifact.as_deref() {
             let Some(row) = tx
                 .sql()
                 .query_opt(
@@ -343,14 +343,24 @@ impl ScanJob {
             };
             let expires_on: Option<String> = row.get("expires_on");
             let expires_on = crate::store::date(expires_on.as_deref())?;
-            self.documents
-                .store()
+            let store = self.documents.store();
+            let retention = store
+                .file_retention(
+                    tx.sql(),
+                    scope,
+                    company,
+                    expires_on,
+                    crate::retention::ExpiryHorizon::ClampAfterScan,
+                )
+                .await
+                .map_err(|error| Error::Refused(error.to_string()))?;
+            store
                 .retain_new_file(
                     &mut tx,
                     scope,
                     company.get(),
-                    artifact.as_deref(),
-                    expires_on,
+                    Some(artifact_id),
+                    retention,
                     row.get("created_at"),
                 )
                 .await

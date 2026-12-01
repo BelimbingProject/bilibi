@@ -915,7 +915,7 @@ impl Store<'_> {
                 .redirect(tx, scope, RECORD, &id.to_string(), &document.id.to_string())
                 .await?;
         }
-        self.extend_expiry_retention(tx, scope, &document, previous_revision)
+        self.extend_merged_retention(tx, scope, &document, previous_revision)
             .await?;
         Ok(Merged {
             survivor: document,

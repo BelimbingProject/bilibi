@@ -906,9 +906,11 @@ impl Documents {
         version: i64,
         patch: &Patch,
     ) -> WriteResult<(Document, Document)> {
-        self.store()
+        let (before, after, _) = self
+            .store()
             .prepare_update(On::Preview(client), scope, id, version, patch)
-            .await
+            .await?;
+        Ok((before, after))
     }
     /// What `add_revision` would add, with no write.
     pub async fn preview_revision(

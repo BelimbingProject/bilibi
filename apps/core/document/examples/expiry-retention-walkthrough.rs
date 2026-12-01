@@ -13,6 +13,7 @@
 //! `BILIBI_DOCUMENT_EXPIRY_RETENTION=disposable BILIBI_DOCUMENT_EXPIRY_RETENTION_ROOT=... DATABASE_URL=...
 //! cargo run -p bilibi-document --example expiry-retention-walkthrough --locked`
 use bilibi_agent_api::page::{Call, PageContracts};
+use bilibi_base::{authz::grants::Grants, schedule};
 use bilibi_database::Db;
 use bilibi_datetime::TIMEZONE_KEY;
 use bilibi_document::{
@@ -24,7 +25,7 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{Config, Executor};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, Timestamp, Zoned};
+use jiff::{civil::Date, SignedDuration, Timestamp, Zoned};
 use serde_json::json;
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
@@ -170,6 +171,69 @@ impl Harness {
     }
 }
 
+fn refuses_expiry<T>(result: bilibi_document::WriteResult<T>) -> bool {
+    matches!(result, Err(WriteError::Invalid(errors))
+        if errors.iter().any(|error| error.field == "expires_on"))
+}
+
+async fn poll_past_retention(
+    h: &Harness,
+    db: &mut Db,
+    pool: &bilibi_database_pool::Pool,
+    now: Timestamp,
+) -> Result<()> {
+    const CONTROL: &str = "base/events-retention";
+    let schedule = h
+        .app
+        .services
+        .get::<schedule::Schedule>("base/schedule.store")?;
+    for item in schedule
+        .definitions()
+        .filter(|item| item.key() == CONTROL || item.owner() == bilibi_document::MODULE)
+    {
+        schedule
+            .review(db.get_mut().await?, &h.scope, item.key(), true)
+            .await?;
+    }
+    h.app
+        .services
+        .get::<Grants>("base/authz.grants")?
+        .set_system(
+            db,
+            &h.scope,
+            schedule::PRINCIPAL,
+            schedule::EXECUTE,
+            Some(true),
+        )
+        .await?;
+    let scheduler =
+        schedule::Scheduler::new(pool, schedule, schedule::scheduler::Config::default())?;
+    let poll = scheduler.poll(db, now).await?;
+    if !poll.failed.is_empty() || !poll.claimed.iter().any(|(key, _, _)| key == CONTROL) {
+        return Err(format!("scheduler did not claim the control job: {poll:?}").into());
+    }
+    let jobs: Vec<i64> = poll.claimed.into_iter().map(|(_, _, job)| job).collect();
+    for _ in 0..80 {
+        let settled: bool = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT NOT EXISTS (SELECT 1 FROM base_queue_jobs q WHERE q.tenant_id=$1
+               AND (q.id=ANY($2) OR q.id IN (SELECT t.job_id FROM base_schedule_tenant_runs t
+                   JOIN base_schedule_occurrences o ON o.id=t.occurrence_id WHERE o.job_id=ANY($2)))
+               AND q.state<>'completed')",
+                &[&h.scope.tenant(), &jobs],
+            )
+            .await?
+            .get(0);
+        if settled {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("scheduled jobs did not complete before deletion".into())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::var("BILIBI_DOCUMENT_EXPIRY_RETENTION").as_deref() != Ok("disposable") {
@@ -185,7 +249,8 @@ async fn main() -> Result<()> {
                 WHERE u.tenant_id=1 AND i.email='admin@example.test' AND u.person_id IS NOT NULL) RETURNING id),
           u AS (UPDATE users SET person_id=p.id FROM p,user_identities i
             WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
-          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING",
+          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING;
+         INSERT INTO platform_operator(tenant_id) VALUES(1) ON CONFLICT DO NOTHING",
     ).await?;
 
     let root = std::path::PathBuf::from(std::env::var("BILIBI_DOCUMENT_EXPIRY_RETENTION_ROOT")?);
@@ -507,6 +572,23 @@ async fn main() -> Result<()> {
         art_pending.scan_status == ScanStatus::Pending,
         "upload without running executor stays Pending before create",
     );
+    let beyond_horizon = Date::new(today.year() + 250, 1, 1)?;
+    let invalid_create = h
+        .documents
+        .preview_create(
+            &**db.get().await?,
+            &h.scope,
+            &Draft {
+                artifact_id: Some(art_pending.artifact_id.clone()),
+                expires_on: Some(beyond_horizon),
+                ..Draft::default()
+            },
+        )
+        .await;
+    h.check(
+        refuses_expiry(invalid_create),
+        "filing refuses an out-of-range deadline for a pending upload",
+    );
     let doc_pending = h
         .create_file_doc(
             db,
@@ -515,6 +597,23 @@ async fn main() -> Result<()> {
             Some(early_expiry),
         )
         .await?;
+    let invalid_update = h
+        .documents
+        .preview_update(
+            &**db.get().await?,
+            &h.scope,
+            doc_pending.id,
+            doc_pending.version,
+            &Patch {
+                expires_on: Some(Some(beyond_horizon)),
+                ..Patch::default()
+            },
+        )
+        .await;
+    h.check(
+        refuses_expiry(invalid_update),
+        "extending expiry refuses an out-of-range deadline on a pending-only document",
+    );
     let pending_expiry = Date::new(year, 8, 31)?;
     let pending_end = format!("{year}-09-30T16:00:00Z")
         .parse::<Timestamp>()?
@@ -543,6 +642,50 @@ async fn main() -> Result<()> {
             .await?;
         tx.commit().await?;
     }
+    let file = h
+        .documents
+        .store_file(
+            db,
+            &h.scope,
+            Upload {
+                file_name: "changed-policy.txt",
+                bytes: b"pending before a retention policy change",
+            },
+        )
+        .await?;
+    let mut tx = h
+        .app
+        .mutations
+        .begin(
+            db.get_mut().await?,
+            h.scope.mutation_context("core.document.proof.policy0"),
+        )
+        .await?;
+    settings
+        .put(&mut tx, &h.scope, Target::Tenant, RETENTION_DAYS, json!(0))
+        .await?;
+    tx.commit().await?;
+    let doc_clamped = h
+        .create_file_doc(
+            db,
+            "Pending before policy change",
+            file.artifact_id,
+            Some(beyond_horizon),
+        )
+        .await?;
+    let mut tx = h
+        .app
+        .mutations
+        .begin(
+            db.get_mut().await?,
+            h.scope.mutation_context("core.document.proof.policy30"),
+        )
+        .await?;
+    settings
+        .put(&mut tx, &h.scope, Target::Tenant, RETENTION_DAYS, json!(30))
+        .await?;
+    tx.commit().await?;
+
     let mut undated = Vec::new();
     for (name, age) in [("delayed.txt", 12_i32), ("elapsed.txt", 40_i32)] {
         let file = h
@@ -556,6 +699,23 @@ async fn main() -> Result<()> {
                 },
             )
             .await?;
+        if undated.is_empty() {
+            let invalid_revision = h
+                .documents
+                .preview_revision(
+                    &**db.get().await?,
+                    &h.scope,
+                    doc_clamped.id,
+                    doc_clamped.version,
+                    &RevisionInput {
+                        artifact_id: Some(file.artifact_id.clone()),
+                        change_log: "new pending revision".into(),
+                        ..RevisionInput::default()
+                    },
+                )
+                .await;
+            h.check(refuses_expiry(invalid_revision), "adding a pending revision refuses an out-of-range deadline already on the document");
+        }
         let doc = h.create_file_doc(db, name, file.artifact_id, None).await?;
         let attached: i64 = db.get().await?.query_one(
             "UPDATE core_document_revisions SET created_at=date_trunc('second',now()) - $3::integer * interval '1 day'
@@ -584,11 +744,11 @@ async fn main() -> Result<()> {
             .await?
             .query_one(
                 "SELECT count(*) FROM core_document_revisions WHERE tenant_id=$1 AND document_id=ANY($2) AND scan_status='clean'",
-                &[&h.scope.tenant(), &vec![doc_pending.id, undated[0].0, undated[1].0]],
+                &[&h.scope.tenant(), &vec![doc_pending.id, undated[0].0, undated[1].0, doc_clamped.id]],
             )
             .await?
             .get(0);
-        if clean == 3 {
+        if clean == 4 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -601,6 +761,17 @@ async fn main() -> Result<()> {
         "pending scan settled via Executor applies document's updated expires_on",
     );
 
+    let clamped = h
+        .documents
+        .read_file(db, &h.scope, doc_clamped.id, 1)
+        .await?;
+    let (bound, _) = h.latest_retention(db, doc_clamped.id).await?;
+    let horizon = Timestamp::now().as_second() + 200 * 365 * 86_400;
+    h.check(
+        clamped.bytes == b"pending before a retention policy change"
+            && bound.is_some_and(|bound| (horizon - 30..=horizon + 1).contains(&bound)),
+        "scan settlement caps an out-of-range deadline after a policy change and preserves the bytes",
+    );
     let (delayed_bound, _) = h.latest_retention(db, undated[0].0).await?;
     h.check(
         delayed_bound == Some(undated[0].1),
@@ -815,9 +986,23 @@ async fn main() -> Result<()> {
         contract: "core.document.delete",
     };
     let input = json!({"id": doc2.id, "version": current.version});
-    pages.preview(db, &call, input.clone()).await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let aged_files = h.revision_retentions(db, doc2.id).await?;
+    let clock = Timestamp::now().checked_add(SignedDuration::from_hours(48))?;
+    poll_past_retention(&h, db, &pool, clock).await?;
     let due = h.documents.list(db, &h.scope, &filter).await?;
+    let intact = h.documents.get(db, &h.scope, doc2.id).await?;
+    let first = h.documents.read_file(db, &h.scope, doc2.id, 1).await?;
+    let second = h.documents.read_file(db, &h.scope, doc2.id, 2).await?;
+    let after_poll = h.revision_retentions(db, doc2.id).await?;
+    h.check(
+        intact.version == current.version
+            && intact.deleting_at.is_none()
+            && first.bytes == b"doc two"
+            && second.bytes == b"doc two rev 2"
+            && after_poll == aged_files,
+        "the scheduler and executor leave the due document and its files readable and unchanged",
+    );
+    pages.preview(db, &call, input.clone()).await?;
     h.check(
         due.retention_due_at.contains_key(&doc2.id)
             && !due.retention_due_at.contains_key(&doc_past.id)
