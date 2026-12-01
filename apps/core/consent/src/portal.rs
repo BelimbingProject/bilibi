@@ -10,7 +10,7 @@
 //! (`actor_role = customer`) with `Source::Portal` and `Capture::Web`.
 use crate::{
     invalid, lock_writable, model, store, Capture, Channel, Consent, Contact, Decision,
-    DecisionInput, Source, Standing, WriteError, WriteResult, PORTAL_MANAGE, PURPOSES,
+    DecisionInput, NewAddress, Source, WriteError, WriteResult, PORTAL_MANAGE, PURPOSES,
 };
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::{PortalScope, ReadClient, Scope};
@@ -26,6 +26,23 @@ pub struct PortalDecisionInput {
     pub channel: Channel,
     pub granted: bool,
     pub evidence: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PortalDecision {
+    pub purpose: String,
+    pub channel: Channel,
+    pub version: i32,
+    pub granted: bool,
+    pub recorded_at: jiff::Timestamp,
+    pub source: Source,
+    pub captured_on: Capture,
+}
+
+#[derive(Clone, Debug)]
+pub struct PortalStanding {
+    pub current: Vec<PortalDecision>,
+    pub default: NewAddress,
 }
 
 /// Re-proves the customer session, confirms the same Person still stands, and
@@ -78,20 +95,28 @@ impl Consent {
             .await
     }
 
-    /// The signed-in portal customer's own consent standing (latest decision
-    /// per purpose and channel, active person-level suppressions, and the
-    /// tenant's default) under the tenant's primary sending company.
+    /// The signed-in portal customer's latest decision per purpose and
+    /// channel under the primary sending company, plus the tenant's default.
     /// Re-seals `portal` and requires `core.consent.portal.manage`.
-    pub async fn portal_for_person(&self, db: &Db, portal: &PortalScope) -> Result<Standing> {
+    pub async fn portal_for_person(&self, db: &Db, portal: &PortalScope) -> Result<PortalStanding> {
         let client = db.get().await?;
         let portal = live(self, &**client, portal).await?;
         let scope = portal.scope();
         let company_id = primary_company(&**client, scope).await?;
-        Ok(Standing {
+        Ok(PortalStanding {
             current: store::current_for_person(&**client, scope, company_id, portal.person())
-                .await?,
-            suppressions: store::active_for_person(&**client, scope, company_id, portal.person())
-                .await?,
+                .await?
+                .into_iter()
+                .map(|entry| PortalDecision {
+                    purpose: entry.purpose,
+                    channel: entry.channel,
+                    version: entry.version,
+                    granted: entry.granted,
+                    recorded_at: entry.recorded_at,
+                    source: entry.source,
+                    captured_on: entry.captured_on,
+                })
+                .collect(),
             default: self.default(&**client, scope).await?,
         })
     }
@@ -106,12 +131,12 @@ impl Consent {
         portal: &PortalScope,
         purpose: Option<&str>,
         channel: Option<Channel>,
-    ) -> Result<Vec<Decision>> {
+    ) -> Result<Vec<PortalDecision>> {
         let client = db.get().await?;
         let portal = live(self, &**client, portal).await?;
         let scope = portal.scope();
         let company_id = primary_company(&**client, scope).await?;
-        store::history(
+        let history = store::history(
             &**client,
             scope,
             company_id,
@@ -119,7 +144,19 @@ impl Consent {
             purpose,
             channel,
         )
-        .await
+        .await?;
+        Ok(history
+            .into_iter()
+            .map(|entry| PortalDecision {
+                purpose: entry.purpose,
+                channel: entry.channel,
+                version: entry.version,
+                granted: entry.granted,
+                recorded_at: entry.recorded_at,
+                source: entry.source,
+                captured_on: entry.captured_on,
+            })
+            .collect())
     }
 
     /// Records a signed-in portal customer's own per-purpose, per-channel
@@ -136,11 +173,11 @@ impl Consent {
         let portal = live(self, tx.sql(), portal).await?;
         let scope = portal.scope().clone();
         check_context(tx, &scope)?;
-        let company_id = match primary_company(tx.sql(), &scope).await {
-            Ok(id) => id,
-            Err(Error::NotFound) => return Err(WriteError::NotFound),
-            Err(error) => return Err(error.into()),
-        };
+        let company_id = bilibi_company::lock_primary_company(tx, &scope)
+            .await?
+            .ok_or(WriteError::NotFound)?
+            .id
+            .get();
         lock_writable(tx, &scope, company_id, true).await?;
         let mut errors = Vec::new();
         self.purpose(tx.sql(), &scope, &input.purpose, &mut errors)

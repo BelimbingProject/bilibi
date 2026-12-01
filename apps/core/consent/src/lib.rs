@@ -27,7 +27,7 @@ pub use model::{
     Question, Reason, Recipient, Refusal, Source, SuppressionInput, ADDRESS_MAX, BATCH_MAX,
     EVIDENCE_MAX, KEY_MAX, LIFT_REASON_MAX,
 };
-pub use portal::PortalDecisionInput;
+pub use portal::{PortalDecision, PortalDecisionInput, PortalStanding};
 
 pub const MODULE: &str = "core/consent";
 pub const SERVICE: &str = "core/consent.consent";

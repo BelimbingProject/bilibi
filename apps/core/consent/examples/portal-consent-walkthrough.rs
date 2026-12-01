@@ -110,14 +110,16 @@ async fn main() -> Result<(), Failure> {
             .await?
             .get(0)
     };
-    let primary_company = {
-        let client = db.get().await?;
-        bilibi_company::primary_company(&**client, 1)
-            .await?
-            .ok_or("tenant 1 has no primary company")?
-            .id
-            .get()
-    };
+    let primary_company = 2_i64;
+    let assignments = db
+        .get()
+        .await?
+        .execute(
+            "UPDATE tenant_primary_companies SET company_id=$1 WHERE tenant_id=1",
+            &[&primary_company],
+        )
+        .await?;
+    assert_eq!(assignments, 1);
 
     create_customer(db, 911, "consent-c1@example.test", "Customer One", 1, true).await?;
     create_customer(
@@ -263,8 +265,9 @@ async fn main() -> Result<(), Failure> {
         let mut tx = boundary
             .begin(client, c1.mutation_context("core.consent.portal.record"))
             .await?;
-        consent.portal_record_in(&mut tx, &c1, &input).await?;
+        let decision = consent.portal_record_in(&mut tx, &c1, &input).await?;
         tx.commit().await?;
+        assert_eq!(decision.company_id, primary_company);
     }
 
     // 5. Standing and history reflect per-purpose, per-channel versions.
@@ -282,6 +285,10 @@ async fn main() -> Result<(), Failure> {
     assert_eq!(hist.len(), 2);
     assert!(hist[0].granted && hist[0].version == 1);
     assert!(!hist[1].granted && hist[1].version == 2);
+    assert_eq!(hist[0].recorded_at, d1.recorded_at);
+    assert_eq!(hist[0].source, Source::Portal);
+    assert_eq!(hist[0].captured_on, Capture::Web);
+    assert_eq!(hist[1].recorded_at, email_cur.recorded_at);
     println!("ok   portal_for_person and portal_history return per-purpose/per-channel state");
 
     // 6. Customer 2 sees zero of Customer 1's consent records.
@@ -296,10 +303,19 @@ async fn main() -> Result<(), Failure> {
     // Staff work-target checks require a desk in the target company (ADR 19).
     db.get()
         .await?
-        .batch_execute(
-            "INSERT INTO persons(id,tenant_id,code,name,kind) VALUES(4,1,'alex_admin','Alex Admin','human') ON CONFLICT DO NOTHING; \
-             UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4; \
-             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,4,1) ON CONFLICT DO NOTHING;",
+        .execute(
+            "WITH staff_person AS (
+                 INSERT INTO persons(tenant_id,code,name,kind)
+                 VALUES(1,'alex_admin','Alex Admin','human')
+                 ON CONFLICT (tenant_id,code) DO UPDATE SET name=EXCLUDED.name
+                 RETURNING id
+             ), staff_account AS (
+                 UPDATE users SET person_id=(SELECT id FROM staff_person)
+                 WHERE tenant_id=1 AND id=4 RETURNING person_id
+             )
+             INSERT INTO user_desks(tenant_id,person_id,company_id)
+             SELECT 1,person_id,$1 FROM staff_account ON CONFLICT DO NOTHING",
+            &[&primary_company],
         )
         .await?;
     let staff_login = app
