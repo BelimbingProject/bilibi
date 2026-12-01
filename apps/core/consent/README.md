@@ -69,6 +69,10 @@ All tables carry `tenant_id` and `company_id`. A subject is either one Core pers
 - The privacy locate's address match (an email exactly, a phone's digits anywhere) and the Suppressions search (part of an address) read indexes, so neither scans a whole table. The digits and search indexes are `pg_trgm` trigram indexes ([ADR 29](../../../docs/architecture/decisions/29-pg-trgm-is-allowed.md)).
 - Runtime proof of both sections: `cargo run -p bilibi-consent --example search-retention-proof --locked` (`seed` first, `BILIBI_DISPOSABLE_CONSENT_DEMO=yes`) on a disposable database.
 
+## Customer portal proof
+
+- Runtime proof of the `portal_*` door: `cargo run -p bilibi-consent --example portal-consent-walkthrough --locked` (`BILIBI_CONSENT_PORTAL_DEMO=disposable`) on a disposable database, or `scripts/run-walkthroughs.sh consent-portal`.
+
 ## Eligibility order
 
 `check` stops at the first refusal:
@@ -88,7 +92,7 @@ All tables carry `tenant_id` and `company_id`. A subject is either one Core pers
 
 ## Facade
 
-The crate root exports `Consent`, its inputs and its result types. Every method takes a sealed `Scope` and rechecks access.
+The crate root exports `Consent`, its inputs and its result types. Every method takes a sealed `Scope` (the `portal_*` methods a sealed `PortalScope`) and rechecks access.
 
 | Method | Purpose |
 | --- | --- |
