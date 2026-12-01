@@ -47,6 +47,7 @@ bilibi-records = { path = "records" }
 bilibi-reports = { path = "reports" }
 bilibi-residents = { path = "residents" }
 bilibi-schedule = { path = "schedule" }
+bilibi-schedule-agent = { path = "schedule_agent" }
 bilibi-search = { path = "search" }
 bilibi-security = { path = "security" }
 bilibi-session = { path = "session" }

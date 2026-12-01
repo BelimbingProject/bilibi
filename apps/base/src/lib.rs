@@ -39,6 +39,7 @@ pub use bilibi_records as records;
 pub use bilibi_reports as reports;
 pub use bilibi_residents as residents;
 pub use bilibi_schedule as schedule;
+pub use bilibi_schedule_agent as schedule_agent;
 pub use bilibi_search as search;
 pub use bilibi_security as security;
 pub use bilibi_session as session;
