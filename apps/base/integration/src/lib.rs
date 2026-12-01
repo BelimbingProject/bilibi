@@ -739,8 +739,8 @@ impl Integration {
         })
     }
 
-    /// Manual deletion is an actor's mutation and is audited; the audit row
-    /// carries metadata only, never the retained payload.
+    /// Manual deletion requires list and delete capabilities and is audited;
+    /// the audit row carries metadata only, never the retained payload.
     pub async fn delete(&self, client: &mut Client, scope: &Scope, id: &str) -> Result<()> {
         authorize_key(&*client, scope, LIST).await?;
         authorize_key(&*client, scope, DELETE).await?;

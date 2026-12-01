@@ -154,11 +154,7 @@ Recording is a machine measurement on an independent connection, outside the cal
 
 ## Runtime evidence
 
-`examples/integration-walkthrough.rs` runs against a disposable database
-(`BILIBI_DISPOSABLE_INTEGRATION_DEMO=yes`, `DATABASE_URL`, after `bilibi-web migrate`: it installs the fixture, which needs the tables) with a local fixture
-server: retained/redacted preview, HTTP error, body limit, streamed download,
-connect failure, timeout, tenant and system incoming rows, every visibility and
-capability gate, audited deletion and payload pruning.
+`examples/integration-walkthrough.rs` runs against a disposable database (`BILIBI_DISPOSABLE_INTEGRATION_DEMO=yes`, `DATABASE_URL`, after `bilibi-web migrate`: it installs the fixture, which needs the tables) with a local fixture server: retained/redacted preview, HTTP error, body limit, streamed download, connect failure, timeout, tenant and system incoming rows, every visibility and capability gate, audited deletion, payload pruning, AI Connect exchange operations and page-contract deletion.
 
 `examples/scorer-walkthrough.rs` uses a fresh disposable database and a fixture receiver on `127.0.0.1:18464`. Set `BILIBI_SCORER_FIXTURE_URL` to a public HTTPS URL that forwards the request to `/score` on that listener with its headers and body intact. The example also needs `BILIBI_SETTINGS_KEY`, `BILIBI_DISPOSABLE_SCORER_DEMO=yes` and `DATABASE_URL`. It checks the signed envelope at the receiver, invokes the Pick Lists owner's create operation as a granted automation principal, and reads the new value back. It also checks duplicate suppression, extra-field refusal, consent revocation while the receiver holds a valid reply, and payload-free receipts.
 

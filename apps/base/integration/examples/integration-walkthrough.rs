@@ -5,9 +5,10 @@
 //! HTTP error, body limit, stream, connect failure, timeout), records incoming
 //! calls for a tenant and for the tenantless system path, then reads them back
 //! through every visibility and capability gate, deletes one with audit and
-//! prunes an aged payload. It then checks row retention and the bounded list
-//! count (issue 541), and exits non-zero when one of those checks fails. Run
-//! against a freshly migrated database.
+//! prunes an aged payload. It then checks row retention, the bounded list
+//! count (issue 541), the AI Connect exchange operations and page-contract
+//! deletion, and exits non-zero when one of those checks fails. Run against a
+//! freshly migrated database.
 use axum::{
     http::{header, StatusCode},
     response::IntoResponse,
