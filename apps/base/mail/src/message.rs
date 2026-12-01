@@ -74,7 +74,8 @@ pub struct ListUnsubscribe {
 }
 #[derive(Clone)]
 pub struct Message {
-    pub to: Address,
+    /// Every `To` recipient, in header order; at least one is required.
+    pub to: Vec<Address>,
     pub subject: String,
     pub text: String,
     pub from: Option<Address>,
@@ -91,9 +92,10 @@ pub struct Message {
     pub extra_headers: Vec<(String, String)>,
 }
 impl Message {
+    /// A plain message to one `To` recipient; push more onto `to` when needed.
     pub fn text(to: Address, subject: impl Into<String>, body: impl Into<String>) -> Self {
         Self {
-            to,
+            to: vec![to],
             subject: subject.into(),
             text: body.into(),
             from: None,
@@ -154,7 +156,9 @@ pub(crate) fn render_parts(
     html: Option<&str>,
     logo: Option<(&str, &Attachment)>,
 ) -> Result<Rendered> {
-    let count = 1usize
+    let count = message
+        .to
+        .len()
         .saturating_add(message.cc.len())
         .saturating_add(message.bcc.len());
     let body_bytes = message.attachments.iter().fold(
@@ -166,6 +170,7 @@ pub(crate) fn render_parts(
         |sum, attachment| sum.saturating_add(attachment.bytes.len()),
     );
     if !header_value(&message.subject, 200)
+        || message.to.is_empty()
         || message.text.is_empty()
         || body_bytes > limits.max_message_bytes
         || count > limits.max_recipients
@@ -177,8 +182,10 @@ pub(crate) fn render_parts(
     let from = message.from.as_ref().unwrap_or(default_from);
     let mut builder = lettre::Message::builder()
         .from(from.mailbox()?)
-        .to(message.to.mailbox()?)
         .subject(&message.subject);
+    for address in &message.to {
+        builder = builder.to(address.mailbox()?);
+    }
     for address in &message.cc {
         builder = builder.cc(address.mailbox()?);
     }
@@ -292,7 +299,9 @@ pub(crate) fn render_parts(
         message_id: id,
         envelope: Envelope {
             from: from.email.clone(),
-            recipients: std::iter::once(&message.to)
+            recipients: message
+                .to
+                .iter()
                 .chain(&message.cc)
                 .chain(&message.bcc)
                 .map(|address| address.email.clone())
