@@ -106,13 +106,6 @@ fn id(input: &Value) -> bilibi_agent_api::Result<i64> {
         .filter(|id| *id > 0)
         .ok_or(Error::Invalid.into())
 }
-fn role_code(input: &Value) -> bilibi_agent_api::Result<String> {
-    let code = bilibi_agent_api::text_field(input, "role");
-    if code.trim().is_empty() || code.len() > 200 {
-        return Err(Error::Invalid.into());
-    }
-    Ok(code)
-}
 
 enum Read {
     Site,
@@ -290,7 +283,7 @@ impl Write {
                 })
             }
             Self::AccountRole(assigned) => {
-                let role = role_code(input)?;
+                let role = bilibi_agent_api::text_field(input, "role");
                 let change = checked(
                     access
                         .preview_account_role(client, scope, id(input)?, &role, *assigned)
@@ -391,7 +384,7 @@ impl WriteHandler for Write {
                         .map_err(found)?,
                 )?),
                 Self::AccountRole(assigned) => {
-                    let role = role_code(input)?;
+                    let role = bilibi_agent_api::text_field(input, "role");
                     let change = checked(
                         access
                             .set_account_role_in(tx, scope, id(input)?, &role, *assigned)
