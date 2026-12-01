@@ -160,7 +160,8 @@ impl Sweep {
         let mut cursor: Option<(String, i64)> = None;
         let mut company_today = HashMap::new();
 
-        for _ in 0..BATCHES {
+        let mut due_batches = 0;
+        loop {
             let (due_ids, full) = {
                 let client = db.get().await?;
                 let (cursor_date, cursor_id) = match &cursor {
@@ -212,6 +213,7 @@ impl Sweep {
             }
 
             if !due_ids.is_empty() {
+                due_batches += 1;
                 let client = db.get_mut().await?;
                 let mut tx = execution
                     .begin(&mut *client, "core.document.expiry")
@@ -278,7 +280,7 @@ impl Sweep {
                 db.release();
             }
 
-            if !full {
+            if !full || due_batches == BATCHES {
                 break;
             }
         }

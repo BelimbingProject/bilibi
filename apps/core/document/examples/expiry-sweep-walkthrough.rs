@@ -363,6 +363,7 @@ async fn main() -> Result<()> {
     );
     let scheduler = Scheduler::new(&pool, schedule.clone(), SchedulerConfig::default())?;
 
+    let sweep_started = Timestamp::now();
     let claim1 = {
         let client = db.get_mut().await?;
         schedule
@@ -373,6 +374,7 @@ async fn main() -> Result<()> {
     db.release();
     let t1_status = wait_for_occurrence(db, &scheduler, claim1.occurrence_id, 1).await?;
     let t2_status = wait_for_occurrence(db, &scheduler, claim1.occurrence_id, 2).await?;
+    let sweep_finished = Timestamp::now();
     if t1_status != "succeeded" || t2_status != "not_granted" {
         return Err(format!("unexpected fan-out outcomes: t1={t1_status}, t2={t2_status}").into());
     }
@@ -385,10 +387,22 @@ async fn main() -> Result<()> {
     if after_a.status != EXPIRED || after_a.version != doc_a.version + 1 {
         return Err(format!("Doc A should be expired: {after_a:?}").into());
     }
-    if after_b.status != ACTIVE || after_b.version != doc_b.version {
-        return Err(format!("Doc B in Niue should remain active: {after_b:?}").into());
+    let west_before = sweep_started.in_tz("Pacific/Niue")?.date();
+    let west_after = sweep_finished.in_tz("Pacific/Niue")?.date();
+    if !((after_b.status == ACTIVE && after_b.version == doc_b.version && west_before <= boundary)
+        || (after_b.status == EXPIRED
+            && after_b.version == doc_b.version + 1
+            && west_after > boundary))
+    {
+        return Err(format!("Doc B has an unexpected status or version: {after_b:?}").into());
     }
-    if after_c.status != "draft" || after_d.status != ACTIVE || after_e.status != ACTIVE {
+    let east_before = sweep_started.in_tz("Pacific/Kiritimati")?.date();
+    let east_after = sweep_finished.in_tz("Pacific/Kiritimati")?.date();
+    if after_c.status != "draft"
+        || !((after_d.status == ACTIVE && east_before <= tomorrow)
+            || (after_d.status == EXPIRED && east_after > tomorrow))
+        || after_e.status != ACTIVE
+    {
         return Err("Doc C/D or ungranted tenant 2 Doc E changed unexpectedly".into());
     }
     let label = {
@@ -431,9 +445,9 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
-    println!("ok   first sweep marked Doc A expired (Lapsed), skipped Niue/draft/future/ungranted tenant 2");
+    println!("ok   first sweep marked Doc A expired (Lapsed), respecting company dates and tenant grants");
 
-    // 5. Idempotent second run writes zero new document audit rows.
+    // 5. Idempotent second run writes no new audit row for Doc A.
     let claim2 = {
         let client = db.get_mut().await?;
         schedule
@@ -450,15 +464,15 @@ async fn main() -> Result<()> {
         .get()
         .await?
         .query_one(
-            "SELECT count(*) FROM base_audit_mutations WHERE tenant_id = 1 AND auditable_type = 'core.document.document' AND id > $1",
-            &[&max_audit_id],
+            "SELECT count(*) FROM base_audit_mutations WHERE tenant_id = 1 AND auditable_type = 'core.document.document' AND id > $1 AND auditable_id = $2",
+            &[&max_audit_id, &doc_a.id.to_string()],
         )
         .await?
         .get(0);
     if new_audits != 0 {
         return Err(format!("idempotent second run wrote {new_audits} audit row(s)").into());
     }
-    println!("ok   second sweep was idempotent (0 new audit mutations)");
+    println!("ok   second sweep did not expire Doc A again");
 
     // 6. Simulate missing `expired` pick-list row in tenant 2 and run_now_for_tenant.
     db.get()
