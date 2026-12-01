@@ -10,6 +10,7 @@
 //! outside the caller's transaction and outside mutation capture; manual
 //! deletion is an audited mutation. `web` is the API Exchanges list and
 //! detail (`/system/api-exchanges`).
+mod agent;
 mod contributions;
 mod destination;
 mod privacy;
@@ -21,6 +22,7 @@ mod scorer;
 mod transport;
 mod web;
 pub mod webhooks;
+pub use agent::{DELETE_EXCHANGE, GET_EXCHANGE, LIST_EXCHANGES, PAYLOAD_EXCHANGE};
 pub use contributions::{
     WebhookLimits, CONNECTOR_ALLOWED_DESTINATIONS, CONNECTOR_PRIVATE_NETWORKS, DELETE,
     EXCHANGE_RETENTION_DAYS, LIST, PAYLOAD, RETENTION_DAYS, WEBHOOK_SETTINGS,
@@ -33,7 +35,7 @@ pub use scorer::{
 pub use transport::{Failure, Outgoing, Reply, Streamed};
 
 use bilibi_authz::{authorize_key, SystemScope};
-use bilibi_database::{Change, Context, Error, MutationBoundary, Result};
+use bilibi_database::{Change, Context, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{Module, Service};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -740,8 +742,8 @@ impl Integration {
     /// Manual deletion is an actor's mutation and is audited; the audit row
     /// carries metadata only, never the retained payload.
     pub async fn delete(&self, client: &mut Client, scope: &Scope, id: &str) -> Result<()> {
+        authorize_key(&*client, scope, LIST).await?;
         authorize_key(&*client, scope, DELETE).await?;
-        let tenant = visible_tenant(&*client, scope).await?;
         let mut tx = self
             .boundary
             .begin(
@@ -749,34 +751,41 @@ impl Integration {
                 scope.mutation_context("integration.exchange.delete"),
             )
             .await?;
-        let id = id.to_string();
-        let deleted = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let row = sql
-                        .query_opt(
-                            &format!("DELETE FROM base_integration_exchanges WHERE public_id=$1 AND ($2::bigint IS NULL OR tenant_id=$2) RETURNING id,{SUMMARY}"),
-                            &[&id, &tenant],
-                        )
-                        .await?
-                        .ok_or(Error::NotFound)?;
-                    let summary = Summary::from_row(&row);
-                    let old = json!({
-                        "public_id": summary.id, "tenant_id": summary.tenant_id, "direction": summary.direction,
-                        "system": summary.system, "operation": summary.operation, "method": summary.method,
-                        "host": summary.host, "response_status": summary.response_status, "outcome": summary.outcome,
-                    });
-                    Ok(((), vec![Change { kind: KIND.into(), id: row.get("id"), old, new: json!({}) }]))
-                })
-            })
-            .await;
-        match deleted {
-            Ok(()) => tx.commit().await,
+        match self.delete_in_tx(&mut tx, scope, id).await {
+            Ok(_) => tx.commit().await,
             Err(error) => {
                 tx.rollback().await?;
                 Err(error)
             }
         }
+    }
+
+    pub(crate) async fn delete_in_tx(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        id: &str,
+    ) -> Result<Summary> {
+        authorize_key(tx.sql(), scope, LIST).await?;
+        authorize_key(tx.sql(), scope, DELETE).await?;
+        let tenant = visible_tenant(tx.sql(), scope).await?;
+        let id = id.to_string();
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let row = sql
+                    .query_opt(&format!("DELETE FROM base_integration_exchanges WHERE public_id=$1 AND ($2::bigint IS NULL OR tenant_id=$2) RETURNING id,{SUMMARY}"), &[&id, &tenant])
+                    .await?
+                    .ok_or(Error::NotFound)?;
+                let summary = Summary::from_row(&row);
+                let old = json!({
+                    "public_id": summary.id, "tenant_id": summary.tenant_id, "direction": summary.direction,
+                    "system": summary.system, "operation": summary.operation, "method": summary.method,
+                    "host": summary.host, "response_status": summary.response_status, "outcome": summary.outcome,
+                });
+                Ok((summary, vec![Change { kind: KIND.into(), id: row.get("id"), old, new: json!({}) }]))
+            })
+        })
+        .await
     }
 
     /// Clears retained previews older than `days` before `now`, keeping the
@@ -1002,13 +1011,3 @@ bilibi_menu::contribute!(
     .requires(bilibi_menu::Requirement::Capability(LIST))
     .order(45)
 );
-
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
-inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/integration.pages", bilibi_module_registry::Provenance { module: "base/integration", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service: "base/integration.pages",
-    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["delete"],
-        reason: "ADR 01 follow-up: API exchange deletion.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
-}) }

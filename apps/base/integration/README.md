@@ -138,13 +138,15 @@ on read (`redaction::inspect_stored`).
 
 `list`, `get`, `payload` and `delete` take the session scope and authorize on
 every call: `admin.system.outbound-exchange.list`, `.payload.view` (with list)
-and `.delete`. These are tenant capabilities; Auditor and System Viewer get
+and `.delete` (with list). These are tenant capabilities; Auditor and System Viewer get
 list only. A tenant sees its own rows; only the platform operator scope widens
 to all tenants and system rows, and it never bypasses the capability. `list`
 takes a `Filter` (direction, outcome, one search across host/path/operation,
 status, user and agent ids, exact status, actor, UTC `since` and exclusive
 `until`) and page sizes 25/50/100/300. Deletion is an audited mutation
 (`base/integration.exchange`) carrying metadata only.
+
+AI Connect shares the same paths through `base.integration.exchange.list`, `base.integration.exchange.get`, `base.integration.exchange.payload`, and `base.integration.exchange.delete` (`Pending::None` on `base/integration.pages` for `/system/api-exchanges/{id}` deletion).
 
 `list` never counts or skips the whole log. It counts a filter's rows up to `LIST_CAP` (10,000); past that `Page::more` is set and the pager reads "of 10000+ results" (`PageCounts::or_more`). Pages stop at the cap, so the skip is bounded too: older rows are reached by narrowing the period or the search. A tenant's read is an equality on `tenant_id`, which the timeline index serves; only the operator's every-tenant read names no tenant.
 
