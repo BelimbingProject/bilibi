@@ -14,8 +14,8 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    BuiltinColumn, Card, CopyTextButton, FlexRow, FlexTable, Header, Html, ListColumns,
-    StatusbarCopy, StatusbarTag, TableEmpty,
+    BuiltinColumn, Card, FlexRow, FlexTable, Header, Html, ListColumns, StatusbarCopy,
+    StatusbarTag, TableEmpty,
 };
 use futures_util::FutureExt;
 use std::{collections::HashMap, sync::Arc};
@@ -83,19 +83,11 @@ pub(crate) fn providers(
 }
 fn copy_payload(
     rows: &[Row],
+    errors: i64,
+    warnings: i64,
     unavailable: bool,
     display: &bilibi_datetime::DisplayContext,
 ) -> Result<String> {
-    let errors: i64 = rows
-        .iter()
-        .filter(|r| r.severity == "error")
-        .map(|r| r.count)
-        .sum();
-    let warnings: i64 = rows
-        .iter()
-        .filter(|r| r.severity == "warning")
-        .map(|r| r.count)
-        .sum();
     let mut lines = vec![
         "Bilibi server diagnostics".to_owned(),
         format!(
@@ -108,14 +100,6 @@ fn copy_payload(
     ];
     if unavailable {
         lines.push("Availability: partial (some diagnostic providers could not be loaded)".into());
-    }
-    if rows.is_empty() {
-        lines.push(if unavailable {
-            "No diagnostic groups were loaded.".into()
-        } else {
-            "No diagnostics have been recorded.".into()
-        });
-        return Ok(lines.join("\n"));
     }
     lines.push(String::new());
     for (index, row) in rows.iter().take(ROW_LIMIT).enumerate() {
@@ -178,11 +162,6 @@ fn panel(
         format!("{count} {word}{}", if count == 1 { "" } else { "s" })
     };
     let visible = unavailable || !rows.is_empty();
-    let payload = if visible {
-        copy_payload(&rows, unavailable, display)?
-    } else {
-        String::new()
-    };
     let tag = Html::render(&StatusbarTag {
         id: "app-diagnostics-tag",
         label: &label,
@@ -192,37 +171,17 @@ fn panel(
         quiet: false,
     })
     .map_err(|_| Error::Internal)?;
-    let actions = if visible {
+    let actions = if rows.is_empty() {
+        Html::EMPTY
+    } else {
+        let payload = copy_payload(&rows, errors, warnings, unavailable, display)?;
         Html::render(&StatusbarCopy {
             id: "app-diagnostics-copy",
             text: &payload,
             label: "Copy",
         })
         .map_err(|_| Error::Internal)?
-    } else {
-        Html::EMPTY
     };
-    let mut footer = if visible {
-        Html::render(&CopyTextButton {
-            id: "app-diagnostics-panel-copy",
-            text: &payload,
-            label: "Copy",
-        })
-        .map_err(|_| Error::Internal)?
-    } else {
-        Html::EMPTY
-    };
-    footer.push(
-        &Html::render(&bilibi_ui::ActionLink {
-            id: "app-diagnostics-all",
-            icon: "",
-            title: "Open diagnostics",
-            href: PATH,
-            method: "",
-            body: Html::text("All diagnostics"),
-        })
-        .map_err(|_| Error::Internal)?,
-    );
     let mut body = availability(unavailable, "")?;
     for (index, row) in rows.into_iter().take(ROW_LIMIT).enumerate() {
         let at = jiff::Timestamp::try_from(row.last_seen).map_err(|_| Error::Internal)?;
@@ -255,6 +214,17 @@ fn panel(
             .map_err(|_| Error::Internal)?,
         );
     }
+    body.push(
+        &Html::render(&bilibi_ui::ActionLink {
+            id: "app-diagnostics-all",
+            icon: "",
+            title: "Open diagnostics",
+            href: PATH,
+            method: "",
+            body: Html::text("All diagnostics"),
+        })
+        .map_err(|_| Error::Internal)?,
+    );
     Ok(Html::render(&bilibi_ui::StatusbarPanel {
         id: "app-diagnostics",
         panel_id: "app-diagnostics-panel",
@@ -264,7 +234,6 @@ fn panel(
         tag,
         actions,
         body,
-        footer,
     })
     .map_err(|_| Error::Internal)?
     .to_string())
@@ -323,21 +292,9 @@ impl State {
         if self.panel {
             return panel(rows, unavailable, &display);
         }
-        let actions = if unavailable || !rows.is_empty() {
-            let payload = copy_payload(&rows, unavailable, &display)?;
-            Html::render(&CopyTextButton {
-                id: "diagnostics-copy",
-                text: &payload,
-                label: "Copy",
-            })
-            .map_err(|_| Error::Internal)?
-        } else {
-            Html::EMPTY
-        };
         let mut body = Html::render(&Header {
             title: Html::text("Diagnostics"),
             subtitle: DESCRIPTION,
-            actions,
             ..Header::default()
         })
         .map_err(|_| Error::Internal)?;
