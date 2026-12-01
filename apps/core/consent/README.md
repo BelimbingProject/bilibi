@@ -69,6 +69,10 @@ All tables carry `tenant_id` and `company_id`. A subject is either one Core pers
 - The privacy locate's address match (an email exactly, a phone's digits anywhere) and the Suppressions search (part of an address) read indexes, so neither scans a whole table. The digits and search indexes are `pg_trgm` trigram indexes ([ADR 29](../../../docs/architecture/decisions/29-pg-trgm-is-allowed.md)).
 - Runtime proof of both sections: `cargo run -p bilibi-consent --example search-retention-proof --locked` (`seed` first, `BILIBI_DISPOSABLE_CONSENT_DEMO=yes`) on a disposable database.
 
+## Customer portal proof
+
+- Runtime proof of the `portal_*` door: `cargo run -p bilibi-consent --example portal-consent-walkthrough --locked` (`BILIBI_CONSENT_PORTAL_DEMO=disposable`) on a disposable database, or `scripts/run-walkthroughs.sh consent-portal`.
+
 ## Eligibility order
 
 `check` stops at the first refusal:
@@ -88,7 +92,7 @@ All tables carry `tenant_id` and `company_id`. A subject is either one Core pers
 
 ## Facade
 
-The crate root exports `Consent`, its inputs and its result types. Every method takes a sealed `Scope` and rechecks access.
+The crate root exports `Consent`, its inputs and its result types. Every method takes a sealed `Scope` (the `portal_*` methods a sealed `PortalScope`) and rechecks access.
 
 | Method | Purpose |
 | --- | --- |
@@ -103,6 +107,8 @@ The crate root exports `Consent`, its inputs and its result types. Every method 
 | `for_person`, `history` | Read current standing and evidence for one company and person |
 | `suppressions` | Read the company suppression list (`core.consent.suppressions.view`) |
 | `suppressions_on` | `suppressions` on the caller's connection or transaction, for a sender checking them in its dispatch transaction; same access rule and answer |
+| `portal_for_person`, `portal_history`, `portal_purposes` | With `core.consent.portal.manage`, customers can read active purposes, their current decisions and the default, and their decision history for the primary sending company. Each decision shows the purpose, channel, version, choice, time, source, and capture method. |
+| `portal_record_in` | Customer-scoped `PortalScope` write in the caller's `MutationTransaction` (`PortalScope::mutation_context`), recording the customer's own per-purpose, per-channel decision against the tenant's primary sending company with `Source::Portal`, `Capture::Web`, the fixed evidence "given through the portal" and `actor_role = customer` (`core.consent.portal.manage`); it locks the customer's account and re-proves it before the insert, so a revoked customer records nothing |
 
 The public capability keys:
 
@@ -113,6 +119,7 @@ The public capability keys:
 | `core.consent.check` | `check`, `check_many` and `suppress` | Yes | Yes |
 | `core.consent.suppressions.view` | The Suppressions page under Administration: `suppressions`, `suppressions_on` | Yes | No |
 | `core.consent.manage` | Lifting a suppression, on the panel or the page, and the Consent setting | Yes | No |
+| `core.consent.portal.manage` | Customer portal door (`portal_for_person`, `portal_history`, `portal_purposes`, `portal_record_in`); portal audience, extended onto `portal_customer` | No | No |
 
 ## Codes
 
