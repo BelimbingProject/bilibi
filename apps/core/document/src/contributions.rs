@@ -58,8 +58,7 @@ pub const MAX_UPLOAD_BYTES: &str = "core.document.max_upload_bytes";
 pub const ALLOWED_TYPES: &str = "core.document.allowed_types";
 /// Minimum number of days to keep each newly attached private revision.
 pub const RETENTION_DAYS: &str = "core.document.retention_days";
-/// Whether a document with an expiry date anchors file retention to `expires_on`
-/// (`expires_on + retention_days`) rather than attachment time.
+/// Tenant setting that enables expiry-based file retention.
 pub const RETENTION_FROM_EXPIRY: &str = "core.document.retention_from_expiry";
 
 macro_rules! provenance {

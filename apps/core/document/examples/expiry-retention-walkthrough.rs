@@ -18,7 +18,7 @@ use bilibi_database::Db;
 use bilibi_datetime::TIMEZONE_KEY;
 use bilibi_document::{
     Documents, Draft, Filter, MergeSource, Patch, Reference, RevisionInput, ScanStatus, Source,
-    Upload, WriteError, RETENTION_DAYS, RETENTION_FROM_EXPIRY, SERVICE,
+    Upload, WriteError, EXPIRED, RETENTION_DAYS, RETENTION_FROM_EXPIRY, SERVICE,
 };
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_party_ids::OrganisationId;
@@ -195,14 +195,16 @@ async fn poll_past_retention(
             .review(db.get_mut().await?, &h.scope, item.key(), true)
             .await?;
     }
-    h.app
-        .services
-        .get::<Grants>("base/authz.grants")?
+    let grants = h.app.services.get::<Grants>("base/authz.grants")?;
+    grants
+        .set_system(db, &h.scope, schedule::PRINCIPAL, schedule::EXECUTE, Some(true))
+        .await?;
+    grants
         .set_system(
             db,
             &h.scope,
             schedule::PRINCIPAL,
-            schedule::EXECUTE,
+            bilibi_tenancy::LIST,
             Some(true),
         )
         .await?;
@@ -1036,12 +1038,13 @@ async fn main() -> Result<()> {
         .await?
         .get(0);
     h.check(
-        natural.version == doc_past.version
+        natural.status == EXPIRED
+            && natural.version == doc_past.version + 1
             && natural.deleting_at.is_none()
             && natural_file.bytes == b"already expired"
             && natural_retention == (r_past, e_past)
             && no_delete_queued,
-        "the scheduler leaves the naturally elapsed file and document intact without queuing a delete",
+        "the expiry sweep marks the naturally elapsed document expired, keeps its file readable and queues no delete",
     );
     h.check(
         due.retention_due_at.contains_key(&doc2.id)
