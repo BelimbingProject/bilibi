@@ -1,5 +1,5 @@
 -- Bilibi has no production data yet. Replace the former timed auto-save
--- switch with one durable, role-capped permission and discard old requests.
+-- switch with one durable per-connection permission and discard old requests.
 DELETE FROM core_agent_confirmations;
 
 ALTER TABLE core_agent_connections

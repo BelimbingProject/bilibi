@@ -18,7 +18,9 @@ Each live AI Connect app has one permission level:
 
 Actions that always need 2FA still ask for it. The third level does not bypass an operation's ordinary browser 2FA policy.
 
-New connections start at **Ask before saving**. Switching the app to another tenant or returning home resets it to that level. Switching the app off, transferring it to another browser session or revoking it also resets the level and cancels pending confirmations.
+New connections start at **Ask before saving**. Switching the app to another tenant or returning it home resets it to that level and cancels pending confirmations. Revoking a connection also resets the level and cancels pending confirmations.
+
+Switching the app off, an expired browser session or temporarily unavailable membership stops the AI from acting but preserves the stored level. The person can still see and lower that level. If the same connection becomes available again before a return-home reset, the stored level applies unless the person lowered it. Switching the app off or transferring it to another browser session cancels pending confirmations; a pending, unexpired confirmation checked after its session expires, or submitted while its working membership is unavailable, is cancelled. An agent request made while the working tenant is unavailable returns the connection home and resets the level to **Ask before saving**.
 
 Raising a level always needs the person's fresh 2FA code on Bilibi's `/ai/confirm/{id}` page. Lowering a level needs no 2FA. A person can change the level on `/settings/ai-connections` or in the status-bar AI panel. The AI can request the same change through `core.agent.permission.set`; a raise returns the short-lived confirmation link and the AI waits with `core.agent.confirm.status`. The code is entered only in Bilibi, never in chat. The confirmation locks and rechecks the connection, live browser-session switch, working tenant and requested level before spending the code.
 
@@ -45,5 +47,5 @@ The same `/ai/confirm/{id}` pattern serves an ordinary `step_up_required` refusa
 
 - People can begin with a review for each write and raise trust as they become comfortable.
 - Trusted onboarding and bulk work can run in bounded plan-and-commit groups without review cards.
-- The status bar and AI Connect page show the effective level per app, and Audit preserves the level used for every direct write.
+- The status bar and AI Connect page show the stored level and whether the app is available, and Audit preserves the level used for every direct write.
 - Operating contracts are in [Agent API](../../../apps/base/agent_api/README.md), [Core Agent](../../../apps/core/agent/README.md), [Step-up](../../../apps/base/step_up/README.md) and [Audit](../../../apps/base/audit/README.md).
