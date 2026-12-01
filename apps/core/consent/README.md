@@ -103,6 +103,8 @@ The crate root exports `Consent`, its inputs and its result types. Every method 
 | `for_person`, `history` | Read current standing and evidence for one company and person |
 | `suppressions` | Read the company suppression list (`core.consent.suppressions.view`) |
 | `suppressions_on` | `suppressions` on the caller's connection or transaction, for a sender checking them in its dispatch transaction; same access rule and answer |
+| `portal_for_person`, `portal_history`, `portal_purposes` | Customer-scoped `PortalScope` reads of the signed-in customer's own standing, history, and active purposes under the tenant's primary sending company (`core.consent.portal.manage`) |
+| `portal_record_in` | Customer-scoped `PortalScope` write in the caller's `MutationTransaction` (`PortalScope::mutation_context`), recording the customer's own per-purpose, per-channel decision against the tenant's primary sending company with `Source::Portal`, `Capture::Web`, and `actor_role = customer` (`core.consent.portal.manage`) |
 
 The public capability keys:
 
@@ -113,6 +115,7 @@ The public capability keys:
 | `core.consent.check` | `check`, `check_many` and `suppress` | Yes | Yes |
 | `core.consent.suppressions.view` | The Suppressions page under Administration: `suppressions`, `suppressions_on` | Yes | No |
 | `core.consent.manage` | Lifting a suppression, on the panel or the page, and the Consent setting | Yes | No |
+| `core.consent.portal.manage` | Customer portal door (`portal_for_person`, `portal_history`, `portal_purposes`, `portal_record_in`); portal audience, extended onto `portal_customer` | No | No |
 
 ## Codes
 

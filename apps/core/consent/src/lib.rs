@@ -5,6 +5,7 @@
 mod agent_operations;
 mod contributions;
 mod model;
+mod portal;
 mod privacy;
 mod retention;
 mod store;
@@ -19,13 +20,14 @@ use bilibi_tenancy::{Authentication, OrganisationDirectory, ReadClient, Scope};
 use std::sync::Arc;
 
 pub use contributions::{
-    CHECK, DEFAULT_NEW_ADDRESS, MANAGE, PURPOSES, RECORD, SUPPRESSIONS_VIEW, VIEW,
+    CHECK, DEFAULT_NEW_ADDRESS, MANAGE, PORTAL_MANAGE, PURPOSES, RECORD, SUPPRESSIONS_VIEW, VIEW,
 };
 pub use model::{
     normalise, Answer, Batch, Capture, Channel, Contact, DecisionInput, FieldError, NewAddress,
     Question, Reason, Recipient, Refusal, Source, SuppressionInput, ADDRESS_MAX, BATCH_MAX,
     EVIDENCE_MAX, KEY_MAX, LIFT_REASON_MAX,
 };
+pub use portal::PortalDecisionInput;
 
 pub const MODULE: &str = "core/consent";
 pub const SERVICE: &str = "core/consent.consent";
