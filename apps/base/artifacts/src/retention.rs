@@ -29,6 +29,11 @@ impl Retention {
             reason: None,
         }
     }
+    /// Latest deadline the retention API accepts at the given instant.
+    pub fn latest_deadline(now: SystemTime) -> SystemTime {
+        now + MAX_HORIZON
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         future(self.retain_until)?;
         reason(self.reason.as_deref())
@@ -36,7 +41,7 @@ impl Retention {
 }
 fn future(time: SystemTime) -> Result<()> {
     let now = SystemTime::now();
-    if time > now && time <= now + MAX_HORIZON {
+    if time > now && time <= Retention::latest_deadline(now) {
         Ok(())
     } else {
         Err(Error::InvalidRetention)
