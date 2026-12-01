@@ -85,6 +85,17 @@ impl Definition {
         }
     }
 
+    /// Delegate viewing and editing of this company-scoped setting to staff
+    /// who hold `capability` for the target company, without requiring
+    /// `base.settings.global.manage`.
+    pub const fn manage_capability(self, capability: &'static str) -> Setting {
+        Setting::Delegated {
+            definition: self,
+            principal_read: None,
+            manage_capability: capability,
+        }
+    }
+
     pub fn validate(&self, value: &Value) -> std::result::Result<(), &'static str> {
         let typed = if value.is_null() {
             self.nullable
@@ -134,16 +145,86 @@ pub enum Setting {
         definition: Definition,
         capability: &'static str,
     },
+    /// Construct through [`Definition::manage_capability`] or [`Setting::with_manage_capability`].
+    Delegated {
+        definition: Definition,
+        principal_read: Option<&'static str>,
+        manage_capability: &'static str,
+    },
     RuntimeClaim,
 }
 impl Setting {
+    /// Set the capability checked when a named system principal reads a stored
+    /// encrypted value through Settings.
+    pub const fn principal_read(self, capability: &'static str) -> Self {
+        match self {
+            Self::Definition(definition) | Self::PrincipalReadable { definition, .. } => {
+                Self::PrincipalReadable {
+                    definition,
+                    capability,
+                }
+            }
+            Self::Delegated {
+                definition,
+                manage_capability,
+                ..
+            } => Self::Delegated {
+                definition,
+                principal_read: Some(capability),
+                manage_capability,
+            },
+            Self::RuntimeClaim => panic!("RuntimeClaim has no definition"),
+        }
+    }
+
+    /// Delegate viewing and editing of this company-scoped setting to staff
+    /// who hold `capability` for the target company.
+    pub const fn with_manage_capability(self, capability: &'static str) -> Self {
+        match self {
+            Self::Definition(definition) => Self::Delegated {
+                definition,
+                principal_read: None,
+                manage_capability: capability,
+            },
+            Self::PrincipalReadable {
+                definition,
+                capability: principal_read,
+            } => Self::Delegated {
+                definition,
+                principal_read: Some(principal_read),
+                manage_capability: capability,
+            },
+            Self::Delegated {
+                definition,
+                principal_read,
+                ..
+            } => Self::Delegated {
+                definition,
+                principal_read,
+                manage_capability: capability,
+            },
+            Self::RuntimeClaim => panic!("RuntimeClaim has no definition"),
+        }
+    }
+
     /// The declared definition, when this is not a runtime claim.
     pub fn definition(&self) -> Option<&Definition> {
         match self {
-            Self::Definition(definition) | Self::PrincipalReadable { definition, .. } => {
-                Some(definition)
-            }
+            Self::Definition(definition)
+            | Self::PrincipalReadable { definition, .. }
+            | Self::Delegated { definition, .. } => Some(definition),
             Self::RuntimeClaim => None,
+        }
+    }
+
+    /// Capability that lets company administrators manage this setting for a
+    /// company they can work in, without `base.settings.global.manage`.
+    pub const fn manage_capability(&self) -> Option<&'static str> {
+        match self {
+            Self::Delegated {
+                manage_capability, ..
+            } => Some(manage_capability),
+            Self::Definition(_) | Self::PrincipalReadable { .. } | Self::RuntimeClaim => None,
         }
     }
 
@@ -152,8 +233,17 @@ impl Setting {
     /// capability rule for compatibility.
     pub fn principal_read_capability(&self) -> Option<&'static str> {
         match self {
-            Self::PrincipalReadable { capability, .. } => Some(capability),
-            Self::Definition(definition) => definition
+            Self::PrincipalReadable { capability, .. }
+            | Self::Delegated {
+                principal_read: Some(capability),
+                ..
+            } => Some(capability),
+            Self::Definition(definition)
+            | Self::Delegated {
+                definition,
+                principal_read: None,
+                ..
+            } => definition
                 .editor
                 .as_ref()
                 .and_then(|editor| editor.capability),
@@ -172,6 +262,7 @@ pub struct Definitions {
     entries: BTreeMap<&'static str, OwnedSetting>,
     constraints: Vec<&'static Constraint>,
     tenant_admin: BTreeSet<&'static str>,
+    company_delegated: BTreeSet<&'static str>,
 }
 impl Definitions {
     pub fn from_catalog(catalog: &Catalog) -> bilibi_module_registry::Result<Self> {
@@ -302,12 +393,30 @@ impl Definitions {
                 if d.validator.as_ref().is_some_and(|v| v.message.is_empty()) {
                     return Err(fail("validator must have a message"));
                 }
-                if matches!(setting, Setting::PrincipalReadable { capability, .. }
-                    if !d.encrypted || capability.is_empty())
-                {
+                if matches!(
+                    setting,
+                    Setting::PrincipalReadable { capability, .. }
+                        | Setting::Delegated {
+                            principal_read: Some(capability),
+                            ..
+                        }
+                        if !d.encrypted || capability.is_empty()
+                ) {
                     return Err(fail(
                         "principal read capability must be nonempty and belongs only on an encrypted definition",
                     ));
+                }
+                if let Some(capability) = setting.manage_capability() {
+                    if capability.is_empty()
+                        || entry.id.contains('*')
+                        || !d.scopes.contains(&ScopeKind::Company)
+                        || d.editor.is_none()
+                    {
+                        return Err(fail(
+                            "manage capability must be nonempty and belongs only on an exact, company-scoped editable definition",
+                        ));
+                    }
+                    result.company_delegated.insert(entry.id);
                 }
                 d.validate(&(d.default)()).map_err(fail)?;
             }
@@ -333,6 +442,24 @@ impl Definitions {
     }
     pub fn is_tenant_admin(&self, key: &str) -> bool {
         self.tenant_admin.contains(key)
+    }
+    /// Exact company-scoped settings their owners delegated through `manage_capability`.
+    pub fn company_delegated(&self) -> impl Iterator<Item = &OwnedSetting> {
+        self.company_delegated
+            .iter()
+            .filter_map(|key| self.entries.get(key))
+    }
+    /// Declared `manage_capability` on an exact company-scoped setting, if any.
+    pub fn company_manage_capability(&self, key: &str) -> Option<&'static str> {
+        self.entries
+            .get(key)
+            .and_then(|owned| owned.setting.manage_capability())
+    }
+    /// Distinct capabilities that delegate company-scoped settings.
+    pub fn delegated_capabilities(&self) -> BTreeSet<&'static str> {
+        self.company_delegated()
+            .filter_map(|owned| owned.setting.manage_capability())
+            .collect()
     }
     pub fn lookup(&self, key: &str) -> bilibi_database::Result<&OwnedSetting> {
         if !valid_key(key) || key.contains('*') {

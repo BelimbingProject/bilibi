@@ -24,18 +24,25 @@ pub async fn effective_capabilities(
 /// that supports reach only where the operator reaches all of it, with the
 /// viewed account's reach, as `decide` rules it.
 pub async fn effective_grants(client: &impl GenericClient, scope: &Scope) -> Result<Effective> {
+    effective_grants_in_company(client, scope, scope.current_company().map(|id| id.get())).await
+}
+
+/// [`effective_grants`] evaluated in one explicit company (`None` for
+/// tenant-wide grants only), including impersonator intersection in that
+/// company. The record owner still proves its desk and target on each access.
+pub async fn effective_grants_in_company(
+    client: &impl GenericClient,
+    scope: &Scope,
+    company: Option<i64>,
+) -> Result<Effective> {
     if let Some(principal) = scope.principal() {
         return effective_system(client, scope.tenant(), principal).await;
     }
-    let mut effective = effective_capabilities_of(client, scope, scope.user()).await?;
+    let mut effective =
+        effective_capabilities_in_company(client, scope, scope.user(), company).await?;
     if let Some(impersonator) = scope.impersonator() {
-        let operator = effective_capabilities_in_company(
-            client,
-            scope,
-            impersonator.user(),
-            scope.current_company().map(|id| id.get()),
-        )
-        .await?;
+        let operator =
+            effective_capabilities_in_company(client, scope, impersonator.user(), company).await?;
         // `reach_of` is `All` for a held key without reach, so this is the
         // intersection, minus keys the operator reaches only partly.
         effective

@@ -337,7 +337,7 @@ function editedInput(schema,input,changes) {
   return next;
 }
 function newRow(input={},operation=state.data.operation) {
-  if(operation.key==='base.settings_editor.tenant.set'&&
+  if((operation.key==='base.settings_editor.tenant.set'||operation.key==='base.settings_editor.company.set')&&
       (!Array.isArray(operation.input.properties.key.enum)||
        operation.input.properties.value['x-bilibi-review-requires-choice']!=='key')) {
     throw new Error('Reopen this review to load the available setting keys.');
