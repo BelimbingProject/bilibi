@@ -6,14 +6,17 @@ mod inspector;
 mod installation_editor;
 mod instance;
 mod instance_editor;
-pub use instance_editor::{InstanceSettings, Instances, SERVICE};
+pub use installation_editor::{CHANGE as INSTALLATION_CHANGE, VIEW as INSTALLATION_VIEW};
+pub use instance_editor::{
+    InstanceSettings, Instances, CHANGE_ROLE as INSTANCE_ROLE_CHANGE, SERVICE,
+};
 mod localization;
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_locale::Locales;
 use bilibi_module_registry::{
-    contributions::{Access, Method, Route, ROUTES},
+    contributions::{Route, ROUTES},
     Catalog, Contribution, Module, Provenance, Service,
 };
 use bilibi_perf::Recorder;
@@ -22,7 +25,7 @@ use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     Html,
 };
-use std::sync::Arc;
+use std::{future::Future, pin::Pin, sync::Arc};
 
 pub use instance::{
     valid_instance_name, Colour, InstallationMode, Instance, Role, INSTALLATION_MODE_KEY,
@@ -33,9 +36,28 @@ pub const INFO_VIEW: &str = "admin.system.info.view";
 pub const MENU_VIEW: &str = "admin.system.menu-inspector.view";
 pub const LOCALIZATION_MANAGE: &str = "admin.system.localization.manage";
 
+pub const LOCALE_SET: &str = "base.system_agent.locale.set";
+pub const INSTANCE_SAVE: &str = "base.system_agent.instance.save";
+pub const INSTALLATION_MODE_SET: &str = "base.system_agent.installation_mode.set";
+
+pub type SystemWrite<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+
+/// Page write seam implemented by `base/system_agent` so `base/system` pages
+/// execute through `PageContracts` while staying below `base/agent_api`.
+pub trait SystemWriter: Send + Sync {
+    fn submit<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        credential: &'a str,
+        event: &'a str,
+        contract: &'static str,
+        input: serde_json::Value,
+    ) -> SystemWrite<'a>;
+}
+
 #[derive(Clone)]
-struct Pages {
-    boundary: Arc<MutationBoundary>,
+pub struct SystemPages {
     locales: Arc<Locales>,
     perf: Arc<Recorder>,
     menu: Arc<bilibi_menu::Menu>,
@@ -44,8 +66,38 @@ struct Pages {
     tables: database_tables::DatabaseTables,
     instances: Arc<Instances>,
     mailer: Arc<bilibi_mail::Mailer>,
+    writer: Arc<dyn SystemWriter>,
 }
-impl Pages {
+impl SystemPages {
+    pub fn new(
+        instances: Arc<Instances>,
+        mailer: Arc<bilibi_mail::Mailer>,
+        locales: Arc<Locales>,
+        perf: Arc<Recorder>,
+        catalog: &Catalog,
+        modules: &[&'static Module],
+        writer: Arc<dyn SystemWriter>,
+    ) -> bilibi_module_registry::Result<Self> {
+        let mut names: Vec<_> = modules.iter().map(|m| m.id).collect();
+        names.sort();
+        Ok(Self {
+            instances,
+            mailer,
+            locales,
+            perf,
+            menu: Arc::new(bilibi_menu::Menu::from_catalog(catalog)?),
+            routes: Arc::new(
+                catalog
+                    .entries::<Route>(ROUTES)?
+                    .iter()
+                    .map(|e| e.get::<Route>())
+                    .collect::<bilibi_module_registry::Result<_>>()?,
+            ),
+            modules: Arc::new(names),
+            tables: database_tables::DatabaseTables::new(modules),
+            writer,
+        })
+    }
     async fn authorize(&self, db: &Db, scope: &Scope, capability: &str) -> Result<()> {
         let client = db.get().await?;
         bilibi_authz::authorize_operator(&**client, scope, capability).await?;
@@ -100,7 +152,7 @@ async fn action_gate(
     Ok(render(gate)?.to_string())
 }
 
-impl Page<Scope, Error> for Pages {
+impl Page<Scope, Error> for SystemPages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "instance" => instance_editor::DESCRIPTION,
@@ -230,19 +282,6 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/system", provenance!(),
     roles: &[RoleDefinition { code: "system_viewer", name: "System Viewer", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[INFO_VIEW, MENU_VIEW] }],
     system_principals: &[],
 }) }
-macro_rules! page {
-    ($operation:literal, $path:literal, $capability:expr) => {
-        inventory::submit! { Contribution::new(ROUTES, concat!("base/system.", $operation), provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
-            method: Method::Get, path: $path, service: "base/system.pages", operation: $operation,
-            access: Access::OperatorCapability($capability), framed: true,
-        }) }
-    };
-}
-inventory::submit! { Contribution::new(ROUTES, "base/system.instance", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant, method: Method::Get, path: "/system/instance", service: "base/system.pages", operation: "instance", access: Access::OperatorCapability(INSTANCE_MANAGE), framed: true }) }
-inventory::submit! { Contribution::new(ROUTES, "base/system.installation", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant, method: Method::Get, path: "/system/installation", service: "base/system.pages", operation: "installation", access: Access::StepUp { operation: installation_editor::VIEW, inner: &Access::Owner }, framed: true }) }
-page!("info", "/system/info", INFO_VIEW);
-page!("localization", "/system/localization", LOCALIZATION_MANAGE);
-page!("inspector", "/system/menu-inspector", MENU_VIEW);
 // The installation owner only: no capability or grant opens these pages.
 // Opening them is a Base Step-up operation on the installation floor: outside
 // development the host asks for a holding check before the page renders.
@@ -252,16 +291,6 @@ bilibi_step_up::declare!(
     bilibi_step_up::Operation::new(DATABASE_TABLES_STEP_UP, "Open the database tables pages")
         .floor()
 );
-macro_rules! owner_page {
-    ($operation:literal, $path:literal) => {
-        inventory::submit! { Contribution::new(ROUTES, concat!("base/system.", $operation), provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
-            method: Method::Get, path: $path, service: "base/system.pages", operation: $operation,
-            access: Access::StepUp { operation: DATABASE_TABLES_STEP_UP, inner: &Access::Owner }, framed: true,
-        }) }
-    };
-}
-owner_page!("tables", "/system/database-tables");
-owner_page!("table", "/system/database-tables/{table}");
 bilibi_menu::contribute!(
     "base/system",
     bilibi_menu::MenuItem::page(
@@ -332,33 +361,6 @@ inventory::submit! {
             });
             instances.step_up.bind_enforcement(Arc::new(instance_editor::EnforcementPolicy { settings: instances.settings.clone() }))?;
             Ok(instances)
-        } },
-        Service { id: "base/system.pages", factory: |services| {
-            let modules = bilibi_module_registry::discover()?;
-            let catalog = Catalog::discover(&modules)?;
-            Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(Pages {
-                instances: services.get(SERVICE)?,
-                mailer: services.get(bilibi_mail::SERVICE)?,
-                boundary: services.get("base/database.mutations")?,
-                locales: services.get("base/locale.locales")?,
-                perf: services.get("base/perf.recorder")?,
-                menu: Arc::new(bilibi_menu::Menu::from_catalog(&catalog)?),
-                routes: Arc::new(catalog.entries::<Route>(ROUTES)?.iter().map(|e| e.get::<Route>()).collect::<bilibi_module_registry::Result<_>>()?),
-                modules: Arc::new({ let mut names: Vec<_> = modules.iter().map(|m| m.id).collect(); names.sort(); names }),
-                tables: database_tables::DatabaseTables::new(
-                    &modules,
-                ),
-            }))))
-        }}],
+        } }],
     }
 }
-
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
-inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/system.pages", bilibi_module_registry::Provenance { module: "base/system", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service: "base/system.pages",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["save_locale", "save_instance", "save_installation_mode"],
-        reason: "ADR 01 follow-up: Installation settings.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
-}) }

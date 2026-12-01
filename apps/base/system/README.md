@@ -2,7 +2,9 @@
 
 **Use it for:** the instance identity (Dev, Staging, Production) and the System Info, Localization and Menu Inspector pages.
 
-**Not for:** reading `BILIBI_ENV` or the origin to decide which instance this is.
+**Not for:** reading `BILIBI_ENV` or the origin to decide which instance this is, or operation contracts (use [`base/system_agent`](../system_agent/README.md)).
+
+The `/system/*` page routes and write contracts live in `base/system_agent` because `base/system` sits below `base/agent_api`. Both the live pages and AI Connect invoke the same `Instances` and `Locales` owner methods.
 
 ## Installation policy (`src/installation_editor.rs`)
 

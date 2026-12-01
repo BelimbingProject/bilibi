@@ -125,6 +125,8 @@ WALKTHROUGHS=(
   'base|schedule|apps/base/schedule|schedule-walkthrough|seed|BILIBI_DISPOSABLE_SCHEDULE_DEMO=yes|dst;timing;review;prepare;coalesce;race 2026-06-03T10:00:00Z;overlap;execute 2026-06-04T12:00:10Z;heartbeat-proof;reconcile;inspect'
   'base|schedule-agent|apps/base/schedule_agent|schedule-agent-walkthrough|seed|BILIBI_DISPOSABLE_SCHEDULE_AGENT_DEMO=yes|-'
   'base|settings|apps/base/settings|settings-walkthrough|operator|BILIBI_DISPOSABLE_SETTINGS_DEMO=yes|-;inspect'
+  'base|operator-settings|apps/base/settings_editor|operator-settings-walkthrough|seed|BILIBI_DISPOSABLE_OPERATOR_SETTINGS_DEMO=yes|-'
+  'base|system-agent|apps/base/system_agent|system-agent-walkthrough|seed|BILIBI_DISPOSABLE_SYSTEM_AGENT_DEMO=yes|-'
   'base|workflow-owner|apps/base/workflow|owner|migrate|BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes|init;available 4 1;approve 4 1;history 4 1;proof-delivery 4 2;proof-maintenance 4;approval-init 4;proof-bell 4'
 
   'privacy|privacy-requests|apps/base/privacy|requests-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes BILIBI_PRIVACY_DEMO_ROOT=@/privacy BILIBI_PRIVACY_DEMO_CHROMIUM=@chromium PUBLIC_ORIGIN=https://privacy-public.localhost|seed;-'

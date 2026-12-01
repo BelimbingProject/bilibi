@@ -1,0 +1,257 @@
+//! Safe-write operation handlers for `base/system_agent`.
+use crate::{
+    reads::{instance_snapshot, locale_source},
+    Bound,
+};
+use bilibi_agent_api::{invalid, text_field, OperationClient, OperationFuture, WriteHandler};
+use bilibi_authz::authorize_operator;
+use bilibi_database::MutationTransaction;
+use bilibi_system::{
+    Colour, InstallationMode, InstanceSettings, Instances, Role, LOCALIZATION_MANAGE,
+};
+use bilibi_tenancy::Scope;
+use serde_json::{json, Value};
+use tokio_postgres::GenericClient;
+
+pub(crate) enum Write {
+    Locale,
+    Instance,
+    InstallationMode,
+}
+
+impl WriteHandler for Write {
+    fn owner(&self) -> &'static str {
+        crate::ID
+    }
+    fn requires_work_company(&self) -> bool {
+        false
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let bound = crate::bound()?;
+            let facts = if let Some(tx) = client.transaction() {
+                preview(self, bound, tx, scope, input).await?
+            } else {
+                let sql = client.sql_client().await?;
+                preview(self, bound, sql, scope, input).await?
+            };
+            Ok(facts.into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let bound = crate::bound()?;
+            let facts = commit(self, bound, tx, scope, input).await?;
+            Ok(facts.into())
+        })
+    }
+}
+
+fn parse_locale(input: &Value) -> bilibi_agent_api::Result<String> {
+    let locale = text_field(input, "locale");
+    if !bilibi_locale::supports(&locale) {
+        return Err(invalid("locale", "must be a supported locale code"));
+    }
+    Ok(locale)
+}
+
+fn parse_role(field: &str, raw: &str) -> bilibi_agent_api::Result<Role> {
+    match raw.trim() {
+        "development" => Ok(Role::Dev),
+        "staging" => Ok(Role::Staging),
+        "production" => Ok(Role::Production),
+        _ => Err(invalid(
+            field,
+            "must be 'development', 'staging', or 'production'",
+        )),
+    }
+}
+
+fn parse_instance(input: &Value) -> bilibi_agent_api::Result<InstanceSettings> {
+    let expected_role = parse_role("expected_role", &text_field(input, "expected_role"))?;
+    let role = parse_role("role", &text_field(input, "role"))?;
+    let label = input
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let colour = input
+        .get("colour")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if expected_role != Role::Production && !colour.is_empty() && Colour::parse(&colour).is_none() {
+        return Err(invalid(
+            "colour",
+            "must be '', 'info', 'success', 'warning', or 'danger'",
+        ));
+    }
+    Ok(InstanceSettings {
+        expected_role,
+        role,
+        label,
+        colour,
+    })
+}
+
+fn parse_mode(field: &str, raw: &str) -> bilibi_agent_api::Result<InstallationMode> {
+    InstallationMode::parse(raw.trim())
+        .ok_or_else(|| invalid(field, "must be 'shared' or 'isolated'"))
+}
+
+async fn preview(
+    kind: &Write,
+    bound: &Bound,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    match kind {
+        Write::Locale => {
+            authorize_operator(client, scope, LOCALIZATION_MANAGE).await?;
+            let locale = parse_locale(input)?;
+            let before = bound.locales.resolve_global(client, scope, None).await?;
+            Ok(json!({
+                "before_locale": before.locale,
+                "before_source": locale_source(before.source),
+                "locale": locale,
+                "label": bilibi_locale::label(&locale),
+            }))
+        }
+        Write::Instance => {
+            Instances::authorize_in(client, scope).await?;
+            let settings = parse_instance(input)?;
+            let (before, stored_label, stored_colour) = bound.instances.read_stored(client).await?;
+            if before.role != settings.expected_role {
+                return Err(invalid(
+                    "expected_role",
+                    format!(
+                        "expected_role does not match current role '{}'",
+                        before.role.env_value()
+                    ),
+                ));
+            }
+            if before.role != Role::Production
+                && !settings.colour.trim().is_empty()
+                && Colour::parse(settings.colour.trim()).is_none()
+            {
+                return Err(invalid(
+                    "colour",
+                    "must be '', 'info', 'success', 'warning', or 'danger'",
+                ));
+            }
+            let effective_label = if settings.label.trim().is_empty() {
+                settings.role.label().to_owned()
+            } else {
+                settings.label.trim().to_owned()
+            };
+            let effective_colour =
+                if before.role == Role::Production || settings.colour.trim().is_empty() {
+                    settings.role.colour().as_str().to_owned()
+                } else {
+                    settings.colour.trim().to_owned()
+                };
+            Ok(json!({
+                "before": {
+                    "role": before.role.env_value(),
+                    "label": before.label,
+                    "colour": before.colour.as_str(),
+                    "stored_label": stored_label,
+                    "stored_colour": stored_colour,
+                },
+                "after": {
+                    "role": settings.role.env_value(),
+                    "label": effective_label,
+                    "colour": effective_colour,
+                },
+                "requires_step_up": settings.role != before.role,
+            }))
+        }
+        Write::InstallationMode => {
+            bilibi_tenancy::prove_owner(client, scope).await?;
+            let expected = parse_mode("expected_mode", &text_field(input, "expected_mode"))?;
+            let mode = parse_mode("mode", &text_field(input, "mode"))?;
+            let before = bound.instances.installation_mode_in(client).await?;
+            if before != expected {
+                return Err(invalid(
+                    "expected_mode",
+                    format!(
+                        "expected_mode does not match current mode '{}'",
+                        before.as_str()
+                    ),
+                ));
+            }
+            if mode != before {
+                bound
+                    .instances
+                    .validate_installation_mode(mode)
+                    .map_err(|_| {
+                        invalid(
+                            "mode",
+                            "Shared service requires a code-free build with no customer extensions.",
+                        )
+                    })?;
+            }
+            Ok(json!({
+                "before_mode": before.as_str(),
+                "mode": mode.as_str(),
+                "label": mode.label(),
+                "customer_extensions": bound.instances.customer_extensions(),
+                "requires_step_up": mode != before,
+            }))
+        }
+    }
+}
+
+async fn commit(
+    kind: &Write,
+    bound: &Bound,
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    match kind {
+        Write::Locale => {
+            let locale = parse_locale(input)?;
+            authorize_operator(tx.sql(), scope, LOCALIZATION_MANAGE).await?;
+            bound.locales.put_global(tx, scope, &locale).await?;
+            let after = bound.locales.resolve_global(tx.sql(), scope, None).await?;
+            Ok(json!({
+                "locale": after.locale,
+                "label": bilibi_locale::label(after.locale),
+                "language": after.language,
+                "source": locale_source(after.source),
+            }))
+        }
+        Write::Instance => {
+            let settings = parse_instance(input)?;
+            bound.instances.save_in(tx, scope, settings).await?;
+            instance_snapshot(bound, tx.sql()).await
+        }
+        Write::InstallationMode => {
+            let expected = parse_mode("expected_mode", &text_field(input, "expected_mode"))?;
+            let mode = parse_mode("mode", &text_field(input, "mode"))?;
+            bound
+                .instances
+                .change_installation_mode_in(tx, scope, expected, mode)
+                .await?;
+            let after = bound.instances.installation_mode_in(tx.sql()).await?;
+            Ok(json!({
+                "mode": after.as_str(),
+                "label": after.label(),
+                "customer_extensions": bound.instances.customer_extensions(),
+            }))
+        }
+    }
+}

@@ -1,7 +1,9 @@
 //! Installation-owner policy for admitting customer code Extensions (ADR 28).
-use super::{render, InstallationMode, Instances, Pages, INSTALLATION_MODE_KEY};
+use super::{
+    render, InstallationMode, Instances, SystemPages, INSTALLATION_MODE_KEY, INSTALLATION_MODE_SET,
+};
 use bilibi_database::Db;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -15,7 +17,7 @@ pub const VIEW: &str = "base.system.installation.view";
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str =
     "Choose whether this whole server may run customer code Extensions.";
-const CHANGE: &str = "base.system.installation.mode.change";
+pub const CHANGE: &str = "base.system.installation.mode.change";
 bilibi_step_up::declare!(
     "base/system",
     bilibi_step_up::Operation::new(VIEW, "Open installation policy").floor()
@@ -31,12 +33,30 @@ impl Instances {
     pub async fn installation_mode(&self, db: &mut Db) -> Result<InstallationMode> {
         let client = db.get_mut().await?;
         let tx = client.transaction().await?;
-        tx.execute(
-            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))",
-            &[&"base/system.installation-mode"],
-        )
-        .await?;
-        InstallationMode::resolve(&self.settings, &*tx).await
+        self.installation_mode_in(&*tx).await
+    }
+
+    pub async fn installation_mode_in(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+    ) -> Result<InstallationMode> {
+        client
+            .execute(
+                "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))",
+                &[&"base/system.installation-mode"],
+            )
+            .await?;
+        InstallationMode::resolve(&self.settings, client).await
+    }
+
+    pub fn customer_extensions(&self) -> Vec<&'static str> {
+        self.composition.customer_extensions()
+    }
+
+    pub fn validate_installation_mode(&self, mode: InstallationMode) -> Result<()> {
+        self.composition
+            .validate_installation_mode(mode.as_str())
+            .map_err(|_| Error::Invalid)
     }
 
     /// Startup and installer policy: shared services never load customer code.
@@ -61,6 +81,18 @@ impl Instances {
                 scope.mutation_context("system.installation-mode.change"),
             )
             .await?;
+        self.change_installation_mode_in(&mut tx, scope, expected, mode)
+            .await?;
+        tx.commit().await
+    }
+
+    pub async fn change_installation_mode_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        expected: InstallationMode,
+        mode: InstallationMode,
+    ) -> Result<()> {
         bilibi_tenancy::prove_owner(tx.sql(), scope).await?;
         tx.sql()
             .execute(
@@ -91,25 +123,25 @@ impl Instances {
             .await?;
         self.settings
             .put(
-                &mut tx,
+                tx,
                 scope,
                 Target::Global,
                 INSTALLATION_MODE_KEY,
                 json!(mode.as_str()),
             )
             .await?;
-        tx.commit().await
+        Ok(())
     }
 }
 
 pub(super) struct Editor {
-    pages: Pages,
+    pages: SystemPages,
     mode: InstallationMode,
     pending: Option<InstallationMode>,
     flash: Option<String>,
 }
 impl Editor {
-    pub(super) async fn new(db: &mut Db, pages: Pages) -> Result<Self> {
+    pub(super) async fn new(db: &mut Db, pages: SystemPages) -> Result<Self> {
         let mode = pages.instances.installation_mode(db).await?;
         Ok(Self {
             pages,
@@ -120,8 +152,10 @@ impl Editor {
     }
 
     pub(super) async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
-        let client = db.get().await?;
-        bilibi_tenancy::prove_owner(&**client, scope).await?;
+        {
+            let client = db.get().await?;
+            bilibi_tenancy::prove_owner(&**client, scope).await?;
+        }
         if self.pending.is_some() {
             return super::action_gate(
                 &self.pages.instances.step_up,
@@ -228,7 +262,22 @@ impl LiveState<Scope, Error> for Editor {
                         };
                         self.pending = None;
                         self.flash = None;
-                        match self.pages.instances.change_installation_mode(request.db, &scope, self.mode, mode).await {
+                        match self
+                            .pages
+                            .writer
+                            .submit(
+                                request.db,
+                                &scope,
+                                request.credential,
+                                "save_installation_mode",
+                                INSTALLATION_MODE_SET,
+                                json!({
+                                    "expected_mode": self.mode.as_str(),
+                                    "mode": mode.as_str(),
+                                }),
+                            )
+                            .await
+                        {
                             Ok(()) => return Ok(LiveBody { redirect: Some("/system/installation".into()), flash: Some((StatusKind::Success, "Installation mode saved.".into())), ..Default::default() }),
                             Err(Error::StepUpRequired { reason: "code_required" | "invalid_code" | "locked", .. }) => {
                                 self.pending = Some(mode);

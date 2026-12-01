@@ -20,6 +20,7 @@ use tokio_postgres::GenericClient;
 
 /// One rendered field. `value` is null for an encrypted field: storage is
 /// read masked, so plaintext never enters the plan.
+#[derive(Clone)]
 pub struct Field {
     pub key: &'static str,
     pub module: &'static str,
