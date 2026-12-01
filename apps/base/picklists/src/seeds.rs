@@ -91,6 +91,58 @@ async fn reconcile_tenant(
     Ok(changes)
 }
 
+async fn reconcile_locked(
+    client: &impl GenericClient,
+    tenant: i64,
+    list: &PickList,
+) -> Result<Vec<Change>> {
+    lock_list(client, tenant, list.key).await?;
+    let mut count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM base_picklist_values WHERE tenant_id=$1 AND list=$2",
+            &[&tenant, &list.key],
+        )
+        .await?
+        .get(0);
+    let mut changes = Vec::new();
+    for (index, value) in list
+        .values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| value.locked)
+    {
+        let existing = client
+            .query_opt(
+                &format!("SELECT {COLUMNS} FROM base_picklist_values WHERE tenant_id=$1 AND list=$2 AND code=$3 FOR UPDATE"),
+                &[&tenant, &list.key, &value.code],
+            )
+            .await?;
+        if let Some(row) = existing {
+            let before = PickValue::from_row(&row, list)?;
+            if before.retired() {
+                let row = client.query_one(
+                    &format!("UPDATE base_picklist_values SET retired_on=NULL, version=version+1 WHERE tenant_id=$1 AND list=$2 AND code=$3 RETURNING {COLUMNS}"),
+                    &[&tenant, &list.key, &value.code],
+                ).await?;
+                changes.push(change(before.to_json(), &PickValue::from_row(&row, list)?));
+            }
+        } else if count < VALUES_MAX as i64 {
+            let position = (index as i32 + 1) * 10;
+            let default = list.default == Some(value.code);
+            let parents: Vec<&str> = value.parents.to_vec();
+            let row = client.query_one(
+                &format!("INSERT INTO base_picklist_values(tenant_id,list,code,label,hint,position,is_default,parent_codes) SELECT $1,$2,$3,$4,$5,$6,$7 AND NOT EXISTS(SELECT 1 FROM base_picklist_values WHERE tenant_id=$1 AND list=$2 AND is_default),$8 RETURNING {COLUMNS}"),
+                &[&tenant, &list.key, &value.code, &value.label, &value.hint, &position, &default, &parents],
+            ).await?;
+            changes.push(change(json!({}), &PickValue::from_row(&row, list)?));
+            count += 1;
+        } else {
+            bilibi_module_registry::server_log!(Warning, "A full pick-list could not add a locked value." => "pick-list {} in tenant {tenant} is full; locked value {} was not added", list.key, value.code);
+        }
+    }
+    Ok(changes)
+}
+
 /// Gives a tenant the starting values of every linked list, on the
 /// provisioning transaction, and returns one `Change` per inserted value: an
 /// audited caller records each on its `MutationTransaction`. Installation-wide
@@ -130,7 +182,7 @@ async fn record(
         &who,
         None,
         "picklists.starting_values.reconciled",
-        json!({"summary":format!("Added {} starting pick-list value(s)", values.len()),"values":values}),
+        json!({"summary":format!("Reconciled {} pick-list value(s)", values.len()),"values":values}),
         true,
     )
     .await?;
@@ -148,10 +200,20 @@ impl bilibi_database::seeds::SeedExecutor for Seeds {
         operation: &'a str,
     ) -> SeedFuture<'a> {
         Box::pin(async move {
-            if operation != "reconcile" {
-                return Err(Error::Invalid);
-            }
             let lists = declared()?;
+            let locked_list = if operation == "reconcile" {
+                None
+            } else {
+                let key = operation
+                    .strip_prefix("reconcile-locked:")
+                    .ok_or(Error::Invalid)?;
+                Some(
+                    *lists
+                        .iter()
+                        .find(|list| list.key == key && list.reach == Reach::Tenant)
+                        .ok_or(Error::Invalid)?,
+                )
+            };
             for row in tx
                 .query(
                     "SELECT id FROM tenants WHERE deleted_at IS NULL ORDER BY id",
@@ -160,7 +222,10 @@ impl bilibi_database::seeds::SeedExecutor for Seeds {
                 .await?
             {
                 let tenant = row.get(0);
-                let changes = reconcile_tenant(tx, tenant, &lists).await?;
+                let changes = match locked_list {
+                    Some(list) => reconcile_locked(tx, tenant, list).await?,
+                    None => reconcile_tenant(tx, tenant, &lists).await?,
+                };
                 record(tx, tenant, "picklists-reconcile", &changes).await?;
             }
             Ok(())

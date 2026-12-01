@@ -93,8 +93,9 @@ Starting values go in by code: a missing code is inserted, an existing one is le
 | A new tenant | `core/company` provisioning calls `bilibi_picklists::provision`, which returns one `Change` per inserted value: Core Tenant records each on its `MutationTransaction`, attributed to the person or agent; the deployment helpers (`tenant-provision`, the platform operator) use `provision_deployment`, which lists every value in one retained system action, as their company rows are recorded. |
 | A module adds values later | It contributes the next seed version. |
 
-- Each seed inserts the missing codes of every linked list, so running one module's seed never harms another's lists.
-- Each list is reconciled under its list lock and within the 500-value cap: a run that would pass the cap is refused whole and changes nothing, naming the tenant, the list and the codes it could not add. Values are never deleted and retired ones count, so a full list cannot take new starting values: the release that declares them drops those codes or reuses existing ones, then `seed-production` runs again.
+- The `reconcile` seed inserts the missing codes of every linked list, so running one module's seed never harms another's lists.
+- `reconcile` holds each list lock and respects the 500-value cap: a run that would pass the cap is refused whole and changes nothing, naming the tenant, the list and the codes it could not add. Values are never deleted and retired ones count, so a full list cannot take new starting values: the release that declares them drops those codes or reuses existing ones, then `seed-production` runs again.
+- A targeted `reconcile-locked:<list key>` production seed restores retired locked codes and adds missing locked codes when there is room. It preserves labels and ordering, and logs the tenant and code when a full list prevents an addition.
 - `base/picklists` contributes no seed of its own: it declares no list.
 
 ## Curating values

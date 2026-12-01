@@ -160,8 +160,9 @@ impl Sweep {
         let mut cursor: Option<(String, i64)> = None;
         let mut company_today = HashMap::new();
 
-        let mut due_batches = 0;
+        let mut processed = 0;
         loop {
+            let batch_limit = BATCH.min(BATCH * BATCHES as i64 - processed);
             let (due_ids, full) = {
                 let client = db.get().await?;
                 let (cursor_date, cursor_id) = match &cursor {
@@ -186,11 +187,11 @@ impl Sweep {
                             &max_candidate_date,
                             &cursor_date,
                             &cursor_id,
-                            &BATCH,
+                            &batch_limit,
                         ],
                     )
                     .await?;
-                let full = rows.len() as i64 == BATCH;
+                let full = rows.len() as i64 == batch_limit;
                 let mut due_ids = Vec::new();
                 for row in &rows {
                     let id: i64 = row.get(0);
@@ -213,7 +214,6 @@ impl Sweep {
             }
 
             if !due_ids.is_empty() {
-                due_batches += 1;
                 let client = db.get_mut().await?;
                 let mut tx = execution
                     .begin(&mut *client, "core.document.expiry")
@@ -247,6 +247,7 @@ impl Sweep {
                 if to_expire.is_empty() {
                     tx.rollback().await?;
                 } else {
+                    let count = to_expire.len() as i64;
                     tx.mutate(move |sql| {
                         Box::pin(async move {
                             let mut changes = Vec::with_capacity(to_expire.len());
@@ -276,11 +277,12 @@ impl Sweep {
                     })
                     .await?;
                     tx.commit().await?;
+                    processed += count;
                 }
                 db.release();
             }
 
-            if !full || due_batches == BATCHES {
+            if !full || processed == BATCH * BATCHES as i64 {
                 break;
             }
         }

@@ -207,7 +207,7 @@ inventory::submit! { Contribution::new(SEEDS, "core/document.picklists", provena
 }) }
 inventory::submit! { Contribution::new(SEEDS, "core/document.picklists-v2", provenance!(), &Seed {
     version: "core-document-picklists-v2", mode: SeedMode::Production,
-    action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile" },
+    action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile-locked:core.document.status" },
 }) }
 
 fn allowed_types() -> Value {
