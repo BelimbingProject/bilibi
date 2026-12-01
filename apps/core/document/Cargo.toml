@@ -35,6 +35,7 @@ bilibi-portal.workspace = true
 bilibi-principal-directory.workspace = true
 bilibi-queue.workspace = true
 bilibi-records.workspace = true
+bilibi-schedule.workspace = true
 bilibi-search.workspace = true
 bilibi-settings.workspace = true
 bilibi-step-up.workspace = true

@@ -46,7 +46,11 @@ pub const LIST_SUB_CATEGORY: &str = "core.document.sub_category";
 pub const LIST_TYPE: &str = "core.document.type";
 pub const LIST_STATUS: &str = "core.document.status";
 /// The status a new document takes when the tenant's list has no default.
-pub(crate) const ACTIVE: &str = "active";
+pub const ACTIVE: &str = "active";
+/// The reserved status code written by the expiry sweep when `expires_on` has
+/// passed; locked on `core.document.status` so operators may relabel or
+/// reorder it without retiring the code.
+pub const EXPIRED: &str = "expired";
 
 /// The tenant's upload limit in bytes, never above `artifacts.max_bytes`.
 pub const MAX_UPLOAD_BYTES: &str = "core.document.max_upload_bytes";
@@ -134,7 +138,8 @@ panel!(
     "record_panel"
 );
 
-// Operators curate these on the pick-lists page.
+// Operators curate these on the pick-lists page; `active` and `expired` are
+// locked because `core/document.expiry` relies on those stable codes.
 bilibi_picklists::declare!(
     "core/document",
     PickList::new(
@@ -142,7 +147,8 @@ bilibi_picklists::declare!(
         "Document status",
         &[
             Start::new("draft", "Draft"),
-            Start::new(ACTIVE, "Active"),
+            Start::new(ACTIVE, "Active").locked(),
+            Start::new(EXPIRED, "Expired").locked(),
             Start::new("archived", "Archived"),
         ]
     )
@@ -197,6 +203,10 @@ bilibi_picklists::declare!(
 );
 inventory::submit! { Contribution::new(SEEDS, "core/document.picklists", provenance!(), &Seed {
     version: "core-document-picklists-v1", mode: SeedMode::Production,
+    action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile" },
+}) }
+inventory::submit! { Contribution::new(SEEDS, "core/document.picklists-v2", provenance!(), &Seed {
+    version: "core-document-picklists-v2", mode: SeedMode::Production,
     action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile" },
 }) }
 

@@ -1,0 +1,511 @@
+//! Proof of the per-tenant expiry sweep (`core/document.expiry`) and the
+//! locked `expired` status contract, on a disposable migrated, fixture-holding,
+//! production-seeded database.
+//!
+//! `BILIBI_DOCUMENT_EXPIRY=disposable DATABASE_URL=… cargo run -p bilibi-document --example expiry-sweep-walkthrough --locked`
+use bilibi_authz::grants::Grants;
+use bilibi_database::Db;
+use bilibi_datetime::TIMEZONE_KEY;
+use bilibi_document::{
+    Documents, Draft, Patch, Source, ACTIVE, EXPIRED, EXPIRY_SCHEDULE, LIST_STATUS, SERVICE,
+};
+use bilibi_picklists::{PickLists, ValueUpdate, SERVICE as PICKLISTS_SERVICE};
+use bilibi_queue::{Config as QueueConfig, Executor};
+use bilibi_schedule::{
+    scheduler::{Config as SchedulerConfig, Scheduler},
+    Reach, Schedule, EXECUTE, PRINCIPAL as SCHEDULE_PRINCIPAL, TENANT_RUN,
+};
+use bilibi_settings::{Settings, Target};
+use bilibi_tenancy::Scope;
+use jiff::Timestamp;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+macro_rules! write {
+    ($db:expr, $app:expr, $scope:expr, $event:expr, |$tx:ident| $body:expr) => {{
+        let client = $db.get_mut().await?;
+        let mut $tx = $app
+            .mutations
+            .begin(client, $scope.mutation_context($event))
+            .await?;
+        let out = $body;
+        $tx.commit().await?;
+        out
+    }};
+}
+
+async fn wait_for_occurrence(
+    db: &mut Db,
+    scheduler: &Scheduler,
+    occurrence_id: i64,
+    tenant: i64,
+) -> Result<String> {
+    for _ in 0..150 {
+        let _ = scheduler.poll(db, Timestamp::now()).await?;
+        db.release();
+        let row = db
+            .get()
+            .await?
+            .query_opt(
+                "SELECT status FROM base_schedule_tenant_runs WHERE occurrence_id = $1 AND tenant_id = $2",
+                &[&occurrence_id, &tenant],
+            )
+            .await?;
+        db.release();
+        if let Some(row) = row {
+            let status: String = row.get(0);
+            if !matches!(status.as_str(), "queued" | "running") {
+                return Ok(status);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("timed out waiting for occurrence {occurrence_id} in tenant {tenant}").into())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    if std::env::var("BILIBI_DOCUMENT_EXPIRY").as_deref() != Ok("disposable") {
+        return Err(
+            "set BILIBI_DOCUMENT_EXPIRY=disposable and DATABASE_URL to a disposable migrated database"
+                .into(),
+        );
+    }
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    // Give tenant 1 admin desks in companies 1 & 2, and tenant 2 manager a
+    // person + desk in company 100 plus document & schedule capabilities.
+    db.get().await?.batch_execute(
+        "WITH p1 AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'expiry_admin','Expiry Admin','human' WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND i.email='admin@example.test' AND u.person_id IS NOT NULL) RETURNING id)
+         UPDATE users SET person_id=p1.id FROM p1, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test';
+         INSERT INTO user_desks(tenant_id,person_id,company_id)
+         SELECT 1,u.person_id,c FROM users u JOIN user_identities i ON i.id=u.identity_id CROSS JOIN (VALUES(1),(2)) AS cs(c)
+         WHERE u.tenant_id=1 AND i.email='admin@example.test' AND u.person_id IS NOT NULL ON CONFLICT DO NOTHING;
+         WITH p2 AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 2,'expiry_other_admin','Other Expiry Admin','human' WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=2 AND i.email='manager@other.example.test' AND u.person_id IS NOT NULL) RETURNING id)
+         UPDATE users SET person_id=p2.id FROM p2, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=2 AND i.email='manager@other.example.test';
+         INSERT INTO user_desks(tenant_id,person_id,company_id)
+         SELECT 2,u.person_id,100 FROM users u JOIN user_identities i ON i.id=u.identity_id
+         WHERE u.tenant_id=2 AND i.email='manager@other.example.test' AND u.person_id IS NOT NULL ON CONFLICT DO NOTHING;
+         INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING",
+    ).await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+         SELECT 2,u.id,c,true FROM users u JOIN user_identities i ON i.id=u.identity_id
+         CROSS JOIN unnest(ARRAY['core.document.view','core.document.manage',$1]) c
+         WHERE u.tenant_id=2 AND i.email='manager@other.example.test'
+         ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
+            &[&TENANT_RUN],
+        )
+        .await?;
+
+    let app = bilibi_web::App::new(&pool, "http://localhost:35565")?;
+    let schedule = app.services.get::<Schedule>("base/schedule.store")?;
+    let settings = app.services.get::<Settings>("base/settings.store")?;
+    let picklists = app.services.get::<PickLists>(PICKLISTS_SERVICE)?;
+    let grants = app.services.get::<Grants>("base/authz.grants")?;
+    grants.reconcile(db).await?;
+    let documents = app.services.get::<Documents>(SERVICE)?;
+
+    // 1. Verify schedule registration and Reach::EachTenant.
+    let def = schedule
+        .definition(EXPIRY_SCHEDULE)
+        .ok_or("core/document.expiry is not registered")?;
+    if def.definition().reach != Reach::EachTenant {
+        return Err("core/document.expiry must use Reach::EachTenant".into());
+    }
+    println!("ok   core/document.expiry registered as EachTenant");
+
+    let login = app
+        .user
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope: Scope = app.security.guard(db, &login.token).await?;
+
+    // 2. Verify locked `active` and `expired` pick-list values, refuse retiring, and relabel `expired`.
+    let values = {
+        let client = db.get().await?;
+        picklists
+            .values(&**client, &scope, LIST_STATUS, false)
+            .await?
+    };
+    db.release();
+    let expired_val = values
+        .iter()
+        .find(|v| v.code == EXPIRED)
+        .ok_or("core.document.status is missing 'expired'")?;
+    let active_val = values
+        .iter()
+        .find(|v| v.code == ACTIVE)
+        .ok_or("core.document.status is missing 'active'")?;
+    if !expired_val.locked || !active_val.locked {
+        return Err("active and expired must both be locked".into());
+    }
+    let retire_err = write!(db, app, scope, "base.picklists.value.retire", |tx| {
+        picklists
+            .retire(&mut tx, &scope, LIST_STATUS, EXPIRED, expired_val.version)
+            .await?
+    });
+    if retire_err.is_ok() {
+        return Err("retiring locked 'expired' status should be refused".into());
+    }
+    write!(db, app, scope, "base.picklists.value.update", |tx| {
+        picklists
+            .update(
+                &mut tx,
+                &scope,
+                LIST_STATUS,
+                EXPIRED,
+                &ValueUpdate {
+                    label: "Lapsed".into(),
+                    labels: BTreeMap::new(),
+                    hint: None,
+                    parents: Vec::new(),
+                    version: expired_val.version,
+                },
+            )
+            .await?
+    })
+    .map_err(|errs| format!("picklist update refused: {errs:?}"))?;
+    println!("ok   locked active/expired pick-list contract verified and relabeled to Lapsed");
+
+    // 3. Configure company time zones at opposite ends of UTC so the boundary
+    // date has already passed in Company 1 (UTC+14) and has not in Company 2 (UTC-11).
+    let now = Timestamp::now();
+    let east_today = now.in_tz("Pacific/Kiritimati")?.date();
+    let west_today = now.in_tz("Pacific/Niue")?.date();
+    if east_today <= west_today {
+        return Err("expected Pacific/Kiritimati date to be strictly ahead of Pacific/Niue".into());
+    }
+    let boundary = west_today;
+    let yesterday = west_today.yesterday()?;
+    let tomorrow = east_today.tomorrow()?;
+
+    let c1 = bilibi_party_ids::OrganisationId::new(1)?;
+    let c2 = bilibi_party_ids::OrganisationId::new(2)?;
+    write!(db, app, scope, "core.company.timezone", |tx| {
+        settings
+            .put(
+                &mut tx,
+                &scope,
+                Target::Company(c1),
+                TIMEZONE_KEY,
+                json!("Pacific/Kiritimati"),
+            )
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                &scope,
+                Target::Company(c2),
+                TIMEZONE_KEY,
+                json!("Pacific/Niue"),
+            )
+            .await?
+    });
+
+    app.security
+        .sessions
+        .choose_company(&**db.get().await?, &scope, Some(1))
+        .await?;
+    db.release();
+    let scope_c1: Scope = app.security.guard(db, &login.token).await?;
+
+    let doc_a = write!(db, app, scope_c1, "core.document.create", |tx| documents
+        .create(
+            &mut tx,
+            &scope_c1,
+            &Draft {
+                name: Some("Due in Company 1 (Kiritimati)".into()),
+                source: Source::External,
+                external_url: Some("https://example.test/doc-a".into()),
+                status: Some(ACTIVE.into()),
+                expires_on: Some(boundary),
+                ..Draft::default()
+            },
+        )
+        .await?);
+    let doc_c = write!(db, app, scope_c1, "core.document.create", |tx| documents
+        .create(
+            &mut tx,
+            &scope_c1,
+            &Draft {
+                name: Some("Draft past expiry".into()),
+                source: Source::External,
+                external_url: Some("https://example.test/doc-c".into()),
+                status: Some("draft".into()),
+                expires_on: Some(yesterday),
+                ..Draft::default()
+            },
+        )
+        .await?);
+    let doc_d = write!(db, app, scope_c1, "core.document.create", |tx| documents
+        .create(
+            &mut tx,
+            &scope_c1,
+            &Draft {
+                name: Some("Future expiry".into()),
+                source: Source::External,
+                external_url: Some("https://example.test/doc-d".into()),
+                status: Some(ACTIVE.into()),
+                expires_on: Some(tomorrow),
+                ..Draft::default()
+            },
+        )
+        .await?);
+
+    // Switch session to Company 2 in tenant 1 to file Doc B there.
+    app.security
+        .sessions
+        .choose_company(&**db.get().await?, &scope_c1, Some(2))
+        .await?;
+    db.release();
+    let scope_c2: Scope = app.security.guard(db, &login.token).await?;
+    let doc_b = write!(db, app, scope_c2, "core.document.create", |tx| documents
+        .create(
+            &mut tx,
+            &scope_c2,
+            &Draft {
+                name: Some("Not yet due in Company 2 (Niue)".into()),
+                source: Source::External,
+                external_url: Some("https://example.test/doc-b".into()),
+                status: Some(ACTIVE.into()),
+                expires_on: Some(boundary),
+                ..Draft::default()
+            },
+        )
+        .await?);
+    // Restore company 1 on the session.
+    app.security
+        .sessions
+        .choose_company(&**db.get().await?, &scope_c2, Some(1))
+        .await?;
+    db.release();
+    let scope: Scope = app.security.guard(db, &login.token).await?;
+
+    // Create Doc E in tenant 2 (ungranted for scheduler fan-out).
+    let login2 = app
+        .user
+        .login(
+            db,
+            "manager@other.example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope2: Scope = app.security.guard(db, &login2.token).await?;
+    app.security
+        .sessions
+        .choose_company(&**db.get().await?, &scope2, Some(100))
+        .await?;
+    db.release();
+    let scope2: Scope = app.security.guard(db, &login2.token).await?;
+    let doc_e = write!(db, app, scope2, "core.document.create", |tx| documents
+        .create(
+            &mut tx,
+            &scope2,
+            &Draft {
+                name: Some("Tenant 2 expired doc".into()),
+                source: Source::External,
+                external_url: Some("https://example.test/doc-e".into()),
+                status: Some(ACTIVE.into()),
+                expires_on: Some(yesterday),
+                ..Draft::default()
+            },
+        )
+        .await?);
+
+    // 4. Grant scheduler in operator tenant 1, review & enable schedule, run_now.
+    grants
+        .set_system(db, &scope, SCHEDULE_PRINCIPAL, EXECUTE, Some(true))
+        .await?;
+    grants
+        .set_system(
+            db,
+            &scope,
+            SCHEDULE_PRINCIPAL,
+            bilibi_tenancy::LIST,
+            Some(true),
+        )
+        .await?;
+    {
+        let client = db.get_mut().await?;
+        schedule
+            .review(&mut *client, &scope, EXPIRY_SCHEDULE, true)
+            .await?;
+    }
+    db.release();
+
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(
+        Executor::from_services(
+            &app.services,
+            &pool,
+            QueueConfig {
+                concurrency: 2,
+                poll_interval: Duration::from_millis(100),
+                ..QueueConfig::default()
+            },
+        )?
+        .run(stopped),
+    );
+    let scheduler = Scheduler::new(&pool, schedule.clone(), SchedulerConfig::default())?;
+
+    let claim1 = {
+        let client = db.get_mut().await?;
+        schedule
+            .run_now(&mut *client, &scope, EXPIRY_SCHEDULE, Timestamp::now())
+            .await?
+            .map_err(|r| format!("run_now refused: {}", r.as_str()))?
+    };
+    db.release();
+    let t1_status = wait_for_occurrence(db, &scheduler, claim1.occurrence_id, 1).await?;
+    let t2_status = wait_for_occurrence(db, &scheduler, claim1.occurrence_id, 2).await?;
+    if t1_status != "succeeded" || t2_status != "not_granted" {
+        return Err(format!("unexpected fan-out outcomes: t1={t1_status}, t2={t2_status}").into());
+    }
+
+    let after_a = documents.get(db, &scope, doc_a.id).await?;
+    let after_b = documents.get(db, &scope, doc_b.id).await?;
+    let after_c = documents.get(db, &scope, doc_c.id).await?;
+    let after_d = documents.get(db, &scope, doc_d.id).await?;
+    let after_e = documents.get(db, &scope2, doc_e.id).await?;
+    if after_a.status != EXPIRED || after_a.version != doc_a.version + 1 {
+        return Err(format!("Doc A should be expired: {after_a:?}").into());
+    }
+    if after_b.status != ACTIVE || after_b.version != doc_b.version {
+        return Err(format!("Doc B in Niue should remain active: {after_b:?}").into());
+    }
+    if after_c.status != "draft" || after_d.status != ACTIVE || after_e.status != ACTIVE {
+        return Err("Doc C/D or ungranted tenant 2 Doc E changed unexpectedly".into());
+    }
+    let label = {
+        let client = db.get().await?;
+        picklists
+            .label(&**client, &scope, LIST_STATUS, &after_a.status)
+            .await?
+            .ok_or("missing label for expired status")?
+    };
+    db.release();
+    if label.text != "Lapsed" || label.retired {
+        return Err(format!("expected relabeled 'Lapsed', got {label:?}").into());
+    }
+
+    // Verify per-document audit trail for Doc A attributed to System · scheduler.
+    let audit_row = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT actor_type, actor_id, old_values->>'status', new_values->>'status'
+             FROM base_audit_mutations
+             WHERE tenant_id = 1 AND auditable_type = 'core.document.document'
+               AND auditable_id = $1 AND event = 'updated'
+             ORDER BY id DESC LIMIT 1",
+            &[&doc_a.id.to_string()],
+        )
+        .await?;
+    if audit_row.get::<_, String>(0) != "system"
+        || audit_row.get::<_, Option<String>>(2).as_deref() != Some(ACTIVE)
+        || audit_row.get::<_, Option<String>>(3).as_deref() != Some(EXPIRED)
+    {
+        return Err("missing or mismatched audit mutation on Doc A".into());
+    }
+    let max_audit_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT coalesce(max(id), 0) FROM base_audit_mutations WHERE tenant_id = 1 AND auditable_type = 'core.document.document'",
+            &[],
+        )
+        .await?
+        .get(0);
+    println!("ok   first sweep marked Doc A expired (Lapsed), skipped Niue/draft/future/ungranted tenant 2");
+
+    // 5. Idempotent second run writes zero new document audit rows.
+    let claim2 = {
+        let client = db.get_mut().await?;
+        schedule
+            .run_now(&mut *client, &scope, EXPIRY_SCHEDULE, Timestamp::now())
+            .await?
+            .map_err(|r| format!("second run_now refused: {}", r.as_str()))?
+    };
+    db.release();
+    let t1_status2 = wait_for_occurrence(db, &scheduler, claim2.occurrence_id, 1).await?;
+    if t1_status2 != "succeeded" {
+        return Err(format!("second run failed: {t1_status2}").into());
+    }
+    let new_audits: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_audit_mutations WHERE tenant_id = 1 AND auditable_type = 'core.document.document' AND id > $1",
+            &[&max_audit_id],
+        )
+        .await?
+        .get(0);
+    if new_audits != 0 {
+        return Err(format!("idempotent second run wrote {new_audits} audit row(s)").into());
+    }
+    println!("ok   second sweep was idempotent (0 new audit mutations)");
+
+    // 6. Simulate missing `expired` pick-list row in tenant 2 and run_now_for_tenant.
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM base_picklist_values WHERE tenant_id = 2 AND list = $1 AND code = $2",
+            &[&LIST_STATUS, &EXPIRED],
+        )
+        .await?;
+    let claim_t2 = {
+        let client = db.get_mut().await?;
+        schedule
+            .run_now_for_tenant(&mut *client, &scope2, EXPIRY_SCHEDULE, Timestamp::now())
+            .await?
+            .map_err(|r| format!("tenant 2 run_now_for_tenant refused: {}", r.as_str()))?
+    };
+    db.release();
+    let t2_manual = wait_for_occurrence(db, &scheduler, claim_t2.occurrence_id, 2).await?;
+    if t2_manual != "succeeded" {
+        return Err(format!("tenant 2 manual run failed: {t2_manual}").into());
+    }
+    let after_e2 = documents.get(db, &scope2, doc_e.id).await?;
+    if after_e2.status != EXPIRED {
+        return Err(
+            format!("Doc E should be expired even without picklist row: {after_e2:?}").into(),
+        );
+    }
+    // Editing an unrelated field on Doc E preserves its `expired` status cleanly.
+    let updated_e = write!(db, app, scope2, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &scope2,
+            after_e2.id,
+            after_e2.version,
+            &Patch {
+                name: Some("Tenant 2 expired doc (renamed)".into()),
+                ..Patch::default()
+            },
+        )
+        .await?);
+    if updated_e.status != EXPIRED {
+        return Err("updating document lost expired status".into());
+    }
+    println!("ok   tenant 2 run_now_for_tenant expired Doc E without picklist row and kept status on edit");
+
+    let _ = stop.send(true);
+    let _ = worker.await;
+    println!("\ncore/document.expiry walkthrough passed");
+    Ok(())
+}

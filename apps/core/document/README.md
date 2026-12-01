@@ -65,7 +65,9 @@ On a migrated, fixture-holding, seeded disposable database (as for the audit cov
 
 ## Expiry and its reminder
 
-- A document may have an **expiry date** (`expires_on`), edited in place on its page. Past it, the page and the list show it as expired whatever its status says (the status list stays the operator's); the list filters **Expired** and **Expiring in 30 days**.
+- A document may have an **expiry date** (`expires_on`), edited in place on its page. Past it, the page and the list show it as expired whatever its status says; the list filters **Expired** and **Expiring in 30 days**.
+- An hourly per-tenant scheduled job (`core/document.expiry`, worker `core/document-expiry`, `Reach::EachTenant`, [ADR 17](../../../docs/architecture/decisions/17-per-tenant-scheduled-work.md)) finds active (`status = 'active'`), non-deleting documents whose `expires_on` has passed in their filing company's time zone (`localization.timezone`, falling back to the tenant default, then `Etc/UTC`) and sets `status` to `expired` with one audited `core.document.document` change per document. `draft`, `archived`, and custom statuses are left unchanged. Like every `EachTenant` definition, operators review and enable it on `/system/schedule`, and each tenant opts in on Automation access (`scheduler` + `admin.schedule.tenant-work.execute`) or runs it on demand with tenant **Run now**.
+- `active` and `expired` are `.locked()` starting codes on `core.document.status` (seeded via `core-document-picklists-v2`), so operators can relabel, translate, or reorder them without retiring the codes. The sweep writes the stable `expired` code directly, so it never fails if a tenant relabels `expired` or has not reconciled `core-document-picklists-v2` yet. Proof: `BILIBI_DOCUMENT_EXPIRY=disposable cargo run -p bilibi-document --example expiry-sweep-walkthrough --locked`.
 - Setting the date creates one Core Activity task, "Document <id> expiry", related to the document and due `core.document.expiry_reminder_days` (default 14, Settings › Documents) before the date at 09:00 in the actor's zone. It is private to the person who set the date (`expiry_user_id`) and rings their bell through Core Activity's reminder sweep; there is no second reminder system. The task is made only when that person holds `core.activity.manage`; otherwise the date is saved without one.
 - The task names no document and no date, so a bell or email it sends discloses nothing to someone who has lost access; its related-record pill names the document only to a reader who may still view it.
 - Changing or clearing the date, deleting or merging the document, or removing the reminder person's access removes the old task in the same transaction through `Activities::delete_related`, whoever created it. A task that cannot be removed fails the change.
@@ -199,6 +201,7 @@ Every action that changes or reads a document leaves audited evidence, so there 
 | Create, Quick add, Copy | `core.document.document` created, `core.document.revision` created, the creator's `core.document.access`, a `core.document.link` per related record |
 | Protect revision | `core.document.revision.protection` created for the exact revision and owner record |
 | Update, in-place edit, expiry date, custom field | `core.document.document` updated (a reminder task is Core Activity's own change) |
+| Expiry sweep (`core/document.expiry`) | `core.document.document` updated (`status`: `active` → `expired`), attributed to `System · scheduler` (or the tenant administrator for manual Run now) |
 | New revision | `core.document.revision` created, `core.document.document` updated |
 | Link, Unlink | `core.document.link` created or deleted |
 | Share, Unshare, Access until | `core.document.access` created, updated or deleted |
@@ -320,7 +323,8 @@ Person erasure replaces `person_id` and `related.id` with `[erased]` after deliv
 
 - Events: `core/document.linked` (version 1).
 - Capabilities: `core.document.view`, `core.document.download`, `core.document.manage` and `core.document.merge`, all four held by the `tenant_owner` and `staff` roles; the portal capability `portal.document.view`, added to Core Portal's `portal_customer` role.
-- Pick-lists: `core.document.category`, `core.document.sub_category`, `core.document.type`, and `core.document.status`; category, type and status each start with a default (`other`, `other`, `active`).
+- Pick-lists: `core.document.category`, `core.document.sub_category`, `core.document.type`, and `core.document.status`; category, type and status each start with a default (`other`, `other`, `active`), and `active` and `expired` on `core.document.status` are locked codes.
+- Schedules: `core/document.expiry` (worker `core/document-expiry`, `Reach::EachTenant`).
 - Settings: `core.document.max_upload_bytes`, `core.document.allowed_types`, `core.document.expiry_reminder_days` and `core.document.retention_days`.
 - Custom field record type `document`.
 - Record kind: `core.document.document`; holder table `document_links`.
