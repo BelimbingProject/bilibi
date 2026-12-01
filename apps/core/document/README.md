@@ -297,7 +297,7 @@ BILIBI_DOCUMENT_LATENCY=disposable cargo run -p bilibi-document --example list-l
 | `duplicates`, `duplicates_of_file` | Look-alikes the reader may see |
 | `copy_file`, `preview_copy`, `copy` | A copy with its latest revision only |
 | `preview_merge`, `merge`, `may_merge` | Fold duplicates into a survivor |
-| `get`, `list`, `revisions`, `links`, `file` | Permission-checked reads |
+| `get`, `get_on`, `list`, `revisions`, `revisions_on`, `links`, `file`, `may_download`, `may_download_on` | Permission-checked reads and download capability check (`*_on` enforce the same checks on a caller's held connection or transaction without checking out a pooled connection, under ADR 38) |
 | `customer_shares`, `preview_share_customer`, `share_customer`, `preview_unshare_customer`, `unshare_customer` | Read and change shares with portal customers |
 | `shared_with_me`, `read_shared_file` | A portal customer's own read, with their `PortalScope` |
 

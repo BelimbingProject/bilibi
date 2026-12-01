@@ -679,15 +679,38 @@ impl Documents {
     /// grant. Links never grant access.
     pub async fn get(&self, db: &Db, scope: &Scope, id: i64) -> Result<Document> {
         let client = db.get().await?;
-        let scope = self.fresh(&**client, scope).await?;
-        self.store().get(&**client, &scope, id).await
+        self.get_on(&**client, scope, id).await
+    }
+    /// [`Documents::get`] on the caller's connection or transaction, for a
+    /// caller that already holds one (ADR 38): the same live-scope check,
+    /// explicit-grant access rule and answer, taking no pooled connection.
+    pub async fn get_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Document> {
+        let scope = self.fresh(client, scope).await?;
+        self.store().get(client, &scope, id).await
     }
     /// The document's revisions, newest number first.
     pub async fn revisions(&self, db: &Db, scope: &Scope, id: i64) -> Result<Vec<Revision>> {
         let client = db.get().await?;
-        let scope = self.fresh(&**client, scope).await?;
-        self.store().get(&**client, &scope, id).await?;
-        store::revisions(&**client, &scope, id).await
+        self.revisions_on(&**client, scope, id).await
+    }
+    /// [`Documents::revisions`] on the caller's connection or transaction,
+    /// for a caller that already holds one (ADR 38): the same live-scope
+    /// check, explicit-grant access rule and newest-first revision list,
+    /// taking no pooled connection.
+    pub async fn revisions_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Vec<Revision>> {
+        let scope = self.fresh(client, scope).await?;
+        self.store().get(client, &scope, id).await?;
+        store::revisions(client, &scope, id).await
     }
     /// Base retention and legal hold for each private revision this manager
     /// may change. A viewer without the document's manage grant learns none.
@@ -1184,7 +1207,17 @@ impl Documents {
     /// Whether the reader may download files.
     pub async fn may_download(&self, db: &Db, scope: &Scope) -> Result<bool> {
         let client = db.get().await?;
-        bilibi_authz::holds_proof(&**client, scope, DOWNLOAD).await
+        self.may_download_on(&**client, scope).await
+    }
+    /// [`Documents::may_download`] on the caller's connection or transaction,
+    /// for a caller that already holds one (ADR 38): the same
+    /// `core.document.download` check and answer, taking no pooled connection.
+    pub async fn may_download_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<bool> {
+        bilibi_authz::holds_proof(client, scope, DOWNLOAD).await
     }
 
     /// The explicit grants, visible only to someone allowed to share this document.

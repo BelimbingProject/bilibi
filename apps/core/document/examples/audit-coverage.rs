@@ -751,6 +751,34 @@ async fn main() -> Result<()> {
     trail.start(db).await?;
     documents.read_file(db, &scope, filed.id, 1).await?;
     trail.finish(db, "download / preview", &[filed.id]).await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+             VALUES($1,$2,'core.document.download',false)
+             ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&scope.tenant(), &viewer],
+        )
+        .await?;
+    let viewer_before = app
+        .user
+        .login(
+            db,
+            "viewer@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let viewer_before: Scope = app.security.guard(db, &viewer_before.token).await?;
+    if documents.may_download(db, &viewer_before).await? {
+        return Err("may_download allowed explicitly denied viewer download".into());
+    }
+    {
+        let held = db.get().await?;
+        if documents.may_download_on(&**held, &viewer_before).await? {
+            return Err("may_download_on allowed explicitly denied viewer download".into());
+        }
+    }
+    db.release();
     // Isolate the document-grant check from capabilities and desks.
     db.get()
         .await?
@@ -770,6 +798,56 @@ async fn main() -> Result<()> {
         )
         .await?;
     let outsider: Scope = app.security.guard(db, &outsider.token).await?;
+    // Caller-client variants (`get_on`, `revisions_on`, `may_download_on`) must
+    // run on an already-held connection or open MutationTransaction without
+    // acquiring a second pooled connection (ADR 38).
+    {
+        let held = db.get().await?;
+        let doc_on = documents.get_on(&**held, &scope, filed.id).await?;
+        if doc_on.id != filed.id || doc_on.name != filed.name {
+            return Err("get_on returned mismatched document metadata".into());
+        }
+        let revs_on = documents.revisions_on(&**held, &scope, filed.id).await?;
+        if revs_on.len() != 1 || revs_on[0].revision != 1 {
+            return Err("revisions_on returned unexpected revisions".into());
+        }
+        if !documents.may_download_on(&**held, &scope).await? {
+            return Err("may_download_on refused admin download".into());
+        }
+        if !documents.may_download_on(&**held, &outsider).await? {
+            return Err("may_download_on refused granted viewer download".into());
+        }
+        if !matches!(
+            documents.get_on(&**held, &outsider, filed.id).await,
+            Err(bilibi_database::Error::Forbidden)
+        ) {
+            return Err("get_on exposed ungranted document to outsider".into());
+        }
+        if !matches!(
+            documents.revisions_on(&**held, &outsider, filed.id).await,
+            Err(bilibi_database::Error::Forbidden)
+        ) {
+            return Err("revisions_on exposed ungranted revisions to outsider".into());
+        }
+    }
+    db.release();
+    {
+        let client = db.get_mut().await?;
+        let tx = app
+            .mutations
+            .begin(client, scope.mutation_context("core.document.read_on"))
+            .await?;
+        let doc_tx = documents.get_on(tx.sql(), &scope, filed.id).await?;
+        let revs_tx = documents.revisions_on(tx.sql(), &scope, filed.id).await?;
+        if doc_tx.id != filed.id
+            || revs_tx.len() != 1
+            || !documents.may_download_on(tx.sql(), &scope).await?
+        {
+            return Err("caller-client variants failed on open MutationTransaction".into());
+        }
+        tx.commit().await?;
+    }
+    db.release();
     trail.start(db).await?;
     if documents
         .read_file(db, &outsider, filed.id, 1)
