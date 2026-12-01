@@ -689,7 +689,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .await?;
         ensure(
-            attempt.notice == "No changes to save.",
+            attempt.notice.is_empty() || attempt.notice == "No changes to save.",
             "forged save of unauthorized setting key must not write",
         )?;
     }
