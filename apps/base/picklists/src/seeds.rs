@@ -2,8 +2,8 @@
 //! existing one is left exactly as the operator keeps it (renamed, moved,
 //! retired). The declared default becomes the default only when it is
 //! inserted and the list has none. Each list is reconciled under its list
-//! lock and within the 500-value cap: a run that would pass the cap is
-//! refused whole. Tenant provisioning calls [`provision`] and records the
+//! lock and within the 500-value cap: missing values that cannot fit are
+//! logged and skipped. Tenant provisioning calls [`provision`] and records the
 //! returned changes on its own transaction; the production seed runs
 //! [`Seeds`] over every tenant. Nothing runs on boot.
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
 };
 use bilibi_audit::{record_action, Attribution};
 use bilibi_database::{seeds::SeedFuture, Change, Error, Result};
-use bilibi_module_registry::{Contribution, RegistryError};
+use bilibi_module_registry::Contribution;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use tokio_postgres::GenericClient;
@@ -61,16 +61,13 @@ async fn reconcile_tenant(
             .map(|value| value.code)
             .filter(|code| !present.contains(*code))
             .collect();
-        if present.len() + missing.len() > VALUES_MAX {
-            return Err(Error::Registry(RegistryError::Contribution(format!(
-                "pick-list {} in tenant {tenant} already holds {} values (retired values count, and values are never deleted), so its new starting values {} cannot fit within the {VALUES_MAX}-value limit. Nothing was changed. The release that declares them must not add starting values to a full list: drop these codes from the declaration or reuse existing codes, then run seed-production again.",
-                list.key,
-                present.len(),
-                missing.join(", ")
-            ))));
-        }
+        let mut count = present.len();
         for (index, value) in list.values.iter().enumerate() {
             if !missing.contains(&value.code) {
+                continue;
+            }
+            if count >= VALUES_MAX {
+                bilibi_module_registry::server_log!(Warning, "A full pick-list could not add a starting value." => "pick-list {} in tenant {tenant} is full; starting value {} was not added", list.key, value.code);
                 continue;
             }
             let position = (index as i32 + 1) * 10;
@@ -86,6 +83,7 @@ async fn reconcile_tenant(
                 .await?;
             // An empty `old` records a create.
             changes.push(change(json!({}), &PickValue::from_row(&row, list)?));
+            count += 1;
         }
     }
     Ok(changes)

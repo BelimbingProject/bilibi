@@ -85,7 +85,7 @@ Other options: `.installation()` (one list for the installation, see below) and 
 
 ## Starting values
 
-Starting values go in by code: a missing code is inserted, an existing one is left exactly as the operator keeps it. The declared default becomes the default only when it is inserted and the list has none. Nothing seeds on boot.
+Starting values go in by code when there is room: an existing one is left exactly as the operator keeps it. The declared default becomes the default only when it is inserted and the list has none. Nothing seeds on boot.
 
 | When | How |
 | --- | --- |
@@ -93,8 +93,8 @@ Starting values go in by code: a missing code is inserted, an existing one is le
 | A new tenant | `core/company` provisioning calls `bilibi_picklists::provision`, which returns one `Change` per inserted value: Core Tenant records each on its `MutationTransaction`, attributed to the person or agent; the deployment helpers (`tenant-provision`, the platform operator) use `provision_deployment`, which lists every value in one retained system action, as their company rows are recorded. |
 | A module adds values later | It contributes the next seed version. |
 
-- The `reconcile` seed inserts the missing codes of every linked list, so running one module's seed never harms another's lists.
-- `reconcile` holds each list lock and respects the 500-value cap: a run that would pass the cap is refused whole and changes nothing, naming the tenant, the list and the codes it could not add. Values are never deleted and retired ones count, so a full list cannot take new starting values: the release that declares them drops those codes or reuses existing ones, then `seed-production` runs again.
+- The `reconcile` seed inserts missing codes where they fit in every linked list, so running one module's seed never harms another's lists.
+- Reconciliation holds each list lock and respects the 500-value cap. Values are never deleted and retired ones count. When a list is full, reconciliation keeps its values, logs the tenant, list and each missing code, and continues with other lists and tenants.
 - A targeted `reconcile-locked:<list key>` production seed restores retired locked codes and adds missing locked codes when there is room. It preserves labels and ordering, and logs the tenant and code when a full list prevents an addition.
 - `base/picklists` contributes no seed of its own: it declares no list.
 
@@ -162,7 +162,7 @@ DATABASE_URL=… cargo run -p bilibi-web --example picklists-reference
 | Isolation | Tenant 2 keeps the starting values. |
 | Check | Retired, unknown and mismatched pairs are refused; a retired value still shows its label, marked retired; restore accepts it again. |
 | Provisioning | A new tenant has every reference value; a tenant created through `Tenants::create_in` and `provision_new_tenant_in` has one `created` mutation per value, by the admin. |
-| Review cases | Two default changes at once: the second waits and saves, one default left. A tenant holding 500 values with four starting codes missing is refused with the list's name and keeps 500. Staff (only `installation.manage`) add to Region and are refused on a tenant list, by the facade and the contract. Codes `a.b`, `a_b`, `a-b` get distinct element ids; after editing `a_b` focus stays on it. |
+| Review cases | Two default changes at once: the second waits and saves, one default left. A tenant holding 500 values keeps them while reconciliation skips four missing starting codes and continues to other lists. Staff (only `installation.manage`) add to Region and are refused on a tenant list, by the facade and the contract. Codes `a.b`, `a_b`, `a-b` get distinct element ids; after editing `a_b` focus stays on it. |
 | Audit | One `picklist_value` row per change, attributed to the actor: `created` for a new value, `updated` otherwise. |
 | Agent reads | `base.picklists.lists` shows each list's locked codes; `base.picklists.values` lists the codes in order. |
 | Agent writes | A create's dry run is valid and writes no row; commit reruns the checks and saves one. |

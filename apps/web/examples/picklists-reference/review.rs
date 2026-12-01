@@ -3,7 +3,7 @@
 //! - two default changes at once: the second waits for the first's list
 //!   lock and then saves, with one default left;
 //! - reconciliation within the 500-value cap: a tenant holding 500 values
-//!   with four starting codes missing is refused whole, and keeps 500;
+//!   with four starting codes missing keeps 500 while other lists are seeded;
 //! - tenant creation on an audited transaction records one `Change` per
 //!   starting value, attributed to the person who created the tenant;
 //! - an operator holding only `base.picklists.installation.manage` curates
@@ -13,7 +13,7 @@
 //! - #406: with no stored `ui.locale`, more callers than the pool has
 //!   connections read a pick-list at once and all finish, because the locale
 //!   bootstrap reads on the caller's connection instead of taking a second.
-use super::{Browser, Proof, CATEGORY, REGION};
+use super::{Browser, Proof, CATEGORY, REGION, SUBCATEGORY};
 use bilibi_base::agent_api::plans::{PlannedOperation, Plans};
 use bilibi_base::picklists::{self, NewValue};
 use bilibi_company::CompanyService;
@@ -142,8 +142,8 @@ async fn cap(db: &mut Db) -> Outcome {
         )
         .await?;
     let tx = client.transaction().await?;
-    let refused = picklists::provision(&*tx, tenant).await;
-    tx.rollback().await?;
+    let changes = picklists::provision(&*tx, tenant).await?;
+    tx.commit().await?;
     let count: i64 = client
         .query_one(
             "SELECT count(*) FROM base_picklist_values WHERE tenant_id=$1 AND list=$2",
@@ -151,14 +151,15 @@ async fn cap(db: &mut Db) -> Outcome {
         )
         .await?
         .get(0);
-    match refused {
-        Err(error) => println!("reconcile over the cap: refused: {error}"),
-        Ok(changes) => println!(
-            "reconcile over the cap: inserted {} (unexpected)",
-            changes.len()
-        ),
+    if count != 500
+        || changes.iter().any(|change| change.new["list"] == CATEGORY)
+        || !changes
+            .iter()
+            .any(|change| change.new["list"] == SUBCATEGORY)
+    {
+        return Err("full list reconciliation did not preserve values and seed other lists".into());
     }
-    println!("reconcile over the cap: the list still holds {count} values");
+    println!("reconcile over the cap: kept {count} values and seeded other lists");
     Ok(())
 }
 
