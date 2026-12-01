@@ -11,7 +11,8 @@
 //! browser by hand: it opens sessions from allowed and refused origins, chats
 //! over the socket (messages, typing, a clean and an infected file, an
 //! oversize file, a broken chunk, a file of several chunks, the in-transit
-//! budget, one sender's share of it and a stalled file), sees a staff reply
+//! budget, one sender's share of it and a stalled file, a site that takes
+//! no files or only small ones), sees a staff reply
 //! arrive, hits each rate limit (a frame over its budget costs no session
 //! read), fills a site's and a sender's sockets, sends requests through a
 //! proxy on another machine before and after the operator lists it,
@@ -20,13 +21,16 @@
 //! visitor token to every kind of staff route. Each line says what was sent
 //! and what answered; a line starting `FAIL` makes the run exit non-zero.
 //!
-//! `serve` runs the host for a real browser on BIND_ADDR (APP_ORIGIN must be
-//! its address), a customer's page on another origin on PAGE_ADDR (default
+//! `serve` runs the host for a real browser on BIND_ADDR (PUBLIC_ORIGIN, or
+//! APP_ORIGIN when unset, must be its address; Base Public binds tenant 1's
+//! site to that name only when it is not APP_ORIGIN's), a customer's page on another origin on PAGE_ADDR (default
 //! 127.0.0.1:3992, which embeds the client under a strict Content-Security-
 //! Policy: `/?site=other-desk` embeds the other tenant's site) and a staff
 //! control address on CONTROL_ADDR (default 127.0.0.1:3991): `/reply?subject=…&text=…`, `/revoke?subject=…`,
-//! `/origins?site=…&list=…` (comma-separated; empty closes the site) and
-//! `/state`. VISITOR_ORIGINS (comma-separated) lists the origins the sites
+//! `/origins?site=…&list=…` (comma-separated; empty closes the site),
+//! `/uploads?site=…&max=…` (the site's own file size limit in bytes, `0`
+//! for no files; no `max` removes it) and `/state`. The page's
+//! `?position=left` embeds the client with `data-position="left"`. VISITOR_ORIGINS (comma-separated) lists the origins the sites
 //! allow; the sites are `front-desk` (tenant 1) and `other-desk` (tenant 2).
 //!
 //! Environment: BILIBI_DISPOSABLE_VISITOR_DEMO=yes, DATABASE_URL and
@@ -90,6 +94,8 @@ inventory::submit! { Module {
 /// The fixture channel's data: sites, conversations and what staff did.
 struct Conversations {
     sites: Mutex<HashMap<String, (i64, Vec<String>)>>,
+    /// A site's own file size limit, where the fixture set one.
+    upload_limits: Mutex<HashMap<String, u64>>,
     chats: Mutex<HashMap<(i64, String), Chat>>,
     next: Mutex<u32>,
     /// The subject the latest visitor was admitted under.
@@ -106,6 +112,7 @@ fn conversations() -> Arc<Conversations> {
         .get_or_init(|| {
             Arc::new(Conversations {
                 sites: Mutex::default(),
+                upload_limits: Mutex::default(),
                 chats: Mutex::default(),
                 next: Mutex::default(),
                 last: Mutex::default(),
@@ -172,7 +179,11 @@ impl VisitorChannel for Conversations {
             let sites = self.sites.lock().unwrap();
             match sites.get(key) {
                 Some((tenant, origins)) if !origins.is_empty() => {
-                    Ok(Some(Site::new(*tenant, key, origins.clone())?))
+                    let site = Site::new(*tenant, key, origins.clone())?;
+                    Ok(Some(match self.upload_limits.lock().unwrap().get(key) {
+                        Some(max) => site.limit_uploads(*max),
+                        None => site,
+                    }))
                 }
                 _ => Ok(None),
             }
@@ -439,7 +450,10 @@ async fn main() -> Result<()> {
 }
 
 async fn serve(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
-    let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
+    // Base Public refuses to bind the staff site's own name (APP_ORIGIN), so
+    // the public site, the only router served here, may have a name of its own.
+    let staff = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
+    let origin = std::env::var("PUBLIC_ORIGIN").unwrap_or_else(|_| staff.clone());
     let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let control = std::env::var("CONTROL_ADDR").unwrap_or_else(|_| "127.0.0.1:3991".into());
     let pages: Vec<String> = std::env::var("VISITOR_ORIGINS")
@@ -450,7 +464,7 @@ async fn serve(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         .collect();
     let page = std::env::var("PAGE_ADDR").unwrap_or_else(|_| "127.0.0.1:3992".into());
     open_sites(&pages, &pages);
-    let app = bilibi_web::App::new(pool, &origin)?.at_public_site(&origin);
+    let app = bilibi_web::App::new(pool, &staff)?.at_public_site(&origin);
     let setup = prepare_host(db, app.services.clone()).await?;
     // The public listener answers for tenant 1's site at the origin's name.
     if let Some(name) = url::Url::parse(&origin)
@@ -514,8 +528,13 @@ async fn page_server(address: String, host: String) {
             async move {
                 let site = q.get("site").map_or("front-desk", String::as_str);
                 let site: String = site.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+                let position = match q.get("position").map(String::as_str) {
+                    Some("left") => " data-position=\"left\"",
+                    Some("right") => " data-position=\"right\"",
+                    _ => "",
+                };
                 let body = format!(
-                    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>A customer's website</title></head><body><h1>A customer's website</h1><p>This page is served from another origin than Bilibi. It embeds the visitor chat with one script tag.</p><script src=\"{host}/visitor/v1/client.js\" data-channel=\"{CHANNEL}\" data-site=\"{site}\" data-title=\"Chat with us\" async></script></body></html>"
+                    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>A customer's website</title></head><body><h1>A customer's website</h1><p>This page is served from another origin than Bilibi. It embeds the visitor chat with one script tag.</p><script src=\"{host}/visitor/v1/client.js\" data-channel=\"{CHANNEL}\" data-site=\"{site}\" data-title=\"Chat with us\"{position} async></script></body></html>"
                 );
                 ([(header::CONTENT_SECURITY_POLICY, policy), (header::CONTENT_TYPE, "text/html; charset=utf-8".into())], body).into_response()
             }
@@ -599,6 +618,26 @@ async fn control_server(
             }
         })
     };
+    let uploads = {
+        let channel = channel.clone();
+        get(move |Query(q): Query<HashMap<String, String>>| {
+            let channel = channel.clone();
+            async move {
+                let site = q.get("site").cloned().unwrap_or_default();
+                let mut limits = channel.upload_limits.lock().unwrap();
+                match q.get("max").and_then(|max| max.parse::<u64>().ok()) {
+                    Some(max) => {
+                        limits.insert(site.clone(), max);
+                        format!("{site} takes files up to {max} bytes")
+                    }
+                    None => {
+                        limits.remove(&site);
+                        format!("{site} takes files up to the operator's limit")
+                    }
+                }
+            }
+        })
+    };
     let state = {
         let channel = channel.clone();
         get(move || {
@@ -618,6 +657,7 @@ async fn control_server(
         .route("/reply", reply)
         .route("/revoke", revoke)
         .route("/origins", origins)
+        .route("/uploads", uploads)
         .route("/state", state);
     if let Ok(listener) = tokio::net::TcpListener::bind(&address).await {
         let _ = axum::serve(listener, router).await;
@@ -1236,6 +1276,79 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         ready_upload.is_some() && skipped.as_ref().is_some_and(|f| f["code"] == "invalid"),
         format!("{skipped:?}"),
     );
+
+    println!("== a site's own file size limit");
+    let fixture = conversations();
+    let site_limit = |max: Option<u64>| {
+        let mut limits = fixture.upload_limits.lock().unwrap();
+        match max {
+            Some(max) => limits.insert("front-desk".into(), max),
+            None => limits.remove("front-desk"),
+        };
+    };
+    site_limit(Some(0));
+    let mut limited = socket(&addr, Some(PAGE)).await.expect("socket");
+    hello(&mut limited, &token, None).await;
+    let none = until(&mut limited, "ready", 5).await;
+    say(
+        &mut limited,
+        json!({"type": "upload", "id": 30, "name": "a.txt", "size": 10}),
+    )
+    .await;
+    let refused_file = until(&mut limited, "error", 5).await;
+    run.expect(
+        "a site that takes no files says so in ready (0) and refuses a file before any byte",
+        none.as_ref().is_some_and(|f| f["upload_max_bytes"] == 0)
+            && refused_file
+                .as_ref()
+                .is_some_and(|f| f["id"] == 30 && f["code"] == "invalid"),
+        format!("{none:?}, then {refused_file:?}"),
+    );
+    site_limit(Some(1_000));
+    say(
+        &mut limited,
+        json!({"type": "upload", "id": 31, "name": "big.txt", "size": 2_000}),
+    )
+    .await;
+    let over_site = until(&mut limited, "error", 5).await;
+    say(
+        &mut limited,
+        json!({"type": "upload", "id": 32, "name": "small.txt", "size": 500}),
+    )
+    .await;
+    let small = until(&mut limited, "upload_ready", 5).await;
+    run.expect(
+        "a site's smaller limit refuses a larger file and takes a smaller one",
+        over_site
+            .as_ref()
+            .is_some_and(|f| f["id"] == 31 && f["code"] == "invalid")
+            && small.as_ref().is_some_and(|f| f["id"] == 32),
+        format!("{over_site:?}, then {small:?}"),
+    );
+    site_limit(Some(0));
+    chunk(&mut limited, 32, 0, &[b's'; 500]).await;
+    let stopped = until(&mut limited, "error", 5).await;
+    run.expect(
+        "a file in flight when the site stops taking files is dropped",
+        stopped
+            .as_ref()
+            .is_some_and(|f| f["id"] == 32 && f["code"] == "invalid"),
+        format!("{stopped:?}"),
+    );
+    site_limit(Some(10_000_000));
+    let _ = limited.close(None).await;
+    let mut lifted = socket(&addr, Some(PAGE)).await.expect("socket");
+    hello(&mut lifted, &token, None).await;
+    let operator = until(&mut lifted, "ready", 5).await;
+    run.expect(
+        "a site's limit above the operator's leaves the operator's",
+        operator
+            .as_ref()
+            .is_some_and(|f| f["upload_max_bytes"] == 5_242_880),
+        format!("{operator:?}"),
+    );
+    let _ = lifted.close(None).await;
+    site_limit(None);
 
     println!("== files of several chunks, and the memory files in transit may hold");
     setting(&setup, db, "visitor.uploads_per_minute", json!(100)).await?;

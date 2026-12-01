@@ -47,12 +47,14 @@ fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
 inventory::submit! { Consumer::new::<Channel>(CHANNELS, "base/visitor", validate) }
 
 /// A website a Domain lets visitors chat from: the tenant it belongs to, the
-/// Domain's own key for it and the origins its pages are served from.
+/// Domain's own key for it, the origins its pages are served from and, if the
+/// Domain set one, its own file size limit.
 #[derive(Clone, Debug)]
 pub struct Site {
     tenant: i64,
     key: String,
     origins: Vec<String>,
+    upload_max_bytes: Option<u64>,
 }
 impl Site {
     /// `key` is what the page's embed names (1–128 printable characters);
@@ -67,7 +69,21 @@ impl Site {
             tenant,
             key: key.to_owned(),
             origins: origin::list(origins)?,
+            upload_max_bytes: None,
         })
+    }
+    /// The largest file this site's visitors may send, read from the
+    /// Domain's own record of the site. It can only lower the operator's
+    /// `visitor.upload_max_bytes`; `0` takes no files from this site: the
+    /// browser client hides its attach button and the host refuses a file.
+    pub fn limit_uploads(mut self, max_bytes: u64) -> Self {
+        self.upload_max_bytes = Some(max_bytes);
+        self
+    }
+    /// The file size limit for this site under the operator's `limit`: the
+    /// smaller of the two, `0` when the site takes no files.
+    pub fn upload_max_bytes(&self, limit: u64) -> u64 {
+        self.upload_max_bytes.map_or(limit, |own| own.min(limit))
     }
     pub fn tenant(&self) -> i64 {
         self.tenant
