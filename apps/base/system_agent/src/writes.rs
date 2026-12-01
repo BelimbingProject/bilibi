@@ -83,15 +83,16 @@ fn parse_instance(input: &Value) -> bilibi_agent_api::Result<InstanceSettings> {
     let label = input
         .get("label")
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
+        .map(str::to_owned);
     let colour = input
         .get("colour")
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-    if expected_role != Role::Production && !colour.is_empty() && Colour::parse(&colour).is_none() {
+        .map(|value| value.trim().to_owned());
+    if expected_role != Role::Production
+        && colour
+            .as_deref()
+            .is_some_and(|value| !value.is_empty() && Colour::parse(value).is_none())
+    {
         return Err(invalid(
             "colour",
             "must be '', 'info', 'success', 'warning', or 'danger'",
@@ -143,25 +144,23 @@ async fn preview(
                     ),
                 ));
             }
-            if before.role != Role::Production
-                && !settings.colour.trim().is_empty()
-                && Colour::parse(settings.colour.trim()).is_none()
-            {
-                return Err(invalid(
-                    "colour",
-                    "must be '', 'info', 'success', 'warning', or 'danger'",
-                ));
-            }
-            let effective_label = if settings.label.trim().is_empty() {
+            let label = settings
+                .label
+                .as_deref()
+                .or(stored_label.as_deref())
+                .unwrap_or("")
+                .trim();
+            let effective_label = if label.is_empty() {
                 settings.role.label().to_owned()
             } else {
-                settings.label.trim().to_owned()
+                label.to_owned()
             };
             let colour = if before.role == Role::Production {
-                stored_colour.as_deref().and_then(Colour::parse)
+                stored_colour.as_deref()
             } else {
-                Colour::parse(settings.colour.trim())
-            };
+                settings.colour.as_deref().or(stored_colour.as_deref())
+            }
+            .and_then(Colour::parse);
             let effective_colour = colour.unwrap_or_else(|| settings.role.colour()).as_str();
             Ok(json!({
                 "before": {

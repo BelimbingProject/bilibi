@@ -38,8 +38,8 @@ pub struct Instances {
 pub struct InstanceSettings {
     pub expected_role: Role,
     pub role: Role,
-    pub label: String,
-    pub colour: String,
+    pub label: Option<String>,
+    pub colour: Option<String>,
 }
 impl Instances {
     async fn core_administrator(
@@ -154,6 +154,9 @@ impl Instances {
             if key == INSTANCE_COLOUR_KEY && before.role == Role::Production {
                 continue;
             }
+            let Some(value) = value else {
+                continue;
+            };
             if value.trim().is_empty() {
                 self.settings.delete(tx, scope, Target::Global, key).await?;
             } else {
@@ -339,8 +342,8 @@ impl Editor {
         Ok(InstanceSettings {
             expected_role: self.role,
             role,
-            label: text(INSTANCE_LABEL_KEY).into(),
-            colour: colour.into(),
+            label: Some(text(INSTANCE_LABEL_KEY).into()),
+            colour: Some(colour.into()),
         })
     }
 }

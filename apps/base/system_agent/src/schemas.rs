@@ -91,12 +91,12 @@ pub(crate) fn instance_save_schema() -> Value {
             "label": {
                 "type": "string",
                 "maxLength": 80,
-                "description": "Optional banner label; empty clears the override and uses the role label."
+                "description": "Omit to keep the stored label override; an empty string clears it and uses the role label."
             },
             "colour": {
                 "type": "string",
                 "enum": ["", "info", "success", "warning", "danger"],
-                "description": "Optional Dev/Staging banner colour; empty clears the override. Ignored in Production."
+                "description": "Omit to keep the stored colour override; an empty string clears it. Ignored when the current role is Production."
             }
         },
         "required": ["expected_role", "role"],
