@@ -18,6 +18,7 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 | Media and Artifacts erasure and disclosure under a sealed grant | Built |
 | Platform stores: Person, User, Affiliation, Address, Events, Integration, Audit | Built |
 | Due notices | Built |
+| Customer self-service requests through `PortalScope` | Built |
 | Record classes, company periods and legal minimums, sweeps with one summary per run | Built |
 | Partial masking and audited reveal, export reveal | Built |
 
@@ -84,7 +85,7 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 | `portal_submit(client, portal, kind)` / `portal_submit_in(tx, portal, kind)` | `privacy.request.portal.manage` | Re-seals `PortalScope`, requires a customer `MutationTransaction` (`actor_role = customer`), derives `person` solely from `PortalScope::person()`, and files under the tenant's primary company |
 
 - **Duplicate and rate limits:** serialized per `(tenant, person)` with an advisory transaction lock. Refuses (`Error::Refused`) a second open request of the same `RequestKind`, and refuses once the customer has submitted `privacy.portal.max_requests_per_day` (default 3, tenant/global setting, 1–50) self-service requests in the last 24 hours.
-- **Workflow and approval unchanged:** portal submissions start in `received` (`source = 'portal'`) and follow the normal `received → verified → approved → running → completed` flow with staff verification and independent 2FA erasure approval. Staff handlers receive due-date notices. While a portal request is unclaimed, notices go to staff with `privacy.request.receive`.
+- **Workflow and approval unchanged:** portal submissions start in `received` (`source = 'portal'`) and follow the normal `received → verified → approved → running → completed` flow with staff verification and independent 2FA erasure approval. Due-date notices go to [staff handlers only](#due-notices), never to the customer.
 
 ## Documents
 
@@ -105,6 +106,7 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 - Each tenant, as the `scheduler` principal: open requests due within `privacy.request.notice_days`, in due order, page after page, so ones nobody can be told about never hold back the rest.
 - Rechecked under the request's row lock: a request closed meanwhile is not notified.
 - Recipients: receiver, verifier, approver still active (`NotificationBoundary::eligible`), never a scope built for them.
+- A portal request (`source = 'portal'`) never notifies its customer receiver: its verifier and approver who are live staff are told, and while it is unclaimed the live staff holding `privacy.request.receive` are (paged, up to `MAX_RECIPIENTS`). With nobody to tell, the scan changes nothing and the request is tried again on the next run.
 - The due time is shown in the request's company zone, named, and in UTC.
 
 ## Retention
@@ -172,6 +174,7 @@ Diagnostics hold codes, counts, IDs and kinds only: never a personal value, secr
 | --- | --- | --- | --- |
 | `privacy.request.due_days` | Global, Tenant | 21 | Days to answer |
 | `privacy.request.notice_days` | Global, Tenant | 3 | Days before due that handlers are told |
+| `privacy.portal.max_requests_per_day` | Global, Tenant | 3 | Self-service requests one portal customer may submit in a rolling 24 hours (1–50) |
 | `privacy.export_days` | Global, Tenant | 30 | Days an export stays downloadable |
 | `privacy.certificate_years` | Global, Tenant | 7 | Years a certificate is retained |
 | `privacy.audit.legal_minimum_days` | Company | empty | Days audit evidence keeps values after an erasure; the strictest company's applies to all the tenant's evidence |
@@ -195,3 +198,4 @@ The requests walkthrough also covers detached private/shared/held addresses, sav
 | `swept-files-walkthrough` (`seed` first; needs `BILIBI_PRIVACY_DEMO_ROOT` and the dev keys) | A record class whose records hold private Media files (#515): a closed case past the period is marked swept and its file erased in the sweep's transaction, then its bytes removed after commit by `Sweeper::after_sweep` through `Media::remove_swept_bytes`; a hold on a file keeps it (counted as kept) until released, when the next run finishes it; an open case is refused to the sweep grant; one audited byte removal per file, none twice. The checks fail the executable when stored state breaks the contract |
 | `masking-walkthrough` | Partial values on every read path, reveal rules and records; a reveal whose grant is removed while it reads (the contacts table held after its first check) is refused, records no reveal and keeps the recheck's denial in the decision log (it fails otherwise); over a walkthrough table with a numeric personal value, a masked field's sum and average are refused (one linked row would be the value), its count stays, its maximum shows no value, and column suggestions offer no sum or average |
 | `failures-walkthrough` (`seed` first; same variables as `requests-walkthrough`) | The database refuses an erasure with a made-up request, sweep, kind or field, and changes to its cause checkers and kinds; rows linked at commit, a bypassed row reported; a refused setting rolls back its save; no request text in Workflow history; the engine alone cannot run or complete; access waits for a running erasure and a staged export is rebuilt after one; an account's sign-in and reset rows audited one by one; a repeat erasure acts on current values; no ledger names a company and the strictest company's legal minimum binds all evidence (it fails otherwise); the due sweep honours a person hold; held data erased after release; an erasure completed under a person hold keeps the person's request text and exports, and the owed cleanup forgets them after release; Search and Grid summaries neither match nor show a masked email; a request cannot erase another person's or an untouched record, and declarations cannot be widened outside a migration; a document retained for 90 seconds is not retried before its date and is deleted by the run after it; history of an affiliation and person already emptied by an edit is erased; an export filed under another company is deleted by an erasure approved by an employee of the request's company; a declared event is erased only after its pending delivery hands the subscriber the original payload, and a replay creates no delivery for an erased event; no tenant or installation setting turns off the erasure decision's 2FA, which is asked fresh every time |
+| `portal-privacy-walkthrough` (`seed` first) | A portal customer without `privacy.request.portal.manage` and every staff role are refused; a submission is filed under the primary company for the customer's own Person, audited as `customer`, and listed by `portal_requests`; a second open request of a kind, another customer's requests and a submission past the rolling 24-hour limit are refused; a portal erasure follows staff verification, is not decided by the customer or its verifier, and its due notice reaches staff only |

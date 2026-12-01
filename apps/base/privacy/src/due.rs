@@ -4,7 +4,9 @@
 //! requests whose due date falls within `privacy.request.notice_days`, in due
 //! order, past any it cannot notify. Each request is rechecked under its row
 //! lock, so a request closed meanwhile gets no notice, and its handlers who
-//! are still active accounts are told once. The due instant is shown in the
+//! are still active accounts are told once. A portal request never notifies
+//! its customer receiver: live staff handlers are told, or live intake staff
+//! while it is unclaimed. The due instant is shown in the
 //! request's company zone, named, and in UTC.
 use crate::{requests::REQUEST_KIND, retention::tenants, Privacy, REQUEST_RECEIVE};
 use bilibi_authz::{SystemAuthentication, SystemScope};
