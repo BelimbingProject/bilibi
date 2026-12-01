@@ -373,7 +373,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     db.get().await?.batch_execute(
         "INSERT INTO users(id,tenant_id,identity_id,name) VALUES(9001,2,1,'Ada Manager') ON CONFLICT DO NOTHING;
-         INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'core.agent.permission.skip-review'),(1,1,'core.agent.permission.full-access') ON CONFLICT DO NOTHING;
          INSERT INTO user_two_factor(identity_id,secret,confirmed_at) VALUES(1,'{}',now()) ON CONFLICT (identity_id) DO UPDATE SET confirmed_at=now();
          INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',2,'tenant',2,'{\"core.user.sign_in\":\"on\"}',false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value;"
     ).await?;
@@ -394,6 +393,26 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         return Err(Error::Internal.into());
     }
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=1 AND role_id=1",
+            &[],
+        )
+        .await?;
+    let without_role = grants
+        .seal(db, &full_claims, "role-independent", None)
+        .await?;
+    if without_role.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get().await?.execute(
+        "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,1,1) ON CONFLICT DO NOTHING",
+        &[],
+    ).await?;
+    println!("Connection permission does not depend on role grants: true");
     db.get().await?.execute(
         "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'base.agent-api.reference.update') ON CONFLICT DO NOTHING",
         &[],

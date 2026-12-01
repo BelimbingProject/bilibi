@@ -334,8 +334,7 @@ pub struct AgentFacet {
     saved_permission: Option<AgentPermission>,
 }
 
-/// The person's permission for one AI connection. The order is deliberate:
-/// a company role can cap a stored level by taking the lower value.
+/// The person's permission for one AI connection, ordered from least to most permissive.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum AgentPermission {
     #[default]
@@ -387,7 +386,7 @@ impl AgentFacet {
     pub fn browser_session_fingerprint(&self) -> Option<&[u8]> {
         self.browser_session_hash.as_deref()
     }
-    /// The live, role-capped permission sealed from the connection row.
+    /// The live permission sealed from the connection row.
     pub fn permission(&self) -> AgentPermission {
         self.permission
     }
@@ -580,7 +579,7 @@ impl Scope {
             ..self
         }
     }
-    /// Seals the connection's live, role-capped permission onto an agent scope.
+    /// Seals the connection's live permission onto an agent scope.
     pub fn with_agent_permission(mut self, permission: AgentPermission) -> Self {
         if let Some(operator) = self.setup.take() {
             self.setup = Some(Box::new(operator.with_agent_permission(permission)));

@@ -134,10 +134,6 @@ pub(crate) async fn confirm(
             pending.error = Some("Switch this AI connection on first, then try again.".to_owned());
             Ok(ConfirmOutcome::Retry)
         }
-        Err(OAuthError::AccessDenied) => {
-            pending.error = Some("Your company role does not allow that level.".to_owned());
-            Ok(ConfirmOutcome::Retry)
-        }
         Err(OAuthError::NotFound) => Ok(ConfirmOutcome::Gone),
         Err(OAuthError::Other(error)) => Err(error),
         Err(_) => Err(Error::Forbidden),

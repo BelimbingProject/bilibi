@@ -25,7 +25,7 @@ mod secrets;
 mod setup_prompt;
 mod throttle;
 mod web;
-pub use contributions::{FULL_ACCESS, MANAGE, SKIP_REVIEW};
+pub use contributions::MANAGE;
 pub use oauth_client::{proof, AuthorizationRequest, AuthorizeParams, ClientRegistration};
 pub use plugin::{
     AgentPlugins, Archive, ExportError, Harness, PackageFile, PluginError, PLUGIN_SERVICE, USAGE,
@@ -333,26 +333,6 @@ pub(crate) fn permission_from_code(
     }
 }
 
-pub(crate) async fn effective_permission(
-    client: &dyn ProofClient,
-    scope: &Scope,
-    stored: bilibi_tenancy::AgentPermission,
-) -> std::result::Result<bilibi_tenancy::AgentPermission, OAuthError> {
-    let skip = bilibi_authz::holds_proof(client, scope, SKIP_REVIEW)
-        .await
-        .unwrap_or(false);
-    if !skip {
-        return Ok(bilibi_tenancy::AgentPermission::Review);
-    }
-    let full = bilibi_authz::holds_proof(client, scope, FULL_ACCESS)
-        .await
-        .unwrap_or(false);
-    Ok(stored.min(if full {
-        bilibi_tenancy::AgentPermission::Full
-    } else {
-        bilibi_tenancy::AgentPermission::SkipReview
-    }))
-}
 struct PendingAuthorization {
     tenant: i64,
     user: i64,
@@ -1251,7 +1231,7 @@ impl AgentAccess {
         }
         let scope = self.live(tx, &connection).await.map_err(unproven)?;
         let scope = self.working(tx, &connection, scope).await?;
-        let permission = effective_permission(tx, &scope, connection.permission).await?;
+        let permission = connection.permission;
         Ok(scope
             .for_agent(
                 connection.id,
@@ -1408,15 +1388,13 @@ impl AgentAccess {
                     .acting_scope(&**client, scope, tenant, user)
                     .await
                 {
-                    Ok(working) => {
-                        effective_permission(&**client, &working, stored_permission).await?
-                    }
+                    Ok(_) => stored_permission,
                     Err(
                         Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid,
                     ) => bilibi_tenancy::AgentPermission::Review,
                     Err(error) => return Err(error.into()),
                 },
-                None => effective_permission(&**client, scope, stored_permission).await?,
+                None => stored_permission,
             };
             summaries.push(ConnectionSummary {
                 id: row.get(0),
@@ -1652,11 +1630,7 @@ impl AgentAccess {
             tx.rollback().await?;
             return Err(OAuthError::NotFound);
         }
-        let working = self.working(tx.sql(), &connection, scope.clone()).await?;
-        if effective_permission(tx.sql(), &working, requested).await? != requested {
-            tx.rollback().await?;
-            return Err(OAuthError::AccessDenied);
-        }
+        self.working(tx.sql(), &connection, scope.clone()).await?;
         if requested <= connection.permission {
             self.set_permission_in(&mut tx, &connection, requested)
                 .await?;

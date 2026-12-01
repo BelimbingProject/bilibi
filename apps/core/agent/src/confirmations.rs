@@ -6,8 +6,7 @@
 //! confirming requires the signed-in human owner in the browser while the
 //! originating connection's browser-session switch stays live.
 use crate::{
-    change, effective_permission, self_service, working, AgentAccess, Connection, OAuthError,
-    STEP_UP_PERMISSION,
+    change, self_service, working, AgentAccess, Connection, OAuthError, STEP_UP_PERMISSION,
 };
 use bilibi_agent_api::plans::PlannedOperation;
 use bilibi_database::{Db, Error};
@@ -347,9 +346,7 @@ impl AgentAccess {
             });
             if status == "confirmed" {
                 body["step_up_window_opened"] = json!(true);
-                let stored = crate::permission_from_code(&row.get::<_, String>(7))?;
-                body["permission"] =
-                    json!(effective_permission(&**client, scope, stored).await?.code());
+                body["permission"] = json!(row.get::<_, String>(7));
             } else if kind == "permission" {
                 body["requested_permission"] = json!(row.get::<_, Option<String>>(5));
             }
@@ -498,8 +495,7 @@ impl AgentAccess {
 
     /// Confirms a pending `/ai/confirm/{id}` request after locking its
     /// connection and confirmation rows and verifying a fresh 2FA code. A
-    /// permission raise is re-capped against the person's current roles before
-    /// it is applied.
+    /// permission raise is rechecked before it is applied.
     pub async fn submit_confirmation(
         &self,
         db: &mut Db,
@@ -670,12 +666,6 @@ impl AgentAccess {
         };
 
         let target = format!("agent_connection:{connection_id}");
-        if let Some(requested) = requested {
-            if effective_permission(tx.sql(), &presenting, requested).await? != requested {
-                tx.rollback().await?;
-                return Err(OAuthError::AccessDenied);
-            }
-        }
         let step_up_result = if kind == "permission" {
             self.step_up
                 .require_code_for_connection(

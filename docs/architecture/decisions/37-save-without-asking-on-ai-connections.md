@@ -3,7 +3,7 @@
 **Document Type:** Architecture Decision Record
 **Status:** Accepted; implemented
 **Agents:** antigravity/gemini-4-neon-high (author), antigravity/claude-opus-5.5-medium (author, live proof fixes), Codex/gpt-daybreak-blue-latest/high (permissions revision)
-**Scope:** AI Connect write review, AI-specific 2FA, role caps, confirmation links and audit attribution
+**Scope:** AI Connect write review, AI-specific 2FA, confirmation links and audit attribution
 **Last Updated:** 2026-12-01
 
 ## Decision
@@ -20,9 +20,9 @@ Actions that always need 2FA still ask for it. The third level does not bypass a
 
 New connections start at **Ask before saving**. Switching the app to another tenant or returning home resets it to that level. Switching the app off, transferring it to another browser session or revoking it also resets the level and cancels pending confirmations.
 
-Raising a level always needs the person's fresh 2FA code on Bilibi's `/ai/confirm/{id}` page. Lowering a level needs no 2FA. A person can change the level on `/settings/ai-connections` or in the status-bar AI panel. The AI can request the same change through `core.agent.permission.set`; a raise returns the short-lived confirmation link and the AI waits with `core.agent.confirm.status`. The code is entered only in Bilibi, never in chat. The confirmation locks and rechecks the connection, live browser-session switch, working tenant, requested level and role cap before spending the code.
+Raising a level always needs the person's fresh 2FA code on Bilibi's `/ai/confirm/{id}` page. Lowering a level needs no 2FA. A person can change the level on `/settings/ai-connections` or in the status-bar AI panel. The AI can request the same change through `core.agent.permission.set`; a raise returns the short-lived confirmation link and the AI waits with `core.agent.confirm.status`. The code is entered only in Bilibi, never in chat. The confirmation locks and rechecks the connection, live browser-session switch, working tenant and requested level before spending the code.
 
-Two capabilities cap the levels a role may choose: `core.agent.permission.skip-review` and `core.agent.permission.full-access`. Full access requires both. Built-in roles receive both capabilities by default, so a new company offers all three levels. The cap is checked in browser changes, AI operations, confirmation submission and every bearer proof used by MCP or `/api/v1`. Removing a capability lowers the effective level immediately even if the stored choice is higher.
+All roles can choose all three levels. Company-admin caps by role are deferred to [issue #1054](https://github.com/BelimbingProject/bilibi/issues/1054).
 
 `hello` and `plan` report the effective `permission` and `permission_label`. An AI must state that level honestly and never claim a higher one. **Save without asking** and **Full access** permit `commit` with `without_review: true`; **Ask before saving** returns `review_required` and the AI Connect settings URL. A reviewed card stays reviewed at every level.
 
@@ -32,13 +32,13 @@ The same `/ai/confirm/{id}` pattern serves an ordinary `step_up_required` refusa
 
 ## Context
 
-[ADR 01](./01-agent-first-operations.md) and [ADR 21](./21-ai-connections-need-live-session-switch.md) make AI access visible and bound to a person's live browser session. Review cards protect cautious adopters, but forcing them on every write hampers trusted bulk work. Companies also need to cap how much discretion each role can delegate.
+[ADR 01](./01-agent-first-operations.md) and [ADR 21](./21-ai-connections-need-live-session-switch.md) make AI access visible and bound to a person's live browser session. Review cards protect cautious adopters, but forcing them on every write hampers trusted bulk work. Companies also need to cap how much discretion each role can delegate; that control is deferred to issue #1054.
 
 ## Rejected alternatives
 
 - **Letting the AI raise its own level.** A fresh code entered by the person in Bilibi is the human proof for every raise.
 - **Carrying a level across tenant switches.** Permission in one tenant must not silently delegate work in another.
-- **A global company switch.** Trust differs by app and person; role capabilities provide the company ceiling without erasing the person's choice.
+- **A global company switch.** Trust differs by app and person; a single switch would erase the person's choice.
 - **Bypassing operation-level 2FA.** AI Connect permission changes only AI-specific friction. The operation's normal security policy remains authoritative.
 
 ## Consequences

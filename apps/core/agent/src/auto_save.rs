@@ -174,15 +174,6 @@ impl WriteHandler for SetPermission {
             let sql = client.sql_client().await?;
             let connection = calling_connection(access, sql, scope, false).await?;
             let requested = requested_permission(input)?;
-            let allowed = crate::effective_permission(sql, scope, requested)
-                .await
-                .map_err(|error| match error {
-                    OAuthError::Other(error) => AgentError::Backend(error),
-                    _ => AgentError::Forbidden,
-                })?;
-            if allowed != requested {
-                return Err(AgentError::Forbidden);
-            }
             Ok(Output::from(json!({
                 "summary": format!("Set {} to {}", connection.agent_id, requested.label()),
                 "connection": connection.agent_id,
@@ -207,21 +198,7 @@ impl WriteHandler for SetPermission {
             let access = access()?;
             let connection = calling_connection(access, tx.sql(), scope, true).await?;
             let requested = requested_permission(input)?;
-            let current = crate::effective_permission(tx.sql(), scope, connection.permission)
-                .await
-                .map_err(|error| match error {
-                    OAuthError::Other(error) => AgentError::Backend(error),
-                    _ => AgentError::Forbidden,
-                })?;
-            let allowed = crate::effective_permission(tx.sql(), scope, requested)
-                .await
-                .map_err(|error| match error {
-                    OAuthError::Other(error) => AgentError::Backend(error),
-                    _ => AgentError::Forbidden,
-                })?;
-            if allowed != requested {
-                return Err(AgentError::Forbidden);
-            }
+            let current = connection.permission;
             if requested <= connection.permission {
                 access
                     .set_permission_in(tx, &connection, requested)
