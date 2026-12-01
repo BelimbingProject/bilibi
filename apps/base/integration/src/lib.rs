@@ -138,7 +138,7 @@ pub struct Target {
 impl Target {
     /// The most operations one row keeps; a larger plan keeps its first ones.
     pub const MAX: usize = 20;
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({"operation": self.operation, "kind": self.kind, "count": self.count, "id": self.id})
     }
     fn from_json(value: &Value) -> Option<Self> {

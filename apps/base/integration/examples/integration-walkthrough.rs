@@ -23,7 +23,7 @@ use bilibi_base::step_up::StepUp;
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{Db, Error as DbError, Result as DbResult};
 use bilibi_integration::{
-    Call, Direction, Filter, Incoming, Integration, Origin, Outcome, Outgoing, DELETE,
+    Call, Direction, Filter, Incoming, Integration, Origin, Outcome, Outgoing, Target, DELETE,
     DELETE_EXCHANGE, GET_EXCHANGE, LIST, LIST_EXCHANGES, PAYLOAD_EXCHANGE, SERVICE,
 };
 use bilibi_module_registry::Services;
@@ -763,6 +763,25 @@ async fn main() -> DbResult<()> {
             && bad_page["result"]["structuredContent"]["fields"]["page"].is_array(),
         format!("{bad_page}"),
     );
+    let bad_page_size = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "read",
+        json!({ "key": LIST_EXCHANGES, "input": { "page_size": 300 } }),
+    )
+    .await?;
+    check(
+        "page_size above AI Connect cap rejected on page_size field",
+        bad_page_size["result"]["isError"] == true
+            && bad_page_size["result"]["structuredContent"]["error"] == "invalid_input"
+            && bad_page_size["result"]["structuredContent"]["fields"]["page_size"].is_array(),
+        format!("{bad_page_size}"),
+    );
 
     let seed_a_id = integration
         .send(
@@ -782,6 +801,26 @@ async fn main() -> DbResult<()> {
         .await
         .map_err(|_| DbError::Internal)?
         .exchange_id;
+    let tenant2_id = integration
+        .record_incoming(
+            &other,
+            &Incoming {
+                method: Some("POST".into()),
+                endpoint: Some("/mcp".into()),
+                operation: Some(LIST_EXCHANGES.into()),
+                response_status: Some(200),
+                duration_ms: Some(5),
+                client_identity: Some("walk-client".into()),
+                targets: vec![Target {
+                    operation: LIST_EXCHANGES.into(),
+                    kind: Some("base/integration.exchange".into()),
+                    count: 1,
+                    id: Some("ex-1".into()),
+                }],
+                ..Incoming::default()
+            },
+        )
+        .await?;
     let got = mcp_call(
         db,
         &registry,
@@ -799,6 +838,32 @@ async fn main() -> DbResult<()> {
         got["result"]["isError"] == false
             && got["result"]["structuredContent"]["result"]["id"] == seed_a_id,
         format!("{got}"),
+    );
+    let got_meta = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "read",
+        json!({ "key": GET_EXCHANGE, "input": { "id": tenant2_id } }),
+    )
+    .await?;
+    check(
+        "agent get returns client_identity and targets",
+        got_meta["result"]["isError"] == false
+            && got_meta["result"]["structuredContent"]["result"]["client_identity"]
+                == "walk-client"
+            && got_meta["result"]["structuredContent"]["result"]["targets"]
+                == json!([{
+                    "operation": LIST_EXCHANGES,
+                    "kind": "base/integration.exchange",
+                    "count": 1,
+                    "id": "ex-1"
+                }]),
+        format!("{got_meta}"),
     );
     let (viewer_agent, _, viewer_access, viewer_claims) =
         connect_walk_agent(&services, db, 1, 2, "walk-view").await?;
@@ -821,7 +886,9 @@ async fn main() -> DbResult<()> {
     .await?;
     check(
         "unauthorized payload read refused",
-        denied_payload["result"]["isError"] == true,
+        denied_payload["result"]["isError"] == true
+            && denied_payload["result"]["structuredContent"]["error"] == "forbidden"
+            && denied_payload["result"]["structuredContent"]["reason"] == "missing_capability",
         format!("{denied_payload}"),
     );
     if let Some(ref rid) = retained_id {
@@ -865,13 +932,15 @@ async fn main() -> DbResult<()> {
         &other_agent,
         &other_auth,
         "plan",
-        json!({ "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": seed_a_id } }] }),
+        json!({ "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": tenant2_id } }] }),
     )
     .await?;
     check(
         "delete without list refused at preview",
         no_list_plan["result"]["isError"] == false
-            && no_list_plan["result"]["structuredContent"]["valid"] == false,
+            && no_list_plan["result"]["structuredContent"]["valid"] == false
+            && no_list_plan["result"]["structuredContent"]["results"][0]["error"]["code"]
+                == "missing_capability",
         format!("{no_list_plan}"),
     );
 
@@ -926,8 +995,29 @@ async fn main() -> DbResult<()> {
     .await?;
     check(
         "deleted exchange no longer found",
-        gone["result"]["isError"] == true,
+        gone["result"]["isError"] == true
+            && gone["result"]["structuredContent"]["error"] == "not_found",
         format!("{gone}"),
+    );
+    let gone_plan = mcp_call(
+        db,
+        &registry,
+        &plans,
+        &step_up,
+        &reviews,
+        &op_agent,
+        &op_auth,
+        "plan",
+        json!({ "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": seed_a_id } }] }),
+    )
+    .await?;
+    check(
+        "delete missing exchange returns not_found at preview",
+        gone_plan["result"]["isError"] == false
+            && gone_plan["result"]["structuredContent"]["valid"] == false
+            && gone_plan["result"]["structuredContent"]["results"][0]["error"]["code"]
+                == "not_found",
+        format!("{gone_plan}"),
     );
 
     let browser_scope = {

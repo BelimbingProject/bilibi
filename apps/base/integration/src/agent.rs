@@ -25,6 +25,7 @@ use std::{
 const ID: &str = "base/integration";
 const PAGES_SERVICE: &str = "base/integration.pages";
 const DELETE_EVENT: &str = "delete";
+const AGENT_PAGE_SIZES: [i64; 3] = [25, 50, 100];
 
 pub const LIST_EXCHANGES: &str = "base.integration.exchange.list";
 pub const GET_EXCHANGE: &str = "base.integration.exchange.get";
@@ -157,6 +158,14 @@ fn map_page_error(error: AgentError) -> Error {
     }
 }
 
+fn map_db_error(error: Error) -> AgentError {
+    match error {
+        Error::NotFound => AgentError::NotFound,
+        Error::Forbidden => AgentError::Forbidden,
+        other => AgentError::Backend(other),
+    }
+}
+
 enum Read {
     List,
     Get,
@@ -180,12 +189,18 @@ impl ReadHandler for Read {
                 Self::List => read_list(integration, sql, scope, input).await?,
                 Self::Get => {
                     let id = parse_id(input)?;
-                    let summary = integration.get(sql, scope, &id).await?;
+                    let summary = integration
+                        .get(sql, scope, &id)
+                        .await
+                        .map_err(map_db_error)?;
                     summary_json(&summary)?
                 }
                 Self::Payload => {
                     let id = parse_id(input)?;
-                    let payload = integration.payload(sql, scope, &id).await?;
+                    let payload = integration
+                        .payload(sql, scope, &id)
+                        .await
+                        .map_err(map_db_error)?;
                     json!({
                         "id": id,
                         "request_headers": payload.request_headers,
@@ -220,10 +235,17 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let integration = bound()?;
             let sql = client.sql_client().await?;
-            authorize_key(sql, scope, LIST).await?;
-            authorize_key(sql, scope, DELETE).await?;
+            authorize_key(sql, scope, LIST)
+                .await
+                .map_err(map_db_error)?;
+            authorize_key(sql, scope, DELETE)
+                .await
+                .map_err(map_db_error)?;
             let id = parse_id(input)?;
-            let summary = integration.get(sql, scope, &id).await?;
+            let summary = integration
+                .get(sql, scope, &id)
+                .await
+                .map_err(map_db_error)?;
             let mut value = summary_json(&summary)?;
             let status_text = summary
                 .response_status
@@ -244,7 +266,10 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let integration = bound()?;
             let id = parse_id(input)?;
-            let summary = integration.delete_in_tx(tx, scope, &id).await?;
+            let summary = integration
+                .delete_in_tx(tx, scope, &id)
+                .await
+                .map_err(map_db_error)?;
             Ok(json!({
                 "deleted": true,
                 "id": summary.id,
@@ -311,8 +336,8 @@ async fn read_list(
         None => 25,
         Some(value) => value
             .as_i64()
-            .filter(|n| crate::PAGE_SIZES.contains(n))
-            .ok_or_else(|| invalid("page_size", "must be 25, 50, 100, or 300"))?,
+            .filter(|n| AGENT_PAGE_SIZES.contains(n))
+            .ok_or_else(|| invalid("page_size", "must be 25, 50, or 100"))?,
     };
     if page
         .checked_sub(1)
@@ -332,7 +357,8 @@ async fn read_list(
     };
     let result = integration
         .list(sql, scope, &filter, page, page_size)
-        .await?;
+        .await
+        .map_err(map_db_error)?;
     let entries = result
         .entries
         .iter()
@@ -417,7 +443,13 @@ fn summary_json(summary: &Summary) -> bilibi_agent_api::Result<Value> {
         "agent_id": summary.agent_id,
         "run_id": summary.run_id,
         "agent_self_report": summary.agent_self_report,
+        "client_identity": summary.client_identity,
         "agent_self_report_malformed": summary.agent_self_report_malformed,
+        "targets": summary
+            .targets
+            .iter()
+            .map(crate::Target::to_json)
+            .collect::<Vec<_>>(),
         "occurred_at": occurred_at,
     }))
 }
@@ -489,9 +521,23 @@ fn list_input_schema() -> Value {
             },
             "page_size": {
                 "type": "integer",
-                "enum": [25, 50, 100, 300],
-                "description": "Results per page (default 25)."
+                "enum": [25, 50, 100],
+                "description": "Results per page (default 25; AI Connect caps page_size at 100)."
             }
+        }
+    })
+}
+
+fn target_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operation", "count"],
+        "properties": {
+            "operation": { "type": "string" },
+            "kind": { "type": "string", "nullable": true },
+            "count": { "type": "integer", "minimum": 0 },
+            "id": { "type": "string", "nullable": true }
         }
     })
 }
@@ -499,7 +545,18 @@ fn list_input_schema() -> Value {
 fn summary_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["id", "direction", "system", "operation", "endpoint", "path", "outcome", "occurred_at"],
+        "required": [
+            "id",
+            "direction",
+            "system",
+            "operation",
+            "endpoint",
+            "path",
+            "outcome",
+            "agent_self_report_malformed",
+            "targets",
+            "occurred_at"
+        ],
         "properties": {
             "id": { "type": "string" },
             "tenant_id": { "type": "integer", "nullable": true },
@@ -524,7 +581,9 @@ fn summary_schema() -> Value {
             "agent_id": { "type": "string", "nullable": true },
             "run_id": { "type": "string", "nullable": true },
             "agent_self_report": { "type": "string", "nullable": true },
+            "client_identity": { "type": "string", "nullable": true },
             "agent_self_report_malformed": { "type": "boolean" },
+            "targets": { "type": "array", "items": target_schema() },
             "occurred_at": { "type": "string", "format": "date-time" }
         }
     })
