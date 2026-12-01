@@ -213,21 +213,34 @@ impl Schedule {
             return Ok(false);
         }
         let overlap_key = format!("scheduler:{key}");
-        let Some(row) = client
-            .query_opt(
-                "SELECT tenant_id, job_id FROM base_schedule_occurrences WHERE overlap_key=$1 AND finished_at IS NULL",
-                &[&overlap_key],
+        let limit = occurrence::RECONCILE_BATCH * occurrence::RECONCILE_PAGES as i64;
+        let rows = client
+            .query(
+                "SELECT tenant_id, job_id, reconcile_order FROM (\
+                 SELECT tenant_id, job_id, overlap_key, \
+                 CASE WHEN job_id IS NULL THEN NULL ELSE row_number() OVER (PARTITION BY (job_id IS NOT NULL) ORDER BY claimed_at, id) END AS reconcile_order \
+                 FROM base_schedule_occurrences WHERE finished_at IS NULL AND key=$2\
+                 ) occ WHERE overlap_key=$1",
+                &[&overlap_key, &key],
             )
-            .await?
-        else {
-            return Ok(false);
-        };
-        let tenant: i64 = row.get(0);
-        let Some(job_id) = row.get::<_, Option<i64>>(1) else {
-            return Ok(true);
-        };
-        let states = bilibi_queue::states(client, tenant, &[job_id]).await?;
-        Ok(states.first().is_some_and(|job| !job.state.terminal()))
+            .await?;
+        for row in rows {
+            let tenant: i64 = row.get(0);
+            let Some(job_id) = row.get::<_, Option<i64>>(1) else {
+                return Ok(true);
+            };
+            if row
+                .get::<_, Option<i64>>(2)
+                .is_none_or(|order| order > limit)
+            {
+                return Ok(true);
+            }
+            let states = bilibi_queue::states(client, tenant, &[job_id]).await?;
+            if states.first().is_some_and(|job| !job.state.terminal()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The scheduler's claim for the occurrence at `intended_at`. See [`claim`].

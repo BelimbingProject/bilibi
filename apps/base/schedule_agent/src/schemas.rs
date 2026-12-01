@@ -71,7 +71,7 @@ pub(crate) fn enable_schema() -> Value {
         "required": ["key", "fingerprint"],
         "properties": {
             "key": { "type": "string", "maxLength": 255, "description": "Schedule definition key from task.list." },
-            "fingerprint": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Required reviewed fingerprint from task.list to guard against code changes between read and enable." }
+            "fingerprint": { "type": "string", "maxLength": 128, "description": "Required reviewed fingerprint from task.list to guard against code changes between read and enable." }
         }
     })
 }
