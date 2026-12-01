@@ -62,6 +62,25 @@ macro_rules! create {
         document
     }};
 }
+/// The `core.document.scan` notices user `$user` holds, as their links, after
+/// checking none names the file or the document.
+macro_rules! told {
+    ($db:expr, $held:expr, $user:expr) => {{
+        let rows = $db.get().await?.query(
+            "SELECT title,body,url FROM notifications WHERE tenant_id=1 AND user_id=$1 AND type='core.document.scan' ORDER BY id",
+            &[&$user],
+        ).await?;
+        let mut links = Vec::new();
+        for row in &rows {
+            let text = format!("{} {}", row.get::<_, &str>(0), row.get::<_, &str>(1));
+            assert!(!text.contains("infected.txt") && !text.contains("Quarantined document"), "a scan notice names the file or document: {text}");
+            let url: Option<String> = row.get(2);
+            assert!(url.as_deref().is_none_or(|url| url == format!("/documents/{}", $held)));
+            links.push(url);
+        }
+        links
+    }};
+}
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::var("BILIBI_DOCUMENT_SCAN_PROOF").as_deref() != Ok("disposable") {
@@ -135,6 +154,18 @@ async fn main() -> Result<()> {
         )
         .await?;
     let scope: Scope = app.security.guard(db, &login.token).await?;
+    // Sam Staff (user 3) manages the tenant's quarantine but neither uploads
+    // nor manages the documents below; Kim Contractor (user 7) holds no
+    // quarantine grant. The uploader, Alex Admin, also manages quarantine
+    // (grant-all role) and must still be told only once.
+    db.get()
+        .await?
+        .batch_execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+         VALUES(1,3,'admin.media.quarantine.manage',true) ON CONFLICT DO NOTHING;
+         DELETE FROM notifications WHERE tenant_id=1 AND type='core.document.scan'",
+        )
+        .await?;
 
     let infected = documents
         .store_file(
@@ -172,6 +203,23 @@ async fn main() -> Result<()> {
         "infected revision held without Artifact: document {}",
         held.id
     );
+    let uploader = told!(db, held.id, scope.user());
+    assert_eq!(
+        uploader,
+        [Some(format!("/documents/{}", held.id))],
+        "the uploader is told once, with the document link"
+    );
+    let manager = told!(db, held.id, 3_i64);
+    assert_eq!(
+        manager,
+        [None],
+        "the quarantine manager is told once, without a document link"
+    );
+    assert!(
+        told!(db, held.id, 7_i64).is_empty(),
+        "staff without the quarantine grant are not told"
+    );
+    println!("quarantine notice: uploader once with link, quarantine manager once without link, others none");
 
     db.get()
         .await?
@@ -289,6 +337,11 @@ async fn main() -> Result<()> {
     assert!(
         notices >= 3,
         "expected held and settled notices, got {notices}"
+    );
+    assert_eq!(
+        told!(db, held.id, 3_i64).len(),
+        1,
+        "a pending or clean scan does not tell quarantine managers"
     );
     println!("clean promotion, file read, and {notices} scan notices passed");
     stop.send(true)?;

@@ -10,10 +10,11 @@ use crate::{Revision, ScanStatus, WriteResult, REVISION_RECORD};
 use bilibi_authz::SystemScope;
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_media::QUARANTINE_MANAGE;
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_notifications::Notice;
+use bilibi_notifications::{Notice, MAX_RECIPIENTS};
 use bilibi_queue::{EndingBinding, HandlerBinding, Worker, ENDINGS, HANDLERS, WORKERS};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{AccountKind, Scope};
 use serde_json::{json, Value};
 
 pub(crate) const PRINCIPAL: &str = "document-scanner";
@@ -143,7 +144,15 @@ impl Store<'_> {
             ).await?.iter().map(|row| row.get::<_, i64>(0))
         );
         let recipients = self.notifications.eligible(tx, &recipients).await?;
-        if recipients.is_empty() {
+        let administrators = if matches!(
+            state,
+            ScanStatus::Quarantined | ScanStatus::Failed | ScanStatus::Unscanned
+        ) {
+            self.quarantine_managers(tx, tenant, &recipients).await?
+        } else {
+            Vec::new()
+        };
+        if recipients.is_empty() && administrators.is_empty() {
             return Ok(());
         }
         let (title, body) = match state {
@@ -172,11 +181,52 @@ impl Store<'_> {
         let notice = Notice::new(title)
             .kind("core.document.scan")
             .body(body)
-            .url(crate::web::path(revision.document_id))
             .icon("document-text");
-        self.notifications
-            .notify(tx, scope, &recipients, &notice)
-            .await
+        if !recipients.is_empty() {
+            let notice = notice.clone().url(crate::web::path(revision.document_id));
+            self.notifications
+                .notify(tx, scope, &recipients, &notice)
+                .await?;
+        }
+        if !administrators.is_empty() {
+            // No link to the document: a quarantine manager may hold no grant
+            // on it. Media's Malware scan page lists the held file.
+            let notice = notice.body(format!("{body} Review it on the Malware scan page."));
+            self.notifications
+                .notify(tx, scope, &administrators, &notice)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The tenant's live staff accounts holding Media's quarantine manage
+    /// capability, less those already told as uploader or document manager
+    /// (`told`). A customer never manages quarantine (ADR 16), whatever its
+    /// grants say. Reads on the settlement's own connection.
+    async fn quarantine_managers(
+        &self,
+        tx: &MutationTransaction<'_>,
+        tenant: i64,
+        told: &[i64],
+    ) -> Result<Vec<i64>> {
+        let limit = i64::try_from(MAX_RECIPIENTS).unwrap_or(500);
+        let holders = bilibi_authz::holders(tx.sql(), tenant, QUARANTINE_MANAGE, limit).await?;
+        let mut staff = Vec::new();
+        for user in holders {
+            if told.contains(&user) || staff.contains(&user) {
+                continue;
+            }
+            if let Ok(account) = self
+                .authentication
+                .authenticate(tx.sql(), tenant, user, String::new())
+                .await
+            {
+                if account.actor().kind() == AccountKind::Staff {
+                    staff.push(user);
+                }
+            }
+        }
+        self.notifications.eligible(tx, &staff).await
     }
 }
 pub(crate) struct ScanJob {

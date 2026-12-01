@@ -440,6 +440,7 @@ pub(crate) struct Store<'s> {
     pub artifacts: &'s bilibi_artifacts::Artifacts,
     pub queue: &'s bilibi_queue::Queue,
     pub media: &'s bilibi_media::Media,
+    pub authentication: &'s bilibi_tenancy::Authentication,
 }
 impl Store<'_> {
     /// The tenant rule is captured when each private revision is attached:
