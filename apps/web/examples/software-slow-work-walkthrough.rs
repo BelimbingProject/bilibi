@@ -2,7 +2,6 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
-use bilibi_base::authz::grants::{Direct, Grants};
 use bilibi_base::software::{Software, MANAGE, SERVICE, VIEW};
 use bilibi_database::Error;
 use bilibi_database_pool::{pool_with, Pool, PoolLimits};
@@ -298,7 +297,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app: app.clone(),
         token: owner_login.token,
     });
-    let grants = app.services.get::<Grants>("base/authz.grants")?;
 
     let trust = root.join("trust/release.json");
     for case in 0..4 {
@@ -311,7 +309,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let (opened, resume, writer) = fifo(&trust, POLICY.as_bytes().to_vec())?;
         let registry = registry.clone();
-        let scope = scope.clone();
+        let scope = if case == 1 {
+            scope.clone()
+        } else {
+            owner_scope.clone()
+        };
         let mut unit = pool.open();
         let pending = tokio::spawn(async move {
             registry
@@ -321,9 +323,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::time::timeout(Duration::from_secs(5), opened).await??;
         slot(&pool).await?;
         let client = db.get().await?;
-        if case == 1 || case == 2 {
-            let capability = if case == 1 { VIEW } else { MANAGE };
-            client.execute("DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability=$1", &[&capability]).await?;
+        if case == 1 {
+            client.execute("DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability=$1", &[&VIEW]).await?;
+        }
+        if case == 2 {
+            client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES(1,6,$1,false,'all')", &[&MANAGE]).await?;
         }
         if case == 3 {
             client.execute("UPDATE base_software_jobs SET state='done',finished_at=now(),settled_at=now() WHERE id=$1", &[&running]).await?;
@@ -338,8 +342,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(bilibi_agent_api::Error::Backend(Error::Forbidden))
             ));
         } else {
-            let value = result?;
-            assert_eq!(value["release_trust"]["repository"], "example/app");
+            let envelope = result?;
+            let value = &envelope["result"];
+            assert_eq!(
+                value["release_trust"]["repository"], "example/app",
+                "case {case}: {value}"
+            );
             if case == 2 {
                 assert!(value["backups"][0]["file"].is_null());
             } else {
@@ -357,10 +365,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
             db.release();
         }
-        if case == 1 || case == 2 {
-            let client = db.get().await?;
-            let capability = if case == 1 { VIEW } else { MANAGE };
-            client.execute("INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,$1) ON CONFLICT DO NOTHING", &[&capability]).await?;
+        if case == 1 {
+            db.get().await?.execute("INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,$1) ON CONFLICT DO NOTHING", &[&VIEW]).await?;
+            db.release();
+        }
+        if case == 2 {
+            db.get().await?.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=6 AND capability=$1", &[&MANAGE]).await?;
             db.release();
         }
     }
@@ -436,7 +446,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cache_path = root.join("data/github-listing.json");
     let cached = cache();
     std::fs::write(&cache_path, &cached)?;
-    let baseline = plans.preview(&mut db, &*browser, &[install_op()]).await?;
+    let baseline = plans.preview(&mut db, &*owner_browser, &[install_op()]).await?;
     assert_eq!(
         baseline["valid"], true,
         "valid release must preview before revocation: {baseline}"
@@ -444,7 +454,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db.release();
     let (opened, resume, writer) = fifo(&cache_path, cached.clone())?;
     let preview_plans = plans.clone();
-    let preview_browser = browser.clone();
+    let preview_browser = owner_browser.clone();
     let mut unit = pool.open();
     let preview = tokio::spawn(async move {
         preview_plans
@@ -453,24 +463,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     tokio::time::timeout(Duration::from_secs(5), opened).await??;
     slot(&pool).await?;
-    grants
-        .set_direct(
-            &mut db,
-            &owner_scope,
-            scope.user(),
-            MANAGE,
-            Some(Direct::Deny),
-        )
-        .await?;
+    db.get().await?.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES(1,6,$1,false,'all')", &[&MANAGE]).await?;
     db.release();
     let _ = resume.send(());
     writer.join().map_err(|_| "FIFO writer panicked")??;
     let review = tokio::time::timeout(Duration::from_secs(10), preview).await???;
     assert_eq!(review["valid"], false);
     assert_eq!(review["results"][0]["error"]["code"], "missing_capability");
-    grants
-        .set_direct(&mut db, &owner_scope, scope.user(), MANAGE, None)
-        .await?;
+    db.get().await?.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=6 AND capability=$1", &[&MANAGE]).await?;
     db.release();
     std::fs::remove_file(&cache_path)?;
 
