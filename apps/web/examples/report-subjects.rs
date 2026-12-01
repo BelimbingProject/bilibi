@@ -23,9 +23,9 @@ use bilibi_grid::{
 };
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance};
 use bilibi_records::{Access, RecordKind, RecordOwner, Records};
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofClient, ProofFuture, ReadClient, Scope};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -179,6 +179,68 @@ impl RecordOwner for AccountRecords {
                 },
             )
         })
+    }
+
+    fn authorize_many<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>> {
+        Box::pin(async move {
+            let mut by_id: BTreeMap<i64, Vec<&str>> = BTreeMap::new();
+            for raw in ids {
+                if let Ok(id) = raw.parse::<i64>() {
+                    by_id.entry(id).or_default().push(raw.as_str());
+                }
+            }
+            if by_id.is_empty() {
+                return Ok(BTreeSet::new());
+            }
+            if !bilibi_authz::decide_proof(client, scope, ACCOUNTS)
+                .await?
+                .allowed
+            {
+                return Ok(BTreeSet::new());
+            }
+            let Some(reach) = bilibi_authz::reach_proof(client, scope, ACCOUNTS).await? else {
+                return Ok(BTreeSet::new());
+            };
+            let wanted: Vec<i64> = by_id.keys().copied().collect();
+            let rows = if reach == Reach::All {
+                client
+                    .query(
+                        "SELECT id FROM report_subject_accounts WHERE tenant_id=$1 AND id=ANY($2) AND NOT removed",
+                        &[&scope.tenant(), &wanted],
+                    )
+                    .await?
+            } else {
+                let sql = format!(
+                    "SELECT id FROM report_subject_accounts WHERE tenant_id=$1 AND id=ANY($3) AND NOT removed AND {}",
+                    reach.predicate("owner_user_id", None)
+                );
+                client
+                    .query(&sql, &[&scope.tenant(), &scope.user(), &wanted])
+                    .await?
+            };
+            let mut readable = BTreeSet::new();
+            for row in rows {
+                let id: i64 = row.get(0);
+                if let Some(raws) = by_id.get(&id) {
+                    readable.extend(raws.iter().map(|raw| (*raw).to_owned()));
+                }
+            }
+            Ok(readable)
+        })
+    }
+
+    fn select_many<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>> {
+        self.authorize_many(client, scope, ids)
     }
 }
 bilibi_records::declare!(

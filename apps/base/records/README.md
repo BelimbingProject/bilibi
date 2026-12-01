@@ -15,11 +15,13 @@ One way for any module to point at a record that another module owns, including 
 
 Two steps in the owning module, nothing anywhere else.
 
-1. Implement the access check on your own type, like Media's `SubjectOwner`: load the live record with the caller's sealed scope and check your own view capability. Answer `Readable`, `NotFound` (missing, removed, another tenant's) or `Forbidden`.
+1. Implement the access check on your own type, like Media's `SubjectOwner`: load the live record with the caller's sealed scope and check your own view capability. Answer `Readable`, `NotFound` (missing, removed, another tenant's) or `Forbidden`. Override `authorize_many` (and `select_many`, delegating to `authorize_many` when selection matches read) so list reads, Grid report subjects and picker searches run in one capability check and one `id = ANY($...)` query per batch instead of one query per record.
 
    ```rust
    impl RecordOwner for PersonRecords {
        fn authorize<'a>(&'a self, client: &'a dyn ProofClient, scope: &'a Scope, id: &'a str) -> ProofFuture<'a, Access> { … }
+       fn authorize_many<'a>(&'a self, client: &'a dyn ReadClient, scope: &'a Scope, ids: &'a [String]) -> ProofFuture<'a, BTreeSet<String>> { … }
+       fn select_many<'a>(&'a self, client: &'a dyn ReadClient, scope: &'a Scope, ids: &'a [String]) -> ProofFuture<'a, BTreeSet<String>> { self.authorize_many(client, scope, ids) }
    }
    ```
 
@@ -44,7 +46,7 @@ Each refusal names the kind and its source line.
 | Page path | Exactly one `{id}`, and a contributed GET page route (checked by the service factory). |
 | Holder | Its Grid table exists with both named fields (checked by the service factory). |
 
-An owner may override `RecordOwner::select` to refuse a new choice while keeping earlier references readable through `authorize`. `check` and picker search use `select`; `resolve` uses `authorize`. Core Product uses this for retirement. The default selection rule is the existing read rule.
+An owner may override `RecordOwner::select` (and `select_many`) to refuse a new choice while keeping earlier references readable through `authorize` / `authorize_many`. `check` and picker search use `select` / `select_many`; `resolve`, `readable_many`, `readable_references` and Grid subject checks use `authorize` / `authorize_many`. Core Product uses this for retirement. The default `authorize_many` and `select_many` fall back to `authorize` and `select` one id at a time so existing owners keep working until they override them.
 
 ## Hold references (holder)
 
@@ -55,7 +57,8 @@ An owner may override `RecordOwner::select` to refuse a new choice while keeping
 | Need | Call |
 | --- | --- |
 | Accept a new reference | `check(client, scope, kind, id)` on the connection you already hold: your write's `tx.sql()` in a commit, and in a preview the `OperationClient` the plan hands you. Store the `Reference` it returns. |
-| Show references | `resolve(scope, &references)` → `Resolved { label, path, … }`, in the order given; `resolved.pill(id, framed)` gives the `RelatedRecord`. Holding a pooled connection already: `resolve_on(&tx, scope, &references)` on your `REPEATABLE READ` transaction. |
+| Check visibility for a list | `readable_many(client, scope, kind, &ids)` (one kind) or `readable_references(client, scope, &references)` (mixed kinds) on the connection you already hold: follows redirects and calls each owner's batched `authorize_many` in chunks of `MAX_PER_KIND` (100), returning the readable input ids/references with no Grid projection and no second pool checkout. Unlike `resolve`, this does not apply Grid's label and table restrictions. |
+| Show references | `resolve(db, scope, &references)` → `Resolved { label, path, … }`, in the order given; `resolved.pill(id, framed)` gives the `RelatedRecord`. Holding a pooled connection already: `resolve_on(&tx, scope, &references)` on your `REPEATABLE READ` transaction. |
 | Pick a record | `search(scope, &kinds, text)` → hits; `records.picker_hits(&hits)` feeds `RecordPicker`, with a singular kind label only when the hits span several kinds. |
 | Filter your own counts and pages by an existing reference | `matching(tx, scope, kind, id)` → an owner-built `ReferenceMatch` subquery, or `None` for an unavailable source; see below. |
 | Who points here | `referrers(scope, kind, id)` → a count per holder table the reader may read, through Grid's bounded `summarize`, for the record `id` names now (a merged id counts its survivor's referrers); a malformed id of a mounted kind is refused. |
@@ -118,7 +121,8 @@ bilibi_records::portal_step_up!(
 - **Ids are text,** at most 64 bytes in one path segment (`workspace::record_id`). A kind whose Grid key is a number only accepts numeric ids, so a forged id never reaches the owner's source as an error.
 - **One spelling per id:** a number key is read as plain decimal everywhere. `check` returns `01` as `1` for the holder to store, and `resolve`, `redirect` and `referrers` read `01` as `1` too.
 - **Unknown kinds fail closed:** `check` refuses them; `resolve` shows them as unavailable, never as an error, so unmounting a Domain leaves holders working.
-- **Names with the reader's permissions:** `resolve` projects each kind's `label_field` through `bilibi_grid::project` with the reader's scope, at most 100 ids per kind per call, then puts each named record to the owner's `RecordOwner::authorize`, the read check (new selections also pass `select`). A row Grid drops (no read capability on the table, a restricted label, a removed or soft-deleted record) and a record the owner refuses (a reader who may list companies but not view one) show as unavailable, so the pill, the picker and saving agree.
+- **Names with the reader's permissions:** `resolve` projects each kind's `label_field` through `bilibi_grid::project` with the reader's scope, at most 100 ids per kind per call, then puts each chunk of named records to the owner's batched `RecordOwner::authorize_many` (picker search also checks `select_many`). A row Grid drops (no read capability on the table, a restricted label, a removed or soft-deleted record) and a record the owner refuses (a reader who may list companies but not view one) show as unavailable, so the pill, the picker and saving agree.
+- **Batched visibility for Domain lists:** `readable_many(client, scope, kind, &ids)` and `readable_references(client, scope, &references)` run on the caller's `&dyn ReadClient` without opening a transaction or projecting Grid labels. They canonicalize ids, follow redirects in one query per kind, call `RecordOwner::authorize_many` in chunks of `MAX_PER_KIND` (100), and return the subset of input ids/references the reader may view; unknown/unmounted kinds, malformed ids, removed/other-tenant records and owner refusals are omitted, never errors. When an owner uses record reach (`bilibi_authz::Reach::predicate`), bind `$2` (the reader user id) only when `reach != Reach::All`, since `Reach::All.predicate(...)` is `"true"` and does not reference `$2`.
 - **Previews take no connection:** a plan holds one pooled transaction while the owner previews, so a holder's preview checks on the client the plan hands it and calls nothing that takes another connection, `resolve` and `search` included. Show the checked reference and its page (`kind.path_of`); agents name it with `base.records.resolve`.
 - **Resolving on your connection:** `resolve_on(tx, scope, references)` names references exactly as `resolve` does, on the caller's transaction, with no pool checkout and no transaction control; `resolve` is one `REPEATABLE READ` transaction around it. The transaction must be `REPEATABLE READ` or `SERIALIZABLE` (`Error::Invalid` otherwise), so each Grid projection reads grants and rows in one snapshot, and `READ WRITE`, because owners record their access decisions on it. Each projection runs in a savepoint that is rolled back, so Grid's statement limits end with it and a failed projection leaves the transaction usable; the owner checks run outside it.
 - **Connections:** every facade method runs on the caller's unit of work and Grid reads on the same connection (ADR 38), so a resolve or search, direct or through `/api/v1` and `/mcp`, holds one connection at most.
@@ -202,6 +206,14 @@ Add `APP_ORIGIN` and `BIND_ADDR` to serve the app afterwards, with the notes pag
 | Long names | A 160-character company name: the pill, the picker hit and the chosen pill stay within a 390 px page, ending in "…" with the whole name as their title. |
 | Synchronized plans | 16 plans of the notes write at once through `/api/v1/plans` and through MCP's `plan` answer within 8 s on the pool of 16, three rounds, and 16 commits of previewed plans at once all finish. |
 | List but not view | For the manager allowed `admin.company.list` and denied `admin.company.view`, `check` refuses company 1, `resolve` shows it unavailable and `search` offers no company, directly and through `/api/v1` and MCP; in the browser their company pills are Restricted and the picker offers no company. |
+
+### Batched authorization and visibility proof
+
+`apps/web/examples/records-batch-authz.rs` checks batched authorization and selection on an empty disposable database with `DATABASE_POOL_SIZE=1`. It compares 100-record and 10-record resolve scans, checks other list and report paths, and compares batched decisions with single-record `RecordOwner::authorize` / `select` across readable, denied, reach-restricted, retired, soft-deleted, merged, malformed, cross-tenant, unmounted and Core records:
+
+```sh
+BILIBI_BATCH_AUTHZ=disposable DATABASE_POOL_SIZE=1 DATABASE_URL=… cargo run -p bilibi-web --example records-batch-authz
+```
 
 ### Native equivalence proof
 

@@ -24,7 +24,10 @@ use std::time::SystemTime;
 use tokio_postgres::{types::ToSql, Row};
 
 mod listing;
+mod visibility;
 pub(crate) use listing::{day_counts, list};
+use visibility::shared_readable;
+pub(crate) use visibility::{readable_proof, readable_proof_many};
 
 const COLUMNS: &str = "a.id,a.company_id,a.kind,a.subject,a.status,a.priority,a.direction,a.starts_at,a.ends_at,a.due_at,a.start_at,a.location,a.join_url,a.meeting_type,a.call_outcome,a.description,a.internal_notes,a.related_kind,a.related_id,a.shared,a.assignee_user_id,a.created_by,a.created_at,a.updated_at,a.closed_at,a.reminded_at,a.series_id,a.series_index,a.reminder_minutes,a.reminder_email,a.version";
 /// The activities the reader takes part in, with `$2` the reader's account:
@@ -170,26 +173,6 @@ async fn reader(client: &dyn ProofClient, scope: &Scope) -> Result<Reader> {
     })
 }
 
-/// A shared activity's related record is one the reader may view, by its
-/// owner's own read check (`base/records`' `authorize`), on the caller's
-/// client. A private one, or one with no related record, never is.
-async fn shared_readable(
-    client: &dyn ProofClient,
-    scope: &Scope,
-    activity: &Activity,
-) -> Result<bool> {
-    let (true, Some(related)) = (activity.shared, &activity.related) else {
-        return Ok(false);
-    };
-    let Some(kind) = crate::records()?.kind(&related.kind) else {
-        return Ok(false);
-    };
-    Ok(matches!(
-        kind.owner.authorize(client, scope, &related.id).await?,
-        bilibi_records::Access::Readable
-    ))
-}
-
 pub(crate) async fn get(client: &dyn ProofClient, scope: &Scope, id: i64) -> Result<Activity> {
     visible(client, scope, id, false).await
 }
@@ -216,12 +199,6 @@ async fn visible(client: &dyn ProofClient, scope: &Scope, id: i64, lock: bool) -
     } else {
         Err(Error::Forbidden)
     }
-}
-
-/// Whether the reader may see `id`, for `base/records`: `NotFound` when the
-/// tenant has no such live activity.
-pub(crate) async fn readable_proof(client: &dyn ProofClient, scope: &Scope, id: i64) -> Result<()> {
-    get(client, scope, id).await.map(|_| ())
 }
 
 pub(crate) async fn guests(

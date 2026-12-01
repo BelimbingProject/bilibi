@@ -14,8 +14,9 @@ use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_picklists::{PickList, Start};
 use bilibi_records::{Holder, RecordKind, RecordOwner};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofClient, ProofFuture, ReadClient, Scope};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// See metadata for documents with an explicit user grant.
 pub const VIEW: &str = "core.document.view";
@@ -370,6 +371,54 @@ impl RecordOwner for DocumentRecords {
                 Err(error) => Err(error),
             }
         })
+    }
+
+    fn authorize_many<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>> {
+        Box::pin(async move {
+            let mut by_id: BTreeMap<i64, Vec<&str>> = BTreeMap::new();
+            for raw in ids {
+                if let Some(id) = raw.parse::<i64>().ok().filter(|id| *id > 0) {
+                    by_id.entry(id).or_default().push(raw.as_str());
+                }
+            }
+            if by_id.is_empty() {
+                return Ok(BTreeSet::new());
+            }
+            let reader = match crate::store::reader(client, scope).await {
+                Ok(reader) => reader,
+                Err(Error::Forbidden) => return Ok(BTreeSet::new()),
+                Err(error) => return Err(error),
+            };
+            let wanted: Vec<i64> = by_id.keys().copied().collect();
+            let mut readable = BTreeSet::new();
+            for row in client
+                .query(
+                    "SELECT d.id FROM core_documents d WHERE d.tenant_id=$1 AND d.id=ANY($2) AND d.deleting_at IS NULL AND EXISTS (SELECT 1 FROM core_document_access a WHERE a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.can_view AND (a.expires_at IS NULL OR a.expires_at > now()) AND a.user_id=$3)",
+                    &[&reader.tenant, &wanted, &reader.user],
+                )
+                .await?
+            {
+                let id: i64 = row.get(0);
+                if let Some(raws) = by_id.get(&id) {
+                    readable.extend(raws.iter().map(|raw| (*raw).to_owned()));
+                }
+            }
+            Ok(readable)
+        })
+    }
+
+    fn select_many<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>> {
+        self.authorize_many(client, scope, ids)
     }
 }
 bilibi_records::declare!(

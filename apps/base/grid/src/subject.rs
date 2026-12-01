@@ -1,6 +1,6 @@
 use crate::{query::ident, Bounds, Catalog, FieldType, QueryError, Table};
 use bilibi_module_registry::RegistryError;
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofFuture, ReadClient, Scope};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,13 +11,13 @@ use tokio_postgres::{types::ToSql, Transaction};
 
 pub trait SubjectAccess: Send + Sync {
     fn integer_key(&self, kind: &str) -> bool;
-    fn readable<'a>(
+    fn readable_many<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn ReadClient,
         scope: &'a Scope,
         kind: &'a str,
-        id: &'a str,
-    ) -> ProofFuture<'a, bool>;
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>>;
 }
 
 /// What the module owning record merges states: `relation` is one static
@@ -162,12 +162,17 @@ pub(crate) async fn proofs<'a>(
                     "the number of subjects exceeds the read bound",
                 ));
             }
-            let mut readable: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            let mut by_kind: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for row in candidates {
                 let kind: String = row.try_get(0)?;
                 let id: String = row.try_get(1)?;
-                if records.access.readable(tx, scope, &kind, &id).await? {
-                    readable.entry(kind).or_default().insert(id);
+                by_kind.entry(kind).or_default().push(id);
+            }
+            let mut readable: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for (kind, ids) in by_kind {
+                let allowed = records.access.readable_many(tx, scope, &kind, &ids).await?;
+                if !allowed.is_empty() {
+                    readable.insert(kind, allowed);
                 }
             }
             Ok(serde_json::json!(readable))

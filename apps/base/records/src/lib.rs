@@ -9,6 +9,7 @@ mod drops;
 mod matching;
 mod operations;
 mod records;
+mod visibility;
 
 pub use declaration::{
     Access, Holder, PortalProtection, PortalStepUp, RecordKind, RecordOwner, HOLDERS, KINDS,
