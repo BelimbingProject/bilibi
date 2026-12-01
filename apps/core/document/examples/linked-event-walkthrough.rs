@@ -374,6 +374,13 @@ async fn main() -> Result<()> {
     {
         return Err(format!("unexpected merge event: {merged_ev:?}").into());
     }
+    for event in &events {
+        match event.payload["related"]["kind"].as_str() {
+            Some("person") if event.payload.get("person_id") == Some(&json!(person.id)) => {}
+            Some("company") if event.payload.get("person_id").is_none() => {}
+            _ => return Err(format!("unexpected person association: {:?}", event.payload).into()),
+        }
+    }
     println!("ok   merge moved missing link and delivered merged event");
 
     // 7. Rolled-back transaction commits neither the link nor the event.

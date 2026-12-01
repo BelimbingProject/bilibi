@@ -19,6 +19,21 @@ pub(crate) async fn record_linked(
 ) -> WriteResult<()> {
     let subject = format!("{RECORD}:{document_id}");
     let key = format!("link:{}", link.id);
+    let mut payload = json!({
+        "tenant_id": scope.tenant(),
+        "document_id": document_id,
+        "link_id": link.id,
+        "related": {
+            "kind": link.record.kind,
+            "id": link.record.id,
+        },
+        "actor_id": scope.user(),
+        "reason": reason,
+        "occurred_at": link.linked_at.to_string(),
+    });
+    if link.record.kind == "person" {
+        payload["person_id"] = json!(link.record.id);
+    }
     events
         .record(
             tx,
@@ -26,18 +41,7 @@ pub(crate) async fn record_linked(
                 name: LINKED,
                 subject: &subject,
                 key: &key,
-                payload: json!({
-                    "tenant_id": scope.tenant(),
-                    "document_id": document_id,
-                    "link_id": link.id,
-                    "related": {
-                        "kind": link.record.kind,
-                        "id": link.record.id,
-                    },
-                    "actor_id": scope.user(),
-                    "reason": reason,
-                    "occurred_at": link.linked_at.to_string(),
-                }),
+                payload,
             },
         )
         .await?;

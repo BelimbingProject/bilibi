@@ -309,11 +309,12 @@ All writes use the caller's `MutationTransaction`, return audited changes and re
 | `document_id` | Document id |
 | `link_id` | Inserted `core_document_links` row id |
 | `related` | `{kind, id}` of the linked record (such as `person`, `company`, or any registered record kind) |
+| `person_id` | Person id when `related.kind` is `person`; absent for other kinds |
 | `actor_id` | User id of the actor whose write inserted the link |
 | `reason` | `attached`, `created`, `linked`, or `merged` |
 | `occurred_at` | When the link row was recorded (RFC 3339 UTC) |
 
-The subject is `core.document.document:<document_id>` and the idempotency key is `link:<link_id>`. The payload never carries document names, file names, URLs, or free text (privacy erasure rules, #659). Proof of durable delivery to a subscriber: `apps/core/document/examples/linked-event-walkthrough.rs` (`BILIBI_DOCUMENT_EVENTS=disposable BILIBI_DOCUMENT_EVENTS_ROOT=/an/empty/folder cargo run -p bilibi-document --example linked-event-walkthrough --locked`).
+Person erasure replaces `person_id` and `related.id` with `[erased]` after delivery; links to other kinds are not matched by person id. The subject is `core.document.document:<document_id>` and the idempotency key is `link:<link_id>`. The payload never carries document names, file names, URLs, or free text (privacy erasure rules, #659). Proof of durable delivery to a subscriber: `apps/core/document/examples/linked-event-walkthrough.rs` (`BILIBI_DOCUMENT_EVENTS=disposable BILIBI_DOCUMENT_EVENTS_ROOT=/an/empty/folder cargo run -p bilibi-document --example linked-event-walkthrough --locked`).
 
 ## Contributions
 
