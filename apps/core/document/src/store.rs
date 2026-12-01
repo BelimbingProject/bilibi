@@ -23,13 +23,13 @@ use bilibi_principal_directory::{
     DirectoryClient, DirectoryFuture, PrincipalDirectory, PrincipalKind, PrincipalRef, Query,
 };
 use bilibi_records::Records;
-use bilibi_settings::{Settings, Target};
+use bilibi_settings::Settings;
 use bilibi_tenancy::{ProofClient, ReadClient, Scope};
 use jiff::{civil::Date, Timestamp};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 use tokio_postgres::{types::ToSql, Row, Transaction};
 
@@ -40,7 +40,7 @@ pub(crate) const LINK_COLUMNS: &str = "l.id,l.record_kind,l.record_id,l.linked_b
 fn time(value: SystemTime) -> Result<Timestamp> {
     Timestamp::try_from(value).map_err(|_| Error::Internal)
 }
-fn date(value: Option<&str>) -> Result<Option<Date>> {
+pub(crate) fn date(value: Option<&str>) -> Result<Option<Date>> {
     value
         .map(|d| d.parse::<Date>().map_err(|_| Error::Internal))
         .transpose()
@@ -443,60 +443,6 @@ pub(crate) struct Store<'s> {
     pub media: &'s bilibi_media::Media,
 }
 impl Store<'_> {
-    /// The tenant rule is captured when each private revision is attached:
-    /// a positive period retains the file, zero keeps it without an expiry
-    /// until the document deletes it. Base owns both and their audit history.
-    pub(crate) async fn retain_new_file(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        company: i64,
-        artifact_id: Option<&str>,
-    ) -> WriteResult<()> {
-        let Some(artifact_id) = artifact_id else {
-            return Ok(());
-        };
-        let days = self
-            .settings
-            .get(
-                tx.sql(),
-                scope,
-                Target::Tenant,
-                crate::contributions::RETENTION_DAYS,
-            )
-            .await?
-            .value
-            .as_i64()
-            .ok_or(Error::Internal)?;
-        let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-        if days == 0 {
-            // A library file lives as long as its revision: the installation's
-            // Artifact expiry, meant for exports, never removes it (#582).
-            self.artifacts
-                .for_owner(scope, company, &files::FILES)
-                .keep_in(tx, artifact_id)
-                .await
-                .map_err(files::artifact_error)?;
-            return Ok(());
-        }
-        if !(1..=36500).contains(&days) {
-            return Err(Error::Internal.into());
-        }
-        let until = SystemTime::now()
-            .checked_add(Duration::from_secs(days as u64 * 86_400))
-            .ok_or(Error::Internal)?;
-        self.artifacts
-            .for_owner(scope, company, &files::FILES)
-            .retain_in(
-                tx,
-                artifact_id,
-                until,
-                Some("tenant document retention rule"),
-            )
-            .await
-            .map_err(files::artifact_error)?;
-        Ok(())
-    }
     /// Links are filing aids only. They never grant document access.
     async fn visible(
         &self,
@@ -1331,6 +1277,14 @@ impl Store<'_> {
             stored?;
         }
         self.check_values(on, scope, errors, &values, None).await?;
+        self.check_expiry_retention_horizon(
+            on,
+            scope,
+            company.get(),
+            draft.source,
+            values.expires_on,
+        )
+        .await?;
         let mut related = Vec::with_capacity(draft.related.len());
         for record in &draft.related {
             let record = self.check_record(client, scope, record).await?;
@@ -1416,7 +1370,7 @@ impl Store<'_> {
         for link in &links {
             crate::events::record_linked(self.events, tx, scope, document.id, link, reason).await?;
         }
-        self.retain_new_file(tx, scope, company, attached.as_deref())
+        self.retain_new_file(tx, scope, company, attached.as_deref(), document.expires_on)
             .await?;
         self.scan_attached(tx, scope, &revision).await?;
         let document = if document.expires_on.is_some() {
@@ -1526,6 +1480,14 @@ impl Store<'_> {
         }
         self.check_values(on, scope, errors, &values, Some(&before))
             .await?;
+        self.check_expiry_retention_horizon(
+            on,
+            scope,
+            before.company_id,
+            before.source,
+            values.expires_on,
+        )
+        .await?;
         let after = Document {
             name: values.name,
             publish_date: values.publish_date,
@@ -1540,6 +1502,8 @@ impl Store<'_> {
             relation: values.relation,
             ..before.clone()
         };
+        self.check_update_retention_access(on, scope, &before, &after)
+            .await?;
         Ok((before, after))
     }
 
@@ -1582,6 +1546,9 @@ impl Store<'_> {
         })
         .await
         .map_err(write_error)?;
+        if updated.expires_on != before_expiry {
+            self.extend_expiry_retention(tx, scope, &updated).await?;
+        }
         if updated.expires_on != before_expiry
             || (updated.expires_on.is_some() && updated.name != before_name)
         {
@@ -1779,7 +1746,7 @@ impl Store<'_> {
             .file
             .as_ref()
             .and_then(|file| file.artifact_id().map(str::to_owned));
-        let company = plan.document.company_id;
+        let (company, expires_on) = (plan.document.company_id, plan.document.expires_on);
         let revision = tx.mutate(move |sql| {
             Box::pin(async move {
                 let RevisionPlan { document: before, revision: number, change_log, external_url, file, label, replaces_revision_id } = plan;
@@ -1805,7 +1772,7 @@ impl Store<'_> {
         })
         .await
         .map_err(write_error)?;
-        self.retain_new_file(tx, scope, company, attached.as_deref())
+        self.retain_new_file(tx, scope, company, attached.as_deref(), expires_on)
             .await?;
         self.scan_attached(tx, scope, &revision).await?;
         self.notify_followers(tx, scope, &revision).await?;

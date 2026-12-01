@@ -137,32 +137,19 @@ A file stored but never attached is removed at once when the dialog lets go of i
 
 ## Tenant retention and due documents
 
-Settings › Documents offers **Keep new document files for (days)**
-(`core.document.retention_days`, 0 by default). With zero, each private file
-revision is kept without an expiry (`Artifacts::keep_in`) when a clean Artifact
-is attached or a pending revision is promoted: it stays readable until its
-document is deleted, whatever the installation's `artifacts.retention_days`
-(which bounds exports, and a file stored but never attached). When a tenant chooses a positive period
-(1–36500 days), every newly attached **private file revision** receives an
-irreversible Base retain-until when a clean Artifact is attached or a pending
-revision is promoted. The owner calls `Artifacts::retain_in` inside the same
-mutation as the revision attachment or scan settlement; a failed retention
-rejects that write. Changing the
-setting affects future revisions only and cannot shorten an existing retain-until.
-External HTTPS links have no bytes in Base Artifacts, so this file-retention
-rule does not claim to retain a remote file.
+Settings › Documents offers **Keep new document files for (days)** (`core.document.retention_days`, `0` by default) and **Count file retention from expiry date** (`core.document.retention_from_expiry`, `false` by default). With `0` days, each private file revision is kept without an expiry (`Artifacts::keep_in`) when a clean Artifact is attached or a pending revision is promoted: it stays readable until its document is deleted, whatever the installation's `artifacts.retention_days` (which bounds exports, and a file stored but never attached).
 
-The Documents list's **Show › Retention due** view is for a person with
-`core.document.manage` and an explicit manage grant on each document. It shows
-private documents only when *every* file revision is clean, its Base
-retain-until has passed and no revision is under legal hold; the latest retain-until appears in the list
-and filtered CSV/agent list output. The record page shows each revision's Base
-retention and hold state to its manager. Due means the document may be considered
-for an explicit reviewed deletion; nothing is deleted automatically. Base still
-rechecks every revision under lock in delete and merge, so a new hold refuses
-those actions even after the list was read.
+When a tenant chooses a positive retention period (`1–36500` days), every newly attached or promoted **private file revision** receives a Base retain-until (`Artifacts::retain_in`) in the same transaction as the revision attachment or scan settlement:
 
-The view costs the same few statements however many files it checks: Base asks the owner for `Retain` on each batch of up to 1000 files at once (`Owner::authorize_all`), and Documents answers a manager's batch with one query (each file attached to an undeleted document the reader may manage now). The `document-retention-due` walkthrough counts them.
+- With **Count file retention from expiry date** off (or when the document has no `expires_on`), retention runs for `core.document.retention_days` days from attachment or promotion.
+- With **Count file retention from expiry date** on and `expires_on` set, retention runs until the configured number of full calendar days after `expires_on` ends in the filing company's configured time zone (`(expires_on + days + 1 day) at 00:00:00` in that zone). If that expiry-anchored date has already passed when the file is attached or promoted, the file is kept with `Artifacts::keep_in` so it stays readable for manual review instead of falling under export expiry or acquiring a new future lock.
+- When `expires_on` is set or changed on a document (or revisions move into a surviving document with `expires_on` during a merge), clean attached revisions are extended via `Artifacts::retain_in` if the expiry-anchored target is in the future and later than their current bound. Base retention is irreversible, so shortening or clearing `expires_on` or lowering `core.document.retention_days` never shortens an existing retain-until. External HTTPS links have no bytes in Base Artifacts, so this file-retention rule does not apply to remote links.
+
+The Documents list's **Show › Retention due** view is for a person with `core.document.manage` and an explicit manage grant on each document. It shows private documents only when *every* file revision is clean, its Base retain-until has passed and no revision is under legal hold; the latest retain-until appears in the list and filtered CSV/agent list output. The record page shows each revision's Base retention and hold state to its manager.
+
+**Purge policy (manual review only):** Due means the document is ready to be considered for an explicit, reviewed audited delete in **Show › Retention due**; `core/document` runs **no automatic scheduled purge**. Base still rechecks every revision under lock in delete and merge, so a new hold or active retention refuses those actions even after the list was read.
+
+The view costs the same few statements however many files it checks: Base asks the owner for `Retain` on each batch of up to 1000 files at once (`Owner::authorize_all`), and Documents answers a manager's batch with one query (each file attached to an undeleted document the reader may manage now). The `document-retention-due` walkthrough counts them, and `apps/core/document/examples/expiry-retention-walkthrough.rs` (`document-expiry-retention`) proves expiry-anchored retention and manual-only deletion end to end.
 
 ## Privacy requests
 
@@ -326,7 +313,7 @@ Person erasure replaces `person_id` and `related.id` with `[erased]` after deliv
 - Capabilities: `core.document.view`, `core.document.download`, `core.document.manage` and `core.document.merge`, all four held by the `tenant_owner` and `staff` roles; the portal capability `portal.document.view`, added to Core Portal's `portal_customer` role.
 - Pick-lists: `core.document.category`, `core.document.sub_category`, `core.document.type`, and `core.document.status`; category, type and status each start with a default (`other`, `other`, `active`), and `active` and `expired` on `core.document.status` are locked codes.
 - Schedules: `core/document.expiry` (worker `core/document-expiry`, `Reach::EachTenant`).
-- Settings: `core.document.max_upload_bytes`, `core.document.allowed_types`, `core.document.expiry_reminder_days` and `core.document.retention_days`.
+- Settings: `core.document.max_upload_bytes`, `core.document.allowed_types`, `core.document.expiry_reminder_days`, `core.document.retention_days`, and `core.document.retention_from_expiry`.
 - Custom field record type `document`.
 - Record kind: `core.document.document`; holder table `document_links`.
 - Routes: `/documents`, `/documents/{id}`, revision downloads and previews, and `/documents/export.csv`. Downloads and previews open on `core.document.view`, so the facade decides and audits a refusal; it requires `core.document.download` itself.

@@ -58,6 +58,9 @@ pub const MAX_UPLOAD_BYTES: &str = "core.document.max_upload_bytes";
 pub const ALLOWED_TYPES: &str = "core.document.allowed_types";
 /// Minimum number of days to keep each newly attached private revision.
 pub const RETENTION_DAYS: &str = "core.document.retention_days";
+/// Whether a document with an expiry date anchors file retention to `expires_on`
+/// (`expires_on + retention_days`) rather than attachment time.
+pub const RETENTION_FROM_EXPIRY: &str = "core.document.retention_from_expiry";
 
 macro_rules! provenance {
     () => {
@@ -255,7 +258,18 @@ inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_DAYS, provenance!(
     editor: Some(Editor {
         group: "Documents",
         label: "Keep new document files for (days)",
-        help: "Zero keeps each file until its document is deleted. A positive period protects each new private revision from deletion for that many days. Existing retention can only be extended, even if this setting is lowered later.",
+        help: "Zero keeps each file until its document is deleted. A positive period protects each new private revision from deletion for that many days from attachment, or from the document's expiry date when expiry-anchored retention is enabled. Existing retention can only be extended, even if this setting is lowered later.",
+        capability: None,
+        reveal_duration_ms: 5_000,
+    }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_FROM_EXPIRY, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Boolean, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(false),
+    nullable: false, encrypted: false, minimum: None, maximum: None, validator: None,
+    editor: Some(Editor {
+        group: "Documents",
+        label: "Count file retention from expiry date",
+        help: "When enabled and a document has an expiry date, file retention runs for the configured number of days after that expiry date instead of from attachment. Documents without an expiry date still count from attachment. Existing irreversible retention bounds are never shortened.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),
