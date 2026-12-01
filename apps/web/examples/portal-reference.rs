@@ -1,7 +1,7 @@
 //! Running specimen of the customer portal's route space (issue 137, ADR 16),
 //! separate from product routes. A small Extension contributes a portal
-//! capability, a portal role, a portal page, a portal download, a portal
-//! home embed and a portal menu item; its owner takes a `PortalScope` and
+//! capability and role for each of two portal home embeds, plus a portal page,
+//! download and menu item. The owner takes a `PortalScope` and
 //! reads "my records" from the proof (the Person, and the company only when
 //! there is one).
 //!
@@ -9,6 +9,10 @@
 //! contributions, then once more with each wrong one added, and prints the
 //! refusal, which names the contribution's source line. It exits non-zero if
 //! a wrong contribution is accepted or the valid ones are refused.
+//!
+//! `--home-embeds` uses a disposable, migrated `DATABASE_URL` and starts a
+//! local public listener. It checks the HTTP home page and live socket with
+//! zero, one and two authorized panels.
 //!
 //! Without arguments it serves the app, as the other reference fixtures do,
 //! with an isolated, migrated DATABASE_URL, APP_ORIGIN and BIND_ADDR. A portal
