@@ -174,6 +174,15 @@ impl WriteHandler for SetPermission {
             let sql = client.sql_client().await?;
             let connection = calling_connection(access, sql, scope, false).await?;
             let requested = requested_permission(input)?;
+            let allowed = crate::effective_permission(sql, scope, requested)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => AgentError::Backend(error),
+                    _ => AgentError::Forbidden,
+                })?;
+            if allowed != requested {
+                return Err(AgentError::Forbidden);
+            }
             Ok(Output::from(json!({
                 "summary": format!("Set {} to {}", connection.agent_id, requested.label()),
                 "connection": connection.agent_id,

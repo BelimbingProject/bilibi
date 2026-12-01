@@ -1652,6 +1652,11 @@ impl AgentAccess {
             tx.rollback().await?;
             return Err(OAuthError::NotFound);
         }
+        let working = self.working(tx.sql(), &connection, scope.clone()).await?;
+        if effective_permission(tx.sql(), &working, requested).await? != requested {
+            tx.rollback().await?;
+            return Err(OAuthError::AccessDenied);
+        }
         if requested <= connection.permission {
             self.set_permission_in(&mut tx, &connection, requested)
                 .await?;
@@ -1669,11 +1674,6 @@ impl AgentAccess {
         {
             tx.rollback().await?;
             return Err(OAuthError::InvalidRequest);
-        }
-        let working = self.working(tx.sql(), &connection, scope.clone()).await?;
-        if effective_permission(tx.sql(), &working, requested).await? != requested {
-            tx.rollback().await?;
-            return Err(OAuthError::AccessDenied);
         }
         let (created, cancelled) = self
             .create_permission_confirmation_in(tx.sql(), scope, &connection, requested)

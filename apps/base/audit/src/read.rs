@@ -235,13 +235,19 @@ pub async fn list_actions(
     }
     let tenant = scope.tenant();
     let pattern = format!("%{}%", escape_like(search));
+    let skip_label = bilibi_tenancy::AgentPermission::SkipReview.label();
+    let full_label = bilibi_tenancy::AgentPermission::Full.label();
     let mut filters = vec!["a.tenant_id=$1 AND a.occurred_at>=$2 AND a.occurred_at<$3".to_owned()];
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&tenant, &query.since, &query.until];
     if !search.is_empty() {
         params.push(&pattern);
         let n = params.len();
+        params.push(&skip_label);
+        let skip = params.len();
+        params.push(&full_label);
+        let full = params.len();
         filters.push(format!(
-            "(a.event ILIKE ${n} OR coalesce(a.actor_role,'') ILIKE ${n} OR coalesce(a.url,'') ILIKE ${n} OR coalesce(a.trace_id,'') ILIKE ${n} OR coalesce(a.agent_self_report,'') ILIKE ${n} OR coalesce(a.client_identity,'') ILIKE ${n} OR coalesce(a.agent_permission,'') ILIKE ${n} OR a.actor_type ILIKE ${n} OR a.payload::text ILIKE ${n})"
+            "(a.event ILIKE ${n} OR coalesce(a.actor_role,'') ILIKE ${n} OR coalesce(a.url,'') ILIKE ${n} OR coalesce(a.trace_id,'') ILIKE ${n} OR coalesce(a.agent_self_report,'') ILIKE ${n} OR coalesce(a.client_identity,'') ILIKE ${n} OR coalesce(a.agent_permission,'') ILIKE ${n} OR (a.agent_permission='skip_review' AND ${skip}::text ILIKE ${n}) OR (a.agent_permission='full' AND ${full}::text ILIKE ${n}) OR a.actor_type ILIKE ${n} OR a.payload::text ILIKE ${n})"
         ));
     }
     if !query.actor_type.is_empty() {
@@ -530,16 +536,23 @@ pub async fn list_mutations(
     }
     let tenant = scope.tenant();
     let pattern = format!("%{}%", escape_like(search));
+    let skip_label = bilibi_tenancy::AgentPermission::SkipReview.label();
+    let full_label = bilibi_tenancy::AgentPermission::Full.label();
     let mut filters = vec!["m.tenant_id=$1 AND m.occurred_at>=$2 AND m.occurred_at<$3".to_owned()];
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&tenant, &query.since, &query.until];
     if !search.is_empty() {
         params.push(&pattern);
         let n = params.len();
+        params.push(&skip_label);
+        let skip = params.len();
+        params.push(&full_label);
+        let full = params.len();
         filters.push(format!(
             "(m.auditable_type ILIKE ${n} OR m.event ILIKE ${n} OR coalesce(m.subject_name,'') ILIKE ${n} \
               OR coalesce(m.subject_identifier,'') ILIKE ${n} OR m.auditable_id ILIKE ${n} \
               OR coalesce(m.subject_id,'') ILIKE ${n} OR coalesce(m.trace_id,'') ILIKE ${n} OR coalesce(m.agent_self_report,'') ILIKE ${n} OR coalesce(m.client_identity,'') ILIKE ${n} \
               OR coalesce(m.agent_permission,'') ILIKE ${n} \
+              OR (m.agent_permission='skip_review' AND ${skip}::text ILIKE ${n}) OR (m.agent_permission='full' AND ${full}::text ILIKE ${n}) \
               OR coalesce(m.actor_role,'') ILIKE ${n} OR m.actor_type ILIKE ${n})"
         ));
     }
