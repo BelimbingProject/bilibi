@@ -150,6 +150,7 @@ Declare `base/step_up` as both a Cargo and descriptor dependency. Registration o
 | `spend(scope, code, purpose)` | Atomically validate and consume proof for that holder and exact operation, target and channel; own throttling and audit |
 | `prompt(scope, back)` | Return the method's local browser prompt destination |
 | `setup(scope, back)` | Return its local enrollment/management destination |
+| `portal_routes()` | List the exact portal GET paths used by the method's prompt and setup. Web verifies the paths at boot. These pages retain their normal portal authorization and must open without another step-up or onboarding. |
 | `lifecycle(sql, account, event)` | Clean up inside the supplied owner transaction and return every affected record as a `Change` |
 
 `enrolled`, `prompt` and `setup` are presentation reads. They must never create or send a challenge, consume proof, or write enrollment. `StepUp::methods` returns these live choices; Core User's settings and confirm pages use them. Prompt/setup destinations must be local paths, and the method must validate the return address again. Build method pages with Base UI components. The method owns its data and delivery through the existing Platform services.

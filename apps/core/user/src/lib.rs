@@ -90,8 +90,8 @@ pub use preferences::{
 };
 pub use tenant_owner::{FirstTenantOwnerError, TenantOwnerTarget};
 pub use two_factor::{
-    customer_reset_requests, recovery_customer_account, safe_return, Enrollment,
-    RequestOutcome as TwoFactorResetRequest, TwoFactorEmailError, TwoFactorEmailReset,
+    customer_reset_requests, portal_return_path, recovery_customer_account, safe_return,
+    Enrollment, RequestOutcome as TwoFactorResetRequest, TwoFactorEmailError, TwoFactorEmailReset,
     TwoFactorError, TwoFactorStatus, CONFIRM_PATH, PORTAL_CONFIRM_PATH,
     PORTAL_SETTINGS_PATH as PORTAL_TWO_FACTOR_PATH, RESET_OPERATION as RESET_TWO_FACTOR_OPERATION,
     SETTINGS_PATH as TWO_FACTOR_PATH,

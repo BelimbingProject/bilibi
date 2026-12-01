@@ -93,6 +93,10 @@ pub struct App {
     pub landing: Arc<landing::Landing>,
     /// The live boundary's socket and message counts (`live::Limits`).
     pub(crate) live: Arc<live::Limits>,
+    /// Validated, ordered pre-route onboarding gates for signed-in portal
+    /// customers (`core/portal.gates`). Never run on staff routes.
+    pub(crate) portal_gates: Arc<[bilibi_portal::RegisteredPortalGate]>,
+    portal_factor_routes: Arc<[&'static str]>,
     api: Arc<api::Edge>,
     webhooks: Arc<webhooks::Boundary>,
     visitor: Arc<visitor::Boundary>,
@@ -187,6 +191,25 @@ impl App {
             &public_routes,
         )?);
         let public = services.get(bilibi_base::public::SERVICE)?;
+        let portal_gates: Arc<[bilibi_portal::RegisteredPortalGate]> =
+            bilibi_portal::portal_gates(services.catalog()?)?.into();
+        let portal_factor_routes: Arc<[&'static str]> = step_up.portal_factor_routes()?.into();
+        for &path in portal_factor_routes.iter() {
+            if !path.starts_with("/portal/")
+                || path.contains('{')
+                || !routes.portal.iter().any(|bound| {
+                    let route = bound.route;
+                    route.method == bilibi_module_registry::contributions::Method::Get
+                        && route.path == path
+                        && route.access.step_up().is_none()
+                })
+                || portal_gates.iter().any(|gate| gate.path == path)
+            {
+                return Err(bilibi_module_registry::RegistryError::Contribution(format!(
+                    "portal factor path {path} must be a fixed portal GET route without step-up or onboarding"
+                )).into());
+            }
+        }
         let credential_paths = Arc::new(CredentialPaths::from_catalog(services.catalog()?)?);
         let api = Arc::new(api::Edge::new(&services)?);
         let webhooks = Arc::new(webhooks::Boundary::bind(&services, pool)?);
@@ -216,6 +239,8 @@ impl App {
             perf,
             landing: Arc::default(),
             live: Arc::default(),
+            portal_gates,
+            portal_factor_routes,
             api,
             webhooks,
             visitor,
@@ -691,30 +716,29 @@ impl CredentialPaths {
 /// `path` with a credential link's token replaced; any other path as it is.
 fn redacted<'a>(paths: &CredentialPaths, path: &'a str) -> std::borrow::Cow<'a, str> {
     let given: Vec<&str> = path.split('/').collect();
+    let mut masked = None;
     for pattern in &paths.0 {
         let shape: Vec<&str> = pattern.split('/').collect();
         let matches = shape.len() == given.len()
-            && shape
-                .iter()
-                .zip(&given)
-                .all(|(shape, given)| shape.starts_with('{') || shape == given);
+            && shape.iter().zip(&given).all(|(shape, given)| {
+                shape.starts_with('{')
+                    || shape == given
+                    || (given.contains('%')
+                        && routes::decode_segment(given).is_ok_and(|value| value == *shape))
+            });
         if matches {
-            return shape
-                .iter()
-                .zip(&given)
-                .map(|(shape, given)| {
-                    if *shape == "{token}" {
-                        "[redacted]"
-                    } else {
-                        given
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("/")
-                .into();
+            let segments = masked.get_or_insert_with(|| given.clone());
+            for (segment, shape) in segments.iter_mut().zip(shape) {
+                if shape == "{token}" {
+                    *segment = "[redacted]";
+                }
+            }
         }
     }
-    path.into()
+    match masked {
+        Some(segments) => segments.join("/").into(),
+        None => path.into(),
+    }
 }
 /// Whether `path` is a contributed bearer credential path.
 fn credential_path(paths: &CredentialPaths, path: &str) -> bool {

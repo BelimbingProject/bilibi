@@ -161,7 +161,8 @@ fn redacted_referer(app: &App, value: &str) -> String {
 fn describe(app: &App, seen: &Seen) -> DebugReport {
     // A credential link's token, and the address its query carries, stay
     // out of the report (`crate::redacted`).
-    let credential = crate::credential_path(&app.credential_paths, seen.uri.path());
+    let path = crate::redacted(&app.credential_paths, seen.uri.path());
+    let credential = matches!(path, std::borrow::Cow::Owned(_));
     let query = axum::extract::Query::<Vec<(String, String)>>::try_from_uri(&seen.uri)
         .map(|query| query.0)
         .unwrap_or_default()
@@ -182,14 +183,9 @@ fn describe(app: &App, seen: &Seen) -> DebugReport {
     match &seen.matched {
         Some(pattern) => {
             route.push(("Matched route".into(), format!("{} {pattern}", seen.method)));
-            for (pattern, actual) in pattern.split('/').zip(seen.uri.path().split('/')) {
+            for (pattern, actual) in pattern.split('/').zip(path.split('/')) {
                 if let Some(name) = pattern.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
-                    let value = if name == "token" && credential {
-                        "[redacted]"
-                    } else {
-                        actual
-                    };
-                    params.push((name.to_owned(), value.to_owned()));
+                    params.push((name.to_owned(), actual.to_owned()));
                 }
             }
             if let Some(bound) = app.routes.staff.iter().find(|bound| {
@@ -233,7 +229,7 @@ fn describe(app: &App, seen: &Seen) -> DebugReport {
         .collect();
     DebugReport {
         method: seen.method.to_string(),
-        path: crate::redacted(&app.credential_paths, seen.uri.path()).into_owned(),
+        path: path.into_owned(),
         query,
         params,
         headers,

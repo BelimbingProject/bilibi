@@ -6,6 +6,7 @@
 //! `README.md`.
 mod delivery;
 mod facade;
+mod gates;
 mod invitation_privacy;
 mod operations;
 mod panel;
@@ -20,6 +21,10 @@ pub use bilibi_user::CustomerAccount;
 pub use facade::{
     AcceptError, Checked, FieldError, Invitation, InvitationInput, OpenInvitation, OptionsInput,
     PortalService, Site, Status,
+};
+pub use gates::{
+    evaluate_portal_gates, portal_gates, safe_portal_return, with_portal_return, GateFuture,
+    PortalGate, PortalGateCheck, RegisteredPortalGate, PORTAL_GATES,
 };
 pub use registration::{RegisterError, Registration, RegistrationStatus, COMPANY_MAX};
 

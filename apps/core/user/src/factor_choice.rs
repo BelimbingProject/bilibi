@@ -21,7 +21,7 @@ pub async fn state(
     let back = query
         .get("return")
         .and_then(|path| crate::safe_return(path))
-        .filter(|path| !portal || two_factor_ui::portal_path(path));
+        .filter(|path| !portal || crate::portal_return_path(path).is_some());
     let mut choices = Choices {
         users,
         back,
@@ -78,7 +78,13 @@ impl Choices {
             .methods(scope, self.back.as_deref().unwrap_or(""))
             .await?;
         if self.portal {
-            methods.retain(|method| two_factor_ui::portal_path(self.destination(method)));
+            methods.retain(|method| {
+                let destination = self.destination(method);
+                let path = destination
+                    .split_once('?')
+                    .map_or(destination, |(path, _)| path);
+                crate::portal_return_path(path).is_some()
+            });
         }
         Ok(methods)
     }
