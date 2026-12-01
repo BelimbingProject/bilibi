@@ -533,17 +533,15 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     db.get().await?.execute("DELETE FROM base_step_up_agent_windows WHERE tenant_id=1 AND user_id=1 AND connection_id=$1", &[&connection_id]).await?;
     db.release();
-    let confirmation = actor
-        .clone()
-        .presenting_step_up("walkthrough.factor:123456");
-    step_up
-        .confirm_for_connection(
-            &confirmation,
-            connection_id,
-            bilibi_user::SIGN_IN,
-            "walkthrough",
-        )
+    let confirmation = grants
+        .create_step_up_confirmation(db, &full_scope, bilibi_user::SIGN_IN, "window_expired", &[])
         .await?;
+    let confirmed = grants
+        .submit_confirmation(db, &actor, &confirmation.id, "walkthrough.factor:123456")
+        .await?;
+    if confirmed.status != "confirmed" {
+        return Err(Error::Internal.into());
+    }
     step_up
         .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
         .await?;
