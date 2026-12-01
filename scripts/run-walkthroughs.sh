@@ -171,6 +171,7 @@ WALKTHROUGHS=(
   'core|team-roles|apps/core/team|team-roles-walkthrough|fixture-seed|BILIBI_TEAM_ROLES=disposable|-'
   'core|document-audit|apps/core/document|audit-coverage|fixture-seed|BILIBI_DOCUMENT_AUDIT=disposable BILIBI_DOCUMENT_AUDIT_ROOT=@/documents|-'
   'core|document-linked-event|apps/core/document|linked-event-walkthrough|fixture-seed|BILIBI_DOCUMENT_EVENTS=disposable BILIBI_DOCUMENT_EVENTS_ROOT=@/documents|-'
+  'core|document-expiry-sweep|apps/core/document|expiry-sweep-walkthrough|fixture-seed|BILIBI_DOCUMENT_EXPIRY=disposable|-'
   'core|document-export-rows|apps/core/document|export-rows-proof|fixture-seed|BILIBI_DOCUMENT_EXPORT_PROOF=disposable|-'
   # A latency measurement: run small here, only to prove it still runs.
   'core|document-latency|apps/core/document|list-latency|fixture-seed|BILIBI_DOCUMENT_LATENCY=disposable BILIBI_DOCUMENT_LATENCY_DOCUMENTS=300 BILIBI_DOCUMENT_LATENCY_RUNS=3|-'

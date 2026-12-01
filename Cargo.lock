@@ -1087,6 +1087,7 @@ dependencies = [
  "bilibi-privacy",
  "bilibi-queue",
  "bilibi-records",
+ "bilibi-schedule",
  "bilibi-search",
  "bilibi-settings",
  "bilibi-step-up",

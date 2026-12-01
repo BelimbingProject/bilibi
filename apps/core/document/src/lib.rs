@@ -12,6 +12,7 @@ mod deletion;
 mod discard;
 mod email;
 mod events;
+mod expiry;
 mod files;
 mod library;
 mod model;
@@ -38,14 +39,15 @@ use store::On;
 
 pub use bilibi_records::Reference;
 pub use contributions::{
-    ALLOWED_TYPES, DOWNLOAD, LIST_CATEGORY, LIST_STATUS, LIST_SUB_CATEGORY, LIST_TYPE, MANAGE,
-    MAX_UPLOAD_BYTES, MERGE, RETENTION_DAYS, VIEW,
+    ACTIVE, ALLOWED_TYPES, DOWNLOAD, EXPIRED, LIST_CATEGORY, LIST_STATUS, LIST_SUB_CATEGORY,
+    LIST_TYPE, MANAGE, MAX_UPLOAD_BYTES, MERGE, RETENTION_DAYS, VIEW,
 };
 pub use customer::{
     CustomerShare, CustomerShareInput, PortalFilter, Recipient, SharedDocument, SharedPage,
     CUSTOMER_SHARE_RECORD, PORTAL_INDEX, PORTAL_VIEW,
 };
 pub use email::{ACTOR_PER_HOUR, EMAIL_RECORD, RECIPIENT_PER_DAY, TENANT_PER_HOUR};
+pub use expiry::SCHEDULE as EXPIRY_SCHEDULE;
 pub use model::{
     Custom, Draft, FieldError, Patch, RevisionInput, ScanStatus, Source, Upload, FILE_TYPES,
     FIRST_CHANGE_LOG,
@@ -1366,7 +1368,7 @@ impl Documents {
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
-    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/company", "core/portal", "core/user"],
+    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/company", "core/portal", "core/user"],
     migrations: &[
         ("core-document-001-documents", include_str!("../migrations/001-documents.sql")),
         ("core-document-002-marks", include_str!("../migrations/002-marks.sql")),
@@ -1439,6 +1441,11 @@ inventory::submit! { Module {
     }}, Service { id: deletion::ENDED, factory: |s| {
         Ok(Arc::new(bilibi_queue::EndingService(Arc::new(deletion::DeleteEnded {
             documents: s.get(SERVICE)?,
+        }))))
+    }}, Service { id: expiry::HANDLER, factory: |s| {
+        Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(expiry::Sweep {
+            schedule: s.get("base/schedule.store")?,
+            settings: s.get("base/settings.store")?,
         }))))
     }}, Service { id: web::SERVICE, factory: |s| {
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages::new(s)?))))
