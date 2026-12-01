@@ -161,7 +161,7 @@ pub async fn software_update(pool: &bilibi_database_pool::Pool, args: &[String])
 }
 
 async fn release_input(
-    db: &Db,
+    db: &mut Db,
     app: &crate::App,
     scope: &Scope,
     wanted: Option<&str>,
@@ -281,7 +281,10 @@ async fn follow(registry: &Registry, db: &mut Db, scope: &Scope, job_id: i64) ->
             .read(db, scope, "base.software.status", &json!({}))
             .await
         {
-            Ok(reply) => reply,
+            Ok(reply) => {
+                db.release();
+                reply
+            }
             Err(error) => {
                 eprintln!("Waiting for the database after the switch: {error}");
                 db.discard();

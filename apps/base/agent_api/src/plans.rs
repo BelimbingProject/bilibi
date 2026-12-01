@@ -1,6 +1,6 @@
 //! Dry-run reviews and writes, with same-request record references.
 //! Owners validate/lock reference facts and write through the outer audit transaction.
-use crate::{Error, Handler, Registry, Result, WriteHandler, CONTENT_NOTICE};
+use crate::{Error, Handler, Registry, Result, CONTENT_NOTICE};
 use bilibi_database::{Context, Db, MutationBoundary};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Settings;
@@ -95,12 +95,12 @@ impl PlanAuthority for TenantSetup<'_> {
 
 pub struct Plans {
     boundary: Arc<MutationBoundary>,
-    registry: Arc<Registry>,
-    settings: Arc<Settings>,
+    pub(crate) registry: Arc<Registry>,
+    pub(crate) settings: Arc<Settings>,
     authentication: Arc<Authentication>,
 }
 
-enum PreviewTransaction<'a, 'connection> {
+pub(crate) enum PreviewTransaction<'a, 'connection> {
     Plain(&'a mut Transaction<'connection>),
     Mutation(&'a mut bilibi_database::MutationTransaction<'connection>),
 }
@@ -177,7 +177,7 @@ impl Plans {
         }
         Ok(context)
     }
-    async fn plan_scope(
+    pub(crate) async fn plan_scope(
         &self,
         tx: &Transaction<'_>,
         scope: &Scope,
@@ -225,7 +225,7 @@ impl Plans {
             .await
             .map_err(Error::from)
     }
-    async fn workplace_proof<T>(
+    pub(crate) async fn workplace_proof<T>(
         &self,
         tx: &Transaction<'_>,
         proof: impl Future<Output = Result<T>>,
@@ -291,7 +291,11 @@ impl Plans {
             requests_per_minute,
         })
     }
-    async fn shape(&self, tx: &Transaction<'_>, operations: &[PlannedOperation]) -> Result<String> {
+    pub(crate) async fn shape(
+        &self,
+        tx: &Transaction<'_>,
+        operations: &[PlannedOperation],
+    ) -> Result<String> {
         let max = max_operations(&self.settings, tx).await?;
         if operations.is_empty()
             || operations.len() as u64 > max
@@ -316,11 +320,12 @@ impl Plans {
         }
         Ok(encoded)
     }
-    async fn previews(
+    pub(crate) async fn previews(
         &self,
         mut tx: PreviewTransaction<'_, '_>,
         scope: &Scope,
         operations: &[PlannedOperation],
+        prepared: &[Option<Value>],
     ) -> Result<(Value, bool)> {
         let mut results = Vec::new();
         let mut valid = true;
@@ -329,8 +334,15 @@ impl Plans {
             let result = async {
                 let references =
                     crate::plan_references::collect(&self.registry, operations, index)?;
-                self.preview_one(&mut tx, scope, op, &references, &reservations)
-                    .await
+                self.preview_one(
+                    &mut tx,
+                    scope,
+                    op,
+                    &references,
+                    &reservations,
+                    prepared.get(index).and_then(Option::as_ref),
+                )
+                .await
             }
             .await;
             match result {
@@ -371,13 +383,14 @@ impl Plans {
         let results = json!(results);
         Ok((results, valid))
     }
-    async fn preview_one(
+    pub(crate) async fn preview_one(
         &self,
         tx: &mut PreviewTransaction<'_, '_>,
         scope: &Scope,
         op: &PlannedOperation,
         references: &crate::PlanReferences,
         reservations: &crate::PreviewReservations,
+        prepared: Option<&Value>,
     ) -> Result<Value> {
         let registered = self
             .registry
@@ -429,10 +442,11 @@ impl Plans {
                 Ok(preview.envelope(&op.key))
             }
             Handler::SafeWrite(owner) if references.is_empty() => Ok(owner
-                .preview(
+                .preview_prepared(
                     &crate::TransactionRead(tx.sql(), reservations),
                     scope,
                     &op.input,
+                    prepared,
                 )
                 .await?
                 .envelope(&op.key)),
@@ -462,8 +476,12 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
+        let prepared = self
+            .prepare_previews(db, None, authority, operations, None)
+            .await?;
         self.on_connection(db, async |client| {
-            self.preview_on(client, authority, operations).await
+            self.preview_on(client, authority, operations, &prepared)
+                .await
         })
         .await
     }
@@ -489,6 +507,7 @@ impl Plans {
         client: &mut tokio_postgres::Client,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
+        prepared: &[Option<Value>],
     ) -> Result<Value> {
         let mut tx = client
             .transaction()
@@ -504,7 +523,12 @@ impl Plans {
             .workplace_proof(&tx, self.plan_scope(&tx, &identity.scope, operations))
             .await?;
         let (results, valid) = self
-            .previews(PreviewTransaction::Plain(&mut tx), &plan_scope, operations)
+            .previews(
+                PreviewTransaction::Plain(&mut tx),
+                &plan_scope,
+                operations,
+                prepared,
+            )
             .await?;
         let instance = Instance::resolve(&self.settings, &tx).await?;
         let mut shown_operations = json!(operations);
@@ -566,12 +590,22 @@ impl Plans {
                 settings_url: crate::settings_url(&instance),
             });
         }
+        let preview_prepared = self
+            .prepare_previews(db, Some(scope), authority, operations, Some(review))
+            .await?;
         let prepared = self
-            .prepared(db, scope, authority, operations, review)
+            .prepared(db, scope, authority, operations, review, &preview_prepared)
             .await?;
         self.on_connection(db, async |client| {
-            self.commit_on(client, scope, authority, operations, &prepared, review)
-                .await
+            self.commit_on(
+                client,
+                scope,
+                authority,
+                operations,
+                (&preview_prepared, &prepared),
+                review,
+            )
+            .await
         })
         .await
     }
@@ -581,9 +615,10 @@ impl Plans {
         scope: &Scope,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
-        prepared: &[Option<Value>],
+        prepared: (&[Option<Value>], &[Option<Value>]),
         review: CommitReview,
     ) -> Result<Value> {
+        let (preview_prepared, prepared) = prepared;
         let save_without_review = match review {
             CommitReview::ReviewedCard => false,
             CommitReview::WithoutReview | CommitReview::Standard => scope
@@ -638,6 +673,7 @@ impl Plans {
                 PreviewTransaction::Mutation(&mut tx),
                 &work_scope,
                 operations,
+                preview_prepared,
             )
             .await?;
         if !valid {
@@ -655,8 +691,11 @@ impl Plans {
             };
             let input = crate::plan_references::resolve(&registered.input, &op.input, &committed)?;
             crate::schema::validate(&registered.input, &input).map_err(Error::InvalidInput)?;
+            let staged = prepared[index]
+                .as_ref()
+                .or(preview_prepared[index].as_ref());
             let result = owner
-                .commit_prepared(&mut tx, &work_scope, &input, prepared[index].as_ref())
+                .commit_prepared(&mut tx, &work_scope, &input, staged)
                 .await?;
             committed.push(json!({"index":index,"key":op.key,"created":owner.creates(),"result":result.envelope(&op.key)}));
         }
@@ -728,10 +767,19 @@ impl Plans {
         authority: &dyn PlanAuthority,
         op: &PlannedOperation,
     ) -> Result<Value> {
-        let prepared = self.prepared_one(db, scope, authority, op).await?;
+        let preview_prepared = self.prepare_preview_one(db, scope, authority, op).await?;
+        let prepared = self
+            .prepared_one(db, scope, authority, op, preview_prepared.as_ref())
+            .await?;
         self.on_connection(db, async |client| {
-            self.submit_on(client, scope, authority, op, prepared.as_ref())
-                .await
+            self.submit_on(
+                client,
+                scope,
+                authority,
+                op,
+                (preview_prepared.as_ref(), prepared.as_ref()),
+            )
+            .await
         })
         .await
     }
@@ -741,8 +789,9 @@ impl Plans {
         scope: &Scope,
         authority: &dyn PlanAuthority,
         op: &PlannedOperation,
-        prepared: Option<&Value>,
+        prepared: (Option<&Value>, Option<&Value>),
     ) -> Result<Value> {
+        let (preview_prepared, prepared) = prepared;
         let context = self.transaction_context(scope, std::slice::from_ref(op), op.key.clone())?;
         let mut tx = self.boundary.begin(client, context).await?;
         let identity = self
@@ -762,6 +811,7 @@ impl Plans {
             op,
             &crate::PlanReferences::default(),
             &reservations,
+            preview_prepared,
         )
         .await?;
         let registered = self
@@ -773,7 +823,7 @@ impl Plans {
             return Err(Error::WritesNotEnabled);
         };
         let result = owner
-            .commit_prepared(&mut tx, scope, &op.input, prepared)
+            .commit_prepared(&mut tx, scope, &op.input, prepared.or(preview_prepared))
             .await?;
         let final_identity = self
             .workplace_proof(tx.sql(), async {
@@ -788,126 +838,8 @@ impl Plans {
     }
 }
 impl Plans {
-    /// The owners of `operations` that stage work before the write
-    /// ([`WriteHandler::prepare`]), by step: one that prepares, for a step
-    /// whose input names no earlier step's new record.
-    fn stagers(&self, operations: &[PlannedOperation]) -> Vec<Option<&'static dyn WriteHandler>> {
-        (0..operations.len())
-            .map(|index| {
-                let registered = self
-                    .registry
-                    .operations
-                    .get(operations[index].key.as_str())?;
-                let Handler::SafeWrite(owner) = registered.definition.handler else {
-                    return None;
-                };
-                // A malformed reference stages nothing: the checks report it
-                // on its step.
-                let independent =
-                    crate::plan_references::collect(&self.registry, operations, index)
-                        .is_ok_and(|references| references.is_empty());
-                (owner.prepares() && independent).then_some(owner)
-            })
-            .collect()
-    }
-    /// What each step's owner staged for `commit`, by step. When an owner
-    /// prepares, commit's own checks run first (the authority, the plan's
-    /// shape, its workplace and every owner preview) in a transaction that is
-    /// rolled back, and its connection is released before any owner
-    /// prepares: a plan commit would refuse stages nothing, and no owner
-    /// waits on a second connection while this door holds one.
-    async fn prepared(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        authority: &dyn PlanAuthority,
-        operations: &[PlannedOperation],
-        review: CommitReview,
-    ) -> Result<Vec<Option<Value>>> {
-        let stagers = self.stagers(operations);
-        let mut prepared = vec![None; operations.len()];
-        if stagers.iter().all(Option::is_none) {
-            return Ok(prepared);
-        }
-        let work_scope = {
-            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-            let client: &mut tokio_postgres::Client = client;
-            let mut tx = client
-                .transaction()
-                .await
-                .map_err(bilibi_database::Error::from)?;
-            let identity = self.verified(&tx, scope, authority).await?;
-            if review == CommitReview::WithoutReview
-                && !identity
-                    .scope
-                    .agent()
-                    .is_some_and(|agent| agent.save_without_asking())
-            {
-                let instance = Instance::resolve(&self.settings, &tx).await?;
-                return Err(Error::ReviewRequired {
-                    settings_url: crate::settings_url(&instance),
-                });
-            }
-            self.shape(&tx, operations).await?;
-            let work_scope = self
-                .workplace_proof(&tx, self.plan_scope(&tx, scope, operations))
-                .await?;
-            let (results, valid) = self
-                .previews(PreviewTransaction::Plain(&mut tx), &work_scope, operations)
-                .await?;
-            if !valid {
-                return Err(Error::PlanRejected(results));
-            }
-            tx.rollback().await.map_err(bilibi_database::Error::from)?;
-            work_scope
-        };
-        for ((slot, owner), op) in prepared.iter_mut().zip(stagers).zip(operations) {
-            if let Some(owner) = owner {
-                db.release();
-                *slot = owner.prepare(db, &work_scope, &op.input).await?;
-            }
-        }
-        Ok(prepared)
-    }
-    /// `prepared` for `submit`'s one write: its checks (the authority, the
-    /// shape and the owner's preview, on the caller's scope), then the
-    /// owner's `prepare` with no connection held.
-    async fn prepared_one(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        authority: &dyn PlanAuthority,
-        op: &PlannedOperation,
-    ) -> Result<Option<Value>> {
-        let operations = std::slice::from_ref(op);
-        let Some(Some(owner)) = self.stagers(operations).pop() else {
-            return Ok(None);
-        };
-        {
-            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-            let client: &mut tokio_postgres::Client = client;
-            let mut tx = client
-                .transaction()
-                .await
-                .map_err(bilibi_database::Error::from)?;
-            self.verified(&tx, scope, authority).await?;
-            self.shape(&tx, operations).await?;
-            let reservations = crate::PreviewReservations::default();
-            self.preview_one(
-                &mut PreviewTransaction::Plain(&mut tx),
-                scope,
-                op,
-                &crate::PlanReferences::default(),
-                &reservations,
-            )
-            .await?;
-            tx.rollback().await.map_err(bilibi_database::Error::from)?;
-        }
-        db.release();
-        owner.prepare(db, scope, &op.input).await
-    }
     /// The authority proves the caller's own account, as commit checks it.
-    async fn verified(
+    pub(crate) async fn verified(
         &self,
         tx: &Transaction<'_>,
         scope: &Scope,

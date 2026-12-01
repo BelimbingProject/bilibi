@@ -302,23 +302,22 @@ impl ReleaseFiles {
 
     pub(super) async fn body(
         &mut self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         active: bool,
         job: Html,
         extra_details: Html,
     ) -> Result<Html> {
-        let client = db.get().await?;
-        authorize_operator(&**client, scope, VIEW).await?;
-        let manages = authorize_operator(&**client, scope, MANAGE).await.is_ok();
-        let instance = Instance::resolve(&self.pages.settings, &**client).await?;
-        let refresh_github = std::mem::take(&mut self.github_refresh);
+        let refresh = std::mem::take(&mut self.github_refresh);
         let facts = self
             .pages
             .software
-            .releases_with(db, scope, refresh_github, self.github_prerelease)
+            .releases_with(db, scope, refresh, self.github_prerelease)
             .await?;
         let enrolled = self.pages.software.step_up.enrolled(scope).await?;
+        let client = db.get().await?;
+        let manages = authorize_operator(&**client, scope, MANAGE).await.is_ok();
+        let instance = Instance::resolve(&self.pages.settings, &**client).await?;
         let update = &facts["update"];
         let release = &update["release"];
         let latest = match (

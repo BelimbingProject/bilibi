@@ -13,6 +13,7 @@ pub mod json;
 pub use input::{invalid, optional_text_field, text_field};
 pub mod mcp;
 pub mod page;
+mod plan_prepare;
 mod plan_references;
 pub mod plans;
 /// The door argument (MCP `read`, `plan`, `commit`; the HTTP body of
@@ -406,6 +407,32 @@ pub trait WriteHandler: Send + Sync {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a>;
+    /// Whether this owner prepares external or disk facts outside the database
+    /// connection before `preview` and `commit` transactions run.
+    fn prepares_preview(&self) -> bool {
+        false
+    }
+    /// Prepares external or disk facts outside any open transaction, after
+    /// releasing the unit's connection. Re-checks live authority and database
+    /// state inside `preview_prepared` and `commit_prepared`.
+    fn prepare_preview<'a>(
+        &'a self,
+        _db: &'a mut bilibi_database::Db,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> PrepareFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
+    /// `preview` using facts prepared outside the transaction.
+    fn preview_prepared<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        _prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
+        self.preview(client, scope, input)
+    }
     /// Use a rolled-back savepoint when the answer depends on executing the
     /// same database writes as commit. This supports database work only.
     fn simulates_preview(&self) -> bool {

@@ -62,46 +62,71 @@ impl Software {
     }
 
     /// GitHub assets, installed identity and files uploaded here.
-    pub async fn releases(&self, db: &Db, scope: &Scope) -> Result<Value> {
+    pub async fn releases(&self, db: &mut Db, scope: &Scope) -> Result<Value> {
         self.releases_with(db, scope, false, false).await
     }
     /// Refresh GitHub on request; page polling never calls this.
     pub async fn releases_with(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         force: bool,
         prerelease: bool,
     ) -> Result<Value> {
-        let client = db.get().await?;
-        authorize_operator(&**client, scope, VIEW).await?;
-        let instance = Instance::resolve(&self.settings, &**client).await?;
-        let uploads = self
-            .paths
-            .as_ref()
-            .map(Paths::uploads)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(bundle, mut facts)| {
-                facts["bundle"] = json!(bundle);
-                facts
-            })
-            .collect::<Vec<_>>();
-        let installed = self.installed_asset(&**client, scope).await?;
-        let (policy, trust) = self
-            .paths
-            .as_ref()
-            .map(release_proof::read_facts)
-            .unwrap_or_default();
-        let mut github = match policy {
-            Some(policy) => {
-                self.github_listing(&**client, Some(scope), force, prerelease, &policy)
-                    .await?
+        let (instance, refresh_minutes) = {
+            let client = db.get().await?;
+            authorize_operator(&**client, scope, VIEW).await?;
+            let instance = Instance::resolve(&self.settings, &**client).await?;
+            let refresh_minutes = self.github_refresh_minutes(&**client).await?;
+            (instance, refresh_minutes)
+        };
+        let (uploads, trust, mut github, update, installed) = match self.paths.clone() {
+            None => {
+                let github = json!({
+                    "available": false,
+                    "message": "This server has no release folder.",
+                });
+                let update = crate::update::discover_with_record(false, None, &github);
+                (Vec::new(), Value::Null, github, update, Value::Null)
             }
-            None => json!({
-                "available": false,
-                "message": trust["message"].as_str().unwrap_or("This server has no release folder."),
-            }),
+            Some(paths) => {
+                // Release the database connection before reading release trust,
+                // uploads, local release metadata and GitHub listings (ADR 38).
+                db.release();
+                let disk =
+                    tokio::task::spawn_blocking(move || crate::status::read_releases_disk(&paths))
+                        .await
+                        .map_err(|_| Error::Internal)?;
+                let github = match disk.policy {
+                    Some(policy) => {
+                        self.github_listing_prepared(
+                            Some(scope),
+                            refresh_minutes,
+                            force,
+                            prerelease,
+                            &policy,
+                        )
+                        .await
+                    }
+                    None => json!({
+                        "available": false,
+                        "message": disk.trust["message"].as_str().unwrap_or("This server has no release folder."),
+                    }),
+                };
+                let update = crate::update::discover_with_record(
+                    true,
+                    disk.release_record.as_ref(),
+                    &github,
+                );
+                let installed = {
+                    let client = db.get().await?;
+                    authorize_operator(&**client, scope, VIEW).await?;
+                    self.installed_asset_from_local(&**client, scope, disk.local_release.as_ref())
+                        .await?
+                };
+                db.release();
+                (disk.uploads, disk.trust, github, update, installed)
+            }
         };
         let repository_id = github["repository_id"].clone();
         if let Some(releases) = github["releases"].as_array_mut() {
@@ -111,7 +136,7 @@ impl Software {
                     json!(crate::github::same_asset(release, &installed["github"]));
             }
         }
-        let mut update = crate::update::discover(self.paths.as_ref(), &github);
+        let mut update = update;
         if update["current"].is_null() {
             update["current"] = json!(format!(
                 "Bilibi v{} (release tag not recorded)",

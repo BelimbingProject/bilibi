@@ -12,21 +12,20 @@ mod catalogue;
 mod discovery;
 mod follow;
 mod github;
+mod install;
 mod jobs;
 mod promotion;
 mod release_files;
 mod release_proof;
 mod review;
+mod status;
 mod transfer;
 mod transport;
 mod update;
 mod update_notice;
 mod web;
 
-use bilibi_authz::{
-    authorize_operator, effective_capabilities, CapabilityDefinition, VocabularyContribution,
-    VOCABULARY,
-};
+use bilibi_authz::{authorize_operator, CapabilityDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::{Context, Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_integration::Integration;
 use bilibi_module_registry::{
@@ -131,109 +130,6 @@ fn bound() -> Result<&'static Arc<Software>> {
 }
 
 impl Software {
-    /// Match the local release and program checksum to successful install
-    /// history. Never infer published asset identity from a tag or version.
-    pub(crate) async fn installed_asset(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-    ) -> Result<Value> {
-        let Some(paths) = &self.paths else {
-            return Ok(Value::Null);
-        };
-        let Some(release) = paths.current() else {
-            return Ok(Value::Null);
-        };
-        let dir = paths.release(release);
-        let sha = transport::expected_checksum(&dir).ok();
-        let row = client.query_opt(
-            "SELECT id, result->'github' FROM base_software_jobs WHERE tenant_id=$1 AND kind='install' AND state='done' AND result->>'release'=$2 AND result->>'sha256'=$3 ORDER BY id DESC LIMIT 1",
-            &[&scope.tenant(), &release.to_string(), &sha],
-        ).await?;
-        let mut github = row
-            .as_ref()
-            .and_then(|row| row.get::<_, Option<Value>>(1))
-            .unwrap_or(Value::Null);
-        if github.is_object() && github["setup_commit"].is_null() {
-            let recipe: Value = std::fs::read(dir.join("release.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or(Value::Null);
-            github["setup_commit"] = recipe["setup"]["commit"].clone();
-        }
-        Ok(
-            json!({"local_release": release, "program_sha256": sha, "github": github,
-            "job": row.as_ref().map(|row| row.get::<_, i64>(0))}),
-        )
-    }
-    /// Installed composition and exact asset, active or recent jobs, and Undo.
-    pub async fn status(&self, db: &Db, scope: &Scope) -> Result<Value> {
-        let client = db.get().await?;
-        authorize_operator(&**client, scope, VIEW).await?;
-        let tenant = scope.tenant();
-        let instance = Instance::resolve(&self.settings, &**client).await?;
-        let active = jobs::active(&**client, tenant).await?;
-        let recent = jobs::recent(&**client, tenant, 10).await?;
-        let shown = match &active {
-            Some(job) => Some(job.clone()),
-            None => recent.first().cloned(),
-        };
-        let mut job = match shown {
-            Some(job) => {
-                let mut value = job.json();
-                value["result"] = json!(jobs::with_loss(job.result.clone()));
-                value["steps"] = Value::Array(jobs::steps_json(&**client, tenant, job.id).await?);
-                value["cancel"] = json!(cancel_state(&**client, tenant, &job).await?);
-                value
-            }
-            None => Value::Null,
-        };
-        let undo = match jobs::last_done(&**client, tenant).await? {
-            Some(done) if active.is_none() => match review::undo_facts(&done) {
-                Ok(facts) => {
-                    let backup_at = if facts.restores_backup {
-                        jobs::backup_time(&**client, tenant, &done).await?
-                    } else {
-                        None
-                    };
-                    json!({"available": true, "job": done.id, "restores_backup": facts.restores_backup,
-                                    "release": facts.release, "previous_release": facts.previous_release,
-                                    "backup_at": backup_at})
-                }
-                Err(reason) => json!({"available": false, "job": done.id, "reason": reason}),
-            },
-            Some(done) => {
-                json!({"available": false, "job": done.id, "reason": "A job is waiting or running."})
-            }
-            None => {
-                json!({"available": false, "reason": "Nothing to undo: no change has finished on this instance."})
-            }
-        };
-        let (mut backups, keep) = jobs::backups_json(&**client, tenant).await?;
-        if !effective_capabilities(&**client, scope)
-            .await?
-            .contains(MANAGE)
-        {
-            jobs::hide_backup_files(&mut job, &mut backups);
-        }
-        Ok(json!({
-            "instance": review::instance_json(&instance),
-            "release_trust": self.paths.as_ref().map(|paths| release_proof::read_facts(paths).1),
-            "installed": review::installed_json(&self.composition),
-            "installed_asset": self.installed_asset(&**client, scope).await?,
-            "plugins": jobs::plugins_json(&**client, tenant).await?,
-            "uploads": self.paths.as_ref().map(transport::Paths::uploads).unwrap_or_default().into_iter()
-                .map(|(bundle, facts)| json!({"bundle": bundle, "release": facts["release"], "from": facts["from"]["label"]}))
-                .collect::<Vec<_>>(),
-            "backups": backups,
-            "backup_rule": jobs::backup_rule(keep),
-            "job": job,
-            "undo": undo,
-            "jobs": recent.iter().map(|job| json!({"id": job.id, "kind": job.kind, "state": job.state,
-                "summary": job.review["summary"], "worker": job.worker, "requested_at": job.requested_at, "finished_at": job.finished_at})).collect::<Vec<_>>(),
-        }))
-    }
-
     /// Discovery and local build instructions on every instance. Proposals
     /// highlight catalogue entries; they never create a server job.
     pub async fn open(&self, db: &mut Db, scope: &Scope, input: &Value) -> Result<Value> {
@@ -384,14 +280,27 @@ impl Software {
         }
         tx.commit().await
     }
-    async fn reconcile_installer_activation(&self, db: &Db) -> Result<()> {
-        let Some(paths) = &self.paths else {
+    async fn reconcile_installer_activation(&self, db: &mut Db) -> Result<()> {
+        let Some(paths) = self.paths.clone() else {
             return Ok(());
         };
-        let client = db.get().await?;
-        for job in jobs::ready_for_installer(&**client).await? {
-            paths.wake_installer(job).map_err(Error::refused)?;
+        let ready = {
+            let client = db.get().await?;
+            jobs::ready_for_installer(&**client).await?
+        };
+        if ready.is_empty() {
+            return Ok(());
         }
+        db.release();
+        tokio::task::spawn_blocking(move || {
+            for job in ready {
+                paths.wake_installer(job)?;
+            }
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|_| Error::Internal)?
+        .map_err(Error::refused)?;
         Ok(())
     }
 
@@ -482,118 +391,6 @@ impl Software {
         };
         value["uncatalogued"] = discovery::uncatalogued(&value, &self.composition);
         Ok(value)
-    }
-
-    /// What installing the chosen GitHub release asset or uploaded release would do.
-    pub(crate) async fn review_install(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-        input: &Value,
-    ) -> SoftwareResult<Review> {
-        authorize_operator(client, scope, MANAGE).await?;
-        self.install_review(client, scope, input).await
-    }
-    pub async fn install_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        input: &Value,
-    ) -> SoftwareResult<Value> {
-        authorize_operator(tx.sql(), scope, MANAGE).await?;
-        let review = self.install_review(tx.sql(), scope, input).await?;
-        self.step_up.require(scope, STEP_UP, &review.target).await?;
-        let kind = review.request["source"]["kind"].as_str();
-        let downloads = kind == Some("github");
-        let steps = jobs::install_steps(downloads);
-        let new = jobs::NewJob {
-            kind: "install",
-            request: review.request.clone(),
-            review: review.facts.clone(),
-            undo_of: None,
-            switch: review.switch.clone(),
-            steps,
-        };
-        self.queue(tx, scope, new, &review).await
-    }
-
-    /// What replacing this installation's release trust would do.
-    pub(crate) async fn review_trust(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-        input: &Value,
-    ) -> SoftwareResult<Review> {
-        authorize_operator(client, scope, MANAGE).await?;
-        if let Some(job) = jobs::active(client, scope.tenant()).await? {
-            return Err(SoftwareError::field(
-                "job",
-                &format!(
-                    "Job {} is {} on this instance. Wait for it to finish before changing release trust.",
-                    job.id, job.state
-                ),
-            ));
-        }
-        let change = release_proof::review_change(input)
-            .map_err(|(field, message)| SoftwareError::field(&field, &message))?;
-        let paths = self.paths.as_ref().ok_or_else(|| {
-            SoftwareError::field(
-                "trust",
-                "This program is not running from an installed instance.",
-            )
-        })?;
-        let current = release_proof::facts(paths)
-            .map_err(|message| SoftwareError::field("trust", &message))?;
-        let method = if change.facts["kind"] == "operator" {
-            "operator Ed25519 signatures"
-        } else {
-            "GitHub artifact attestations"
-        };
-        let summary = format!(
-            "Trust {method} from {} ({}) starting at {}",
-            change.facts["repository"].as_str().unwrap_or(""),
-            change.facts["repository_id"],
-            change.facts["minimum_tag"].as_str().unwrap_or("")
-        );
-        let target = format!(
-            "release trust: {}",
-            serde_json::to_string(&change.facts).map_err(|_| Error::Internal)?
-        );
-        Ok(Review {
-            target,
-            request: change.request,
-            facts: json!({
-                "summary": summary,
-                "current": current,
-                "new": change.facts,
-                "warnings": ["Only releases matching this one proof method, repository, workflow and tag floor will be accepted. There is no fallback."],
-                "checks": ["The repository name and immutable number are pinned", "The exact workflow identity is pinned", "Operator signatures verify offline with the pinned public key"],
-                "steps": jobs::trust_steps().iter().map(|step| json!({"seq": step.seq, "key": step.key, "label": step.label, "pauses": step.pauses})).collect::<Vec<_>>(),
-                "step_up": [STEP_UP],
-            }),
-            switch: "auto".into(),
-        })
-    }
-
-    pub async fn trust_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        input: &Value,
-    ) -> SoftwareResult<Value> {
-        let review = self.review_trust(tx.sql(), scope, input).await?;
-        self.step_up
-            .require_code(scope, STEP_UP, &review.target)
-            .await?;
-        let new = jobs::NewJob {
-            kind: "trust",
-            request: review.request.clone(),
-            review: review.facts.clone(),
-            undo_of: None,
-            switch: "auto".into(),
-            steps: jobs::trust_steps(),
-        };
-        self.queue(tx, scope, new, &review).await
     }
 
     /// What taking back the last finished change would do, and what it costs.
@@ -720,6 +517,17 @@ impl Software {
         new: jobs::NewJob,
         review: &Review,
     ) -> SoftwareResult<Value> {
+        self.queue_checked(tx, scope, new, review, false).await
+    }
+
+    pub(crate) async fn queue_checked(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        new: jobs::NewJob,
+        review: &Review,
+        activation_checked: bool,
+    ) -> SoftwareResult<Value> {
         let kind = new.kind;
         let waits_for_download = new.steps.iter().any(|step| step.key == "download");
         let paths = self.paths.clone().ok_or_else(|| {
@@ -728,9 +536,11 @@ impl Software {
                 "This program is not running from an installed instance.",
             )
         })?;
-        paths
-            .require_installer_activation()
-            .map_err(|message| SoftwareError::field("installer", &message))?;
+        if !activation_checked {
+            paths
+                .require_installer_activation()
+                .map_err(|message| SoftwareError::field("installer", &message))?;
+        }
         let job = jobs::queue(tx, scope.tenant(), scope.user(), new).await?;
         if !waits_for_download {
             let job_id = job.id;
@@ -778,78 +588,6 @@ impl Software {
             .to_owned())
     }
 
-    async fn install_review(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-        input: &Value,
-    ) -> SoftwareResult<Review> {
-        let instance = Instance::resolve(&self.settings, client).await?;
-        let active = jobs::active(client, scope.tenant()).await?;
-        let github_install = input.get("asset").is_some();
-        let paths = self.paths.as_ref().ok_or_else(|| {
-            SoftwareError::field(
-                "release",
-                "This program is not running from an installed instance, so it cannot install a release.",
-            )
-        })?;
-        let policy = release_proof::Policy::load(paths)
-            .map_err(|message| SoftwareError::field("release", &message))?;
-        let github = if github_install {
-            // Ask GitHub now, including pre-releases, so a file replaced
-            // after review is refused here. A rate limit still serves the
-            // saved list; the download checks the file again.
-            let mut listing = self
-                .github_listing(client, Some(scope), true, true, &policy)
-                .await?;
-            if input.get("staging").is_some() {
-                let pin = github::pin_from_listing(&listing, input)?;
-                let commit = github::setup_commit(self, scope, &pin).await;
-                if let Some(row) = listing["releases"].as_array_mut().and_then(|rows| {
-                    rows.iter_mut()
-                        .find(|row| row["asset_id"].as_i64() == Some(pin.asset_id))
-                }) {
-                    row["setup_commit"] = json!(commit);
-                }
-            }
-            Some(listing)
-        } else {
-            None
-        };
-        let uploads = self
-            .paths
-            .as_ref()
-            .map(transport::Paths::uploads)
-            .unwrap_or_default();
-        let running_sha256 = self
-            .paths
-            .as_ref()
-            .and_then(|paths| paths.current().map(|n| paths.release(n)))
-            .and_then(|dir| transport::expected_checksum(&dir).ok());
-        let mut review = review::install(
-            &instance,
-            &self.composition,
-            active.as_ref(),
-            input,
-            github.as_ref(),
-            &review::Held {
-                uploads: &uploads,
-                running_sha256: running_sha256.as_deref(),
-                enabled_plugins: &jobs::enabled_plugins(client, scope.tenant()).await?,
-            },
-        )?;
-        let source = &mut review.request["source"];
-        if github_install {
-            source["workflow"] = json!(policy.workflow);
-            source["fingerprint"] = json!(policy.fingerprint);
-        }
-        policy
-            .check_admission(source)
-            .and_then(|()| release_proof::check_replay(paths, source["tag"].as_str().unwrap_or("")))
-            .map_err(|message| SoftwareError::field("release", &message))?;
-        review.facts["current_asset"] = self.installed_asset(client, scope).await?;
-        Ok(review)
-    }
     async fn undo_review(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
@@ -931,7 +669,7 @@ fn brief(text: &str) -> String {
 }
 
 /// `"available"`, `"requested"`, `"too_late"` or `"not_running"`.
-async fn cancel_state(
+pub(crate) async fn cancel_state(
     client: &impl tokio_postgres::GenericClient,
     tenant: i64,
     job: &jobs::Job,

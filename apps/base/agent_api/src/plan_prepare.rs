@@ -1,0 +1,334 @@
+//! Out-of-transaction preparation for plan previews and commits (ADR 38).
+use crate::{
+    plans::{CommitReview, PlanAuthority, PlannedOperation, Plans, PreviewTransaction},
+    Error, Handler, Result, WriteHandler,
+};
+use bilibi_database::Db;
+use bilibi_system::Instance;
+use bilibi_tenancy::Scope;
+use serde_json::Value;
+
+impl Plans {
+    /// Owners that prepare external or disk facts before preview/commit
+    /// transactions run, for independent steps.
+    fn preview_stagers(
+        &self,
+        operations: &[PlannedOperation],
+    ) -> Vec<Option<&'static dyn WriteHandler>> {
+        (0..operations.len())
+            .map(|index| {
+                let registered = self
+                    .registry
+                    .operations
+                    .get(operations[index].key.as_str())?;
+                let Handler::SafeWrite(owner) = registered.definition.handler else {
+                    return None;
+                };
+                let independent =
+                    crate::plan_references::collect(&self.registry, operations, index)
+                        .is_ok_and(|references| references.is_empty());
+                (owner.prepares_preview() && independent).then_some(owner)
+            })
+            .collect()
+    }
+
+    /// Owners that stage work before the write ([`WriteHandler::prepare`]),
+    /// for independent steps.
+    fn stagers(&self, operations: &[PlannedOperation]) -> Vec<Option<&'static dyn WriteHandler>> {
+        (0..operations.len())
+            .map(|index| {
+                let registered = self
+                    .registry
+                    .operations
+                    .get(operations[index].key.as_str())?;
+                let Handler::SafeWrite(owner) = registered.definition.handler else {
+                    return None;
+                };
+                // A malformed reference stages nothing: the checks report it
+                // on its step.
+                let independent =
+                    crate::plan_references::collect(&self.registry, operations, index)
+                        .is_ok_and(|references| references.is_empty());
+                (owner.prepares() && independent).then_some(owner)
+            })
+            .collect()
+    }
+
+    /// Runs [`WriteHandler::prepare_preview`] outside any open transaction and
+    /// with the database connection released, after checking authority, shape
+    /// and per-step admission in a short rolled-back transaction.
+    pub(crate) async fn prepare_previews(
+        &self,
+        db: &mut Db,
+        scope: Option<&Scope>,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        review: Option<CommitReview>,
+    ) -> Result<Vec<Option<Value>>> {
+        let stagers = self.preview_stagers(operations);
+        let mut prepared = vec![None; operations.len()];
+        if stagers.iter().all(Option::is_none) {
+            return Ok(prepared);
+        }
+        let (work_scope, eligible) = {
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let client: &mut tokio_postgres::Client = client;
+            let tx = client
+                .transaction()
+                .await
+                .map_err(bilibi_database::Error::from)?;
+            let identity = match scope {
+                Some(scope) => self.verified(&tx, scope, authority).await?,
+                None => {
+                    self.workplace_proof(&tx, async {
+                        authority.verify(&tx).await.map_err(Error::from)
+                    })
+                    .await?
+                }
+            };
+            if review == Some(CommitReview::WithoutReview)
+                && !identity
+                    .scope
+                    .agent()
+                    .is_some_and(|agent| agent.save_without_asking())
+            {
+                let instance = Instance::resolve(&self.settings, &tx).await?;
+                return Err(Error::ReviewRequired {
+                    settings_url: crate::settings_url(&instance),
+                });
+            }
+            self.shape(&tx, operations).await?;
+            let work_scope = self
+                .workplace_proof(
+                    &tx,
+                    self.plan_scope(&tx, scope.unwrap_or(&identity.scope), operations),
+                )
+                .await?;
+            let mut eligible = vec![false; operations.len()];
+            for (index, owner) in stagers.iter().enumerate() {
+                if owner.is_none() {
+                    continue;
+                }
+                let op = &operations[index];
+                let Some(registered) = self.registry.operations.get(op.key.as_str()) else {
+                    continue;
+                };
+                if !registered.definition.channels.allows(work_scope.channel()) {
+                    continue;
+                }
+                if crate::schema::validate(&registered.input, &op.input).is_err() {
+                    continue;
+                }
+                if crate::authorize_target(
+                    &tx,
+                    &work_scope,
+                    registered.definition.capability,
+                    &op.input,
+                )
+                .await
+                .is_ok()
+                {
+                    eligible[index] = true;
+                }
+            }
+            tx.rollback().await.map_err(bilibi_database::Error::from)?;
+            (work_scope, eligible)
+        };
+        db.release();
+        for ((slot, owner), (index, op)) in prepared
+            .iter_mut()
+            .zip(stagers)
+            .zip(operations.iter().enumerate())
+        {
+            if !eligible[index] {
+                continue;
+            }
+            let Some(owner) = owner else {
+                continue;
+            };
+            db.release();
+            match owner.prepare_preview(db, &work_scope, &op.input).await {
+                Ok(value) => *slot = value,
+                Err(
+                    Error::InvalidInput(_)
+                    | Error::Backend(
+                        bilibi_database::Error::Forbidden
+                        | bilibi_database::Error::Conflict
+                        | bilibi_database::Error::Invalid
+                        | bilibi_database::Error::NotFound,
+                    ),
+                ) => {}
+                Err(error) => return Err(error),
+            }
+            db.release();
+        }
+        Ok(prepared)
+    }
+
+    /// `prepare_previews` for `submit`'s single operation.
+    pub(crate) async fn prepare_preview_one(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        op: &PlannedOperation,
+    ) -> Result<Option<Value>> {
+        let operations = std::slice::from_ref(op);
+        let Some(Some(owner)) = self.preview_stagers(operations).pop() else {
+            return Ok(None);
+        };
+        let eligible = {
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let client: &mut tokio_postgres::Client = client;
+            let tx = client
+                .transaction()
+                .await
+                .map_err(bilibi_database::Error::from)?;
+            self.verified(&tx, scope, authority).await?;
+            self.shape(&tx, operations).await?;
+            let eligible =
+                self.registry
+                    .operations
+                    .get(op.key.as_str())
+                    .is_some_and(|registered| {
+                        registered.definition.channels.allows(scope.channel())
+                            && crate::schema::validate(&registered.input, &op.input).is_ok()
+                    });
+            let eligible = if eligible {
+                let registered = &self.registry.operations[op.key.as_str()];
+                crate::authorize_target(&tx, scope, registered.definition.capability, &op.input)
+                    .await
+                    .is_ok()
+            } else {
+                false
+            };
+            tx.rollback().await.map_err(bilibi_database::Error::from)?;
+            eligible
+        };
+        db.release();
+        if !eligible {
+            return Ok(None);
+        }
+        let prepared = match owner.prepare_preview(db, scope, &op.input).await {
+            Ok(value) => value,
+            Err(
+                Error::InvalidInput(_)
+                | Error::Backend(
+                    bilibi_database::Error::Forbidden
+                    | bilibi_database::Error::Conflict
+                    | bilibi_database::Error::Invalid
+                    | bilibi_database::Error::NotFound,
+                ),
+            ) => None,
+            Err(error) => return Err(error),
+        };
+        db.release();
+        Ok(prepared)
+    }
+
+    /// What each step's owner staged for `commit`, by step. When an owner
+    /// prepares, commit's own checks run first (the authority, the plan's
+    /// shape, its workplace and every owner preview) in a transaction that is
+    /// rolled back, and its connection is released before any owner
+    /// prepares: a plan commit would refuse stages nothing, and no owner
+    /// waits on a second connection while this door holds one.
+    pub(crate) async fn prepared(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        review: CommitReview,
+        preview_prepared: &[Option<Value>],
+    ) -> Result<Vec<Option<Value>>> {
+        let stagers = self.stagers(operations);
+        let mut prepared = vec![None; operations.len()];
+        if stagers.iter().all(Option::is_none) {
+            return Ok(prepared);
+        }
+        let work_scope = {
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let client: &mut tokio_postgres::Client = client;
+            let mut tx = client
+                .transaction()
+                .await
+                .map_err(bilibi_database::Error::from)?;
+            let identity = self.verified(&tx, scope, authority).await?;
+            if review == CommitReview::WithoutReview
+                && !identity
+                    .scope
+                    .agent()
+                    .is_some_and(|agent| agent.save_without_asking())
+            {
+                let instance = Instance::resolve(&self.settings, &tx).await?;
+                return Err(Error::ReviewRequired {
+                    settings_url: crate::settings_url(&instance),
+                });
+            }
+            self.shape(&tx, operations).await?;
+            let work_scope = self
+                .workplace_proof(&tx, self.plan_scope(&tx, scope, operations))
+                .await?;
+            let (results, valid) = self
+                .previews(
+                    PreviewTransaction::Plain(&mut tx),
+                    &work_scope,
+                    operations,
+                    preview_prepared,
+                )
+                .await?;
+            if !valid {
+                return Err(Error::PlanRejected(results));
+            }
+            tx.rollback().await.map_err(bilibi_database::Error::from)?;
+            work_scope
+        };
+        for ((slot, owner), op) in prepared.iter_mut().zip(stagers).zip(operations) {
+            if let Some(owner) = owner {
+                db.release();
+                *slot = owner.prepare(db, &work_scope, &op.input).await?;
+            }
+        }
+        Ok(prepared)
+    }
+
+    /// `prepared` for `submit`'s one write: its checks (the authority, the
+    /// shape and the owner's preview, on the caller's scope), then the
+    /// owner's `prepare` with no connection held.
+    pub(crate) async fn prepared_one(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        op: &PlannedOperation,
+        preview_prepared: Option<&Value>,
+    ) -> Result<Option<Value>> {
+        let operations = std::slice::from_ref(op);
+        let Some(Some(owner)) = self.stagers(operations).pop() else {
+            return Ok(None);
+        };
+        {
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let client: &mut tokio_postgres::Client = client;
+            let mut tx = client
+                .transaction()
+                .await
+                .map_err(bilibi_database::Error::from)?;
+            self.verified(&tx, scope, authority).await?;
+            self.shape(&tx, operations).await?;
+            let reservations = crate::PreviewReservations::default();
+            self.preview_one(
+                &mut PreviewTransaction::Plain(&mut tx),
+                scope,
+                op,
+                &crate::PlanReferences::default(),
+                &reservations,
+                preview_prepared,
+            )
+            .await?;
+            tx.rollback().await.map_err(bilibi_database::Error::from)?;
+        }
+        db.release();
+        owner.prepare(db, scope, &op.input).await
+    }
+}

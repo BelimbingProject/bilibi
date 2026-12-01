@@ -9,17 +9,19 @@
 //! `base/integration` and drop the token when GitHub redirects to the file
 //! host (`redirect.rs`).
 mod app;
+mod settings;
 
-use crate::{
-    release_proof, review::Review, transport, Software, SoftwareError, SoftwareResult, STEP_UP,
-};
-use bilibi_authz::authorize_operator;
-use bilibi_database::{MutationTransaction, Result};
+use crate::{release_proof, transport, Software, SoftwareError, SoftwareResult};
+use bilibi_database::Result;
 use bilibi_integration::{Call, Failure, Origin, Outgoing, RedirectPolicy, Reply};
-use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::{fs, path::Path, sync::Mutex, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
 use tokio_postgres::GenericClient;
 
 pub const REFRESH_MINUTES: &str = "software.github_refresh_minutes";
@@ -98,75 +100,77 @@ struct Saved {
 }
 
 impl Software {
-    async fn github_saved(
+    /// Read only the GitHub refresh-interval setting from PostgreSQL so
+    /// callers can release the unit's connection before disk and network work.
+    pub(crate) async fn github_refresh_minutes(
         &self,
         client: &(impl GenericClient + Sync),
-        scope: Option<&Scope>,
-        policy: Option<&release_proof::Policy>,
-    ) -> Result<Saved> {
-        let refresh_minutes = self
+    ) -> Result<i64> {
+        Ok(self
             .settings
             .get_global(client, REFRESH_MINUTES)
             .await?
             .as_i64()
             .filter(|minutes| (1..=1440).contains(minutes))
-            .unwrap_or(DEFAULT_REFRESH_MINUTES);
-        let mut saved = Saved {
-            repository: None,
-            repository_id: None,
-            refresh_minutes,
-            app: scope
-                .and_then(|_| app::load(self.paths.as_ref()).ok().flatten())
-                .map(|app| app.client_id),
-        };
-        if let Some(policy) = policy {
-            saved.repository = Some(policy.repository.clone());
-            saved.repository_id = Some(policy.repository_id);
-        }
-        Ok(saved)
+            .unwrap_or(DEFAULT_REFRESH_MINUTES))
     }
 
-    /// The cached GitHub release list, refreshed when it is older than the
-    /// owner's interval or when `force` is set. `prerelease` includes files
-    /// GitHub marks as a pre-release. Drafts are never listed.
-    pub(crate) async fn github_listing(
+    /// The cached GitHub release list, refreshed when it is older than
+    /// `refresh_minutes` or when `force` is set. Runs with no database
+    /// connection held: token minting, cache I/O and paginated requests never
+    /// occupy a pooled slot (ADR 38).
+    pub(crate) async fn github_listing_prepared(
         &self,
-        client: &(impl GenericClient + Sync),
         scope: Option<&Scope>,
+        refresh_minutes: i64,
         force: bool,
         prerelease: bool,
         policy: &release_proof::Policy,
-    ) -> Result<Value> {
-        let saved = self.github_saved(client, scope, Some(policy)).await?;
+    ) -> Value {
+        let app = if scope.is_some() {
+            app::load_async(self.paths.clone())
+                .await
+                .ok()
+                .flatten()
+                .map(|app| app.client_id)
+        } else {
+            None
+        };
+        let saved = Saved {
+            repository: Some(policy.repository.clone()),
+            repository_id: Some(policy.repository_id),
+            refresh_minutes,
+            app,
+        };
         let repository = &policy.repository;
         let nightly = policy.minimum_tag.starts_with("nightly-");
         let notes_channel = if nightly { "nightly" } else { "stable" };
         let Some(target) = this_target() else {
-            return Ok(json!({
+            return json!({
                 "available": false,
                 "repository": repository,
                 "app": saved.app,
                 "refresh_minutes": saved.refresh_minutes,
                 "message": "This server is not a Linux x86-64 or ARM 64-bit computer, so it cannot choose a GitHub setup file.",
-            }));
+            });
         };
         let cache_path = self
             .paths
             .as_ref()
             .map(|paths| paths.dir.join("data").join("github-listing.json"));
         if !force {
-            if let Some(cached) = read_cache(cache_path.as_deref(), repository) {
+            if let Some(cached) = read_cache_async(cache_path.clone(), repository).await {
                 if limited(&cached)
                     || ((cached["latest_notes"].get(notes_channel).is_some()
                         || cached["attempt_at"].is_string())
                         && fresh(&cached, saved.refresh_minutes))
                 {
-                    return Ok(present(&cached, &saved, target, prerelease, policy));
+                    return present(&cached, &saved, target, prerelease, policy);
                 }
             }
-        } else if let Some(cached) = read_cache(cache_path.as_deref(), repository) {
+        } else if let Some(cached) = read_cache_async(cache_path.clone(), repository).await {
             if limited(&cached) {
-                return Ok(present(&cached, &saved, target, prerelease, policy));
+                return present(&cached, &saved, target, prerelease, policy);
             }
         }
         let token = match scope {
@@ -181,7 +185,7 @@ impl Software {
                     repository,
                     token.as_deref(),
                     target,
-                    cache_path.as_deref(),
+                    cache_path.clone(),
                     notes_channel,
                 )
                 .await
@@ -194,16 +198,18 @@ impl Software {
                 // Remember the failed attempt so every page render does not
                 // ask a GitHub that just refused or did not answer. Refresh
                 // still asks again.
-                let mut kept = read_cache(cache_path.as_deref(), repository).unwrap_or_else(
-                    || json!({"available": false, "repository": repository, "releases": []}),
-                );
+                let mut kept = read_cache_async(cache_path.clone(), repository)
+                    .await
+                    .unwrap_or_else(
+                        || json!({"available": false, "repository": repository, "releases": []}),
+                    );
                 kept["attempt_at"] = json!(jiff::Timestamp::now().to_string());
                 kept["message"] = json!(message);
-                write_cache(cache_path.as_deref(), &kept);
-                return Ok(present(&kept, &saved, target, prerelease, policy));
+                write_cache_async(cache_path, kept.clone()).await;
+                return present(&kept, &saved, target, prerelease, policy);
             }
         };
-        Ok(present(&cached, &saved, target, prerelease, policy))
+        present(&cached, &saved, target, prerelease, policy)
     }
 
     /// A fresh read token for one use of `repository`, minted by this server's
@@ -214,7 +220,7 @@ impl Software {
         scope: &Scope,
         repository: &str,
     ) -> std::result::Result<Option<String>, String> {
-        let Some(app) = app::load(self.paths.as_ref())? else {
+        let Some(app) = app::load_async(self.paths.clone()).await? else {
             return Ok(None);
         };
         match app::mint(&self.integration, scope, &app, repository).await {
@@ -222,113 +228,6 @@ impl Software {
             Err(refusal) => Err(refusal.sentence()),
         }
     }
-
-    /// What changing GitHub release-list access would do.
-    pub(crate) async fn review_github(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        input: &Value,
-    ) -> SoftwareResult<Review> {
-        authorize_operator(client, scope, crate::MANAGE).await?;
-        self.github_review_with(client, scope, input).await
-    }
-
-    async fn github_review_with(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        input: &Value,
-    ) -> SoftwareResult<Review> {
-        let policy = self
-            .paths
-            .as_ref()
-            .map(release_proof::Policy::load)
-            .transpose()
-            .map_err(bilibi_database::Error::refused)?;
-        let saved = self
-            .github_saved(client, Some(scope), policy.as_ref())
-            .await?;
-        github_review(input, &saved)
-    }
-
-    pub(crate) async fn github_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        input: &Value,
-    ) -> SoftwareResult<Value> {
-        authorize_operator(tx.sql(), scope, crate::MANAGE).await?;
-        let review = self.github_review_with(tx.sql(), scope, input).await?;
-        self.step_up.require(scope, STEP_UP, &review.target).await?;
-        apply_github(tx, &self.settings, scope, input).await?;
-        Ok(
-            json!({"review": review.facts, "github": {"repository": review.facts["repository"], "repository_id": review.facts["repository_id"]}}),
-        )
-    }
-}
-
-fn github_review(input: &Value, saved: &Saved) -> SoftwareResult<Review> {
-    let object = input.as_object().ok_or_else(|| {
-        SoftwareError::field("github", "Give the GitHub release-list settings to review.")
-    })?;
-    let allowed = ["refresh_minutes"];
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(SoftwareError::field(
-            "github",
-            "GitHub release access accepts only the check interval; servers do not accept GitHub tokens.",
-        ));
-    }
-    let repository = &saved.repository;
-    let refresh_minutes = match input.get("refresh_minutes") {
-        Some(value) => value
-            .as_i64()
-            .filter(|minutes| (1..=1440).contains(minutes))
-            .ok_or_else(|| {
-                SoftwareError::field(
-                    "refresh_minutes",
-                    "Enter how many minutes to wait between GitHub checks, from 1 to 1440. 15 checks about four times an hour.",
-                )
-            })?,
-        None => saved.refresh_minutes,
-    };
-    let repository_text = repository.clone().unwrap_or_else(|| "no repository".into());
-    let summary = format!("Check GitHub for {repository_text} every {refresh_minutes} minutes");
-    let mut notes = Vec::new();
-    notes.push("Private GitHub access uses a short-lived read token minted by this server's GitHub App; public access is anonymous. No person's login or hand-made token is accepted.".into());
-    notes.push(format!(
-        "The release list is checked at most every {refresh_minutes} minutes, and when you choose Refresh."
-    ));
-    let request = json!({
-        "refresh_minutes": refresh_minutes,
-    });
-    Ok(Review {
-        target: summary.clone(),
-        request: request.clone(),
-        facts: json!({
-            "summary": summary,
-            "repository": repository,
-            "repository_id": saved.repository_id,
-            "refresh_minutes": refresh_minutes,
-            "notes": notes,
-            "step_up": [STEP_UP],
-        }),
-        switch: "auto".into(),
-    })
-}
-
-async fn apply_github(
-    tx: &mut MutationTransaction<'_>,
-    settings: &Settings,
-    scope: &Scope,
-    input: &Value,
-) -> SoftwareResult<()> {
-    if let Some(minutes) = input.get("refresh_minutes").and_then(Value::as_i64) {
-        settings
-            .put(tx, scope, Target::Global, REFRESH_MINUTES, json!(minutes))
-            .await?;
-    }
-    Ok(())
 }
 
 /// The identity an install review binds, and the download checks again.
@@ -679,17 +578,28 @@ fn write_cache(path: Option<&Path>, value: &Value) {
     }
 }
 
+async fn read_cache_async(path: Option<PathBuf>, repository: &str) -> Option<Value> {
+    let repository = repository.to_owned();
+    tokio::task::spawn_blocking(move || read_cache(path.as_deref(), &repository))
+        .await
+        .ok()
+        .flatten()
+}
+async fn write_cache_async(path: Option<PathBuf>, value: Value) {
+    let _ = tokio::task::spawn_blocking(move || write_cache(path.as_deref(), &value)).await;
+}
+
 async fn fetch_listing(
     integration: &bilibi_integration::Integration,
     origin: Origin<'_>,
     repository: &str,
     token: Option<&str>,
     target: &str,
-    cache_path: Option<&Path>,
+    cache_path: Option<PathBuf>,
     notes_channel: &str,
 ) -> std::result::Result<Value, String> {
     let (id, private) = fetch_repo(integration, origin, repository, token).await?;
-    let previous = read_cache(cache_path, repository);
+    let previous = read_cache_async(cache_path.clone(), repository).await;
     let etag = previous
         .as_ref()
         .filter(|cache| {
@@ -719,7 +629,7 @@ async fn fetch_listing(
             }
         }
         apply_rate(&mut cache, &first);
-        write_cache(cache_path, &cache);
+        write_cache_async(cache_path, cache.clone()).await;
         return Ok(cache);
     }
     if !(200..300).contains(&first.status) {
@@ -816,7 +726,7 @@ async fn fetch_listing(
         "releases": releases,
     });
     apply_rate(&mut cache, rated);
-    write_cache(cache_path, &cache);
+    write_cache_async(cache_path, cache.clone()).await;
     Ok(cache)
 }
 
