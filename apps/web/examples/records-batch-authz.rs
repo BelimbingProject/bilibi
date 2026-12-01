@@ -838,6 +838,53 @@ async fn main() -> Result<(), Failure> {
         ),
     );
 
+    reset_counters();
+    let before_search = scan_snapshot(db).await?;
+    let denied_hits = records.search(db, &staff, &[CASE_KIND], "Case 0").await?;
+    let after_search = scan_snapshot(db).await?;
+    let (search_delta, _) = scan_delta(&before_search, &after_search);
+    let search_scans = search_delta.get("batch_authz_cases").copied().unwrap_or(0);
+    checks.check(
+        "picker search batches 99 listable candidates denied view",
+        denied_hits.is_empty()
+            && SINGLE_AUTHZ.load(Ordering::SeqCst) == 0
+            && SINGLE_SELECT.load(Ordering::SeqCst) == 0
+            && (2..=3).contains(&BATCH_AUTHZ.load(Ordering::SeqCst))
+            && BATCH_SELECT.load(Ordering::SeqCst) == 0
+            && search_scans <= 6,
+        format!(
+            "hits={}, single_authz={}, batch_authz={}, single_select={}, batch_select={}, case_scans={search_scans}",
+            denied_hits.len(),
+            SINGLE_AUTHZ.load(Ordering::SeqCst),
+            BATCH_AUTHZ.load(Ordering::SeqCst),
+            SINGLE_SELECT.load(Ordering::SeqCst),
+            BATCH_SELECT.load(Ordering::SeqCst),
+        ),
+    );
+
+    let candidates: Vec<String> = (100..=103).map(|id| id.to_string()).collect();
+    let mut selectable = BTreeSet::new();
+    {
+        let client = db.get().await?;
+        for id in &candidates {
+            if CASES.select(&**client, &admin, id).await? == Access::Readable {
+                selectable.insert(id.clone());
+            }
+        }
+    }
+    reset_counters();
+    let hits = records.search(db, &admin, &[CASE_KIND], "Case 10").await?;
+    let hit_ids: BTreeSet<String> = hits.iter().map(|hit| hit.id.clone()).collect();
+    checks.check(
+        "picker search matches single-record selection across active and retired candidates",
+        selectable == BTreeSet::from(["100".to_owned()])
+            && hit_ids == selectable
+            && SINGLE_AUTHZ.load(Ordering::SeqCst) == 0
+            && SINGLE_SELECT.load(Ordering::SeqCst) == 0
+            && BATCH_SELECT.load(Ordering::SeqCst) >= 1,
+        format!("hits={hit_ids:?}, oracle={selectable:?}"),
+    );
+
     // -------------------------------------------------------------------------
     // 4. Grid report path (report_page + report_summary on 100-subject table) uses batched SubjectAccess
     // -------------------------------------------------------------------------
