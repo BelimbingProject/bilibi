@@ -1,5 +1,5 @@
 //! The person-facing pages (E4): device consent at `/oauth/device`, client
-//! consent at `/oauth/authorize` and AI connections at
+//! consent at `/oauth/authorize` and AI Connect at
 //! `/settings/ai-connections`.
 //! Opening a link never approves anything: only an explicit submit decides,
 //! approval records a non-expiring connection. The host proves the session before any adapter call and
@@ -26,9 +26,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageChrome, PageFuture, PageRequest,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Choice, EmptyState, FlashMap,
-    FlexRow, FlexTable, Html, IconButton, ListColumns, RadioGroup, StatusKind, TableEmpty, Toggle,
-    NO_FLASH,
+    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Choice, EmptyState, Field,
+    FlashMap, FlexRow, FlexTable, Html, IconButton, ListColumns, RadioGroup, StatusKind,
+    TableEmpty, Toggle, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -737,7 +737,7 @@ impl AuthorizePage {
             connections: Html::render(&Button {
                 id: "oauth-connections",
                 href: "/settings/ai-connections",
-                body: Html::text("Your connections"),
+                body: Html::text("AI Connect"),
                 ..Button::default()
             })
             .map_err(|_| Error::Internal)?,
@@ -882,7 +882,8 @@ struct ConnectionsPage {
     viewer: Option<Scope>,
     columns: ListColumns,
     pending: Option<i64>,
-    pending_auto_save: Option<crate::save_without_asking_ui::PendingAutoSave>,
+    pending_permission: Option<crate::save_without_asking_ui::PendingPermission>,
+    pending_rename: Option<(i64, String, Vec<String>)>,
     flash: Option<Flash>,
     show_earlier: bool,
 }
@@ -904,18 +905,19 @@ enum ConnectionsEvent {
     SwitchOff {
         id: String,
     },
-    AutoSaveOn {
+    Permission {
         id: String,
     },
-    AutoSaveOff {
+    CancelPermission,
+    ConfirmPermission {
+        level: String,
+    },
+    Rename {
         id: String,
     },
-    CancelAutoSave,
-    ConfirmAutoSave {
-        #[serde(default)]
-        duration: String,
-        #[serde(default)]
-        code: String,
+    CancelRename,
+    ConfirmRename {
+        label: String,
     },
     ShowEarlier,
     HideEarlier,
@@ -932,7 +934,7 @@ pub struct ConnectionRow {
     pub agent_id: String,
     pub approved_client: String,
     pub enabled: bool,
-    pub save_without_asking: Html,
+    pub permission: Html,
     pub status: String,
     /// Other stated IDs, sorted, comma-separated; empty when none.
     pub seen: String,
@@ -946,10 +948,8 @@ pub struct ConnectionRow {
 #[derive(Template)]
 #[template(path = "auto_save_cell.html")]
 struct AutoSaveCell {
-    enabled: bool,
-    active: bool,
-    until: Option<Instant>,
-    toggle: Html,
+    label: &'static str,
+    control: Html,
 }
 #[derive(Template)]
 #[template(
@@ -969,6 +969,7 @@ struct ConnectionsView {
     history: Html,
     pending: Option<i64>,
     auto_save_modal: Html,
+    rename_modal: Html,
     /// Impersonation and an agent facet see the table's refusal, not the prompt.
     show_setup: bool,
     /// The paste-ready text, shown whole so the person sees what the agent is told.
@@ -984,6 +985,12 @@ struct ConnectionsView {
     /// The MCP address and the name a tool saves it under, for the manual steps.
     address: String,
     server_name: String,
+}
+#[derive(Template)]
+#[template(path = "rename_connection_modal.html")]
+struct RenameConnectionView {
+    field: Html,
+    actions: Html,
 }
 /// What a person on their own account sees below the table.
 struct Setup {
@@ -1006,7 +1013,7 @@ impl ConnectionsPage {
                     BuiltinColumn::new("approved_client", "Approved from"),
                     BuiltinColumn::new("last_used", "Last used"),
                     BuiltinColumn::new("status", "Status"),
-                    BuiltinColumn::new("save_without_asking", "Save without asking me"),
+                    BuiltinColumn::new("permission", "Permissions"),
                 ],
             )
             .map_err(|_| Error::Internal)?
@@ -1028,7 +1035,8 @@ impl ConnectionsPage {
                 ),
             ]),
             pending: None,
-            pending_auto_save: None,
+            pending_permission: None,
+            pending_rename: None,
             flash: None,
             show_earlier: false,
         })
@@ -1099,40 +1107,22 @@ impl ConnectionsPage {
                     revoke_id: format!("revoke-{}", row.id),
                     approved_client: row.approved_client,
                     enabled: row.enabled,
-                    save_without_asking: if row.revoked_at.is_some() {
+                    permission: if row.revoked_at.is_some() {
                         Html::EMPTY
                     } else {
                         let id_text = row.id.to_string();
-                        let toggle_id = format!("connection-auto-save-{}-toggle", row.id);
-                        let toggle = Html::render(&Toggle {
-                            on: row.save_without_asking,
-                            label: &format!("Save without asking me for {}", row.agent_id),
-                            id: &toggle_id,
-                            event: if row.save_without_asking {
-                                "auto_save_off"
-                            } else {
-                                "auto_save_on"
-                            },
+                        let control = Html::render(&Button {
+                            id: &format!("connection-permission-{}", row.id),
+                            event: "permission",
                             name: "id",
                             value: &id_text,
-                            ..Toggle::default()
+                            body: Html::text("Change"),
+                            ..Button::default()
                         })
                         .map_err(|_| Error::Internal)?;
-                        let until = row
-                            .save_without_asking_until
-                            .map(|at| {
-                                instant(
-                                    &display,
-                                    format!("connection-{}-auto-save-until", row.id),
-                                    at,
-                                )
-                            })
-                            .transpose()?;
                         Html::render(&AutoSaveCell {
-                            enabled: row.enabled,
-                            active: row.save_without_asking,
-                            until,
-                            toggle,
+                            label: row.permission.label(),
+                            control,
                         })
                         .map_err(|_| Error::Internal)?
                     },
@@ -1155,9 +1145,16 @@ impl ConnectionsPage {
                         let state = if row.enabled { "On" } else { "Off" };
                         // A connection moved by `core.agent.tenant.switch`
                         // still answers to this page's switch and Revoke.
-                        match &row.working_in {
-                            Some(tenant) => format!("{state} · Working in {tenant}"),
-                            None => state.to_owned(),
+                        if !row.working_available && row.enabled {
+                            format!(
+                                "Unavailable · {}",
+                                crate::save_without_asking_ui::UNAVAILABLE
+                            )
+                        } else {
+                            match &row.working_in {
+                                Some(tenant) => format!("{state} · Working in {tenant}"),
+                                None => state.to_owned(),
+                            }
                         }
                     },
                     seen: row
@@ -1182,7 +1179,7 @@ impl ConnectionsPage {
                             .join(", ")
                     },
                     revoked: row.revoked_at.is_some(),
-                    agent_id: row.agent_id,
+                    agent_id: row.label,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1194,7 +1191,7 @@ impl ConnectionsPage {
                     .slot("approved_client", Html::text(&row.approved_client))
                     .slot("last_used", row.last_used)
                     .slot("status", Html::text(&row.status))
-                    .slot("save_without_asking", row.save_without_asking)
+                    .slot("permission", row.permission)
                     .slot(
                         "seen",
                         if row.seen.is_empty() {
@@ -1224,6 +1221,16 @@ impl ConnectionsPage {
                     .map_err(|_| Error::Internal)?;
                     actions.push(
                         &Html::render(&IconButton {
+                            id: &format!("rename-{}", row.id),
+                            event: "rename",
+                            name: "id",
+                            value: &row.id,
+                            ..IconButton::new("pencil", "Rename app")
+                        })
+                        .map_err(|_| Error::Internal)?,
+                    );
+                    actions.push(
+                        &Html::render(&IconButton {
                             id: &row.revoke_id,
                             event: "revoke",
                             name: "id",
@@ -1249,16 +1256,43 @@ impl ConnectionsPage {
             EmptyState::missing("No AI apps connected", "").id("connections-empty")
         }));
         let render = |rendered: askama::Result<Html>| rendered.map_err(|_| Error::Internal);
-        let auto_save_modal = match &self.pending_auto_save {
+        let auto_save_modal = match &self.pending_permission {
             Some(pending) => {
-                crate::save_without_asking_ui::render_modal(
-                    &self.pages,
-                    db,
-                    scope,
-                    "connections-auto-save",
-                    pending,
+                crate::save_without_asking_ui::render_modal("connections-permission", pending)?
+            }
+            None => Html::EMPTY,
+        };
+        let rename_modal = match &self.pending_rename {
+            Some((_, label, errors)) => {
+                let field = Html::render(
+                    &Field::named("label")
+                        .id("rename-connection-label")
+                        .label("Label")
+                        .value(label)
+                        .errors(errors.clone()),
                 )
-                .await?
+                .map_err(|_| Error::Internal)?;
+                let mut actions = Html::render(&Button {
+                    id: "rename-connection-save",
+                    button_type: "submit",
+                    variant: ButtonVariant::Primary,
+                    working: "Saving…",
+                    body: Html::text("Save"),
+                    ..Button::default()
+                })
+                .map_err(|_| Error::Internal)?;
+                actions.push(
+                    &Html::render(&Button {
+                        id: "rename-connection-cancel",
+                        button_type: "button",
+                        event: "cancel_rename",
+                        body: Html::text("Cancel"),
+                        ..Button::default()
+                    })
+                    .map_err(|_| Error::Internal)?,
+                );
+                Html::render(&RenameConnectionView { field, actions })
+                    .map_err(|_| Error::Internal)?
             }
             None => Html::EMPTY,
         };
@@ -1292,6 +1326,7 @@ impl ConnectionsPage {
             },
             pending: self.pending,
             auto_save_modal,
+            rename_modal,
             show_setup,
             prompt_text: prompt.unwrap_or_default(),
             local_help: setup.as_ref().is_some_and(|setup| setup.local_only),
@@ -1345,6 +1380,7 @@ impl ConnectionsPage {
 impl LiveState<Scope, Error> for ConnectionsPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut redirect = None;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => {}
@@ -1377,7 +1413,7 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                         ConnectionsEvent::SwitchOff { id } => {
                             self.switch(request.db, request.scope, &id, false).await?;
                         }
-                        ConnectionsEvent::AutoSaveOn { id } => {
+                        ConnectionsEvent::Permission { id } => {
                             let id = id
                                 .parse::<i64>()
                                 .ok()
@@ -1391,53 +1427,43 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .map_err(oauth_error)?
                                 .into_iter()
                                 .find(|row| row.id == id && row.revoked_at.is_none())
-                                .map(|row| row.agent_id)
+                                .map(|row| {
+                                    (
+                                        row.label,
+                                        row.permission,
+                                        row.working_available,
+                                        row.enabled,
+                                    )
+                                })
                                 .ok_or(Error::NotFound)?;
-                            self.pending_auto_save = Some(
-                                crate::save_without_asking_ui::PendingAutoSave::open(id, app),
-                            );
+                            self.pending_permission =
+                                Some(crate::save_without_asking_ui::PendingPermission::open(
+                                    id, app.0, app.1, app.2, app.3,
+                                ));
                         }
-                        ConnectionsEvent::AutoSaveOff { id } => {
-                            let id = id
-                                .parse::<i64>()
-                                .ok()
-                                .filter(|id| *id > 0)
-                                .ok_or(Error::Invalid)?;
-                            if crate::save_without_asking_ui::turn_off(
-                                &self.pages,
-                                request.db,
-                                request.scope,
-                                id,
-                            )
-                            .await?
-                            {
-                                self.flash = Some(Flash {
-                                    kind: StatusKind::Success,
-                                    message: "Save without asking me turned off.",
-                                });
-                            }
-                        }
-                        ConnectionsEvent::CancelAutoSave => self.pending_auto_save = None,
-                        ConnectionsEvent::ConfirmAutoSave { duration, code } => {
-                            if let Some(mut pending) = self.pending_auto_save.take() {
+                        ConnectionsEvent::CancelPermission => self.pending_permission = None,
+                        ConnectionsEvent::ConfirmPermission { level } => {
+                            if let Some(mut pending) = self.pending_permission.take() {
                                 match crate::save_without_asking_ui::confirm(
                                     &self.pages,
                                     request.db,
                                     request.scope,
                                     &mut pending,
-                                    &duration,
-                                    &code,
+                                    &level,
                                 )
                                 .await?
                                 {
-                                    crate::save_without_asking_ui::ConfirmOutcome::Saved => {
+                                    crate::save_without_asking_ui::ConfirmOutcome::Applied => {
                                         self.flash = Some(Flash {
                                             kind: StatusKind::Success,
-                                            message: "Save without asking me turned on.",
+                                            message: "Permission changed.",
                                         });
                                     }
+                                    crate::save_without_asking_ui::ConfirmOutcome::Confirm(url) => {
+                                        redirect = Some(url)
+                                    }
                                     crate::save_without_asking_ui::ConfirmOutcome::Retry => {
-                                        self.pending_auto_save = Some(pending);
+                                        self.pending_permission = Some(pending);
                                     }
                                     crate::save_without_asking_ui::ConfirmOutcome::Gone => {
                                         self.flash = Some(Flash {
@@ -1445,6 +1471,47 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                             message: "That connection is no longer active.",
                                         });
                                     }
+                                }
+                            }
+                        }
+                        ConnectionsEvent::Rename { id } => {
+                            let id = id
+                                .parse::<i64>()
+                                .ok()
+                                .filter(|id| *id > 0)
+                                .ok_or(Error::Invalid)?;
+                            let label = self
+                                .pages
+                                .access
+                                .list_connections(request.db, request.scope)
+                                .await
+                                .map_err(oauth_error)?
+                                .into_iter()
+                                .find(|row| row.id == id && row.revoked_at.is_none())
+                                .map(|row| row.label)
+                                .ok_or(Error::NotFound)?;
+                            self.pending_rename = Some((id, label, Vec::new()));
+                        }
+                        ConnectionsEvent::CancelRename => self.pending_rename = None,
+                        ConnectionsEvent::ConfirmRename { label } => {
+                            if let Some((id, _, _)) = self.pending_rename.take() {
+                                let label = label.trim().to_owned();
+                                if !crate::valid_label(&label) {
+                                    self.pending_rename = Some((
+                                        id,
+                                        label,
+                                        vec!["Use 1 to 255 printable characters.".to_owned()],
+                                    ));
+                                } else {
+                                    self.pages
+                                        .access
+                                        .rename_connection(request.db, request.scope, id, &label)
+                                        .await
+                                        .map_err(oauth_error)?;
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Success,
+                                        message: "App renamed.",
+                                    });
                                 }
                             }
                         }
@@ -1456,6 +1523,7 @@ impl LiveState<Scope, Error> for ConnectionsPage {
             }
             Ok(LiveBody {
                 html: self.view(request.db, request.scope).await?,
+                redirect,
                 ..LiveBody::default()
             })
         })

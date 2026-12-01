@@ -532,7 +532,7 @@ fn failure(error: Error) -> Value {
         Error::PlanRejected(results) => json!({"error": "plan_rejected", "results": results}),
         Error::ReviewRequired { settings_url } => json!({
             "error": "review_required",
-            "message": format!("Save without asking me is off for this AI connection. Show a review to the person, or point them to {settings_url} to switch it on."),
+            "message": format!("This AI Connect app uses Ask before saving. Show the review to the person, or point them to {settings_url} to choose Save without asking."),
             "settings_url": settings_url,
         }),
         Error::Backend(Backend::StepUpRequired { operation, reason }) => {
@@ -705,11 +705,11 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "commit",
-            &format!("Recheck and write the exact unchanged operations after explicit approval, or with without_review: true only when the connection's Save without asking me setting is on. {} When commit returns step_up_required with confirm_url, direct the person to open confirm_url in Bilibi and wait with core.agent.confirm.status before retrying commit; never ask for 2FA codes in chat.", crate::REVIEW_INSTRUCTIONS),
+            &format!("Recheck and write the exact unchanged operations after explicit approval, or with without_review: true only when the effective AI Connect permission skips review. {} When commit returns step_up_required with confirm_url, direct the person to open confirm_url in Bilibi and wait with core.agent.confirm.status before retrying commit; never ask for 2FA codes in chat.", crate::REVIEW_INSTRUCTIONS),
             json!({
                 "operations": operations,
                 "step_up_code": {"type": "string", "description": "Optional current authenticator code passed by the inline review card or direct API clients when a commit answered step_up_required. Never ask the person to type a 2FA code into chat; use confirm_url instead."},
-                "without_review": {"type": "boolean", "description": "Set true to commit directly without a review card when hello/plan reports save_without_asking: true on this connection. Refused with review_required when the setting is off."},
+                "without_review": {"type": "boolean", "description": "Set true to commit directly when hello or plan reports Save without asking or Full access. Refused with review_required for Ask before saving."},
                 "review_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Passed by the review_entries card when the person approves in the card."},
                 "tenant_id": tenant_argument()
             }),

@@ -171,6 +171,10 @@ pub trait Provider: Send + Sync {
         Box::pin(async { Ok(true) })
     }
 
+    fn portal_routes(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn enrolled<'a>(
         &'a self,
         sql: &'a dyn ProofClient,
@@ -316,6 +320,16 @@ impl StepUp {
         providers.insert(method.id, (method, provider));
         Ok(())
     }
+    pub fn portal_factor_routes(&self) -> Result<Vec<&'static str>> {
+        Ok(self
+            .providers
+            .read()
+            .map_err(|_| Error::Internal)?
+            .values()
+            .flat_map(|(_, provider)| provider.portal_routes().iter().copied())
+            .collect())
+    }
+
     pub fn bind_session(
         &self,
         provider: Arc<dyn SessionProvider>,
@@ -894,6 +908,48 @@ impl StepUp {
         let window = self.window(scope).await?;
         let (window_seconds, cap_seconds) = (window.window_minutes * 60, window.cap_hours * 3600);
         let state = match (scope.agent(), mode) {
+            (Some(agent), mode) if agent.permission().skips_extra_two_factor() => {
+                let proof = if mode == Mode::EveryTime {
+                    SessionProof::Fresh {
+                        seconds: policy::FRESH_SECONDS,
+                        consume: extend,
+                    }
+                } else {
+                    SessionProof::Window {
+                        window_seconds,
+                        cap_seconds,
+                        extend,
+                    }
+                };
+                let browser = provider.session(scope, proof).await?;
+                if browser == WindowState::Holds {
+                    browser
+                } else {
+                    let confirmed = if mode == Mode::EveryTime {
+                        self.consume_agent_fresh(
+                            scope,
+                            agent.connection(),
+                            declared.operation.key,
+                            extend,
+                        )
+                        .await?
+                    } else {
+                        self.agent_window(
+                            scope,
+                            agent.connection(),
+                            window_seconds,
+                            cap_seconds,
+                            extend,
+                        )
+                        .await?
+                    };
+                    if confirmed == WindowState::Holds {
+                        confirmed
+                    } else {
+                        browser
+                    }
+                }
+            }
             // An agent's "ask every time" action needs a fresh code or a
             // single-use browser confirmation for that exact operation.
             (Some(agent), Mode::EveryTime) => {
@@ -943,11 +999,16 @@ impl StepUp {
             WindowState::Capped => Outcome::Refused("window_capped"),
             WindowState::Expired => Outcome::Refused("window_expired"),
             WindowState::None if mode == Mode::EveryTime => Outcome::Refused("every_time"),
-            WindowState::None => Outcome::Refused(if scope.agent().is_some() {
-                "code_required"
-            } else {
-                "required"
-            }),
+            WindowState::None => Outcome::Refused(
+                if scope
+                    .agent()
+                    .is_some_and(|agent| !agent.permission().skips_extra_two_factor())
+                {
+                    "code_required"
+                } else {
+                    "required"
+                },
+            ),
         })
     }
 

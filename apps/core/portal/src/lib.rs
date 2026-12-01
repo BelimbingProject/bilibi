@@ -6,6 +6,7 @@
 //! `README.md`.
 mod delivery;
 mod facade;
+mod gates;
 mod invitation_privacy;
 mod operations;
 mod panel;
@@ -22,6 +23,10 @@ pub use bilibi_user::CustomerAccount;
 pub use facade::{
     AcceptError, Checked, FieldError, Invitation, InvitationInput, OpenInvitation, OptionsInput,
     PortalService, Site, Status,
+};
+pub use gates::{
+    evaluate_portal_gates, portal_gates, safe_portal_return, with_portal_return, GateFuture,
+    PortalGate, PortalGateCheck, RegisteredPortalGate, PORTAL_GATES,
 };
 pub use registration::{RegisterError, Registration, RegistrationStatus, COMPANY_MAX};
 pub use roles::AccountRoleChange;
@@ -198,7 +203,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/portal", provenance!(),
     ],
     roles: &[
         RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, MANAGE] },
-        RoleDefinition { code: PORTAL_ROLE, name: "Portal customer", description: "Every customer an invitation admits: its own portal home and account, and its own contact details", grant_all: false, capabilities: &[PORTAL_ACCOUNT, bilibi_person::PORTAL] },
+        RoleDefinition { code: PORTAL_ROLE, name: "Portal customer", description: "Every customer an invitation admits: its own portal home and account, and its own contact details", grant_all: false, capabilities: &[PORTAL_ACCOUNT, bilibi_person::PORTAL, bilibi_privacy::PORTAL_REQUEST] },
     ],
     system_principals: &[],
 }) }

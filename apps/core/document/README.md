@@ -107,6 +107,8 @@ Documents is a `base/custom_fields` record type (`document`): an administrator a
 
 `store_file` validates the configured size and file types and stages the upload through `base/media`. A quick clean verdict copies bytes into private `base/artifacts`; a pending verdict may become an internal revision while its bytes remain in Media and unreadable. Infected, failed and unscanned verdicts also become held revisions. The owner-issued `artifact_id` input is opaque: for a held file it is an `upload:` token, and no placeholder Artifact is stored. The ledger retains Media's public attachment ID for a held revision, never its bytes or disk path.
 
+To add a file revision, upload the file under the company that filed the document.
+
 A declared `document-scanner` Queue job rechecks a pending attachment under the owner-scoped Media inspection grant. Only a clean verdict copies bytes to an Artifact and makes the revision downloadable; an infected, failed or unscanned verdict settles its status without publishing bytes. Queue's ending hook marks any still-pending revision failed if the job is cancelled or discarded. Scan notices (`core.document.scan`) go to the uploader and current document managers when a file is held and when its verdict settles, with a link to the document. A failed or unscanned verdict also tells the tenant's quarantine managers: live staff accounts holding `admin.media.quarantine.manage` (at most 500), the capability that governs Media's Malware scan page, where the held file can be reviewed, rescanned or purged. Someone already told as uploader or manager is told once. Their notice links to the Malware scan page, not to the document, because a quarantine manager may hold no grant on the document. A quarantined (infected) file is not repeated here: Media already sends its own `media.quarantined` notice to every quarantine manager, so no one is told twice. No scan notice names the file or the document: a notification is never erased (#659, #702). List, record, agent and CSV views show the status; file links, preview and download work only for clean internal revisions. A direct download rechecks this state. Copying a file document requires a clean latest revision. Merge preserves each moved revision's file/status and its queued job continues to target the revision ID. Deletion waits for pending scans to settle, then removes held ledger rows after Base checks every published Artifact; Media's draft cleanup owns remaining staged bytes.
 
 While a revision's scan is pending, its Media draft is retained (`Media::retain_drafts`, in the transaction that attaches the file), so Media's cleanup of drafts older than a day keeps the bytes through a long scanner outage and the scan can still settle. Settling the scan, or its job ending, releases the draft (`Media::release_drafts`) to that cleanup; a document is neither deleted nor merged while a scan is pending. `store_file` holds no pooled connection while it waits up to 30 seconds for a quick verdict: it takes one only for each look. Proof: `apps/core/document/examples/scan-wait-proof.rs` (`document-scan-wait`).
@@ -137,32 +139,23 @@ A file stored but never attached is removed at once when the dialog lets go of i
 
 ## Tenant retention and due documents
 
-Settings › Documents offers **Keep new document files for (days)**
-(`core.document.retention_days`, 0 by default). With zero, each private file
-revision is kept without an expiry (`Artifacts::keep_in`) when a clean Artifact
-is attached or a pending revision is promoted: it stays readable until its
-document is deleted, whatever the installation's `artifacts.retention_days`
-(which bounds exports, and a file stored but never attached). When a tenant chooses a positive period
-(1–36500 days), every newly attached **private file revision** receives an
-irreversible Base retain-until when a clean Artifact is attached or a pending
-revision is promoted. The owner calls `Artifacts::retain_in` inside the same
-mutation as the revision attachment or scan settlement; a failed retention
-rejects that write. Changing the
-setting affects future revisions only and cannot shorten an existing retain-until.
-External HTTPS links have no bytes in Base Artifacts, so this file-retention
-rule does not claim to retain a remote file.
+Settings › Documents offers **Keep new document files for (days)** (`core.document.retention_days`, `0` by default) and **Count file retention from expiry date** (`core.document.retention_from_expiry`, `false` by default). With `0` days, each private file revision is kept without an expiry (`Artifacts::keep_in`) when a clean Artifact is attached or a pending revision is promoted: it stays readable until its document is deleted, whatever the installation's `artifacts.retention_days` (which bounds exports, and a file stored but never attached).
 
-The Documents list's **Show › Retention due** view is for a person with
-`core.document.manage` and an explicit manage grant on each document. It shows
-private documents only when *every* file revision is clean, its Base
-retain-until has passed and no revision is under legal hold; the latest retain-until appears in the list
-and filtered CSV/agent list output. The record page shows each revision's Base
-retention and hold state to its manager. Due means the document may be considered
-for an explicit reviewed deletion; nothing is deleted automatically. Base still
-rechecks every revision under lock in delete and merge, so a new hold refuses
-those actions even after the list was read.
+When a tenant chooses a positive retention period (1–36500 days), Bilibi applies it to each private file revision when the file is attached or a pending scan clears it.
 
-The view costs the same few statements however many files it checks: Base asks the owner for `Retain` on each batch of up to 1000 files at once (`Owner::authorize_all`), and Documents answers a manager's batch with one query (each file attached to an undeleted document the reader may manage now). The `document-retention-due` walkthrough counts them.
+- With **Count file retention from expiry date** off, retention starts when a clean file is attached or when a pending file clears its scan.
+- With the setting on and an expiry date set, retention runs until midnight after the configured number of full calendar days following expiry. For example, with an expiry of 31 March and 30 days of retention, the lock ends on 1 May at 00:00. Bilibi uses the time zone of the filing company, then the tenant time zone, then UTC. With no expiry date, the period runs from the time the revision was attached, even if the scan finishes later. If the window has already passed, Bilibi keeps the file readable without a retention lock or temporary expiry.
+- With expiry-based retention on, adding an expiry date or moving it later extends the lock on each clean revision when the new deadline is in the future and later than any existing lock. The same rule applies to clean revisions moved into a surviving document with an expiry date during a merge. Moving the expiry earlier, clearing it or lowering the retention period leaves any existing lock in place. External HTTPS links have no private file to retain.
+
+A staff member without a desk at a writable filing company cannot attach a file that is awaiting a scan, edit an expiry date or merge documents when that would set or extend a retention lock.
+
+An attachment, expiry edit that extends retention, or merge that would exceed the [Base retention limit](../../base/artifacts/README.md#records-grade-retention-and-legal-hold-a2) is refused. This check covers pending uploads too. When a scan clears, Bilibi uses the expiry date and settings in effect at that time. If the recalculated deadline exceeds the limit, Bilibi applies the longest lock Base accepts and publishes the file. The retention change is applied in the same transaction as the attachment, expiry edit, merge or scan settlement.
+
+The Documents list's **Show › Retention due** view requires `core.document.manage` and an explicit manage grant on each document. It shows private documents when every revision is clean, every file's retention has passed, and no revision is pinned or under legal hold. For a file kept without a stored deadline, Bilibi checks the window under the current positive retention policy. The list, CSV and agent results show the latest deadline across the document's files. On the record page, managers see the lock and hold state for each published file. **No retention lock** means Base has no stored deadline for that file.
+
+**Purge policy (manual review only).** Core Documents runs no scheduled retention purge. The [scheduled expiry sweep](#expiry-and-its-reminder) only updates document status. An authorized manager can review and confirm an audited delete from **Show › Retention due**. Bilibi runs the deletion job after confirmation. Delete and merge check protection again under lock because a file can become protected after the list was read. Approved [privacy erasure](#privacy-requests) follows its own rules.
+
+Base checks [retention status in batches](../../base/artifacts/README.md#records-grade-retention-and-legal-hold-a2). Documents checks the manager's grants with one authorization query per batch. When the due view needs to calculate a missing expiry-based deadline, it resolves the time zone once per filing company. The `document-retention-due` walkthrough checks batching. The [`document-expiry-retention` walkthrough](examples/expiry-retention-walkthrough.rs) checks expiry-based deadlines, readability after the scheduler runs, and audit and removal after a manager confirms deletion.
 
 ## Privacy requests
 
@@ -326,7 +319,7 @@ Person erasure replaces `person_id` and `related.id` with `[erased]` after deliv
 - Capabilities: `core.document.view`, `core.document.download`, `core.document.manage` and `core.document.merge`, all four held by the `tenant_owner` and `staff` roles; the portal capability `portal.document.view`, added to Core Portal's `portal_customer` role.
 - Pick-lists: `core.document.category`, `core.document.sub_category`, `core.document.type`, and `core.document.status`; category, type and status each start with a default (`other`, `other`, `active`), and `active` and `expired` on `core.document.status` are locked codes.
 - Schedules: `core/document.expiry` (worker `core/document-expiry`, `Reach::EachTenant`).
-- Settings: `core.document.max_upload_bytes`, `core.document.allowed_types`, `core.document.expiry_reminder_days` and `core.document.retention_days`.
+- Settings: `core.document.max_upload_bytes`, `core.document.allowed_types`, `core.document.expiry_reminder_days`, and the [retention settings](#tenant-retention-and-due-documents).
 - Custom field record type `document`.
 - Record kind: `core.document.document`; holder table `document_links`.
 - Routes: `/documents`, `/documents/{id}`, revision downloads and previews, and `/documents/export.csv`. Downloads and previews open on `core.document.view`, so the facade decides and audits a refusal; it requires `core.document.download` itself.

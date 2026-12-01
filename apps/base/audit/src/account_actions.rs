@@ -59,7 +59,7 @@ pub async fn export_account_actions(
                     WHERE m.partition_month=a.partition_month AND m.action_id=a.id),a.is_retained),\
                 a.actor_role,a.agent_self_report,a.client_identity,a.trace_id,\
                 to_char(a.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),\
-                a.saved_without_review \
+                a.agent_permission \
                 {MATCH} AND a.id>$3 ORDER BY a.id LIMIT $4"
                 ),
                 &[&scope.tenant(), &users, &after, &PAGE],
@@ -85,7 +85,7 @@ pub async fn export_account_actions(
                 "agent_self_report": row.get::<_, Option<String>>(13),
                 "client_identity": row.get::<_, Option<String>>(14), "trace_id": row.get::<_, Option<String>>(15),
                 "recorded_at": row.get::<_, Option<String>>(16),
-                "saved_without_review": row.get::<_, bool>(17),
+                "agent_permission": row.get::<_, Option<String>>(17),
             }));
         }
         if records.len() > MAX_ROWS {

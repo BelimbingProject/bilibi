@@ -1,10 +1,7 @@
-//! Agent-only operations to request "Save without asking me" on the calling AI
-//! connection, wait for the person's 2FA confirmation link, or turn the setting
-//! off without 2FA.
+//! Agent-only operations for the calling AI connection's permission and label.
 use crate::{
-    change,
-    confirmations::{cancel_pending_in, utc_rfc3339, valid_confirm_id},
-    AgentAccess, Connection, OAuthError, STEP_UP_SAVE_WITHOUT_ASKING,
+    confirmations::{utc_rfc3339, valid_confirm_id},
+    permission_from_code, AgentAccess, Connection, OAuthError, STEP_UP_PERMISSION,
 };
 use bilibi_agent_api::{
     invalid, json::Output, Channels, Definitions, Error as AgentError, Handler, Operation,
@@ -13,15 +10,12 @@ use bilibi_agent_api::{
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_system::Instance;
-use bilibi_tenancy::{Channel, Scope};
+use bilibi_tenancy::{AgentPermission, Channel, Scope};
 use serde_json::{json, Value};
-use std::{
-    sync::{Arc, OnceLock},
-    time::{Duration, SystemTime},
-};
+use std::sync::{Arc, OnceLock};
 
-pub const ENABLE: &str = "core.agent.save_without_asking.enable";
-pub const DISABLE: &str = "core.agent.save_without_asking.disable";
+pub const SET_PERMISSION: &str = "core.agent.permission.set";
+pub const RENAME: &str = "core.agent.connection.rename";
 pub const CONFIRM_STATUS: &str = "core.agent.confirm.status";
 
 const AGENT_ONLY: Channels = Channels::Only {
@@ -41,29 +35,29 @@ fn access() -> bilibi_agent_api::Result<&'static Arc<AgentAccess>> {
         .ok_or_else(|| AgentError::Backend(Error::Internal))
 }
 
-fn enable_input_schema() -> Value {
+fn permission_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "duration": {
+            "level": {
                 "type": "string",
-                "enum": ["1h", "today", "until_off"],
-                "description": "How long to keep Save without asking me on (default: \"1h\")."
+                "enum": ["review", "skip_review", "full"],
+                "description": "Ask before saving, Save without asking, or Full access."
             }
         },
+        "required": ["level"],
         "additionalProperties": false
     })
 }
 
-fn enable_output_schema() -> Value {
+fn permission_output_schema() -> Value {
     json!({
         "type": "object",
         "x-plan-only": true,
         "properties": {
             "status": {"type": "string"},
-            "duration": {"type": "string"},
-            "save_without_asking": {"type": "boolean"},
-            "save_without_asking_until": {"type": "string", "nullable": true},
+            "permission": {"type": "string"},
+            "permission_label": {"type": "string"},
             "confirm_id": {"type": "string"},
             "confirm_url": {"type": "string"},
             "status_operation": {"type": "string"},
@@ -73,21 +67,21 @@ fn enable_output_schema() -> Value {
     })
 }
 
-fn disable_input_schema() -> Value {
+fn rename_input_schema() -> Value {
     json!({
         "type": "object",
-        "properties": {},
+        "properties": {"label": {"type": "string"}},
+        "required": ["label"],
         "additionalProperties": false
     })
 }
 
-fn disable_output_schema() -> Value {
+fn rename_output_schema() -> Value {
     json!({
         "type": "object",
         "x-plan-only": true,
         "properties": {
-            "status": {"type": "string"},
-            "save_without_asking": {"type": "boolean"}
+            "label": {"type": "string"}
         }
     })
 }
@@ -120,51 +114,22 @@ fn status_output_schema() -> Value {
             "kind": {"type": "string"},
             "operation": {"type": "string"},
             "status": {"type": "string"},
-            "save_without_asking": {"type": "boolean"},
-            "save_without_asking_until": {"type": "string", "nullable": true},
+            "permission": {"type": "string"},
+            "requested_permission": {"type": "string"},
             "step_up_window_opened": {"type": "boolean"}
         }
     })
 }
 
-fn parse_duration(input: &Value) -> bilibi_agent_api::Result<(&'static str, &'static str)> {
-    match input
-        .get("duration")
+fn requested_permission(input: &Value) -> bilibi_agent_api::Result<AgentPermission> {
+    input
+        .get("level")
         .and_then(Value::as_str)
-        .unwrap_or("1h")
-    {
-        "1h" => Ok(("1h", "for 1 hour")),
-        "today" => Ok(("today", "until end of today")),
-        "until_off" => Ok(("until_off", "until turned off")),
-        _ => Err(invalid(
-            "duration",
-            "Must be \"1h\", \"today\", or \"until_off\".",
-        )),
-    }
-}
-
-fn resolve_until(duration: &str, timezone: &str) -> bilibi_agent_api::Result<Option<SystemTime>> {
-    match duration {
-        "1h" => Ok(Some(SystemTime::now() + Duration::from_secs(3600))),
-        "today" => {
-            let tz = jiff::tz::TimeZone::get(timezone).unwrap_or(jiff::tz::TimeZone::UTC);
-            let now = jiff::Timestamp::now().to_zoned(tz.clone());
-            let tomorrow = now
-                .date()
-                .tomorrow()
-                .map_err(|_| AgentError::Backend(Error::Internal))?;
-            let midnight = tomorrow
-                .at(0, 0, 0, 0)
-                .to_zoned(tz)
-                .map_err(|_| AgentError::Backend(Error::Internal))?;
-            Ok(Some(SystemTime::from(midnight.timestamp())))
-        }
-        "until_off" => Ok(None),
-        _ => Err(invalid(
-            "duration",
-            "Must be \"1h\", \"today\", or \"until_off\".",
-        )),
-    }
+        .ok_or_else(|| invalid("level", "Choose a permission level."))
+        .and_then(|code| {
+            permission_from_code(code)
+                .map_err(|_| invalid("level", "Choose review, skip_review, or full."))
+        })
 }
 
 async fn calling_connection(
@@ -187,32 +152,16 @@ async fn calling_connection(
     Ok(connection)
 }
 
-async fn company_timezone(
-    access: &AgentAccess,
-    client: &(impl tokio_postgres::GenericClient + Sync),
-    scope: &Scope,
-) -> String {
-    access
-        .settings
-        .get(
-            client,
-            scope,
-            bilibi_settings::Target::Tenant,
-            bilibi_datetime::TIMEZONE_KEY,
-        )
-        .await
-        .ok()
-        .and_then(|setting| setting.value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| bilibi_datetime::DEFAULT_TIMEZONE.to_owned())
-}
-
-struct EnableAutoSave;
-impl WriteHandler for EnableAutoSave {
+struct SetPermission;
+impl WriteHandler for SetPermission {
     fn owner(&self) -> &'static str {
         "core/agent"
     }
     fn requires_work_company(&self) -> bool {
         false
+    }
+    fn reduces_agent_permission(&self) -> bool {
+        true
     }
     fn preview<'a>(
         &'a self,
@@ -224,17 +173,17 @@ impl WriteHandler for EnableAutoSave {
             let access = access()?;
             let sql = client.sql_client().await?;
             let connection = calling_connection(access, sql, scope, false).await?;
-            let (duration, label) = parse_duration(input)?;
+            let requested = requested_permission(input)?;
             Ok(Output::from(json!({
-                "summary": format!("Allow {} to save without asking {label}", connection.agent_id),
+                "summary": format!("Set {} to {}", connection.agent_id, requested.label()),
                 "connection": connection.agent_id,
-                "duration": duration,
-                "save_without_asking_until": Value::Null,
-                "requires_2fa": true,
+                "permission": requested.code(),
+                "permission_label": requested.label(),
+                "requires_2fa": requested > connection.permission,
                 "effects": [
-                    "Commit returns a short Bilibi link where the person enters their 2FA code; wait on core.agent.confirm.status.",
-                    "Turning this on always requires a fresh 2FA code in Bilibi and also opens this connection's sliding 2FA window.",
-                    "Save without asking me is turned off automatically if this connection switches tenants."
+                    "Raising the level returns a Bilibi link where the person enters 2FA; wait on core.agent.confirm.status.",
+                    "Lowering the level takes effect immediately and needs no 2FA.",
+                    "Switching tenants returns the connection to Ask before saving."
                 ]
             })))
         })
@@ -248,17 +197,24 @@ impl WriteHandler for EnableAutoSave {
         Box::pin(async move {
             let access = access()?;
             let connection = calling_connection(access, tx.sql(), scope, true).await?;
-            let (duration, _) = parse_duration(input)?;
-            let tz = company_timezone(access, tx.sql(), scope).await;
-            let until = resolve_until(duration, &tz)?;
+            let requested = requested_permission(input)?;
+            let current = connection.permission;
+            if requested <= connection.permission {
+                access
+                    .set_permission_in(tx, &connection, requested)
+                    .await
+                    .map_err(AgentError::Backend)?;
+                return Ok(Output::from(json!({
+                    "status": "changed",
+                    "permission": requested.code(),
+                    "permission_label": requested.label()
+                })));
+            }
             let (created, cancelled) = access
-                .create_save_without_asking_confirmation_in(tx.sql(), scope, &connection, until)
+                .create_permission_confirmation_in(tx.sql(), scope, &connection, requested)
                 .await
                 .map_err(|error| match error {
-                    OAuthError::InvalidRequest => invalid(
-                        "duration",
-                        "Requested end time has already passed. Choose another duration.",
-                    ),
+                    OAuthError::InvalidRequest => invalid("level", "Choose a higher level."),
                     OAuthError::Other(error) => AgentError::Backend(error),
                     _ => AgentError::Forbidden,
                 })?;
@@ -275,13 +231,12 @@ impl WriteHandler for EnableAutoSave {
             );
             Ok(Output::from(json!({
                 "status": "confirmation_required",
-                "duration": duration,
-                "save_without_asking": false,
+                "permission": current.code(),
+                "requested_permission": requested.code(),
                 "confirm_id": created.id,
                 "confirm_url": confirm_url,
                 "status_operation": CONFIRM_STATUS,
                 "expires_at": utc_rfc3339(created.expires_at),
-                "save_without_asking_until": until.and_then(utc_rfc3339),
                 "message": format!(
                     "Ask the person to open {confirm_url} in Bilibi and enter their 2FA code, then call read `{CONFIRM_STATUS}` with confirm_id and wait_seconds: 25."
                 )
@@ -290,75 +245,51 @@ impl WriteHandler for EnableAutoSave {
     }
 }
 
-struct DisableAutoSave;
-impl WriteHandler for DisableAutoSave {
+struct Rename;
+impl WriteHandler for Rename {
     fn owner(&self) -> &'static str {
         "core/agent"
     }
     fn requires_work_company(&self) -> bool {
         false
     }
-    fn disables_save_without_asking(&self) -> bool {
-        true
-    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
         scope: &'a Scope,
-        _input: &'a Value,
+        input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let access = access()?;
             let sql = client.sql_client().await?;
             let connection = calling_connection(access, sql, scope, false).await?;
-            Ok(Output::from(json!({
-                "summary": format!("Turn off Save without asking me for {}", connection.agent_id),
-                "connection": connection.agent_id,
-                "save_without_asking": false
-            })))
+            let label = bilibi_agent_api::text_field(input, "label");
+            if !crate::valid_label(&label) {
+                return Err(invalid("label", "Use 1 to 255 printable characters."));
+            }
+            Ok(Output::from(
+                json!({"summary": format!("Rename {} to {label}", connection.agent_id), "label": label}),
+            ))
         })
     }
     fn commit<'a>(
         &'a self,
         tx: &'a mut MutationTransaction<'_>,
         scope: &'a Scope,
-        _input: &'a Value,
+        input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let access = access()?;
             let connection = calling_connection(access, tx.sql(), scope, true).await?;
-            let (id, home_tenant, home_user) = (connection.id, connection.tenant, connection.user);
-            let old_enabled = connection.save_without_asking;
-            let old_until = connection.save_without_asking_until.and_then(utc_rfc3339);
-            let cancelled = tx
-                .mutate(move |sql| {
-                    Box::pin(async move {
-                        sql.execute(
-                            "UPDATE core_agent_connections SET save_without_asking=false,save_without_asking_until=NULL,updated_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
-                            &[&id, &home_tenant, &home_user],
-                        )
-                        .await?;
-                        let cancelled = cancel_pending_in(sql, &[id]).await?;
-                        Ok((
-                            cancelled,
-                            vec![change(
-                                "agent_connection",
-                                id,
-                                json!({"save_without_asking":old_enabled,"save_without_asking_until":old_until}),
-                                json!({"save_without_asking":false,"save_without_asking_until":null}),
-                            )],
-                        ))
-                    })
-                })
-                .await?;
-            tx.after_commit(move || {
-                access.notify_confirmations(cancelled);
-                access.connections_changed_for(home_tenant, home_user);
-            });
-            Ok(Output::from(json!({
-                "status": "disabled",
-                "save_without_asking": false
-            })))
+            let label = bilibi_agent_api::text_field(input, "label");
+            if !crate::valid_label(&label) {
+                return Err(invalid("label", "Use 1 to 255 printable characters."));
+            }
+            access
+                .rename_connection_in(tx, &connection, &label)
+                .await
+                .map_err(AgentError::Backend)?;
+            Ok(Output::from(json!({"label": label})))
         })
     }
 }
@@ -404,37 +335,37 @@ impl ReadHandler for ConfirmStatus {
     }
 }
 
-inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.auto_save", Provenance { module: "core/agent", source: file!(), line: line!() }, &Definitions {
+inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.permissions", Provenance { module: "core/agent", source: file!(), line: line!() }, &Definitions {
     operations: &[
         Operation {
-            key: ENABLE,
-            title: "Turn on Save without asking me",
-            summary: "Request Save without asking me on this AI connection (duration: 1h, today, or until_off). Plan and commit only, never a review_entries card. Commit returns a short Bilibi link where the person enters their 2FA code (then wait with core.agent.confirm.status). Always requires a fresh 2FA code in Bilibi, opens this connection's sliding 2FA window, and turns off if the connection switches tenants.",
-            keywords: &["save without asking", "bypass review", "auto save", "bulk import", "2fa", "trusted writes"],
+            key: SET_PERMISSION,
+            title: "Set AI Connect permission",
+            summary: "Set Ask before saving, Save without asking, or Full access on this connection. Raising the level returns a Bilibi 2FA confirmation link; lowering takes effect immediately. Actions that always need 2FA still ask for it.",
+            keywords: &["permissions", "skip review", "extra 2fa", "trusted writes"],
             capability: SIGNED_IN,
-            input: enable_input_schema,
-            output: enable_output_schema,
-            handler: Handler::SafeWrite(&EnableAutoSave),
+            input: permission_input_schema,
+            output: permission_output_schema,
+            handler: Handler::SafeWrite(&SetPermission),
             channels: AGENT_ONLY,
-            step_up: &[STEP_UP_SAVE_WITHOUT_ASKING],
+            step_up: &[STEP_UP_PERMISSION],
         },
         Operation {
-            key: DISABLE,
-            title: "Turn off Save without asking me",
-            summary: "Turn off Save without asking me on this AI connection immediately. Plan and commit only, never a review_entries card. Needs no 2FA code.",
-            keywords: &["save without asking", "disable", "turn off", "require review"],
+            key: RENAME,
+            title: "Rename this AI Connect app",
+            summary: "Change the label shown for the calling connection. This changes display text only and needs no 2FA code.",
+            keywords: &["rename", "label", "connection", "app"],
             capability: SIGNED_IN,
-            input: disable_input_schema,
-            output: disable_output_schema,
-            handler: Handler::SafeWrite(&DisableAutoSave),
+            input: rename_input_schema,
+            output: rename_output_schema,
+            handler: Handler::SafeWrite(&Rename),
             channels: AGENT_ONLY,
             step_up: &[],
         },
         Operation {
             key: CONFIRM_STATUS,
             title: "Check a browser 2FA confirmation",
-            summary: "Wait up to 25 seconds for the person to enter their 2FA code at a /ai/confirm/{id} link (from core.agent.save_without_asking.enable or a step_up_required refusal). Call again while status is pending.",
-            keywords: &["confirm", "2fa", "step up", "save without asking", "status", "wait"],
+            summary: "Wait up to 25 seconds for the person to enter their 2FA code at a /ai/confirm/{id} link (from core.agent.permission.set or a step_up_required refusal). Call again while status is pending.",
+            keywords: &["confirm", "2fa", "step up", "permissions", "status", "wait"],
             capability: SIGNED_IN,
             input: status_input_schema,
             output: status_output_schema,

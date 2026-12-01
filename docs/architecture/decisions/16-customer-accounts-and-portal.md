@@ -10,7 +10,7 @@
 
 ## Context
 
-**A tenant wants its customers to sign in and see only what belongs to them.** Until now every account was a staff account. A customer could only get an ordinary account with no roles, and that account still opened every `SignedIn` page and embed (dashboard, workspace, notifications, settings, OAuth consent, AI connections) and could connect an agent. A CRM Domain (cases, help articles) and a Finance invoice portal both need a shared answer; without one each Domain would invent its own login.
+**A tenant wants its customers to sign in and see only what belongs to them.** Until now every account was a staff account. A customer could only get an ordinary account with no roles, and that account still opened every `SignedIn` page and embed (dashboard, workspace, notifications, settings, OAuth consent, AI Connect) and could connect an agent. A CRM Domain (cases, help articles) and a Finance invoice portal both need a shared answer; without one each Domain would invent its own login.
 
 There were three choices to make. Customer accounts could live in a second account store or in the existing `users` table. A customer's email could be unique across the installation, as staff email is, or unique only within its tenant. The customer could be kept off staff pages by a single check or by several independent ones.
 

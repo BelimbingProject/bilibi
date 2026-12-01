@@ -13,6 +13,7 @@ mod documents;
 mod due;
 mod holds;
 mod masking;
+mod portal;
 mod registry;
 mod requests;
 mod retention;
@@ -22,6 +23,7 @@ pub use approval::{erasure_rules, DECIDE as ERASURE_DECIDE, ERASURE_CASE};
 pub use documents::{RequestDocuments, ARTIFACT_OWNER, CERTIFICATE_YEARS, DOCUMENTS, EXPORT_DAYS};
 pub use due::{DUE_SCHEDULE, DUE_WORKER, NOTICE_DAYS};
 pub use holds::{Hold, HoldEvent, HoldPage, HoldTarget};
+pub use portal::{PortalRequestSummary, PORTAL_DAILY_LIMIT, PORTAL_REQUEST};
 pub use requests::{
     ConfirmedRecord, NewRequest, RequestKind, RequestView, StoreProgress, DUE_DAYS, SUBJECT,
 };
@@ -114,6 +116,8 @@ pub struct Privacy {
     /// when the write rolls back (ADR 38).
     independent: Arc<bilibi_database::Independent>,
     settings: Arc<bilibi_settings::Settings>,
+    authentication: Arc<bilibi_tenancy::Authentication>,
+    sessions: Arc<bilibi_session::Sessions>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
     issuer: Issuer,
@@ -231,6 +235,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/privacy.vocabulary", pr
         CapabilityDefinition::tenant(REQUEST_APPROVE), CapabilityDefinition::tenant(APPROVAL_MANAGE),
         CapabilityDefinition::tenant(RETENTION_VIEW), CapabilityDefinition::tenant(RETENTION_MANAGE),
         CapabilityDefinition::tenant(FIELD_REVEAL), CapabilityDefinition::tenant(REQUEST_FAIL),
+        CapabilityDefinition::portal(PORTAL_REQUEST),
     ],
     roles: &[],
     system_principals: &[SystemPrincipalDefinition { name: MONITOR, capabilities: &[REQUEST_FAIL, TRANSITION_DELIVER] }],
@@ -276,6 +281,12 @@ inventory::submit! { Contribution::new(DEFINITIONS, NOTICE_DAYS, provenance!(), 
     nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(60.0), validator: None,
     editor: Some(Editor { group: "Personal data", label: "Request notice days",
         help: "Days before a request's due date that the people handling it are notified.", capability: Some(REQUEST_APPROVE), reveal_duration_ms: 5_000 }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, PORTAL_DAILY_LIMIT, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Integer, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(portal::PORTAL_DAILY_LIMIT_DEFAULT),
+    nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(50.0), validator: None,
+    editor: Some(Editor { group: "Personal data", label: "Portal daily request limit",
+        help: "Maximum self-service personal-data requests one portal customer may submit in a rolling 24-hour window.", capability: Some(REQUEST_APPROVE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, AUDIT_MINIMUM, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Company], default: || serde_json::Value::Null,
@@ -417,6 +428,8 @@ fn build(services: &bilibi_module_registry::Services) -> RegistryResult<Privacy>
         step_up,
         independent: services.get(bilibi_database::INDEPENDENT)?,
         settings: services.get("base/settings.store")?,
+        authentication: services.get("base/tenancy.authentication")?,
+        sessions: services.get("base/session.sessions")?,
         parties,
         artifacts: services.get("base/artifacts.store")?,
         issuer,
@@ -429,7 +442,7 @@ inventory::submit! {
     Module {
         id: "base/privacy", layer: Layer::Base,
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/party_ids", "base/personal_data",
-            "base/audit", "base/workflow", "base/queue", "base/step_up", "base/settings", "base/artifacts", "base/agent_api", "base/ui", "base/menu", "base/datetime", "base/locale", "base/notifications", "base/schedule"],
+            "base/audit", "base/workflow", "base/queue", "base/step_up", "base/settings", "base/artifacts", "base/agent_api", "base/ui", "base/menu", "base/datetime", "base/locale", "base/notifications", "base/schedule", "base/session"],
         migrations: &[
             ("base-privacy-001-holds", include_str!("../migrations/001-holds.sql")),
             ("base-privacy-002-requests", include_str!("../migrations/002-requests.sql")),
@@ -440,6 +453,7 @@ inventory::submit! {
             ("base-privacy-007-request-failed", include_str!("../migrations/007-request-failed.sql")),
             ("base-privacy-008-request-jobs", include_str!("../migrations/008-request-jobs.sql")),
             ("base-privacy-009-request-repairs", include_str!("../migrations/009-request-repairs.sql")),
+            ("base-privacy-010-portal-source", include_str!("../migrations/010-portal-source.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| Ok(Arc::new(build(services)?)) },

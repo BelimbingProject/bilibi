@@ -4,9 +4,11 @@
 //! requests whose due date falls within `privacy.request.notice_days`, in due
 //! order, past any it cannot notify. Each request is rechecked under its row
 //! lock, so a request closed meanwhile gets no notice, and its handlers who
-//! are still active accounts are told once. The due instant is shown in the
+//! are still active accounts are told once. A portal request never notifies
+//! its customer receiver: live staff handlers are told, or live intake staff
+//! while it is unclaimed. The due instant is shown in the
 //! request's company zone, named, and in UTC.
-use crate::{requests::REQUEST_KIND, retention::tenants, Privacy};
+use crate::{requests::REQUEST_KIND, retention::tenants, Privacy, REQUEST_RECEIVE};
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
@@ -113,6 +115,27 @@ impl DueJob {
             }
         }
     }
+    async fn intake_staff(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+    ) -> Result<Vec<i64>> {
+        let mut recipients = Vec::new();
+        let mut after = 0;
+        let max = bilibi_notifications::MAX_RECIPIENTS;
+        while recipients.len() < max {
+            let page = bilibi_authz::holder_page(sql, scope, after, REQUEST_RECEIVE, PAGE).await?;
+            let Some(&last) = page.last() else { break };
+            after = last;
+            let staff = self.authentication.live_staff(sql, scope, &page).await?;
+            recipients.extend(staff.into_iter().take(max - recipients.len()));
+            if page.len() < PAGE as usize {
+                break;
+            }
+        }
+        Ok(recipients)
+    }
+
     /// Notifies one request's handlers, rechecking it under its row lock.
     async fn notify(&self, client: &mut Client, scope: &Scope, id: i64, days: i32) -> Result<()> {
         let tenant = scope.tenant();
@@ -124,7 +147,7 @@ impl DueJob {
         let Some(row) = tx
             .sql()
             .query_opt(
-                "SELECT received_by,verified_by,approved_by,company_id,\
+                "SELECT source,received_by,verified_by,approved_by,company_id,\
                  to_char(due_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM base_privacy_requests \
                  WHERE tenant_id=$1 AND id=$2 AND due_notified_at IS NULL AND status NOT IN ('completed','refused') \
                  AND due_at <= clock_timestamp() + make_interval(days => $3::integer) FOR UPDATE",
@@ -135,16 +158,26 @@ impl DueJob {
             // Closed, notified or no longer near since the page was read.
             return tx.rollback().await;
         };
-        let handlers: Vec<i64> = [row.get::<_, Option<i64>>(0), row.get(1), row.get(2)]
+        let source: String = row.get(0);
+        let receiver: Option<i64> = if source == "portal" { None } else { row.get(1) };
+        let handlers: Vec<i64> = [receiver, row.get(2), row.get(3)]
             .into_iter()
             .flatten()
             .collect();
-        let recipients = self.notifications.eligible(&tx, &handlers).await?;
+        let recipients = if source == "portal" && handlers.is_empty() {
+            self.intake_staff(tx.sql(), scope).await?
+        } else if source == "portal" {
+            self.authentication
+                .live_staff(tx.sql(), scope, &handlers)
+                .await?
+        } else {
+            self.notifications.eligible(&tx, &handlers).await?
+        };
         if recipients.is_empty() {
             return tx.rollback().await;
         }
-        let company = OrganisationId::new(row.get(3)).map_err(|_| Error::Internal)?;
-        let due: String = row.get(4);
+        let company = OrganisationId::new(row.get(4)).map_err(|_| Error::Internal)?;
+        let due: String = row.get(5);
         let instant: jiff::Timestamp = due.parse().map_err(|_| Error::Internal)?;
         let timezone = self
             .privacy

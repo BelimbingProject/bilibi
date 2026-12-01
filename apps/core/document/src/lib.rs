@@ -18,6 +18,7 @@ mod library;
 mod model;
 mod privacy;
 mod reminders;
+mod retention;
 mod scan;
 mod store;
 mod web;
@@ -40,7 +41,7 @@ use store::On;
 pub use bilibi_records::Reference;
 pub use contributions::{
     ACTIVE, ALLOWED_TYPES, DOWNLOAD, EXPIRED, LIST_CATEGORY, LIST_STATUS, LIST_SUB_CATEGORY,
-    LIST_TYPE, MANAGE, MAX_UPLOAD_BYTES, MERGE, RETENTION_DAYS, VIEW,
+    LIST_TYPE, MANAGE, MAX_UPLOAD_BYTES, MERGE, RETENTION_DAYS, RETENTION_FROM_EXPIRY, VIEW,
 };
 pub use customer::{
     CustomerShare, CustomerShareInput, PortalFilter, Recipient, SharedDocument, SharedPage,
@@ -481,6 +482,7 @@ impl Documents {
     }
     fn store(&self) -> store::Store<'_> {
         store::Store {
+            authentication: &self.authentication,
             records: &self.records,
             picklists: &self.picklists,
             display: &self.display,
@@ -929,9 +931,11 @@ impl Documents {
         version: i64,
         patch: &Patch,
     ) -> WriteResult<(Document, Document)> {
-        self.store()
+        let (before, after, _) = self
+            .store()
             .prepare_update(On::Preview(client), scope, id, version, patch)
-            .await
+            .await?;
+        Ok((before, after))
     }
     /// What `add_revision` would add, with no write.
     pub async fn preview_revision(

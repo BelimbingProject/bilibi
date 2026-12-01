@@ -151,14 +151,34 @@ async fn spent_for(
 /// character, and not a two-factor page itself (which would loop).
 pub fn safe_return(path: &str) -> Option<String> {
     let path = path.trim();
-    (path.starts_with('/')
+    (local_return(path)
+        && !path.starts_with(SETTINGS_PATH)
+        && !path.starts_with(PORTAL_SETTINGS_PATH))
+    .then(|| path.to_owned())
+}
+
+fn local_return(path: &str) -> bool {
+    path.starts_with('/')
         && !path.starts_with("//")
         && path.len() <= MAX_RETURN
         && !path.contains('\\')
         && !path.chars().any(char::is_control)
-        && !path.starts_with(SETTINGS_PATH)
-        && !path.starts_with(PORTAL_SETTINGS_PATH))
-    .then(|| path.to_owned())
+}
+
+pub fn portal_return_path(address: &str) -> Option<&str> {
+    if !local_return(address) {
+        return None;
+    }
+    let path = address.split(['?', '#']).next().unwrap_or_default();
+    let lower = path.to_ascii_lowercase();
+    (bilibi_module_registry::contributions::in_portal(&lower)
+        && !lower.contains("%2f")
+        && !lower.contains("%5c")
+        && !lower.split('/').any(|segment| {
+            let segment = segment.replace("%2e", ".");
+            segment == "." || segment == ".."
+        }))
+    .then_some(path)
 }
 
 pub(crate) fn with_return(base: &str, return_to: Option<&str>) -> String {

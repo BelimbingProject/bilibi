@@ -142,6 +142,7 @@ WALKTHROUGHS=(
   'privacy|privacy-retention|apps/base/privacy|retention-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes|seed;-'
   'privacy|privacy-sweep-reads|apps/base/privacy|sweep-reads-proof|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes|seed;-'
   'privacy|privacy-swept-files|apps/base/privacy|swept-files-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes BILIBI_PRIVACY_DEMO_ROOT=@/privacy|seed;-'
+  'privacy|privacy-portal|apps/base/privacy|portal-privacy-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes|seed;-'
   'privacy|consent|apps/core/consent|consent-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes BILIBI_PRIVACY_DEMO_ROOT=@/privacy BILIBI_PRIVACY_DEMO_CHROMIUM=@chromium|seed;-'
   'privacy|document-privacy|apps/core/document|privacy-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes BILIBI_PRIVACY_DEMO_ROOT=@/privacy BILIBI_PRIVACY_DEMO_CHROMIUM=@chromium|seed;-'
   'privacy|company-privacy|apps/core/company|company-privacy-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes BILIBI_PRIVACY_DEMO_ROOT=@/privacy BILIBI_PRIVACY_DEMO_CHROMIUM=@chromium|seed;-'
@@ -184,6 +185,7 @@ WALKTHROUGHS=(
   'core|document-delete-job|apps/core/document|delete-job-proof|fixture-seed|BILIBI_DOCUMENT_DELETE_PROOF=disposable BILIBI_DOCUMENT_DELETE_ROOT=@/documents|-'
   'core|document-keep-file|apps/core/document|keep-file-proof|fixture-seed|BILIBI_DOCUMENT_KEEP_PROOF=disposable BILIBI_DOCUMENT_KEEP_ROOT=@/documents|-'
   'core|document-retention-due|apps/core/document|retention-due-proof|fixture-seed|BILIBI_DOCUMENT_RETENTION_PROOF=disposable BILIBI_DOCUMENT_RETENTION_ROOT=@/documents|-'
+  'core|document-expiry-retention|apps/core/document|expiry-retention-walkthrough|fixture-seed|BILIBI_DOCUMENT_EXPIRY_RETENTION=disposable BILIBI_DOCUMENT_EXPIRY_RETENTION_ROOT=@/documents|-'
   'core|geonames|apps/core/geonames|geonames-walkthrough|none|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-'
   'core|geonames-import|apps/core/geonames|geonames-import-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-'
   'core|geonames-postcodes|apps/core/geonames|geonames-postcodes-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-'
@@ -223,6 +225,7 @@ WALKTHROUGHS=(
 
   'web|credential-refusals|apps/web|credential-reference|none||--refusals'
   'web|portal-refusals|apps/web|portal-reference|none||--refusals'
+  'web|portal-gates|apps/web|portal-gates-walkthrough|migrate||-'
   'web|portal-roles|apps/web|portal-roles-walkthrough|migrate|BILIBI_PORTAL_ROLES_DEMO=disposable|-'
   'web|public-site-refusals|apps/web|public-site-reference|none||--refusals'
   'web|public-sender-admission|apps/web|public-site-reference|migrate||--sender-admission'
@@ -309,6 +312,7 @@ NOT_RUN=(
   'apps/core/user|sso-walkthrough|needs a local Keycloak and the browser steps of apps/core/user/sso.md'
   'apps/web|delivery-walkthrough|needs an open customer invitation made in a running instance'
   'apps/web|owner-agent-standing|needs OAuth tokens a person obtains from the running /api/v1 edge'
+  'apps/web|portal-gates-browser|needs PORTAL_CHROMIUM_DRIVER, a Node script that drives Chromium'
   'apps/web|step-up-reference|needs the cookie of a signed-in browser session'
 )
 

@@ -37,7 +37,7 @@ a row lock while deciding whether renewal is due; a revocation between lookup
 and renewal is refused. Expiry is enforced during authentication and never
 depends on the cleanup job.
 
-`hold_current(tx, scope)` rechecks the non-impersonated staff browser session sealed in the scope, including its holder, CSRF, and idle and absolute expiry. It holds the session row against revocation and identity switches until the transaction ends. The caller rechecks account standing separately.
+`check_current(client, scope)` rechecks the staff or customer browser session sealed in the scope, including its holder, CSRF, and idle and absolute expiry. `hold_current(tx, scope)` makes the same check and holds the session row against revocation and identity switches until the transaction ends. Callers recheck account standing separately.
 
 The idle lifetime and the renewal throttle are the operator settings
 `session.lifetime_minutes` (default 120) and
@@ -93,7 +93,7 @@ The web proof of Base Step-up (`apps/base/step_up/README.md`) lives on the sessi
 
 - `step_up(sql, scope)` records a check inside the verifying owner's transaction (Core User's authenticator). It names the session by the sealed scope's CSRF proof, never a token.
 - `step_up_window(client, scope, window, cap, extend)` reads, and with `extend` restarts, the window.
-- `spend_fresh_step_up(client, scope, seconds)` lets one recent check cover one "ask every time" action.
+- `spend_fresh_step_up(client, scope, seconds, consume)` checks one recent proof and spends it when `consume` is true. Full-access agents identify the holding browser session by its sealed fingerprint; its account and live session must still match.
 - An impersonated session is never stepped up.
 - `revoke` also ends the holder's agent step-up windows (`bilibi_step_up::end_agent_windows`).
 

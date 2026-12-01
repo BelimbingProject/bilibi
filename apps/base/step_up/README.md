@@ -66,11 +66,12 @@ A tenant-setup scope (the platform operator on another tenant's setup, `Scope::s
 | Channel | Proof | Window |
 |---|---|---|
 | Web (browser session) | The chosen method's `Provider::prompt`, floated over placeholders at the requested page address | On the session row. Ends on sign-out, termination, expiry or an impersonation switch |
-| Agent (`/api/v1`, `/mcp`) | Browser confirmation at `/ai/confirm/{id}` (preferred), or wire `step_up_code` sent with the commit (review cards and CLI) | Per agent connection and holder. Not shared with browsers or other agents |
+| Agent (`/api/v1`, `/mcp`) | Browser confirmation at `/ai/confirm/{id}` (preferred), or wire `step_up_code` sent with the commit (review cards and CLI) | Full access uses the holding browser session’s proof for the same account or the connection window opened by a confirmation; lower levels use the connection window |
 
+- **Working in another tenant:** Full access may ask for 2FA once even when you have a browser window open in that tenant. After you confirm, the connection has a sliding window there.
 - **Customers.** A customer's portal session proves the same way: the window is on its session row, and the prompt and setup are the portal's pages (`apps/core/portal/README.md`, "Second sign-in step"). An owner writes nothing different for a customer: declare the operation and call `require` with the customer's scope.
 - **Window:** sliding. Each protected action inside it restarts it. The cap counts from the check and wins.
-- **Ask every time:** each action needs its own check. On the web, one check made within 5 minutes covers one such action. For an agent, either a fresh `step_up_code` per action or one browser confirmation at `/ai/confirm/{id}` (`confirm_for_connection`), which leaves a single-use 5-minute check for that exact operation key.
+- **Ask every time:** each action needs its own check. One browser check made within 5 minutes covers one such action. At Full access the agent can use the holding browser session’s fresh check; any agent can instead supply a fresh `step_up_code` or use a browser confirmation at `/ai/confirm/{id}` (`confirm_for_connection`), which leaves a single-use 5-minute check for that exact operation key.
 - **Codes:** a presented code is verified and used in one step, for the operation and target of the first check that meets it. It then covers the rest of that one request, for example a role change that also gives full access, or every operation in one committed plan. In any later request the same code is refused.
 - **Never:** an impersonating operator or an agent cannot satisfy step-up with anything but the account holder's own code.
 - **Protected browser content:** the host renders the shell and `StepUpGate`, not the protected page owner. After proof, the live transport mounts the requested page in place with its address and filters unchanged. A protected action replaces its source content with the same gate until proof succeeds; the person repeats the action under the owner's normal checks.
@@ -149,6 +150,7 @@ Declare `base/step_up` as both a Cargo and descriptor dependency. Registration o
 | `spend(scope, code, purpose)` | Atomically validate and consume proof for that holder and exact operation, target and channel; own throttling and audit |
 | `prompt(scope, back)` | Return the method's local browser prompt destination |
 | `setup(scope, back)` | Return its local enrollment/management destination |
+| `portal_routes()` | List the exact portal GET paths used by the method's prompt and setup. Web verifies the paths at boot. These pages retain their normal portal authorization and must open without another step-up or onboarding. |
 | `lifecycle(sql, account, event)` | Clean up inside the supplied owner transaction and return every affected record as a `Change` |
 
 `enrolled`, `prompt` and `setup` are presentation reads. They must never create or send a challenge, consume proof, or write enrollment. `StepUp::methods` returns these live choices; Core User's settings and confirm pages use them. Prompt/setup destinations must be local paths, and the method must validate the return address again. Build method pages with Base UI components. The method owns its data and delivery through the existing Platform services.
