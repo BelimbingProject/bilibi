@@ -299,8 +299,25 @@ BILIBI_DOCUMENT_LATENCY=disposable cargo run -p bilibi-document --example list-l
 
 All writes use the caller's `MutationTransaction`, return audited changes and recheck authority inside the transaction. Inputs take a sealed `Scope` (a `PortalScope` for the customer's reads); callers never supply tenant, actor, Person or Company IDs for a read.
 
+## Events
+
+`core/document.linked`, version 1 (`bilibi_document::LINKED`), is recorded through `base/events` in the same `MutationTransaction` whenever a document is attached or linked to a record (`attach`, `create` with related records, `link`, and `merge` for links added to the survivor). Idempotent calls that create no new `core_document_links` row record no duplicate event.
+
+| Payload | Meaning |
+| --- | --- |
+| `tenant_id` | Tenant id |
+| `document_id` | Document id |
+| `link_id` | Inserted `core_document_links` row id |
+| `related` | `{kind, id}` of the linked record (such as `person`, `company`, or any registered record kind) |
+| `actor_id` | User id of the actor whose write inserted the link |
+| `reason` | `attached`, `created`, `linked`, or `merged` |
+| `occurred_at` | When the link row was recorded (RFC 3339 UTC) |
+
+The subject is `core.document.document:<document_id>` and the idempotency key is `link:<link_id>`. The payload never carries document names, file names, URLs, or free text (privacy erasure rules, #659). Proof of durable delivery to a subscriber: `apps/core/document/examples/linked-event-walkthrough.rs` (`BILIBI_DOCUMENT_EVENTS=disposable BILIBI_DOCUMENT_EVENTS_ROOT=/an/empty/folder cargo run -p bilibi-document --example linked-event-walkthrough --locked`).
+
 ## Contributions
 
+- Events: `core/document.linked` (version 1).
 - Capabilities: `core.document.view`, `core.document.download`, `core.document.manage` and `core.document.merge`, all four held by the `tenant_owner` and `staff` roles; the portal capability `portal.document.view`, added to Core Portal's `portal_customer` role.
 - Pick-lists: `core.document.category`, `core.document.sub_category`, `core.document.type`, and `core.document.status`; category, type and status each start with a default (`other`, `other`, `active`).
 - Settings: `core.document.max_upload_bytes`, `core.document.allowed_types`, `core.document.expiry_reminder_days` and `core.document.retention_days`.

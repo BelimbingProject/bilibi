@@ -66,6 +66,7 @@ macro_rules! provenance {
 }
 
 inventory::submit! { Contribution::new(MEDIA_SUBJECTS, crate::files::MEDIA_SUBJECT, provenance!(), &MediaSubject { owner: &crate::files::FILES }) }
+inventory::submit! { Contribution::new(bilibi_events::EVENTS, crate::LINKED, provenance!(), &bilibi_events::EventType { version: 1 }) }
 
 // `view` and `manage` are the Platform's verbs; the other three are ours.
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &VocabularyContribution {
