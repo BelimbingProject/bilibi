@@ -850,12 +850,10 @@ async fn finish_access_released(
                 })
             } else {
                 requests::eligible(privacy, &*client, scope, fresh.company).await?;
-                let exports = documents::live_exports(privacy, &*client, scope, &fresh).await?;
-                let artifact_live = exports.iter().any(|(_, export_id)| export_id == &artifact);
-                let other_exports: Vec<_> = exports
-                    .into_iter()
-                    .filter(|(_, export_id)| export_id != &artifact)
-                    .collect();
+                let artifact_live = documents::live_exports(privacy, &*client, scope, &fresh)
+                    .await?
+                    .iter()
+                    .any(|(_, export_id)| export_id == &artifact);
                 let client = guard.client().await?;
                 let mut tx = execution.begin(client, "privacy.request.complete").await?;
                 // Publication takes turns with erasure approval: check once more under the
@@ -885,30 +883,16 @@ async fn finish_access_released(
                             .await
                     }
                     .await;
-                    let committed = match step {
-                        Ok(_) => tx.commit().await,
-                        Err(error) => {
-                            let _ = tx.rollback().await;
-                            Err(error)
-                        }
-                    };
-                    match committed {
-                        Ok(()) => {
+                    match step {
+                        Ok(_) => {
+                            tx.commit().await?;
                             guard.release().await?;
                             Ok(AccessStep::Completed)
                         }
                         Err(error) => {
-                            if !other_exports.is_empty() {
-                                let _ = documents::delete_export_list(
-                                    privacy,
-                                    guard.db(),
-                                    scope,
-                                    &other_exports,
-                                )
-                                .await;
-                            }
+                            let _ = tx.rollback().await;
                             let _ = guard.release().await;
-                            return Err(error);
+                            Err(error)
                         }
                     }
                 }

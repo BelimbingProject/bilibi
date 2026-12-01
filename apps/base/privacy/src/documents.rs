@@ -691,27 +691,6 @@ pub(crate) async fn live_exports(
     request_documents(privacy, client, scope, request, EXPORT).await
 }
 
-/// Deletes the given export artifacts; one already deleted is a no-op.
-pub(crate) async fn delete_export_list(
-    privacy: &Privacy,
-    db: &mut Db,
-    scope: &Scope,
-    docs: &[(OrganisationId, String)],
-) -> Result<()> {
-    for (company, artifact) in docs {
-        match privacy
-            .artifacts
-            .for_owner(scope, *company, &DOCUMENTS)
-            .delete(db, artifact)
-            .await
-        {
-            Ok(()) | Err(bilibi_artifacts::Error::NotFound) => {}
-            Err(error) => return Err(artifact_error(error)),
-        }
-    }
-    Ok(())
-}
-
 /// Deletes every live export of `request` other than `keep`.
 pub(crate) async fn delete_unfiled_exports_except(
     privacy: &Privacy,
@@ -720,12 +699,22 @@ pub(crate) async fn delete_unfiled_exports_except(
     request: &RequestView,
     keep: &str,
 ) -> Result<()> {
-    let docs: Vec<_> = request_documents(privacy, &**db.get().await?, scope, request, EXPORT)
-        .await?
-        .into_iter()
-        .filter(|(_, artifact)| artifact != keep)
-        .collect();
-    delete_export_list(privacy, db, scope, &docs).await
+    let docs = request_documents(privacy, &**db.get().await?, scope, request, EXPORT).await?;
+    for (company, artifact) in docs {
+        if artifact == keep {
+            continue;
+        }
+        match privacy
+            .artifacts
+            .for_owner(scope, company, &DOCUMENTS)
+            .delete(db, &artifact)
+            .await
+        {
+            Ok(()) | Err(bilibi_artifacts::Error::NotFound) => {}
+            Err(error) => return Err(artifact_error(error)),
+        }
+    }
+    Ok(())
 }
 
 /// A certificate an earlier finish attempt of `request` rendered and never
