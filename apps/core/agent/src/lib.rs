@@ -259,7 +259,7 @@ async fn replace_connections(
     ids: &[i64],
 ) -> Result<(Vec<Change>, Vec<String>)> {
     let rows = sql.query(
-        "UPDATE core_agent_connections SET revoked_at=now(),end_reason='replaced',permission_level='review',updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND agent_id=$3 AND id=ANY($4) AND revoked_at IS NULL RETURNING id",
+        "UPDATE core_agent_connections SET revoked_at=now(),end_reason='replaced',enabled_session_id=NULL,permission_level='review',updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND agent_id=$3 AND id=ANY($4) AND revoked_at IS NULL RETURNING id",
         &[&tenant, &user, &name, &ids],
     ).await?;
     let revoked_ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
@@ -1408,7 +1408,8 @@ impl AgentAccess {
         scope: &Scope,
         row: &tokio_postgres::Row,
     ) -> std::result::Result<ConnectionSummary, OAuthError> {
-        let session: Option<String> = row.get(10);
+        let revoked_at: Option<SystemTime> = row.get(4);
+        let session: Option<String> = revoked_at.is_none().then(|| row.get(10)).flatten();
         let enabled = match session.as_deref() {
             Some(s) => {
                 self.sessions
@@ -1454,7 +1455,7 @@ impl AgentAccess {
             agent_id: row.get(1),
             label: row.get(2),
             seen_agent_ids: serde_json::from_value(row.get(3)).unwrap_or_default(),
-            revoked_at: row.get(4),
+            revoked_at,
             end_reason: row.get(5),
             self_reported_agents: serde_json::from_value(row.get(6)).unwrap_or_default(),
             observed_clients: serde_json::from_value(row.get(7)).unwrap_or_default(),

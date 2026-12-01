@@ -2131,6 +2131,58 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "browser PageContracts switch_off (ai_status & connections) and confirm_revoke verified"
     );
 
+    let (replaced_id, _) = connect(db, &grants, &actor, "Replaced MCP").await?;
+    let replacement_start = grants.start_device(db, CLIENT_ID, "Replaced MCP").await?;
+    let mut replace_query = std::collections::HashMap::new();
+    replace_query.insert("user_code".into(), replacement_start.user_code.clone());
+    let mut device_live = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "device",
+            scope: Some(&actor),
+            path: &empty,
+            query: &replace_query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let approve_replace = json!({"type": "approve", "replacement": "replace"});
+    device_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&approve_replace),
+            db,
+        })
+        .await?;
+    let replaced_session: Option<String> = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT enabled_session_id FROM core_agent_connections WHERE id=$1",
+            &[&replaced_id],
+        )
+        .await?
+        .get(0);
+    let after_replace = registry
+        .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
+        .await?;
+    let replaced_entry = after_replace["entries"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == replaced_id))
+        .ok_or(Error::Internal)?;
+    if replaced_session.is_some()
+        || replaced_entry["status"] != "revoked"
+        || replaced_entry["live"] != false
+        || replaced_entry["enabled"] != false
+        || replaced_entry["end_reason"] != "replaced"
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("replaced connection clears enabled_session_id and lists enabled=false");
+
     println!("\n== audit evidence ==");
     for row in db.get().await?
         .query(
