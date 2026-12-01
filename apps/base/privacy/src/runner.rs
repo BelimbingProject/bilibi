@@ -814,7 +814,6 @@ enum AccessStep {
     Busy,
     DiscardDone,
     DiscardBusy,
-    Restart,
 }
 
 async fn finish_access_released(
@@ -861,8 +860,25 @@ async fn finish_access_released(
                 requests::person_guard(tx.sql(), scope.tenant(), fresh.person, false).await?;
                 if !current_export(tx.sql(), scope, &fresh).await? {
                     tx.rollback().await?;
-                    guard.release().await?;
-                    Ok(AccessStep::Restart)
+                    let restarted = async {
+                        let client = guard.client().await?;
+                        restart_export(privacy, client, execution, scope, &fresh).await
+                    }
+                    .await;
+                    match restarted {
+                        Ok(()) => {
+                            guard.release().await?;
+                            Ok(if built_now {
+                                AccessStep::DiscardDone
+                            } else {
+                                AccessStep::Done
+                            })
+                        }
+                        Err(error) => {
+                            let _ = guard.release().await;
+                            Err(error)
+                        }
+                    }
                 } else if !artifact_live {
                     tx.rollback().await?;
                     guard.release().await?;
@@ -921,11 +937,6 @@ async fn finish_access_released(
         Ok(AccessStep::DiscardBusy) => {
             documents::discard_export(privacy, db, scope, &request, &artifact).await?;
             Ok(Finish::Busy)
-        }
-        Ok(AccessStep::Restart) => {
-            documents::discard_export(privacy, db, scope, &request, &artifact).await?;
-            restart_export(privacy, db.get_mut().await?, execution, scope, &request).await?;
-            Ok(Finish::Done)
         }
         Err(error) => {
             if built_now {
