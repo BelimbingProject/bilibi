@@ -173,8 +173,10 @@ async fn proxy() -> Result<(Arc<ProxyGate>, String), Box<dyn std::error::Error>>
                     request.extend_from_slice(&buf[..n]);
                 }
                 if !request.starts_with(b"CONNECT api.github.com:443 ") {
+                    eprintln!("unexpected proxy request: {}", String::from_utf8_lossy(&request));
                     return;
                 }
+                eprintln!("proxy: CONNECT api.github.com:443");
                 gate.hit.notify_one();
                 gate.release.notified().await;
                 let _ = socket
@@ -226,8 +228,15 @@ fn fifo(path: &Path, payload: Vec<u8>) -> Result<Fifo, Box<dyn std::error::Error
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (gate, proxy_url) = proxy().await?;
-    std::env::set_var("HTTPS_PROXY", proxy_url);
-    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    for key in ["ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "REQUEST_METHOD"] {
+        std::env::remove_var(key);
+    }
+    for key in ["HTTPS_PROXY", "https_proxy"] {
+        std::env::set_var(key, &proxy_url);
+    }
+    for key in ["NO_PROXY", "no_proxy"] {
+        std::env::set_var(key, "127.0.0.1,localhost");
+    }
     let pool = pool_with(
         &std::env::var("DATABASE_URL")?,
         PoolLimits {
@@ -266,19 +275,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?
     };
     db.release();
-    let login = app
-        .user
-        .login(
-            &mut db,
-            "manager@example.test",
-            bilibi_walkthrough_fixture::PASSWORD,
-        )
-        .await?;
-    db.release();
-    let browser = Arc::new(Browser {
-        app: app.clone(),
-        token: login.token,
-    });
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let owner_login = app
         .user
@@ -299,6 +295,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let trust = root.join("trust/release.json");
+    eprintln!("stage: status");
     for case in 0..4 {
         let running = if case == 3 {
             let id = db.get().await?.query_one("INSERT INTO base_software_jobs(tenant_id,kind,state,request,review,requested_by) VALUES(1,'install','running','{\"source\":{\"kind\":\"upload\",\"bundle\":\"running-proof\"}}','{}',1) RETURNING id", &[]).await?.get::<_, i64>(0);
@@ -376,17 +373,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     std::fs::remove_file(&trust)?;
     std::fs::write(&trust, POLICY)?;
+    eprintln!("stage: releases");
     for case in 0..3 {
         std::fs::write(root.join("data/github-listing.json"), STALE_CACHE)?;
         let release_software = software.clone();
         let release_scope = scope.clone();
         let mut unit = pool.open();
-        let pending = tokio::spawn(async move {
+        let mut pending = tokio::spawn(async move {
             release_software
                 .releases_with(&mut unit, &release_scope, true, false)
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(10), gate.hit.notified()).await?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                _ = gate.hit.notified() => Ok(()),
+                result = &mut pending => Err(format!("releases case {case} returned before proxy: {result:?}")),
+            }
+        }).await??;
         slot(&pool).await?;
         if case == 0 {
             let mut unit = pool.open();
@@ -416,10 +419,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     std::fs::write(root.join("data/github-listing.json"), STALE_CACHE)?;
+    eprintln!("stage: install-preview-proxy");
     let preview_plans = plans.clone();
-    let preview_browser = browser.clone();
+    let preview_browser = owner_browser.clone();
     let mut preview_db = pool.open();
-    let preview = tokio::spawn(async move {
+    let mut preview = tokio::spawn(async move {
         let operations = [PlannedOperation {
             key: "base.software.install".into(),
             input: json!({"asset": 1, "repository_id": 42, "release_id": 1, "tag": "setup-v2.0.0", "target": "x86_64-unknown-linux-gnu", "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
@@ -428,21 +432,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .preview(&mut preview_db, &*preview_browser, &operations)
             .await
     });
-    tokio::time::timeout(Duration::from_secs(10), gate.hit.notified()).await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            _ = gate.hit.notified() => Ok(()),
+            result = &mut preview => Err(format!("install-preview-proxy returned before proxy: {result:?}")),
+        }
+    }).await??;
     slot(&pool).await?;
     db.get()
         .await?
         .execute(
-            "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability=$1",
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES(1,6,$1,false,'all')",
             &[&MANAGE],
         )
         .await?;
     db.release();
     gate.release.notify_one();
-    let _ = tokio::time::timeout(Duration::from_secs(10), preview).await??;
-    db.get().await?.execute("INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,$1) ON CONFLICT DO NOTHING", &[&MANAGE]).await?;
+    let review = tokio::time::timeout(Duration::from_secs(10), preview).await???;
+    assert_eq!(review["results"][0]["error"]["code"], "missing_capability");
+    db.get().await?.execute("DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=6 AND capability=$1", &[&MANAGE]).await?;
     db.release();
 
+    eprintln!("stage: install-preview-fifo");
     let cache_path = root.join("data/github-listing.json");
     let cached = cache();
     std::fs::write(&cache_path, &cached)?;
@@ -474,6 +485,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db.release();
     std::fs::remove_file(&cache_path)?;
 
+    eprintln!("stage: install-commit");
     for case in 0..3 {
         let (opened, resume, writer) = fifo(&cache_path, cached.clone())?;
         let commit_plans = plans.clone();
@@ -545,6 +557,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     std::fs::write(root.join("data/github-listing.json"), STALE_CACHE)?;
+    eprintln!("stage: terminal-update");
     let update_software = software.clone();
     let update_scope = scope.clone();
     let mut update_db = pool.open();
@@ -572,6 +585,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db.release();
 
     std::fs::write(root.join("data/github-listing.json"), STALE_CACHE)?;
+    eprintln!("stage: update-notice-proxy");
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(software.clone().run_update_checks(pool.open(), receiver));
     tokio::time::timeout(Duration::from_secs(10), gate.hit.notified()).await?;
@@ -588,6 +602,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(notices, 0);
     db.release();
     std::fs::write(&trust, POLICY)?;
+    eprintln!("stage: update-notice-fifo");
     for changed in [true, false] {
         let (opened, resume, writer) = fifo(&cache_path, cached.clone())?;
         let check = software.clone();
@@ -612,14 +627,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::remove_file(&cache_path)?;
         std::fs::write(&trust, POLICY)?;
     }
-    for _ in 0..3 {
-        let mut unit = pool.open();
-        registry
-            .read(&mut unit, &scope, "base.software.status", &json!({}))
-            .await?;
-        unit.release();
-        assert!(!unit.holds());
-        slot(&pool).await?;
-    }
+    eprintln!("stage: installer-follow");
+    let job: i64 = db.get().await?.query_one("INSERT INTO base_software_jobs(tenant_id,kind,state,request,review,requested_by) VALUES(1,'install','running','{\"source\":{\"kind\":\"upload\",\"bundle\":\"follow\"}}','{}',1) RETURNING id", &[]).await?.get(0);
+    db.get().await?.execute("INSERT INTO base_software_steps(tenant_id,job_id,seq,key,label,state,detail) VALUES(1,$1,1,'backup','Backup','running','{}')", &[&job]).await?;
+    db.release();
+    let (opened, resume, writer) = fifo(&trust, POLICY.as_bytes().to_vec())?;
+    let follow_registry = registry.clone();
+    let follow_scope = owner_scope.clone();
+    let mut unit = pool.open();
+    let follow = tokio::spawn(async move {
+        let result = bilibi_web::follow_job(&follow_registry, &mut unit, &follow_scope, job).await;
+        (result, unit.holds())
+    });
+    tokio::time::timeout(Duration::from_secs(5), opened).await??;
+    slot(&pool).await?;
+    let _ = resume.send(());
+    writer.join().map_err(|_| "FIFO writer panicked")??;
+    std::fs::remove_file(&trust)?;
+    std::fs::write(&trust, POLICY)?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    slot(&pool).await?;
+    db.get().await?.execute("UPDATE base_software_jobs SET state='done',finished_at=now(),settled_at=now() WHERE id=$1", &[&job]).await?;
+    db.release();
+    let (result, holds) = tokio::time::timeout(Duration::from_secs(10), follow).await??;
+    result?;
+    assert!(!holds);
     Ok(())
 }

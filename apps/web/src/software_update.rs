@@ -157,7 +157,7 @@ pub async fn software_update(pool: &bilibi_database_pool::Pool, args: &[String])
             Error::Internal
         })?;
     println!("Queued installer job {job}. Following its steps:");
-    follow(&registry, db, &scope, job).await
+    follow_job(&registry, db, &scope, job).await
 }
 
 async fn release_input(
@@ -274,7 +274,8 @@ fn prompt_code() -> Result<String> {
     Ok(code)
 }
 
-async fn follow(registry: &Registry, db: &mut Db, scope: &Scope, job_id: i64) -> Result<()> {
+/// Follow an installer job until it reaches a terminal state.
+pub async fn follow_job(registry: &Registry, db: &mut Db, scope: &Scope, job_id: i64) -> Result<()> {
     let mut seen = std::collections::BTreeMap::<String, String>::new();
     loop {
         let reply = match registry

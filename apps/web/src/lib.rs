@@ -49,7 +49,7 @@ pub use identity_lifecycle::{
     delete as delete_identity, recover as recover_identity, retention as retain_identities,
 };
 pub use provision::provision;
-pub use software_update::software_update;
+pub use software_update::{follow_job, software_update};
 pub use two_factor_reset::two_factor_reset;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
