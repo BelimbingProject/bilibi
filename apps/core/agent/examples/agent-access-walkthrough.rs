@@ -414,7 +414,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ).await?;
     println!("Connection permission does not depend on role grants: true");
     db.get().await?.execute(
-        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'base.agent-api.reference.update') ON CONFLICT DO NOTHING",
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'base.agent-api.reference.update'),(1,1,'admin.user.two-factor-reset') ON CONFLICT DO NOTHING",
         &[],
     ).await?;
     let version = db
@@ -584,6 +584,27 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Internal.into());
     }
     println!("Direct and browser confirmations open a sliding window; every-time proof is single-use: true");
+    let reset_target: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM users WHERE tenant_id=1 AND id<>$1 ORDER BY id LIMIT 1",
+            &[&actor.user()],
+        )
+        .await?
+        .get(0);
+    let reset = [PlannedOperation {
+        key: "core.user.two_factor.reset".into(),
+        input: json!({"user_id": reset_target}),
+    }];
+    plans.preview(db, &authority, &reset).await?;
+    let reset_outcome = plans.commit(db, &full_scope, &authority, &reset).await;
+    if !matches!(&reset_outcome,
+        Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { operation, .. })) if *operation == "core.user.two_factor.reset")
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("Full access without a fresh code is refused an always-required 2FA reset: true");
     db.get()
         .await?
         .execute(
