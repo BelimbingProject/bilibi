@@ -10,7 +10,7 @@ use crate::{Revision, ScanStatus, WriteResult, REVISION_RECORD};
 use bilibi_authz::SystemScope;
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_media::QUARANTINE_MANAGE;
+use bilibi_media::{QUARANTINE_MANAGE, QUARANTINE_PATH};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::{Notice, MAX_RECIPIENTS};
 use bilibi_queue::{EndingBinding, HandlerBinding, Worker, ENDINGS, HANDLERS, WORKERS};
@@ -144,10 +144,7 @@ impl Store<'_> {
             ).await?.iter().map(|row| row.get::<_, i64>(0))
         );
         let recipients = self.notifications.eligible(tx, &recipients).await?;
-        let administrators = if matches!(
-            state,
-            ScanStatus::Quarantined | ScanStatus::Failed | ScanStatus::Unscanned
-        ) {
+        let administrators = if matches!(state, ScanStatus::Failed | ScanStatus::Unscanned) {
             self.quarantine_managers(tx, tenant, &recipients).await?
         } else {
             Vec::new()
@@ -189,9 +186,9 @@ impl Store<'_> {
                 .await?;
         }
         if !administrators.is_empty() {
-            // No link to the document: a quarantine manager may hold no grant
-            // on it. Media's Malware scan page lists the held file.
-            let notice = notice.body(format!("{body} Review it on the Malware scan page."));
+            let notice = notice
+                .body(format!("{body} Review it on the Malware scan page."))
+                .url(QUARANTINE_PATH);
             self.notifications
                 .notify(tx, scope, &administrators, &notice)
                 .await?;

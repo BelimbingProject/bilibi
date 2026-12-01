@@ -43,6 +43,7 @@ pub use staging::{StagedUpload, Staging, StagingRequest};
 pub use storage::EXTERNAL;
 pub use streams::PublicAssetSource;
 pub use upload::{Rules, Upload};
+pub use web::PATH as QUARANTINE_PATH;
 
 use bilibi_database::{Change, Context, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Catalog, Service};
