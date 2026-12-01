@@ -463,30 +463,38 @@ fn decode(text: &str) -> (Option<u64>, Result<Event>) {
 /// write started on one company can land on another.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Identity {
+    tenant: i64,
     user: i64,
     impersonator: Option<i64>,
     company: Option<i64>,
     csrf: String,
+    tenant_switched: bool,
 }
 impl Identity {
     pub fn of(scope: &Scope) -> Self {
         Self {
+            tenant: scope.tenant(),
             user: scope.user(),
             impersonator: scope.impersonator().map(|operator| operator.user()),
             company: scope.current_company().map(|company| company.get()),
             csrf: scope.csrf.clone(),
+            tenant_switched: false,
         }
     }
     /// The identity a page was rendered under: the proven session's account,
-    /// operator and secret, with the company the page stamped on its shell
-    /// (`data-company-id`, sent by `live.js` when it opens the socket) in
-    /// place of the session's company now. The stamp narrows, never widens:
-    /// every event still acts on the session's own scope, and a stamp that no
-    /// longer matches it only makes the first event refuse and reload the
-    /// page, which is what a reconnect after a switch needs.
-    pub fn rendered(scope: &Scope, company: Option<i64>) -> Self {
+    /// operator and secret, with the tenant and company the page stamped on
+    /// its shell (`data-tenant-id`, `data-company-id`, sent by `live.js` when
+    /// it opens the socket) in place of the session's current ones. The stamp
+    /// narrows, never widens: every event still acts on the session's own
+    /// scope, a company mismatch reloads the page at the first event, and a
+    /// tenant mismatch resolves the active page against the new tenant (or
+    /// `/dashboard`).
+    pub fn rendered(scope: &Scope, tenant: Option<i64>, company: Option<i64>) -> Self {
+        let tenant_switched = tenant.is_some_and(|rendered| rendered != scope.tenant());
         Self {
+            tenant: tenant.unwrap_or_else(|| scope.tenant()),
             company,
+            tenant_switched,
             ..Self::of(scope)
         }
     }
@@ -2114,6 +2122,19 @@ async fn reload(socket: &mut WebSocket, path: &str) {
     let _ = socket.send(Message::Text(message.to_string().into())).await;
 }
 
+/// Sends another tab whose session moved to a different tenant to the resolved
+/// address for the new tenant. `tenant_switch: true` lets `live.js` wait for
+/// the switching tab's replacement session cookie before navigating.
+async fn reload_tenant_switch(socket: &mut WebSocket, path: &str) {
+    let path = if path.is_empty() {
+        crate::shell::DASHBOARD_PATH
+    } else {
+        path
+    };
+    let message = json!({"type":"page", "target":"app", "html":"", "url":Value::Null, "notice":"", "rows":0, "redirect":path, "tenant_switch":true, "request_id":Value::Null, "history":"replace"});
+    let _ = socket.send(Message::Text(message.to_string().into())).await;
+}
+
 /// The next frame from the browser, noting when anything (a pong included)
 /// last arrived: that is what tells a live peer from a dead one.
 async fn heard(
@@ -2136,6 +2157,7 @@ pub async fn run<S: Side>(
     slot: Slot,
     policy: Policy,
 ) {
+    let tenant_switched = identity.tenant_switched;
     // Held for the socket's life: its place among the session's sockets.
     let _slot = slot;
     let mut refused = 0u32;
@@ -2229,6 +2251,35 @@ pub async fn run<S: Side>(
                                 session.update(db, &app, &token, "page", LiveInput::Refresh).await
                             }
                         },
+                        Ok(event) if tenant_switched => {
+                            let active = match &event {
+                                Event::Mount {
+                                    path,
+                                    step_up_return,
+                                    ..
+                                } => step_up_return.as_deref().unwrap_or(path.as_str()),
+                                Event::Navigate { path, .. } => path.as_str(),
+                                _ => session.path.as_str(),
+                            };
+                            let destination = if S::SHELL {
+                                match app.security.guard(db, &token).await {
+                                    Ok(scope) => {
+                                        crate::shell::tenant_destination(
+                                            db,
+                                            &app,
+                                            &scope,
+                                            Some(active),
+                                        )
+                                        .await
+                                    }
+                                    Err(_) => crate::shell::DASHBOARD_PATH.to_owned(),
+                                }
+                            } else {
+                                crate::shell::DASHBOARD_PATH.to_owned()
+                            };
+                            reload(&mut socket, &destination).await;
+                            break;
+                        },
                         Ok(event) => {
                             match &event {
                                 Event::Action {target: id, ..} | Event::Upload {target: id, ..} | Event::UploadCancel {target: id, ..} => target = id.clone(),
@@ -2292,7 +2343,26 @@ pub async fn run<S: Side>(
             terminated = terminations.recv() => {
                 match terminated {
                     Ok(event) if event.id == stored => {
-                        reload(&mut socket, event.redirect.unwrap_or(&session.path)).await;
+                        if let Some(replacement) = event.replacement {
+                            let active_path = session
+                                .step_up
+                                .as_ref()
+                                .map_or(session.path.as_str(), |gate| gate.path.as_str());
+                            let destination = if S::SHELL {
+                                crate::shell::tenant_destination_for_session(
+                                    db,
+                                    &app,
+                                    &replacement,
+                                    Some(active_path),
+                                )
+                                .await
+                            } else {
+                                crate::shell::DASHBOARD_PATH.to_owned()
+                            };
+                            reload_tenant_switch(&mut socket, &destination).await;
+                        } else {
+                            reload(&mut socket, &session.path).await;
+                        }
                         break;
                     },
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

@@ -442,7 +442,6 @@ pub fn staff_router(app: App) -> Router {
         .route("/preferences", post(shell::save))
         .route(shell::COMPANY_PATH, post(shell::choose_company))
         .route(shell::TENANT_PATH, post(shell::choose_tenant))
-        .route(shell::TENANT_CHANGED_PATH, get(shell::tenant_changed))
         .route("/api/pins", get(shell::pins))
         .route("/api/pins/toggle", post(shell::toggle_pin))
         .route("/api/pins/reorder", post(shell::reorder_pins))
@@ -915,11 +914,19 @@ async fn upgrade(
     let Some(slot) = app.live.admit(&token, &scope, &policy) else {
         return Ok((StatusCode::TOO_MANY_REQUESTS, live::TOO_MANY_SOCKETS).into_response());
     };
-    let identity = match options.get("company") {
-        Some(company) => {
-            live::Identity::rendered(&scope, company.parse::<i64>().ok().filter(|id| *id > 0))
-        }
-        None => live::Identity::of(&scope),
+    let rendered_tenant = options
+        .get("tenant")
+        .and_then(|tenant| tenant.parse::<i64>().ok())
+        .filter(|id| *id > 0);
+    let identity = match (rendered_tenant, options.get("company")) {
+        (None, None) => live::Identity::of(&scope),
+        (tenant, company) => live::Identity::rendered(
+            &scope,
+            tenant,
+            company
+                .map(|company| company.parse::<i64>().ok().filter(|id| *id > 0))
+                .unwrap_or_else(|| scope.current_company().map(|id| id.get())),
+        ),
     };
     Ok(ws
         // Bound allocations above the accepted event budget so an oversized

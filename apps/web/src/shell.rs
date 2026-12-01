@@ -320,7 +320,7 @@ async fn context<'a>(
             current: tenant.current,
         })
         .collect();
-    let tenant_bar = bilibi_ui::tenant_bar(&scope.tenant_name, &tenants, &scope.csrf)
+    let tenant_bar = bilibi_ui::tenant_bar(&scope.tenant_name, &tenants, &scope.csrf, path)
         .map_err(|_| Error::Internal)?;
     // The warning appears only on the operator tenant, and only while it stands on
     // no primary company; a failed lookup paints no warning.
@@ -742,7 +742,7 @@ pub struct CompanyForm {
 }
 pub const COMPANY_PATH: &str = "/session/company";
 pub const TENANT_PATH: &str = "/session/tenant";
-pub const TENANT_CHANGED_PATH: &str = "/session/tenant-changed";
+pub const DASHBOARD_PATH: &str = "/dashboard";
 pub async fn choose_company(
     State(app): State<App>,
     headers: HeaderMap,
@@ -802,11 +802,92 @@ pub async fn choose_company(
 pub struct TenantForm {
     csrf: String,
     tenant: i64,
+    #[serde(default, rename = "return")]
+    back: String,
+}
+
+/// Clean registered non-parameterized workspace GET path for `back`, if any.
+/// Query parameters and parameterized record paths are dropped so tenant-scoped
+/// record identifiers, filters and tile URLs never cross a tenant boundary.
+pub(crate) fn tenant_return_path(app: &App, back: &str) -> Option<&'static str> {
+    let local = crate::landing::local_path(back.trim())?;
+    let path = local.split(['?', '#']).next().unwrap_or(local);
+    let (bound, _) = crate::routes::resolve(app, path).ok()?;
+    if bound.route.path.contains('{')
+        || bound.page.0.chrome(bound.route.operation) != PageChrome::Workspace
+        || bound.page.0.redirect(bound.route.operation).is_some()
+    {
+        return None;
+    }
+    Some(bound.route.path)
+}
+
+/// Resolves the page a browser should land on after switching into `scope`'s
+/// tenant: the clean path of `back` when it names a non-parameterized
+/// workspace GET page admitted for `scope`, otherwise `/dashboard`.
+pub(crate) async fn tenant_destination(
+    db: &Db,
+    app: &App,
+    scope: &Scope,
+    back: Option<&str>,
+) -> String {
+    let Some(path) = back.and_then(|back| tenant_return_path(app, back)) else {
+        return DASHBOARD_PATH.to_owned();
+    };
+    let Ok((bound, _)) = crate::routes::resolve(app, path) else {
+        return DASHBOARD_PATH.to_owned();
+    };
+    if crate::routes::admit_scope(db, app, bound.route.access, scope, None)
+        .await
+        .is_err()
+    {
+        return DASHBOARD_PATH.to_owned();
+    }
+    if matches!(
+        bound.route.access.base(),
+        Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE)
+    ) {
+        let Ok(instances) = app
+            .services
+            .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)
+        else {
+            return DASHBOARD_PATH.to_owned();
+        };
+        if !instances
+            .is_core_administrator(db, scope)
+            .await
+            .unwrap_or(false)
+        {
+            return DASHBOARD_PATH.to_owned();
+        }
+    }
+    path.to_owned()
+}
+
+/// Resolves `back` against the live staff session identified by its stored
+/// digest (`session_id`), falling back to `/dashboard` when unavailable.
+pub(crate) async fn tenant_destination_for_session(
+    db: &Db,
+    app: &App,
+    session_id: &str,
+    back: Option<&str>,
+) -> String {
+    let scope = {
+        let Ok(client) = db.get().await else {
+            return DASHBOARD_PATH.to_owned();
+        };
+        match app.security.sessions.check_id(&**client, session_id).await {
+            Ok(scope) => scope,
+            Err(_) => return DASHBOARD_PATH.to_owned(),
+        }
+    };
+    tenant_destination(db, app, &scope, back).await
 }
 
 /// Changes the installation-level tenant membership for this browser profile.
-/// Core User rotates both browser secrets and announces the old bearer so
-/// every stale live tab abandons its tenant-owned record address.
+/// Core User rotates both browser secrets and announces the replacement session
+/// so every open tab resolves its active page against the new tenant (or falls
+/// back to `/dashboard` when unavailable).
 pub async fn choose_tenant(
     State(app): State<App>,
     headers: HeaderMap,
@@ -840,11 +921,15 @@ pub async fn choose_tenant(
         .await
     {
         Ok(bilibi_user::TenantEntry::Entered(login)) => {
+            let destination = match app.security.guard(db, &login.token).await {
+                Ok(scope) => tenant_destination(db, &app, &scope, Some(&form.back)).await,
+                Err(_) => DASHBOARD_PATH.to_owned(),
+            };
             let cookie = format!(
                 "__Host-bilibi_session={}; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=86400",
                 login.token
             );
-            let mut response = Redirect::to("/dashboard").into_response();
+            let mut response = Redirect::to(&destination).into_response();
             response.headers_mut().insert(
                 header::SET_COOKIE,
                 cookie.parse().map_err(|_| Error::Internal)?,
@@ -854,6 +939,11 @@ pub async fn choose_tenant(
         Ok(bilibi_user::TenantEntry::Challenge(login)) => {
             let mut response = Redirect::to("/login/challenge").into_response();
             crate::auth::set_pending(&app, &mut response, &login.token)?;
+            crate::auth::set_return(
+                &app,
+                &mut response,
+                Some(tenant_return_path(&app, &form.back).unwrap_or(DASHBOARD_PATH)),
+            );
             Ok(response)
         }
         Ok(bilibi_user::TenantEntry::Sso(public)) => {
@@ -880,6 +970,11 @@ pub async fn choose_tenant(
                 "no-store".parse().map_err(|_| Error::Internal)?,
             );
             crate::auth::set_tenant_entry(&app, &mut response, form.tenant)?;
+            crate::auth::set_return(
+                &app,
+                &mut response,
+                Some(tenant_return_path(&app, &form.back).unwrap_or(DASHBOARD_PATH)),
+            );
             Ok(response)
         }
         Ok(bilibi_user::TenantEntry::Reauthenticate { tenant, provider }) => {
@@ -887,15 +982,20 @@ pub async fn choose_tenant(
                 provider.map_or_else(|| "/login".into(), |public| format!("/login?sso={public}"));
             let mut response = Redirect::to(&location).into_response();
             crate::auth::set_tenant_entry(&app, &mut response, tenant)?;
+            crate::auth::set_return(
+                &app,
+                &mut response,
+                Some(tenant_return_path(&app, &form.back).unwrap_or(DASHBOARD_PATH)),
+            );
             Ok(response)
         }
         Err(bilibi_user::TenantChoiceRefusal::Unavailable) => {
-            let mut response = Redirect::to("/dashboard").into_response();
+            let mut response = Redirect::to(DASHBOARD_PATH).into_response();
             crate::auth::set_flash(&app, &mut response, crate::auth::TENANT_UNAVAILABLE);
             Ok(response)
         }
         Err(bilibi_user::TenantChoiceRefusal::EntryPolicy) => {
-            let mut response = Redirect::to("/dashboard").into_response();
+            let mut response = Redirect::to(DASHBOARD_PATH).into_response();
             crate::auth::set_flash(&app, &mut response, crate::auth::TENANT_ENTRY_POLICY);
             Ok(response)
         }
@@ -904,43 +1004,6 @@ pub async fn choose_tenant(
         }
         Err(bilibi_user::TenantChoiceRefusal::Other(error)) => Err(error.into()),
     }
-}
-
-/// Safe landing for tabs opened before a tenant switch. The browser's shared
-/// cookie already names the replacement session, so the notice names the new
-/// tenant without carrying tenant data in the redirect address.
-pub async fn tenant_changed(
-    State(app): State<App>,
-    headers: HeaderMap,
-) -> std::result::Result<Response, HttpError> {
-    // This request's unit of work (ADR 38).
-    let mut unit = app.pool.open();
-    let db = &mut unit;
-    let credential = match token(&headers) {
-        Ok(credential) => credential,
-        Err(Error::Unauthorized) => return Ok(crate::auth::sign_in_redirect(&app, true)),
-        Err(error) => return Err(error.into()),
-    };
-    let scope = app.security.guard(db, &credential).await?;
-    let body = bilibi_ui::tenant_changed(&scope.tenant_name).map_err(|_| Error::Internal)?;
-    let rendered = render(
-        db,
-        &app,
-        Some(&scope),
-        TENANT_CHANGED_PATH,
-        PageChrome::Workspace,
-        LiveMode::Static,
-        body.as_str(),
-        Html::EMPTY,
-    )
-    .await?;
-    Ok(crate::document_themed(
-        "Tenant changed",
-        &rendered.html,
-        rendered.theme,
-        &rendered.brand,
-    )?
-    .into_response())
 }
 /// The account's pins for a client that must refresh: the shell renders the
 /// same list into `data-pins`.

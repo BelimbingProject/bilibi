@@ -265,6 +265,13 @@ pub fn sign_in_redirect(app: &App, had_credential: bool) -> Response {
 /// Keep a same-origin GET address across sign-in.
 pub fn sign_in_redirect_to(app: &App, had_credential: bool, return_to: Option<&str>) -> Response {
     let mut response = sign_in_redirect(app, had_credential);
+    if let Some(return_to) = return_to {
+        set_return(app, &mut response, Some(return_to));
+    }
+    response
+}
+
+pub(crate) fn set_return(app: &App, response: &mut Response, return_to: Option<&str>) {
     if let Some(return_to) = return_to.filter(|address| safe_return_to(app, address)) {
         let value = url::form_urlencoded::byte_serialize(return_to.as_bytes()).collect::<String>();
         let cookie = format!(
@@ -274,8 +281,9 @@ pub fn sign_in_redirect_to(app: &App, had_credential: bool, return_to: Option<&s
         if let Ok(value) = HeaderValue::from_str(&cookie) {
             response.headers_mut().append(header::SET_COOKIE, value);
         }
+    } else {
+        clear_return(response);
     }
-    response
 }
 
 fn safe_return_to(app: &App, address: &str) -> bool {
@@ -689,8 +697,10 @@ async fn admitted(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     session: bilibi_user::Login,
 ) -> std::result::Result<Response, HttpError> {
+    let new_scope = app.security.guard(db, &session.token).await?;
+    let mut tenant_switched = tenant_entry(headers).is_some();
     if let Some(target) = tenant_entry(headers) {
-        if app.security.guard(db, &session.token).await?.tenant() != target {
+        if new_scope.tenant() != target {
             return Err(Error::Forbidden.into());
         }
     }
@@ -719,6 +729,11 @@ async fn admitted(
         }
     }
     if let Ok(old) = token(headers) {
+        if !tenant_switched {
+            if let Ok(previous) = app.security.guard(db, &old).await {
+                tenant_switched = previous.tenant() != new_scope.tenant();
+            }
+        }
         app.user
             .retire_replaced_session(db, &old, &session.token)
             .await?;
@@ -728,8 +743,12 @@ async fn admitted(
         session.token
     );
     // The account's chosen landing page when it still may open it; else the
-    // workspace.
+    // workspace. Across a tenant switch, verify the return page is admitted in
+    // the new tenant and fall back to `/dashboard` when unavailable.
     let destination = match return_destination(app, headers) {
+        Some(destination) if tenant_switched => {
+            crate::shell::tenant_destination(db, app, &new_scope, Some(&destination)).await
+        }
         Some(destination) => destination,
         None => app
             .user

@@ -232,7 +232,10 @@ impl Sessions {
         let sessions = self.terminations.clone();
         tx.after_commit(move || {
             for id in ids {
-                let _ = sessions.send(Terminated { id, redirect: None });
+                let _ = sessions.send(Terminated {
+                    id,
+                    replacement: None,
+                });
             }
         });
     }

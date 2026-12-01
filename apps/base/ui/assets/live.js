@@ -64,6 +64,8 @@
   const editedDrafts = new WeakSet();
   let reconnecting = false;
   let stopped = false; // the server cleared the page: no reconnect
+  let pendingTenantRedirect = null;
+  let tenantRedirectTimer = null;
   let unconfirmed = 0; // in-flight intents lost to a dropped socket
   const holders = new Set(); // hooks holding work only this page carries across a drop (BilibiLive.hold)
   let retryDelay = 500;
@@ -114,10 +116,12 @@
     // layout's `/portal/live`, where the customer's cookie is sent.
     const url = new URL(document.querySelector('[data-live]').dataset.liveSocket || '/live', location.href);
     if (document.querySelector('[data-framed=true]')) url.searchParams.set('framed', 'true');
-    // The company this page was rendered under (the shell's `data-company-id`,
-    // empty for none): the socket binds to it, so a reconnect after the
-    // session switched company reloads the page instead of re-rendering the
-    // live region under a top bar that still names the old company.
+    // The tenant and company this page was rendered under (the shell's
+    // `data-tenant-id` and `data-company-id`): the socket binds to them so a
+    // reconnect after another tab switched tenant resolves the active page
+    // against the new tenant (or /dashboard), and a company switch reloads
+    // instead of re-rendering under a stale top bar.
+    url.searchParams.set('tenant', document.getElementById('app-shell')?.dataset.tenantId ?? '');
     url.searchParams.set('company', document.getElementById('app-shell')?.dataset.companyId ?? '');
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socket = new WebSocket(url);
@@ -211,6 +215,29 @@
   for (const name of ['online', 'focus']) {
     window.addEventListener(name, () => { if (reconnecting && !socket && retryTimer) connect(); });
   }
+
+  // Another tab finished loading under a new tenant, so the replacement
+  // session cookie is now committed in this browser profile.
+  window.addEventListener('bilibi:tenant-switched', () => {
+    if (pendingTenantRedirect) {
+      const to = pendingTenantRedirect;
+      pendingTenantRedirect = null;
+      clearTimeout(tenantRedirectTimer);
+      tenantRedirectTimer = null;
+      location.assign(to);
+      return;
+    }
+    if (stopped || !document.querySelector('[data-live]')) return;
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    if (socket) {
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.close();
+      socket = null;
+    }
+    connect();
+  });
 
   function enqueue(intent, meta = {}) {
     const entry = {intent, source: meta.source || null, form: meta.form || null,
@@ -381,6 +408,26 @@
       }
     }
     if (message.type === 'page') {
+      if (message.redirect && message.tenant_switch) {
+        stopped = true;
+        clearTimeout(retryTimer);
+        retryTimer = null;
+        if (socket) {
+          socket.onmessage = null;
+          socket.onclose = null;
+          socket.close();
+          socket = null;
+        }
+        pendingTenantRedirect = message.redirect;
+        clearTimeout(tenantRedirectTimer);
+        tenantRedirectTimer = setTimeout(() => {
+          const to = pendingTenantRedirect;
+          pendingTenantRedirect = null;
+          tenantRedirectTimer = null;
+          if (to) location.assign(to);
+        }, 400);
+        return;
+      }
       // Consent replies can hand the browser back to an OAuth client.
       if (message.redirect) { location.assign(message.redirect); return; }
       const saved = document.getElementById('app-shell')?.bilibiSavedPreferences;
@@ -788,9 +835,13 @@
   }
   document.addEventListener('submit', (event) => {
     const form = event.target;
-    // The native logout response owns the next navigation, including optional
-    // provider sign-out. Its session-termination wake must not race that reply.
-    if (!form.dataset.event && new URL(form.getAttribute('action') || location.href, location.href).pathname === '/logout') {
+    // The native logout and tenant-switch responses own the next navigation,
+    // including optional provider sign-out and cookie rotation. Their
+    // session-termination wake must not race that reply.
+    const actionPath = !form.dataset.event
+      ? new URL(form.getAttribute('action') || location.href, location.href).pathname
+      : null;
+    if (actionPath === '/logout' || actionPath === '/session/tenant') {
       stopped = true;
       clearTimeout(retryTimer);
       if (socket) { socket.onmessage = null; socket.close(); }
