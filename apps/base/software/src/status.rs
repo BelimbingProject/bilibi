@@ -121,7 +121,20 @@ impl Software {
 
     /// Installed composition and exact asset, active or recent jobs, and Undo.
     pub async fn status(&self, db: &mut Db, scope: &Scope) -> Result<Value> {
-        let (instance, mut job, undo, mut backups, keep, plugins, recent, can_manage) = {
+        {
+            let client = db.get().await?;
+            authorize_operator(&**client, scope, VIEW).await?;
+        }
+        db.release();
+        let disk = match self.paths.clone() {
+            Some(paths) => Some(
+                tokio::task::spawn_blocking(move || read_status_disk(&paths))
+                    .await
+                    .map_err(|_| Error::Internal)?,
+            ),
+            None => None,
+        };
+        let (instance, job, undo, backups, keep, plugins, recent) = {
             let client = db.get().await?;
             authorize_operator(&**client, scope, VIEW).await?;
             let tenant = scope.tenant();
@@ -172,36 +185,19 @@ impl Software {
                 jobs::hide_backup_files(&mut job, &mut backups);
             }
             let plugins = jobs::plugins_json(&**client, tenant).await?;
-            (
-                instance, job, undo, backups, keep, plugins, recent, can_manage,
-            )
+            (instance, job, undo, backups, keep, plugins, recent)
         };
-        let (release_trust, uploads, installed_asset) = match self.paths.clone() {
+        let (release_trust, uploads, installed_asset) = match disk {
             None => (None, Vec::new(), Value::Null),
-            Some(paths) => {
-                // Release the checkout before reading release trust, uploaded
-                // bundles and local release files from disk (ADR 38).
-                db.release();
-                let disk = tokio::task::spawn_blocking(move || read_status_disk(&paths))
-                    .await
-                    .map_err(|_| Error::Internal)?;
-                let installed_asset = {
-                    let client = db.get().await?;
-                    authorize_operator(&**client, scope, VIEW).await?;
-                    if can_manage
-                        && !effective_capabilities(&**client, scope)
-                            .await?
-                            .contains(MANAGE)
-                    {
-                        jobs::hide_backup_files(&mut job, &mut backups);
-                    }
-                    self.installed_asset_from_local(&**client, scope, disk.local_release.as_ref())
-                        .await?
-                };
-                db.release();
-                (Some(disk.release_trust), disk.uploads, installed_asset)
+            Some(disk) => {
+                let client = db.get().await?;
+                let installed = self
+                    .installed_asset_from_local(&**client, scope, disk.local_release.as_ref())
+                    .await?;
+                (Some(disk.release_trust), disk.uploads, installed)
             }
         };
+        db.release();
         Ok(json!({
             "instance": review::instance_json(&instance),
             "release_trust": release_trust,

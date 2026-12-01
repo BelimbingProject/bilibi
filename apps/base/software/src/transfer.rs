@@ -73,12 +73,12 @@ impl Software {
         force: bool,
         prerelease: bool,
     ) -> Result<Value> {
-        let (instance, refresh_minutes) = {
+        let (instance, refresh_minutes, watermark) = {
             let client = db.get().await?;
             authorize_operator(&**client, scope, VIEW).await?;
             let instance = Instance::resolve(&self.settings, &**client).await?;
             let refresh_minutes = self.github_refresh_minutes(&**client).await?;
-            (instance, refresh_minutes)
+            (instance, refresh_minutes, jobs::watermark(&**client).await?)
         };
         let (uploads, trust, mut github, update, installed) = match self.paths.clone() {
             None => {
@@ -93,11 +93,20 @@ impl Software {
                 // Release the database connection before reading release trust,
                 // uploads, local release metadata and GitHub listings (ADR 38).
                 db.release();
-                let disk =
-                    tokio::task::spawn_blocking(move || crate::status::read_releases_disk(&paths))
-                        .await
-                        .map_err(|_| Error::Internal)?;
-                let github = match disk.policy {
+                let disk_paths = paths.clone();
+                let disk = tokio::task::spawn_blocking(move || {
+                    crate::status::read_releases_disk(&disk_paths)
+                })
+                .await
+                .map_err(|_| Error::Internal)?;
+                let before = json!([
+                    disk.policy,
+                    disk.trust,
+                    disk.release_record,
+                    disk.local_release,
+                    disk.uploads
+                ]);
+                let github = match disk.policy.clone() {
                     Some(policy) => {
                         self.github_listing_prepared(
                             Some(scope),
@@ -118,9 +127,25 @@ impl Software {
                     disk.release_record.as_ref(),
                     &github,
                 );
+                let fresh =
+                    tokio::task::spawn_blocking(move || crate::status::read_releases_disk(&paths))
+                        .await
+                        .map_err(|_| Error::Internal)?;
+                let after = json!([
+                    fresh.policy,
+                    fresh.trust,
+                    fresh.release_record,
+                    fresh.local_release,
+                    fresh.uploads
+                ]);
                 let installed = {
                     let client = db.get().await?;
                     authorize_operator(&**client, scope, VIEW).await?;
+                    if before != after || jobs::watermark(&**client).await? != watermark {
+                        return Err(Error::refused(
+                            "The release or trust settings changed, review again.",
+                        ));
+                    }
                     self.installed_asset_from_local(&**client, scope, disk.local_release.as_ref())
                         .await?
                 };

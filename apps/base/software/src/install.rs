@@ -16,6 +16,7 @@ use tokio_postgres::GenericClient;
 
 #[derive(Deserialize, Serialize)]
 struct PreparedInstall {
+    watermark: Value,
     has_paths: bool,
     policy: std::result::Result<release_proof::Policy, String>,
     replay: std::result::Result<Option<release_proof::Replay>, String>,
@@ -28,6 +29,7 @@ struct PreparedInstall {
 
 #[derive(Deserialize, Serialize)]
 struct PreparedTrust {
+    watermark: Value,
     has_paths: bool,
     current: std::result::Result<Value, String>,
     installer_activation: std::result::Result<(), String>,
@@ -88,14 +90,15 @@ impl Software {
         input: &Value,
     ) -> Result<Value> {
         let github_install = input.get("asset").is_some();
-        let refresh_minutes = {
+        let (refresh_minutes, watermark) = {
             let client = db.get().await?;
             authorize_operator(&**client, scope, MANAGE).await?;
-            if github_install {
+            let refresh = if github_install {
                 Some(self.github_refresh_minutes(&**client).await?)
             } else {
                 None
-            }
+            };
+            (refresh, jobs::watermark(&**client).await?)
         };
         db.release();
         let paths = self.paths.clone();
@@ -126,6 +129,7 @@ impl Software {
             _ => None,
         };
         let prepared = PreparedInstall {
+            watermark,
             has_paths: disk.has_paths,
             policy: disk.policy,
             replay: disk.replay,
@@ -150,6 +154,7 @@ impl Software {
             Some(value) => serde_json::from_value(value.clone()).map_err(|_| Error::Internal)?,
             None => return Err(Error::Internal.into()),
         };
+        self.check_install_snapshot(client, &prepared).await?;
         self.install_review_with(client, scope, input, &prepared)
             .await
     }
@@ -166,6 +171,7 @@ impl Software {
             Some(value) => serde_json::from_value(value.clone()).map_err(|_| Error::Internal)?,
             None => return Err(Error::Internal.into()),
         };
+        self.check_install_snapshot(tx.sql(), &prepared).await?;
         let review = self
             .install_review_with(tx.sql(), scope, input, &prepared)
             .await?;
@@ -185,6 +191,39 @@ impl Software {
             steps,
         };
         self.queue_checked(tx, scope, new, &review, true).await
+    }
+
+    async fn check_install_snapshot(
+        &self,
+        client: &(impl GenericClient + Sync),
+        prepared: &PreparedInstall,
+    ) -> SoftwareResult<()> {
+        let disk = read_install_disk(self.paths.as_ref());
+        let current = json!([
+            disk.has_paths,
+            disk.policy,
+            disk.replay,
+            disk.uploads,
+            disk.running_sha256,
+            disk.local_release,
+            disk.installer_activation
+        ]);
+        let previous = json!([
+            prepared.has_paths,
+            prepared.policy,
+            prepared.replay,
+            prepared.uploads,
+            prepared.running_sha256,
+            prepared.local_release,
+            prepared.installer_activation
+        ]);
+        if jobs::watermark(client).await? != prepared.watermark || current != previous {
+            return Err(SoftwareError::field(
+                "release",
+                "The release or trust settings changed, review again.",
+            ));
+        }
+        Ok(())
     }
 
     async fn install_review_with(
@@ -246,19 +285,22 @@ impl Software {
     /// Read current release trust and installer activation off the database
     /// connection before reviewing or committing a release-trust change.
     pub(crate) async fn prepare_trust(&self, db: &mut Db, scope: &Scope) -> Result<Value> {
-        {
+        let watermark = {
             let client = db.get().await?;
             authorize_operator(&**client, scope, MANAGE).await?;
-        }
+            jobs::watermark(&**client).await?
+        };
         db.release();
         let paths = self.paths.clone();
         let prepared = tokio::task::spawn_blocking(move || match paths.as_ref() {
             Some(paths) => PreparedTrust {
+                watermark: watermark.clone(),
                 has_paths: true,
                 current: release_proof::facts(paths),
                 installer_activation: paths.require_installer_activation(),
             },
             None => PreparedTrust {
+                watermark,
                 has_paths: false,
                 current: Err("This program is not running from an installed instance.".into()),
                 installer_activation: Err(
@@ -283,6 +325,7 @@ impl Software {
             Some(value) => serde_json::from_value(value.clone()).map_err(|_| Error::Internal)?,
             None => return Err(Error::Internal.into()),
         };
+        self.check_trust_snapshot(client, &prepared).await?;
         self.trust_review_with(client, scope, input, &prepared)
             .await
     }
@@ -299,6 +342,7 @@ impl Software {
             Some(value) => serde_json::from_value(value.clone()).map_err(|_| Error::Internal)?,
             None => return Err(Error::Internal.into()),
         };
+        self.check_trust_snapshot(tx.sql(), &prepared).await?;
         let review = self
             .trust_review_with(tx.sql(), scope, input, &prepared)
             .await?;
@@ -317,6 +361,27 @@ impl Software {
             steps: jobs::trust_steps(),
         };
         self.queue_checked(tx, scope, new, &review, true).await
+    }
+
+    async fn check_trust_snapshot(
+        &self,
+        client: &(impl GenericClient + Sync),
+        prepared: &PreparedTrust,
+    ) -> SoftwareResult<()> {
+        let current = self
+            .paths
+            .as_ref()
+            .map(release_proof::facts)
+            .unwrap_or_else(|| {
+                Err("This program is not running from an installed instance.".into())
+            });
+        if jobs::watermark(client).await? != prepared.watermark || current != prepared.current {
+            return Err(SoftwareError::field(
+                "trust",
+                "The release or trust settings changed, review again.",
+            ));
+        }
+        Ok(())
     }
 
     async fn trust_review_with(

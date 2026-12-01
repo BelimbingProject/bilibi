@@ -31,14 +31,18 @@ impl Software {
         let Some(paths) = self.paths.clone() else {
             return Ok(());
         };
-        let refresh_minutes = {
+        let (refresh_minutes, watermark) = {
             let client = db.get().await?;
-            self.github_refresh_minutes(&**client).await?
+            (
+                self.github_refresh_minutes(&**client).await?,
+                crate::jobs::watermark(&**client).await?,
+            )
         };
         db.release();
+        let disk_paths = paths.clone();
         let (policy, record) = tokio::task::spawn_blocking(move || {
-            let policy = super::release_proof::Policy::load(&paths)?;
-            let record = super::update::read_release_record(&paths);
+            let policy = super::release_proof::Policy::load(&disk_paths)?;
+            let record = super::update::read_release_record(&disk_paths);
             Ok::<_, String>((policy, record))
         })
         .await
@@ -62,6 +66,17 @@ impl Software {
         }
         let tag = update["release"]["tag"].as_str().ok_or(Error::Internal)?;
         let repo = listing["repository_id"].as_i64().ok_or(Error::Internal)?;
+        let fresh = tokio::task::spawn_blocking(move || {
+            (
+                super::release_proof::Policy::load(&paths),
+                super::update::read_release_record(&paths),
+            )
+        })
+        .await
+        .map_err(|_| Error::Internal)?;
+        if json!(fresh) != json!((Ok::<_, String>(policy), record)) {
+            return Ok(());
+        }
         let result = async {
             let client = db.get_mut().await?;
             let Some(tenant) = bilibi_schedule::scheduler::operator_tenant(&**client).await? else {
@@ -74,6 +89,9 @@ impl Software {
                     Context::system(tenant, "software", "software.update.available"),
                 )
                 .await?;
+            if crate::jobs::watermark(tx.sql()).await? != watermark {
+                return Ok(());
+            }
             let Some(owner) = self.notifications.installation_owner(&tx).await? else {
                 return Ok(());
             };

@@ -35,16 +35,22 @@ impl Software {
         scope: &Scope,
         wanted: Option<&str>,
     ) -> Result<(Value, Value)> {
-        let refresh_minutes = {
+        let (refresh_minutes, watermark) = {
             let client = db.get().await?;
             crate::authorize_operator(&**client, scope, crate::VIEW).await?;
-            self.github_refresh_minutes(&**client).await?
+            (
+                self.github_refresh_minutes(&**client).await?,
+                crate::jobs::watermark(&**client).await?,
+            )
         };
         db.release();
         let paths = self.paths().map_err(Error::refused)?.clone();
         let paths_for_policy = paths.clone();
-        let policy = tokio::task::spawn_blocking(move || {
-            crate::release_proof::Policy::load(&paths_for_policy)
+        let (policy, record) = tokio::task::spawn_blocking(move || {
+            Ok::<_, String>((
+                crate::release_proof::Policy::load(&paths_for_policy)?,
+                read_release_record(&paths_for_policy),
+            ))
         })
         .await
         .map_err(|_| Error::Internal)?
@@ -58,15 +64,31 @@ impl Software {
             .github_listing_prepared(Some(scope), refresh_minutes, true, false, &policy)
             .await;
         let listing_for_select = listing.clone();
+        let select_paths = paths.clone();
         let wanted_owned = wanted.map(str::to_owned);
         let selected = tokio::task::spawn_blocking(move || {
-            select(&paths, &listing_for_select, wanted_owned.as_deref())
+            select(&select_paths, &listing_for_select, wanted_owned.as_deref())
+        })
+        .await
+        .map_err(|_| Error::Internal)?;
+        let fresh = tokio::task::spawn_blocking(move || {
+            (
+                crate::release_proof::Policy::load(&paths),
+                read_release_record(&paths),
+            )
         })
         .await
         .map_err(|_| Error::Internal)?;
         {
             let client = db.get().await?;
             crate::authorize_operator(&**client, scope, crate::VIEW).await?;
+            if json!(fresh) != json!((Ok::<_, String>(policy), record))
+                || crate::jobs::watermark(&**client).await? != watermark
+            {
+                return Err(Error::refused(
+                    "The release or trust settings changed, review again.",
+                ));
+            }
         }
         db.release();
         let asset = selected.map_err(Error::refused)?;
