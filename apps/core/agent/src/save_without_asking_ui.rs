@@ -58,9 +58,9 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
         format!("{prefix}-permission"),
         "level",
         vec![
-            Choice::new("Review & approve", "review"),
-            Choice::new("Skip review", "skip_review"),
-            Choice::new("Skip review & extra 2FA", "full"),
+            Choice::new("Ask before saving", "review"),
+            Choice::new("Save without asking", "skip_review"),
+            Choice::new("Full access", "full"),
         ],
     );
     group.label = "Permissions".into();

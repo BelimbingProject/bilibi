@@ -31,7 +31,7 @@ bilibi-axi hello
 | `guide <key>` | A guide's text | `GET /api/v1/guides/{key}` |
 | `read <key> [field=value ...] [--input <json\|@file\|->]` | Calls a read operation | `POST /api/v1/operations/{key}/call` |
 | `plan <key> [field=value ...]` or `plan --file <path\|->` | Checks writes without writing; prints the review and a `ref` | `POST /api/v1/plans` |
-| `commit <ref> <same operations> [--code-stdin] [--without-review]` | Asks for the review again, and writes when it is still the one reviewed (`--without-review` sends `without_review: true` when Permissions is **Skip review** or **Skip review & extra 2FA**) | `POST /api/v1/plans`, then `POST /api/v1/plans/commit` |
+| `commit <ref> <same operations> [--code-stdin] [--without-review]` | Asks for the review again, and writes when it is still the one reviewed (`--without-review` sends `without_review: true` when Permissions is **Save without asking** or **Full access**) | `POST /api/v1/plans`, then `POST /api/v1/plans/commit` |
 
 - **Values.** `field=value` reads the value as JSON when it parses (`3`, `true`, `[1,2]`) and as text otherwise; write `field='"3"'` for the text 3. A `--file` is a JSON list of `{"key":…,"input":{…}}` steps, as `plan` takes them everywhere.
 - **Output** is [TOON](https://toonformat.dev): `key: value` lines, `name[N]{columns}:` tables and a `help[N]:` list of the next commands. `--json` prints the server's JSON instead.
@@ -50,7 +50,7 @@ bilibi-axi hello
 
 `commit <ref> <same operations>` asks the server for the review again and goes ahead only when all of that still gives the same ref; otherwise it answers `STALE_REF` and writes nothing. Nothing about a plan is kept on disk. The server still rechecks every operation when it commits: the ref is this door's guard, not an approval Bilibi relies on.
 
-**Permissions.** `hello` prints the effective `permission` and `permission_label`. Pass `--without-review` only for **Skip review** or **Skip review & extra 2FA**; **Review & approve** refuses with `REVIEW_REQUIRED` and `settings_url` ([ADR 37](../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)). Actions that always need 2FA still ask for it.
+**Permissions.** `hello` prints the effective `permission` and `permission_label`. Pass `--without-review` only for **Save without asking** or **Full access**; **Ask before saving** refuses with `REVIEW_REQUIRED` and `settings_url` ([ADR 37](../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)). Actions that always need 2FA still ask for it.
 
 **2FA.** When a commit answers `STEP_UP_REQUIRED`, the person can open the returned `confirm_url` in Bilibi (while the caller waits with `read core.agent.confirm.status confirm_id=… wait_seconds=25`) and then repeat the commit, or you can run the same commit with `--code-stdin`, giving the code on standard input (`bilibi-axi commit <ref> … --code-stdin`, then the code and Enter, or a pipe). The code is never an argument and never an environment variable, so it reaches no process list, shell history or inherited environment.
 

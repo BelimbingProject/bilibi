@@ -235,9 +235,10 @@ impl AiStatus {
             .collect::<Result<Vec<_>>>()?;
         let connected = !connections.is_empty();
         let enabled = connections.iter().any(|connection| connection.enabled);
-        let any_direct_save = connections
-            .iter()
-            .any(|connection| connection.enabled && connection.permission != "Review & approve");
+        let any_direct_save = connections.iter().any(|connection| {
+            connection.enabled
+                && connection.permission != bilibi_tenancy::AgentPermission::Review.label()
+        });
         let tag_title = if !own_account {
             "AI apps are connected from your own account".to_owned()
         } else if any_direct_save {

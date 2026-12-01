@@ -247,7 +247,7 @@ console outcome recorded, and an HTTP/browser smoke of the running app.
 
 `client_identity` (migration `base-audit-008-client-identity`) records the transport client separately on actions and mutations, via the sealed scope or trusted `Context`. It is shown as "Client identity", never authorization or a replacement for "Model (as reported)".
 
-`agent_permission` (migration `base-audit-019-agent-permission`) records the effective AI Connect permission on every direct AI write without a review card, on `base_audit_mutations` and `base_audit_actions` (and immutable under erasure). Values are `skip_review` and `full`; reviewed writes keep it null. Audit Actions, Data Mutations and Record History show the plain level as **AI Connect · Skip review** or **AI Connect · Skip review & extra 2FA**.
+`agent_permission` (migration `base-audit-019-agent-permission`) records the effective AI Connect permission on every direct AI write without a review card, on `base_audit_mutations` and `base_audit_actions` (and immutable under erasure). Values are `skip_review` and `full`; reviewed writes keep it null. Audit Actions, Data Mutations and Record History show the plain level as **AI Connect · Save without asking** or **AI Connect · Full access**.
 
 ## Record revision attribution
 

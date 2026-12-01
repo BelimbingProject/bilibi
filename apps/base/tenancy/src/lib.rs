@@ -353,9 +353,9 @@ impl AgentPermission {
     }
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Review => "Review & approve",
-            Self::SkipReview => "Skip review",
-            Self::Full => "Skip review & extra 2FA",
+            Self::Review => "Ask before saving",
+            Self::SkipReview => "Save without asking",
+            Self::Full => "Full access",
         }
     }
     pub const fn skips_review(self) -> bool {

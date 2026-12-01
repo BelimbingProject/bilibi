@@ -42,7 +42,7 @@ fn permission_input_schema() -> Value {
             "level": {
                 "type": "string",
                 "enum": ["review", "skip_review", "full"],
-                "description": "Review & approve, Skip review, or Skip review & extra 2FA."
+                "description": "Ask before saving, Save without asking, or Full access."
             }
         },
         "required": ["level"],
@@ -192,7 +192,7 @@ impl WriteHandler for SetPermission {
                 "effects": [
                     "Raising the level returns a Bilibi link where the person enters 2FA; wait on core.agent.confirm.status.",
                     "Lowering the level takes effect immediately and needs no 2FA.",
-                    "Switching tenants returns the connection to Review & approve."
+                    "Switching tenants returns the connection to Ask before saving."
                 ]
             })))
         })
@@ -363,7 +363,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.permissions", Pr
         Operation {
             key: SET_PERMISSION,
             title: "Set AI Connect permission",
-            summary: "Set Review & approve, Skip review, or Skip review & extra 2FA on this connection. Raising the level returns a Bilibi 2FA confirmation link; lowering takes effect immediately. Actions that always need 2FA still ask for it.",
+            summary: "Set Ask before saving, Save without asking, or Full access on this connection. Raising the level returns a Bilibi 2FA confirmation link; lowering takes effect immediately. Actions that always need 2FA still ask for it.",
             keywords: &["permissions", "skip review", "extra 2fa", "trusted writes"],
             capability: SIGNED_IN,
             input: permission_input_schema,

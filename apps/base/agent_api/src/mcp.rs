@@ -532,7 +532,7 @@ fn failure(error: Error) -> Value {
         Error::PlanRejected(results) => json!({"error": "plan_rejected", "results": results}),
         Error::ReviewRequired { settings_url } => json!({
             "error": "review_required",
-            "message": format!("This AI Connect app uses Review & approve. Show the review to the person, or point them to {settings_url} to choose Skip review."),
+            "message": format!("This AI Connect app uses Ask before saving. Show the review to the person, or point them to {settings_url} to choose Save without asking."),
             "settings_url": settings_url,
         }),
         Error::Backend(Backend::StepUpRequired { operation, reason }) => {
@@ -709,7 +709,7 @@ pub fn tools() -> Vec<Value> {
             json!({
                 "operations": operations,
                 "step_up_code": {"type": "string", "description": "Optional current authenticator code passed by the inline review card or direct API clients when a commit answered step_up_required. Never ask the person to type a 2FA code into chat; use confirm_url instead."},
-                "without_review": {"type": "boolean", "description": "Set true to commit directly when hello or plan reports Skip review or Skip review & extra 2FA. Refused with review_required for Review & approve."},
+                "without_review": {"type": "boolean", "description": "Set true to commit directly when hello or plan reports Save without asking or Full access. Refused with review_required for Ask before saving."},
                 "review_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Passed by the review_entries card when the person approves in the card."},
                 "tenant_id": tenant_argument()
             }),

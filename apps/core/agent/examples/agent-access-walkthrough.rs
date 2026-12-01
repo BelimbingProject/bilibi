@@ -178,6 +178,14 @@ async fn sign_in_session(client: &Client, tenant: i64, user: i64) -> Result<()> 
 }
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    if [
+        bilibi_tenancy::AgentPermission::Review.label(),
+        bilibi_tenancy::AgentPermission::SkipReview.label(),
+        bilibi_tenancy::AgentPermission::Full.label(),
+    ] != ["Ask before saving", "Save without asking", "Full access"]
+    {
+        return Err(Error::Internal.into());
+    }
     // The explicit opt-in protects normal development data from fixture writes.
     if std::env::var("BILIBI_DISPOSABLE_AGENT_ACCESS_DEMO").as_deref() != Ok("yes") {
         return Err(Error::Invalid.into());

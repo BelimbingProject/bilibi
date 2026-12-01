@@ -12,9 +12,9 @@ use serde_json::json;
 /// Operator settings are platform-only: a grant alone is not enough, the
 /// persistent operator identity is required too.
 pub const MANAGE: &str = "admin.system.agent-access.manage";
-/// Allows a role to choose Skip review for AI Connect.
+/// Allows a role to choose Save without asking for AI Connect.
 pub const SKIP_REVIEW: &str = "core.agent.permission.skip-review";
-/// Allows a role to choose Skip review & extra 2FA for AI Connect.
+/// Allows a role to choose Full access for AI Connect.
 pub const FULL_ACCESS: &str = "core.agent.permission.full-access";
 const PERMISSIONS: &[&str] = &[SKIP_REVIEW, FULL_ACCESS];
 const fn role(code: &'static str, name: &'static str) -> RoleDefinition {

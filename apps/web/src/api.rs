@@ -1049,7 +1049,7 @@ fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
             StatusCode::FORBIDDEN,
             json!({
                 "error": "review_required",
-                "message": format!("This AI Connect app uses Review & approve. Show the review to the person, or point them to {settings_url} to choose Skip review."),
+                "message": format!("This AI Connect app uses Ask before saving. Show the review to the person, or point them to {settings_url} to choose Save without asking."),
                 "settings_url": settings_url,
             }),
         ),

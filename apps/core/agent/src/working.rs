@@ -322,14 +322,14 @@ impl WriteHandler for SwitchTenant {
                     vec![
                         "Every later request of this AI connection reads and writes in this tenant, with that membership's permissions.",
                         "The connection stays switched on by the same browser sign-in; switching it off or revoking it in the browser still stops it.",
-                        "Permissions returns to Review & approve when switching tenants.",
+                        "Permissions returns to Ask before saving when switching tenants.",
                     ],
                 ),
                 None => (
                     format!("{} ({})", scope.user_name, scope.email),
                     vec![
                         "Every later request of this AI connection works in its own tenant again.",
-                        "Permissions returns to Review & approve when switching tenants.",
+                        "Permissions returns to Ask before saving when switching tenants.",
                     ],
                 ),
             };
@@ -452,8 +452,8 @@ impl WriteHandler for SwitchTenant {
             Ok(json!({
                 "tenant": {"id": target, "name": name},
                 "permission": "review",
-                "permission_label": "Review & approve",
-                "summary": format!("This connection now works in “{name}”. Your next request runs there with Review & approve; raise the permission again in “{name}” if needed.")
+                "permission_label": bilibi_tenancy::AgentPermission::Review.label(),
+                "summary": format!("This connection now works in “{name}”. Your next request runs there with Ask before saving; raise the permission again in “{name}” if needed.")
             })
             .into())
         })
@@ -597,7 +597,7 @@ fn switch_output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS,"core/agent.working",Provenance { module:"core/agent",source:file!(),line:line!() },&Definitions {
     operations:&[
         Operation { key:TENANTS,title:"List the tenants you can work in",summary:"The tenants your person belongs to, which one this AI connection works in now, and which one it was approved in.",keywords:&["tenant","switch","workspace","membership","customer","current"],capability:SIGNED_IN,input:empty_schema,output:tenants_output,handler:Handler::Read(&Tenants),channels:AGENT_ONLY,step_up:&[] },
-        Operation { key:SWITCH_TENANT,title:"Switch the tenant this AI works in",summary:"Move this AI connection into another tenant your person belongs to (core.agent.tenant.list). Plan and commit only, never a review_entries card. If step_up_required returns confirm_url, ask the person to confirm there, wait with core.agent.confirm.status and retry. Switching tenants resets Permissions to Review & approve; own tenant_id moves back. The target tenant's sign-in 2FA policy applies at every permission level. If refused for sign-in, sign in to that tenant in the browser first.",keywords:&["tenant","switch","workspace","membership","change","enter","move"],capability:SIGNED_IN,input:tenant_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchTenant),channels:AGENT_ONLY,step_up:&[bilibi_user::SIGN_IN] },
+        Operation { key:SWITCH_TENANT,title:"Switch the tenant this AI works in",summary:"Move this AI connection into another tenant your person belongs to (core.agent.tenant.list). Plan and commit only, never a review_entries card. If step_up_required returns confirm_url, ask the person to confirm there, wait with core.agent.confirm.status and retry. Switching tenants resets Permissions to Ask before saving; own tenant_id moves back. The target tenant's sign-in 2FA policy applies at every permission level. If refused for sign-in, sign in to that tenant in the browser first.",keywords:&["tenant","switch","workspace","membership","change","enter","move"],capability:SIGNED_IN,input:tenant_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchTenant),channels:AGENT_ONLY,step_up:&[bilibi_user::SIGN_IN] },
         Operation { key:SWITCH_COMPANY,title:"Switch the company this AI works in",summary:"Choose the company of the current tenant this AI connection works in, as the top-bar company switcher does in the browser. Plan and commit only, never a review_entries card.",keywords:&["company","switch","desk","workplace","current","change"],capability:SIGNED_IN,input:company_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchCompany),channels:AGENT_ONLY,step_up:&[] },
     ],
         guides: &[],
