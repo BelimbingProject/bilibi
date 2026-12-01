@@ -2,15 +2,14 @@
     (/ai/confirm/{id}): shows only what will happen and one 2FA code input. -#}
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as form -%}
-{%- import "datetime.html" as time -%}
 <div id="ai-confirm-page" data-shared-ui class="space-y-4">
 {% call ui::header(subtitle=subtitle, actions=connections, pin=false) %}{{ title }}{% endcall %}
 {% if let Some(step) = step_up %}
 <div id="ai-confirm-card" class="space-y-4">
 {% call ui::facts(id="ai-confirm-details") %}
 {% call ui::fact(title="AI connection", id="ai-confirm-app") %}{{ app_name }}{% endcall %}
-{% if is_auto_save %}
-{% call ui::fact(title="Save without asking me", id="ai-confirm-duration") %}{% if let Some(until) = until %}On until {% call time::datetime(instant=until) %}{% endcall %}{% else %}On until you turn it off{% endif %}{% endcall %}
+{% if is_permission %}
+{% call ui::fact(title="Permissions", id="ai-confirm-permission") %}{{ permission_label }}{% endcall %}
 {% else %}
 {% call ui::fact(title="Action", id="ai-confirm-operation") %}{{ operation_label }}{% endcall %}
 {% if let Some(tenant_name) = step_up_tenant_name %}
@@ -18,8 +17,8 @@
 {% endif %}
 {% endif %}
 {% endcall %}
-{% if is_auto_save %}
-<p class="text-sm text-ink-muted">Entering your 2FA code turns Save without asking me on for this connection and opens your 2FA window so you are not asked again during the import. Every change stays audited as Saved without review, and you can turn it off at any time in AI connections or the status bar.</p>
+{% if is_permission %}
+<p class="text-sm text-ink-muted">Enter your 2FA code to raise this permission. Actions that always need 2FA still ask for it.</p>
 {% else %}
 <p class="text-sm text-ink-muted">Entering your 2FA code confirms this action and opens your 2FA window for this AI connection.</p>
 {% endif %}

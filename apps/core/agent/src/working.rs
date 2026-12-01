@@ -140,7 +140,7 @@ impl AgentAccess {
         let Some(row) = tx
             .sql()
             .query_opt(
-                "SELECT acting_tenant_id,save_without_asking,save_without_asking_until::text FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND acting_tenant_id IS NOT NULL FOR UPDATE",
+                "SELECT acting_tenant_id,permission_level FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND acting_tenant_id IS NOT NULL FOR UPDATE",
                 &[&id, &tenant, &user],
             )
             .await?
@@ -149,24 +149,21 @@ impl AgentAccess {
             return Ok(());
         };
         let from: i64 = row.get(0);
-        let had_auto_save: bool = row.get(1);
-        let old_until: Option<String> = row.get(2);
+        let old_permission: String = row.get(1);
         let cancelled = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     sql.execute(
-                        "UPDATE core_agent_connections SET acting_tenant_id=NULL,acting_user_id=NULL,acting_company_id=NULL,previous_tenant_id=NULL,previous_user_id=NULL,previous_company_id=NULL,save_without_asking=false,save_without_asking_until=NULL,switched_at=NULL WHERE id=$1",
+                        "UPDATE core_agent_connections SET acting_tenant_id=NULL,acting_user_id=NULL,acting_company_id=NULL,previous_tenant_id=NULL,previous_user_id=NULL,previous_company_id=NULL,permission_level='review',switched_at=NULL WHERE id=$1",
                         &[&id],
                     )
                     .await?;
                     let cancelled = crate::confirmations::cancel_pending_in(sql, &[id]).await?;
                     let mut old = json!({"acting_tenant_id": from});
                     let mut new = json!({"acting_tenant_id": null, "reason": "tenant_unavailable"});
-                    if had_auto_save || old_until.is_some() {
-                        old["save_without_asking"] = json!(had_auto_save);
-                        old["save_without_asking_until"] = json!(old_until);
-                        new["save_without_asking"] = json!(false);
-                        new["save_without_asking_until"] = json!(null);
+                    if old_permission != "review" {
+                        old["permission"] = json!(old_permission);
+                        new["permission"] = json!("review");
                     }
                     Ok((cancelled, vec![change("agent_connection", id, old, new)]))
                 })
@@ -296,7 +293,7 @@ impl WriteHandler for SwitchTenant {
     fn owner(&self) -> &'static str {
         "core/agent"
     }
-    fn disables_save_without_asking(&self) -> bool {
+    fn reduces_agent_permission(&self) -> bool {
         true
     }
     fn preview<'a>(
@@ -325,14 +322,14 @@ impl WriteHandler for SwitchTenant {
                     vec![
                         "Every later request of this AI connection reads and writes in this tenant, with that membership's permissions.",
                         "The connection stays switched on by the same browser sign-in; switching it off or revoking it in the browser still stops it.",
-                        "Save without asking me is turned off when switching tenants; turn it on again in the new tenant if needed.",
+                        "Permissions returns to Review & approve when switching tenants.",
                     ],
                 ),
                 None => (
                     format!("{} ({})", scope.user_name, scope.email),
                     vec![
                         "Every later request of this AI connection works in its own tenant again.",
-                        "Save without asking me is turned off when switching tenants; turn it on again in this tenant if needed.",
+                        "Permissions returns to Review & approve when switching tenants.",
                     ],
                 ),
             };
@@ -359,20 +356,24 @@ impl WriteHandler for SwitchTenant {
             let acting = match entering {
                 Some(entering) => {
                     let agent = scope.agent().ok_or(Error::Forbidden)?;
-                    let mut entering = entering.for_agent(
-                        connection.id,
-                        connection.enabled_session.as_deref(),
-                        agent.trace().to_owned(),
-                        agent.self_report().cloned(),
-                    );
+                    let mut entering = entering
+                        .for_agent(
+                            connection.id,
+                            connection.enabled_session.as_deref(),
+                            agent.trace().to_owned(),
+                            agent.self_report().cloned(),
+                        )
+                        .with_agent_permission(agent.permission());
                     if let Some(code) = scope.step_up_code() {
                         entering = entering.presenting_step_up(code.expose());
                     }
-                    access
-                        .users
-                        .require_agent_entry_factor(&entering)
-                        .await
-                        .map_err(entry_refusal)?;
+                    if !agent.permission().skips_extra_two_factor() {
+                        access
+                            .users
+                            .require_agent_entry_factor(&entering)
+                            .await
+                            .map_err(entry_refusal)?;
+                    }
                     access
                         .users
                         .record_agent_tenant_switch(tx.sql(), &entering, scope.tenant())
@@ -387,25 +388,22 @@ impl WriteHandler for SwitchTenant {
                     Box::pin(async move {
                         let prior = sql
                             .query_one(
-                                "SELECT save_without_asking,save_without_asking_until::text FROM core_agent_connections WHERE id=$1",
+                                "SELECT permission_level FROM core_agent_connections WHERE id=$1",
                                 &[&id],
                             )
                             .await?;
-                        let had_auto_save: bool = prior.get(0);
-                        let old_until: Option<String> = prior.get(1);
+                        let old_permission: String = prior.get(0);
                         sql.execute(
-                            "UPDATE core_agent_connections SET previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$2,acting_user_id=$3,acting_company_id=NULL,save_without_asking=false,save_without_asking_until=NULL,switched_at=clock_timestamp() WHERE id=$1",
+                            "UPDATE core_agent_connections SET previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$2,acting_user_id=$3,acting_company_id=NULL,permission_level='review',switched_at=clock_timestamp() WHERE id=$1",
                             &[&id, &acting.map(|(tenant, _)| tenant), &acting.map(|(_, user)| user)],
                         )
                         .await?;
                         let cancelled = crate::confirmations::cancel_pending_in(sql, &[id]).await?;
                         let mut old = json!({"working_tenant_id": from});
                         let mut new = json!({"working_tenant_id": target, "acting_user_id": acting.map(|(_, user)| user)});
-                        if had_auto_save || old_until.is_some() {
-                            old["save_without_asking"] = json!(had_auto_save);
-                            old["save_without_asking_until"] = json!(old_until);
-                            new["save_without_asking"] = json!(false);
-                            new["save_without_asking_until"] = json!(null);
+                        if old_permission != "review" {
+                            old["permission"] = json!(old_permission);
+                            new["permission"] = json!("review");
                         }
                         Ok((cancelled, vec![change("agent_connection", id, old, new)]))
                     })
@@ -444,8 +442,9 @@ impl WriteHandler for SwitchTenant {
             let name = tenant_name(tx.sql(), target).await?;
             Ok(json!({
                 "tenant": {"id": target, "name": name},
-                "save_without_asking": false,
-                "summary": format!("This connection now works in “{name}”. Your next request runs there. Save without asking me is turned off when switching tenants; turn it on again in “{name}” if needed.")
+                "permission": "review",
+                "permission_label": "Review & approve",
+                "summary": format!("This connection now works in “{name}”. Your next request runs there with Review & approve; raise the permission again in “{name}” if needed.")
             })
             .into())
         })
@@ -589,7 +588,7 @@ fn switch_output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS,"core/agent.working",Provenance { module:"core/agent",source:file!(),line:line!() },&Definitions {
     operations:&[
         Operation { key:TENANTS,title:"List the tenants you can work in",summary:"The tenants your person belongs to, which one this AI connection works in now, and which one it was approved in.",keywords:&["tenant","switch","workspace","membership","customer","current"],capability:SIGNED_IN,input:empty_schema,output:tenants_output,handler:Handler::Read(&Tenants),channels:AGENT_ONLY,step_up:&[] },
-        Operation { key:SWITCH_TENANT,title:"Switch the tenant this AI works in",summary:"Move this AI connection into another tenant your person belongs to (core.agent.tenant.list). Plan and commit only, never a review_entries card. If step_up_required returns confirm_url, ask the person to confirm there, wait with core.agent.confirm.status and retry. Switching tenants turns Save without asking me off; own tenant_id moves back. If refused for sign-in, sign in to that tenant in the browser first.",keywords:&["tenant","switch","workspace","membership","change","enter","move"],capability:SIGNED_IN,input:tenant_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchTenant),channels:AGENT_ONLY,step_up:&[bilibi_user::SIGN_IN] },
+        Operation { key:SWITCH_TENANT,title:"Switch the tenant this AI works in",summary:"Move this AI connection into another tenant your person belongs to (core.agent.tenant.list). Plan and commit only, never a review_entries card. If step_up_required returns confirm_url, ask the person to confirm there, wait with core.agent.confirm.status and retry. Switching tenants resets Permissions to Review & approve; own tenant_id moves back. Skip review & extra 2FA omits only the AI-specific tenant-entry factor. If refused for sign-in, sign in to that tenant in the browser first.",keywords:&["tenant","switch","workspace","membership","change","enter","move"],capability:SIGNED_IN,input:tenant_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchTenant),channels:AGENT_ONLY,step_up:&[bilibi_user::SIGN_IN] },
         Operation { key:SWITCH_COMPANY,title:"Switch the company this AI works in",summary:"Choose the company of the current tenant this AI connection works in, as the top-bar company switcher does in the browser. Plan and commit only, never a review_entries card.",keywords:&["company","switch","desk","workplace","current","change"],capability:SIGNED_IN,input:company_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchCompany),channels:AGENT_ONLY,step_up:&[] },
     ],
         guides: &[],

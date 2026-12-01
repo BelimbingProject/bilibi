@@ -90,7 +90,7 @@ impl Plans {
                 && !identity
                     .scope
                     .agent()
-                    .is_some_and(|agent| agent.save_without_asking())
+                    .is_some_and(|agent| agent.permission().skips_review())
             {
                 let instance = Instance::resolve(&self.settings, &tx).await?;
                 return Err(Error::ReviewRequired {
@@ -258,7 +258,7 @@ impl Plans {
                 && !identity
                     .scope
                     .agent()
-                    .is_some_and(|agent| agent.save_without_asking())
+                    .is_some_and(|agent| agent.permission().skips_review())
             {
                 let instance = Instance::resolve(&self.settings, &tx).await?;
                 return Err(Error::ReviewRequired {

@@ -1,12 +1,9 @@
 {% import "components.html" as ui %}
-{% import "datetime.html" as time %}
 {% if !enabled %}
 <span class="text-xs text-ink-subtle">Switch the connection on first</span>
 {% else %}
 <div class="flex flex-wrap items-center gap-2">
-{{ toggle }}
-{% if active %}
-{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning) %}{% if let Some(until) = until %}Until {% call time::datetime(instant=until) %}{% endcall %}{% else %}Until turned off{% endif %}{% endcall %}
-{% endif %}
+{% call ui::badge(kind=bilibi_ui::BadgeKind::Plain) %}{{ label }}{% endcall %}
+{{ control }}
 </div>
 {% endif %}

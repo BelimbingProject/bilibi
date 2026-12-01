@@ -174,8 +174,8 @@ pub struct ActionEntry {
     /// The actor's own tenant when it acted on this tenant's setup from the
     /// platform operator console (ADR 36) or read it under oversight.
     pub actor_tenant_id: Option<i64>,
-    /// Whether this AI write committed under "Save without asking me", without a review card.
-    pub saved_without_review: bool,
+    /// Effective AI Connect permission for a direct write without a review card.
+    pub agent_permission: Option<String>,
     pub is_retained: bool,
     pub occurred_at: SystemTime,
 }
@@ -241,7 +241,7 @@ pub async fn list_actions(
         params.push(&pattern);
         let n = params.len();
         filters.push(format!(
-            "(a.event ILIKE ${n} OR coalesce(a.actor_role,'') ILIKE ${n} OR coalesce(a.url,'') ILIKE ${n} OR coalesce(a.trace_id,'') ILIKE ${n} OR coalesce(a.agent_self_report,'') ILIKE ${n} OR coalesce(a.client_identity,'') ILIKE ${n} OR (a.saved_without_review AND 'saved without review' ILIKE ${n}) OR a.actor_type ILIKE ${n} OR a.payload::text ILIKE ${n})"
+            "(a.event ILIKE ${n} OR coalesce(a.actor_role,'') ILIKE ${n} OR coalesce(a.url,'') ILIKE ${n} OR coalesce(a.trace_id,'') ILIKE ${n} OR coalesce(a.agent_self_report,'') ILIKE ${n} OR coalesce(a.client_identity,'') ILIKE ${n} OR coalesce(a.agent_permission,'') ILIKE ${n} OR a.actor_type ILIKE ${n} OR a.payload::text ILIKE ${n})"
         ));
     }
     if !query.actor_type.is_empty() {
@@ -293,7 +293,7 @@ pub async fn list_actions(
         ),
         &format!(
             "SELECT a.id,a.actor_type,a.actor_id,a.actor_role,a.impersonator_id,a.system_principal,a.url,a.event,\
-                    coalesce(a.payload,'{{}}'::jsonb),a.trace_id,coalesce(m.is_retained,a.is_retained),a.occurred_at,a.agent_self_report,a.client_identity,a.actor_tenant_id,a.saved_without_review \
+                    coalesce(a.payload,'{{}}'::jsonb),a.trace_id,coalesce(m.is_retained,a.is_retained),a.occurred_at,a.agent_self_report,a.client_identity,a.actor_tenant_id,a.agent_permission \
              {from} WHERE {filter} ORDER BY a.occurred_at {direction}, a.id {direction} LIMIT ${l} OFFSET ${o}",
             l = params.len() + 1,
             o = params.len() + 2,
@@ -323,7 +323,7 @@ pub async fn list_actions(
                 agent_self_report: row.get(12),
                 client_identity: row.get(13),
                 actor_tenant_id: row.get(14),
-                saved_without_review: row.get(15),
+                agent_permission: row.get(15),
             })
             .collect(),
         total_entries: listed.total,
@@ -436,8 +436,8 @@ pub struct MutationEntry {
     /// The actor's own tenant when it changed this tenant's setup from the
     /// platform operator console (ADR 36).
     pub actor_tenant_id: Option<i64>,
-    /// Whether this AI write committed under "Save without asking me", without a review card.
-    pub saved_without_review: bool,
+    /// Effective AI Connect permission for a direct write without a review card.
+    pub agent_permission: Option<String>,
     pub occurred_at: SystemTime,
     pub withheld: Vec<String>,
 }
@@ -474,7 +474,7 @@ impl MutationEntry {
             agent_self_report: row.get(17),
             client_identity: row.get(18),
             actor_tenant_id: row.get(19),
-            saved_without_review: row.get(20),
+            agent_permission: row.get(20),
             withheld: Vec::new(),
         }
     }
@@ -511,7 +511,7 @@ impl MutationEntry {
 const MUTATION_COLUMNS: &str =
     "m.id,m.actor_type,m.actor_id,m.actor_role,m.impersonator_id,m.system_principal,\
  m.auditable_type,m.auditable_id,m.subject_name,m.subject_id,m.subject_identifier,m.source,m.event,\
- coalesce(m.old_values,'{}'::jsonb),coalesce(m.new_values,'{}'::jsonb),m.trace_id,m.occurred_at,m.agent_self_report,m.client_identity,m.actor_tenant_id,m.saved_without_review";
+ coalesce(m.old_values,'{}'::jsonb),coalesce(m.new_values,'{}'::jsonb),m.trace_id,m.occurred_at,m.agent_self_report,m.client_identity,m.actor_tenant_id,m.agent_permission";
 
 /// One page of the tenant's mutations in the query's period. An
 /// out-of-range page returns no entries with the counted total.
@@ -539,7 +539,7 @@ pub async fn list_mutations(
             "(m.auditable_type ILIKE ${n} OR m.event ILIKE ${n} OR coalesce(m.subject_name,'') ILIKE ${n} \
               OR coalesce(m.subject_identifier,'') ILIKE ${n} OR m.auditable_id ILIKE ${n} \
               OR coalesce(m.subject_id,'') ILIKE ${n} OR coalesce(m.trace_id,'') ILIKE ${n} OR coalesce(m.agent_self_report,'') ILIKE ${n} OR coalesce(m.client_identity,'') ILIKE ${n} \
-              OR (m.saved_without_review AND 'saved without review' ILIKE ${n}) \
+              OR coalesce(m.agent_permission,'') ILIKE ${n} \
               OR coalesce(m.actor_role,'') ILIKE ${n} OR m.actor_type ILIKE ${n})"
         ));
     }

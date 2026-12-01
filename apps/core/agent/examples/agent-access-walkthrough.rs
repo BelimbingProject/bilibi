@@ -1042,7 +1042,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("refresh with no resource: {}", outcome(&missing_resource));
     println!("refresh for resource: same approved connection");
     if !matches!(foreign, Err(OAuthError::InvalidTarget))
-        || review.agent_id != bilibi_agent::UNNAMED_APP
+        || review.agent_id != bilibi_agent::DEFAULT_APP
         || cloud_tokens.scope.as_deref() != Some("bilibi")
         || !matches!(at_api, Err(OAuthError::InvalidToken))
         || !matches!(missing_resource, Err(OAuthError::InvalidGrant))

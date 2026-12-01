@@ -459,7 +459,7 @@ enum Cell {
     Actor {
         label: String,
         sub: String,
-        saved_without_review: bool,
+        permission: Option<&'static str>,
     },
     Event {
         kind: BadgeKind,
@@ -569,7 +569,7 @@ fn row(display: &DisplayContext, open: bool, mutation: &MutationEntry) -> Result
             cell(Cell::Actor {
                 label: present::actor_label(&mutation.into()),
                 sub: present::actor_sub(&mutation.into()),
-                saved_without_review: mutation.saved_without_review,
+                permission: crate::permission_label(mutation.agent_permission.as_deref()),
             })?,
         ),
         ("event", cell(Cell::Event { kind, label })?),

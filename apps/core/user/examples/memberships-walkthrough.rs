@@ -2,7 +2,7 @@
 //! migrated disposable database. It follows emailed links from the dev mailbox.
 //! It also proves, for a person with accounts in two tenants, that one
 //! authenticator works in both (#534), that a password change or reset ends
-//! the sign-in's sessions and AI connections in every
+//! the sign-in's sessions and AI Connect apps in every
 //! tenant (#532), and that "Forgot your password?" still mails a working link
 //! after the last-used tenant account is removed (#535), with the reset
 //! token's issue audited (#536). It stores the development instance role

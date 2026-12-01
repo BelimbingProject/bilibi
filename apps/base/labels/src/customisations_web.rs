@@ -498,8 +498,8 @@ impl Index {
         ai_body.push(&render(ActionLink {
             id: "customisations-ai-connections",
             href: "/settings/ai-connections",
-            title: "Open AI connections in My settings",
-            body: Html::text("AI connections"),
+            title: "Open AI Connect in My settings",
+            body: Html::text("AI Connect"),
             ..ActionLink::default()
         })?);
         ai_body.push(&Html::text(" and ask it."));

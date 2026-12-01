@@ -189,7 +189,7 @@ impl DevicePage {
                     ButtonVariant::default()
                 },
                 href: "/settings/ai-connections",
-                body: Html::text("Your connections"),
+                body: Html::text("AI Connect"),
                 ..Button::default()
             })
             .map_err(|_| Error::Internal)?,

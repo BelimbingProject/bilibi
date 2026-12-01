@@ -1,7 +1,7 @@
 //! Operator settings (Administration → Settings → Operator, P3), the platform
 //! capability that edits them, and audit redaction for the stored digests.
 use bilibi_audit::{Redaction, REDACTIONS};
-use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{
     contributions::{Access, Embed, EmbedContext, Method, Moved, Route, EMBEDS, MOVED, ROUTES},
     Contribution, Provenance,
@@ -12,6 +12,20 @@ use serde_json::json;
 /// Operator settings are platform-only: a grant alone is not enough, the
 /// persistent operator identity is required too.
 pub const MANAGE: &str = "admin.system.agent-access.manage";
+/// Allows a role to choose Skip review for AI Connect.
+pub const SKIP_REVIEW: &str = "core.agent.permission.skip-review";
+/// Allows a role to choose Skip review & extra 2FA for AI Connect.
+pub const FULL_ACCESS: &str = "core.agent.permission.full-access";
+const PERMISSIONS: &[&str] = &[SKIP_REVIEW, FULL_ACCESS];
+const fn role(code: &'static str, name: &'static str) -> RoleDefinition {
+    RoleDefinition {
+        code,
+        name,
+        description: "Contributed system role; reconciled explicitly",
+        grant_all: false,
+        capabilities: PERMISSIONS,
+    }
+}
 macro_rules! provenance {
     () => {
         Provenance {
@@ -24,7 +38,9 @@ macro_rules! provenance {
 const GLOBAL: &[ScopeKind] = &[ScopeKind::Global];
 
 inventory::submit! { Contribution::new(VOCABULARY, "core/agent", provenance!(), &VocabularyContribution {
-    capabilities: &[CapabilityDefinition::platform(MANAGE)], domains: &[], verbs: &[], roles: &[], system_principals: &[],
+    capabilities: &[CapabilityDefinition::platform(MANAGE), CapabilityDefinition::tenant(SKIP_REVIEW), CapabilityDefinition::tenant(FULL_ACCESS)],
+    domains: &["core"], verbs: &["skip-review", "full-access"],
+    roles: &[role("tenant_owner", "Tenant Owner"), role("auditor", "Auditor"), role("system_viewer", "System Viewer"), RoleDefinition::staff(PERMISSIONS)], system_principals: &[],
 }) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, crate::AUTHORIZATION_CODE_SECONDS, provenance!(), &Setting::Definition(Definition {
