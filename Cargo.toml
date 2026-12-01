@@ -124,6 +124,7 @@ bilibi-reports = { path = "apps/base/reports" }
 bilibi-residents = { path = "apps/base/residents" }
 bilibi-watchers = { path = "apps/base/watchers" }
 bilibi-schedule = { path = "apps/base/schedule" }
+bilibi-schedule-agent = { path = "apps/base/schedule_agent" }
 bilibi-search = { path = "apps/base/search" }
 bilibi-session = { path = "apps/base/session" }
 bilibi-settings = { path = "apps/base/settings" }

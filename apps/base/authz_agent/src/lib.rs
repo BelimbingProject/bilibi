@@ -529,6 +529,11 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/authz_agent"
     }
+
+    fn requires_work_company(&self) -> bool {
+        !matches!(self, Self::AutomationConsent | Self::SystemPrincipal)
+    }
+
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

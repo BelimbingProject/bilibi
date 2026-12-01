@@ -147,7 +147,9 @@ the loser sees `AlreadyClaimed`. `Overlap::Forbid` sets `overlap_key` on the
 unfinished occurrence (a partial unique index: one active lease per key); a
 later occurrence is refused with `Overlap` and recorded once as a `skipped` run
 until the earlier job succeeds, is cancelled or exhausts its retries. Refusals
-write nothing.
+create no occurrence or job.
+
+Browser operator run-now overlap refusals record skipped manual history after the shared transaction ends. AI run-now overlap refusals roll back their transaction without a skipped run, including when an overlap arises after preview.
 
 `base_schedule_runs` is best-effort operational evidence (running, succeeded,
 failed, skipped; trigger and who asked for a manual run); recording failure is
@@ -186,7 +188,7 @@ Operators with Schedule manage permission can select a fixed-time task's schedul
 - Only schedules with one fixed hour and minute have a picker. Intervals and multiple daily times keep their cadence. Calendar rules convert with the clock where one cron can represent them; a month-boundary conversion that cannot be represented keeps the saved-zone read view.
 - **Reset to code default** asks for confirmation and restores the contribution's time and zone. Saving and resetting preserve the task's enabled/disabled and paused state; they do not enable an unreviewed task.
 
-`Schedule::set_time` and `reset_time` require the sealed operator scope and recheck `MANAGE` inside `MutationBoundary`, under the same per-key lock used by claims. The installation-wide `base_schedule_timings` row holds the cron, IANA zone, contributed fingerprint and revision; Audit records the operator, old value and new value as `schedule.time.changed` or `schedule.time.reset`. The submitted timing version refuses stale edits. These writes use the board's existing declared pending allowance until Schedule has operation contracts.
+`Schedule::set_time` and `reset_time` require the sealed operator scope and recheck `MANAGE` inside `MutationBoundary`, under the same per-key lock used by claims. The installation-wide `base_schedule_timings` row holds the cron, IANA zone, contributed fingerprint and revision; Audit records the operator, old value and new value as `schedule.time.changed` or `schedule.time.reset`. The submitted timing version refuses stale edits. `/system/schedule` and AI Connect both invoke these writes through the shared operation contracts in [`base/schedule_agent`](../schedule_agent/README.md).
 
 A new contributed fingerprint ignores both the old override and its review. A timing revision also changes queued-job metadata, so work queued at an earlier time is cancelled before the owner runs. Reset retains a revision tombstone, preventing old default-time jobs from becoming valid again. Dispatch and diagnostics use the effective recurrence; a changed setting starts with future occurrences rather than immediately catching up an occurrence from before the change. `Task.expression` and `Task.timezone` remain the code defaults; `clock_expression`, `clock_timezone`, `timing_version` and `time_overridden` describe the effective setting.
 
@@ -261,7 +263,7 @@ The board's tables use independent shared `ListColumns`/`FlexTable` arrangements
 
 `schedule.history.keep_days` is a global integer setting (default 90, 0–3650,
 zero keeps everything), changed from the board's Settings tab
-(`board::set_keep_days`, operator + `manage`, audited as
+(`board::set_keep_days_in`, operator + `manage`, audited as
 `schedule.retention.changed`). The daily `base/schedule.occurrence-retention`
 task (03:37 UTC, forbid overlap) deletes finished occurrences and finished run
 rows older than that; unfinished claims and each key's latest scheduled claim

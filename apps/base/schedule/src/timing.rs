@@ -2,12 +2,32 @@
 //! Contributions remain defaults; an override belongs to one exact definition.
 use crate::{cron::Cron, lock, recurrence, Registered, Schedule, MANAGE};
 use bilibi_authz::authorize_operator;
-use bilibi_database::{Change, Error, Result};
+use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use jiff::{civil::Time, tz::TimeZone, Timestamp};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, GenericClient, Row};
+
+/// Preview of a fixed-time schedule override.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TimeChangePreview {
+    pub current_expression: String,
+    pub current_timezone: String,
+    pub expression: String,
+    pub timezone: String,
+    pub changed: bool,
+}
+
+/// Preview of resetting an overridden schedule back to code defaults.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TimeResetPreview {
+    pub current_expression: String,
+    pub current_timezone: String,
+    pub default_expression: &'static str,
+    pub default_timezone: &'static str,
+    pub changed: bool,
+}
 
 pub(crate) struct Timing {
     pub expression: String,
@@ -68,13 +88,145 @@ pub(crate) fn fixed(expression: &str) -> bool {
         .is_ok_and(|cron| cron.minute_values().len() == 1 && cron.hour_values().len() == 1)
 }
 
+fn parse_time_and_zone(time: &str, timezone: &str) -> Result<Time> {
+    let time: Time = if time.len() == 5 {
+        time.parse().ok()
+    } else {
+        None
+    }
+    .ok_or(Error::Invalid)?;
+    if !bilibi_datetime::valid_timezone(timezone) {
+        return Err(Error::Invalid);
+    }
+    Ok(time)
+}
+
+fn resolve_change(
+    item: &Registered,
+    current: &Timing,
+    chosen: Option<(Time, &str)>,
+    now: Timestamp,
+) -> Result<(Option<String>, Option<String>, bool)> {
+    if !fixed(item.definition.expression) {
+        return Err(Error::Invalid);
+    }
+    let (expression, timezone) = match chosen {
+        Some((time, zone)) => {
+            let converted =
+                crate::phrase::editable(&current.expression, &current.timezone, zone, now)
+                    .ok_or(Error::Invalid)?;
+            let fields: Vec<_> = converted.split_whitespace().collect();
+            (
+                Some(format!(
+                    "{} {} {} {} {}",
+                    time.minute(),
+                    time.hour(),
+                    fields[2],
+                    fields[3],
+                    fields[4]
+                )),
+                Some(zone.to_owned()),
+            )
+        }
+        None => (None, None),
+    };
+    let unchanged = (expression.as_deref() == Some(&current.expression)
+        && timezone.as_deref() == Some(&current.timezone))
+        || (chosen.is_none() && !current.overridden);
+    Ok((expression, timezone, !unchanged))
+}
+
 impl Schedule {
+    /// Whether `key` is a single fixed hour/minute schedule whose time can be edited.
+    pub fn is_fixed_time(&self, key: &str) -> bool {
+        self.definitions
+            .get(key)
+            .is_some_and(|item| fixed(item.definition.expression))
+    }
+
     pub(crate) async fn timing(&self, client: &impl GenericClient, key: &str) -> Result<Timing> {
         let item = self.definitions.get(key).ok_or(Error::NotFound)?;
         let row = client
             .query_opt("SELECT * FROM base_schedule_timings WHERE key=$1", &[&key])
             .await?;
         Timing::from_row(item, row.as_ref())
+    }
+
+    /// Validates and previews a fixed-time schedule change without writing.
+    pub async fn preview_set_time(
+        &self,
+        client: &impl GenericClient,
+        key: &str,
+        version: &str,
+        time: &str,
+        timezone: &str,
+        now: Timestamp,
+    ) -> Result<TimeChangePreview> {
+        let parsed = parse_time_and_zone(time, timezone)?;
+        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
+        let current = self.timing(client, key).await?;
+        if current.version != version {
+            return Err(Error::Conflict);
+        }
+        let (expression, zone, changed) =
+            resolve_change(item, &current, Some((parsed, timezone)), now)?;
+        Ok(TimeChangePreview {
+            current_expression: current.expression,
+            current_timezone: current.timezone,
+            expression: expression.unwrap_or_default(),
+            timezone: zone.unwrap_or_default(),
+            changed,
+        })
+    }
+
+    /// Validates and previews resetting a schedule back to code defaults.
+    pub async fn preview_reset_time(
+        &self,
+        client: &impl GenericClient,
+        key: &str,
+        version: &str,
+    ) -> Result<TimeResetPreview> {
+        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
+        let current = self.timing(client, key).await?;
+        if current.version != version {
+            return Err(Error::Conflict);
+        }
+        let (_, _, changed) = resolve_change(item, &current, None, Timestamp::now())?;
+        Ok(TimeResetPreview {
+            current_expression: current.expression,
+            current_timezone: current.timezone,
+            default_expression: item.definition.expression,
+            default_timezone: item.definition.timezone,
+            changed,
+        })
+    }
+
+    /// Change one fixed clock time inside a caller's transaction. Returns whether anything changed.
+    pub async fn set_time_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        key: &str,
+        version: &str,
+        time: &str,
+        timezone: &str,
+    ) -> Result<bool> {
+        authorize_operator(tx.sql(), scope, MANAGE).await?;
+        let time = parse_time_and_zone(time, timezone)?;
+        self.change_time_in(tx, scope, key, version, Some((time, timezone)))
+            .await
+    }
+
+    /// Restore the contribution's time/zone inside a caller's transaction. Returns whether anything changed.
+    pub async fn reset_time_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        key: &str,
+        version: &str,
+    ) -> Result<bool> {
+        authorize_operator(tx.sql(), scope, MANAGE).await?;
+        self.change_time_in(tx, scope, key, version, None).await
     }
 
     /// Change one fixed clock time in the chosen IANA zone. Calendar fields
@@ -90,15 +242,7 @@ impl Schedule {
         timezone: &str,
     ) -> Result<()> {
         authorize_operator(&*client, scope, MANAGE).await?;
-        let time: Time = if time.len() == 5 {
-            time.parse().ok()
-        } else {
-            None
-        }
-        .ok_or(Error::Invalid)?;
-        if !bilibi_datetime::valid_timezone(timezone) {
-            return Err(Error::Invalid);
-        }
+        let time = parse_time_and_zone(time, timezone)?;
         self.change_time(client, scope, key, version, Some((time, timezone)))
             .await
     }
@@ -132,45 +276,34 @@ impl Schedule {
             .boundary
             .begin(client, scope.mutation_context(action))
             .await?;
+        let changed = self
+            .change_time_in(&mut tx, scope, key, version, chosen)
+            .await?;
+        if !changed {
+            return tx.rollback().await;
+        }
+        tx.commit().await
+    }
+
+    async fn change_time_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        key: &str,
+        version: &str,
+        chosen: Option<(Time, &str)>,
+    ) -> Result<bool> {
         authorize_operator(tx.sql(), scope, MANAGE).await?;
         lock(tx.sql(), key).await?;
         let item = self.definitions.get(key).ok_or(Error::NotFound)?;
-        if !fixed(item.definition.expression) {
-            return Err(Error::Invalid);
-        }
         let current = self.timing(tx.sql(), key).await?;
         if current.version != version {
             return Err(Error::Conflict);
         }
-        let (expression, timezone) = match chosen {
-            Some((time, zone)) => {
-                let converted = crate::phrase::editable(
-                    &current.expression,
-                    &current.timezone,
-                    zone,
-                    Timestamp::now(),
-                )
-                .ok_or(Error::Invalid)?;
-                let fields: Vec<_> = converted.split_whitespace().collect();
-                (
-                    Some(format!(
-                        "{} {} {} {} {}",
-                        time.minute(),
-                        time.hour(),
-                        fields[2],
-                        fields[3],
-                        fields[4]
-                    )),
-                    Some(zone.to_owned()),
-                )
-            }
-            None => (None, None),
-        };
-        if (expression.as_deref() == Some(&current.expression)
-            && timezone.as_deref() == Some(&current.timezone))
-            || (chosen.is_none() && !current.overridden)
-        {
-            return tx.rollback().await;
+        let (expression, timezone, changed) =
+            resolve_change(item, &current, chosen, Timestamp::now())?;
+        if !changed {
+            return Ok(false);
         }
         let old: Value = tx
             .sql()
@@ -192,6 +325,6 @@ impl Schedule {
             Ok(((),vec![Change {kind:"base/schedule.timing".into(),id:row.get(0),old,
                 new:row.get(1)}]))
         })).await?;
-        tx.commit().await
+        Ok(true)
     }
 }

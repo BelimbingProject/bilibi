@@ -1,14 +1,14 @@
 //! The operator board's read model:
 //! filtered tasks, an exact database-filtered page of run history, diagnostics
 //! and the history-retention setting. Commands stay in `lib.rs`; this module
-//! only reads, except `set_keep_days`, which is an audited operator write.
+//! only reads, except `set_keep_days_in`, which is an audited operator write.
 //! Worker arguments and recorded output never cross these types.
 use crate::{
     occurrence::{self, Run, Trigger},
     Audience, ReviewState, Schedule, Task, MANAGE,
 };
 use bilibi_authz::authorize_operator;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
@@ -345,27 +345,21 @@ pub async fn keep_days(settings: &Settings, client: &(impl GenericClient + Sync)
         .filter(|days| (KEEP_DAYS_MIN..=KEEP_DAYS_MAX).contains(days))
         .ok_or(Error::Invalid)
 }
-/// The operator changes retention: operator identity plus `MANAGE`, written
-/// with its Audit evidence in one transaction.
-pub async fn set_keep_days(
-    schedule: &Schedule,
+/// The operator changes retention inside a caller's transaction: operator
+/// identity plus `MANAGE`, written with Audit evidence.
+pub async fn set_keep_days_in(
     settings: &Settings,
-    client: &mut tokio_postgres::Client,
+    tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     days: i64,
 ) -> Result<()> {
-    authorize_operator(&*client, scope, MANAGE).await?;
+    authorize_operator(tx.sql(), scope, MANAGE).await?;
     if !(KEEP_DAYS_MIN..=KEEP_DAYS_MAX).contains(&days) {
         return Err(Error::Invalid);
     }
-    let mut tx = schedule
-        .boundary
-        .begin(client, scope.mutation_context("schedule.retention.changed"))
-        .await?;
     settings
-        .put(&mut tx, scope, Target::Global, KEEP_DAYS, json!(days))
-        .await?;
-    tx.commit().await
+        .put(tx, scope, Target::Global, KEEP_DAYS, json!(days))
+        .await
 }
 
 /// What one retention pass deleted.

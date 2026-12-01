@@ -51,6 +51,15 @@ impl Refusal {
             Self::Overlap => "overlap",
         }
     }
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Disabled => "Enable this definition before queuing it.",
+            Self::Suppressed => "Resume this task before queuing it.",
+            Self::Unreviewed => "Review and enable this definition before queuing it.",
+            Self::Overlap => "This task already has an active occurrence.",
+            Self::AlreadyClaimed => "Schedule state is unavailable; no action was confirmed.",
+        }
+    }
 }
 /// Who asked for a manual run; carried on the run row, never looked up later.
 #[derive(Clone, Debug)]

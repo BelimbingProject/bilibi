@@ -11,7 +11,7 @@ use crate::{
     TENANT_VIEW, TENANT_WORK, VIEW,
 };
 use bilibi_authz::{authorize_key, decide_system, in_operator_tenant, SystemScope};
-use bilibi_database::{Change, Error, Result};
+use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -163,25 +163,62 @@ impl Schedule {
         Ok(decide_system(client, &scope, key).await?.allowed)
     }
 
-    /// A tenant administrator runs one each-tenant definition now, in their
-    /// own tenant only, as themselves (`TENANT_RUN`); it creates no system
-    /// grant. The operator tenant is refused: its operators use the board's
-    /// Run now, which fans out. Review, pause, overlap and the idempotent
-    /// manual-occurrence key apply as for the scheduled run.
-    pub async fn run_now_for_tenant(
+    /// Whether an each-tenant definition currently has an active unfinished
+    /// run in `tenant` (either forbid-overlap or a manual run already queued).
+    pub async fn has_active_tenant_overlap(
         &self,
-        client: &mut Client,
+        client: &impl GenericClient,
+        key: &str,
+        tenant: i64,
+    ) -> Result<bool> {
+        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
+        if item.definition.reach != Reach::EachTenant {
+            return Err(Error::NotFound);
+        }
+        let overlap_key = format!("tenant:{key}:{tenant}");
+        let rows = client
+            .query(
+                "SELECT job_id, run_order FROM (SELECT job_id, overlap_key, trigger, row_number() OVER (ORDER BY created_at,id) AS run_order FROM base_schedule_tenant_runs WHERE finished_at IS NULL AND tenant_id=$3 AND key=$4) runs WHERE ($1 AND overlap_key=$2) OR trigger='manual'",
+                &[&(item.definition.overlap == Overlap::Forbid), &overlap_key, &tenant, &key],
+            )
+            .await?;
+        if rows.iter().any(|row| {
+            row.get::<_, i64>(1) > occurrence::RECONCILE_BATCH * occurrence::RECONCILE_PAGES as i64
+        }) {
+            return Ok(true);
+        }
+        let job_ids: Vec<i64> = rows
+            .iter()
+            .filter_map(|row| row.get::<_, Option<i64>>(0))
+            .collect();
+        if job_ids.len() != rows.len() {
+            return Ok(true);
+        }
+        for batch in job_ids.chunks(1000) {
+            let states = bilibi_queue::states(client, tenant, batch).await?;
+            if states.iter().any(|job| !job.state.terminal()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// A tenant administrator runs one each-tenant definition now inside a
+    /// caller's transaction, in their own tenant only, as themselves (`TENANT_RUN`).
+    pub async fn run_now_for_tenant_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         key: &str,
         now: Timestamp,
     ) -> Result<std::result::Result<Claimed, Refusal>> {
-        authorize_key(&*client, scope, TENANT_RUN).await?;
+        authorize_key(tx.sql(), scope, TENANT_RUN).await?;
         let item = self.definitions.get(key).ok_or(Error::NotFound)?;
         if item.definition.reach != Reach::EachTenant {
             return Err(Error::NotFound);
         }
         let tenant = scope.tenant();
-        if in_operator_tenant(&*client, tenant).await? {
+        if in_operator_tenant(tx.sql(), tenant).await? {
             return Err(Error::Forbidden);
         }
         let name = scope.user_name.trim();
@@ -190,10 +227,6 @@ impl Schedule {
             name: (!name.is_empty()).then(|| name.chars().take(255).collect()),
         };
         let intended_at = occurrence::micros(now);
-        let mut tx = self
-            .boundary
-            .begin(client, scope.mutation_context("schedule.tenant_run.queued"))
-            .await?;
         lock(tx.sql(), key).await?;
         let refusal = match self.eligibility(tx.sql(), key).await? {
             Eligibility::Eligible => None,
@@ -202,7 +235,6 @@ impl Schedule {
             Eligibility::Suppressed => Some(Refusal::Suppressed),
         };
         if let Some(refusal) = refusal {
-            tx.rollback().await?;
             return Ok(Err(refusal));
         }
         tx.sql()
@@ -224,7 +256,6 @@ impl Schedule {
                 .await?
                 .is_some()
             {
-                tx.rollback().await?;
                 return Ok(Err(Refusal::Overlap));
             }
         }
@@ -241,7 +272,6 @@ impl Schedule {
             .await?
             .is_some()
         {
-            tx.rollback().await?;
             return Ok(Err(Refusal::Overlap));
         }
         let at = occurrence::to_pg(intended_at);
@@ -254,7 +284,6 @@ impl Schedule {
             .await?
             .is_some()
         {
-            tx.rollback().await?;
             return Ok(Err(Refusal::AlreadyClaimed));
         }
         let timing = self.timing(tx.sql(), key).await?;
@@ -272,7 +301,7 @@ impl Schedule {
         args[RESERVED_ARGUMENT] = metadata.to_json();
         let job = self
             .queue
-            .enqueue_for(&mut tx, scope, item.definition.worker, args)
+            .enqueue_for(tx, scope, item.definition.worker, args)
             .await?;
         let owned = key.to_owned();
         let occurrence_id = tx
@@ -315,12 +344,48 @@ impl Schedule {
                 })
             })
             .await?;
-        tx.commit().await?;
         Ok(Ok(Claimed {
             occurrence_id,
             job,
             intended_at,
             trigger: Trigger::Manual,
         }))
+    }
+
+    /// A tenant administrator runs one each-tenant definition now, in their
+    /// own tenant only, as themselves (`TENANT_RUN`); it creates no system
+    /// grant. The operator tenant is refused: its operators use the board's
+    /// Run now, which fans out. Review, pause, overlap and the idempotent
+    /// manual-occurrence key apply as for the scheduled run.
+    pub async fn run_now_for_tenant(
+        &self,
+        client: &mut Client,
+        scope: &Scope,
+        key: &str,
+        now: Timestamp,
+    ) -> Result<std::result::Result<Claimed, Refusal>> {
+        authorize_key(&*client, scope, TENANT_RUN).await?;
+        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
+        if item.definition.reach != Reach::EachTenant {
+            return Err(Error::NotFound);
+        }
+        if in_operator_tenant(&*client, scope.tenant()).await? {
+            return Err(Error::Forbidden);
+        }
+        let mut tx = self
+            .boundary
+            .begin(client, scope.mutation_context("schedule.tenant_run.queued"))
+            .await?;
+        let outcome = self.run_now_for_tenant_in(&mut tx, scope, key, now).await?;
+        match outcome {
+            Ok(claimed) => {
+                tx.commit().await?;
+                Ok(Ok(claimed))
+            }
+            Err(refusal) => {
+                tx.rollback().await?;
+                Ok(Err(refusal))
+            }
+        }
     }
 }

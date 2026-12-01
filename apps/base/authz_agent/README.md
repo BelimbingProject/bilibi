@@ -34,6 +34,8 @@ Administration → Security → Access → **Automation access** (`/authz/automa
 
 Grant and Withdraw call `base.authz_agent.automation_consent.set`, the same reviewed operation an agent calls. Authz checks the live administrator, verifies they hold the access they are granting, asks for 2FA under the existing policy, and records the change in Audit. Withdrawing scheduled work refuses its next authorization check. Withdrawing Events leaves deliveries waiting until access is granted again.
 
+An agent can review and change automation consent and system-principal rules without a desk; the usual authorization and 2FA checks still apply.
+
 ## Installed system principals
 
 The same Automation access page lists every installed system principal/capability pair, its stored rule, effective access and standing grant. This administration door grants nothing when a module is installed or a tenant is provisioned.
