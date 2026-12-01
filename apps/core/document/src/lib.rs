@@ -11,6 +11,7 @@ mod customer_operations;
 mod deletion;
 mod discard;
 mod email;
+mod events;
 mod files;
 mod library;
 mod model;
@@ -68,6 +69,8 @@ pub const FILE_RECORD: &str = "core.document.file";
 pub const MARK_RECORD: &str = "core.document.mark";
 /// The audit action of a metadata export (the list's CSV).
 const EXPORTED: &str = "core.document.exported";
+/// Recorded when a document is attached or linked to a record; see `README.md`.
+pub const LINKED: &str = "core/document.linked";
 
 /// One document as stored.
 #[derive(Clone, Debug)]
@@ -462,6 +465,7 @@ pub struct Documents {
     notifications: Arc<NotificationBoundary>,
     custom: Arc<bilibi_custom_fields::CustomFields>,
     activities: Arc<bilibi_activity::Activities>,
+    events: Arc<bilibi_events::Events>,
     queue: Arc<bilibi_queue::Queue>,
 }
 impl Documents {
@@ -482,6 +486,7 @@ impl Documents {
             settings: &self.settings,
             custom: &self.custom,
             activities: &self.activities,
+            events: &self.events,
             artifacts: &self.artifacts,
             queue: &self.queue,
             media: &self.media,
@@ -1361,7 +1366,7 @@ impl Documents {
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
-    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/company", "core/portal", "core/user"],
+    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/company", "core/portal", "core/user"],
     migrations: &[
         ("core-document-001-documents", include_str!("../migrations/001-documents.sql")),
         ("core-document-002-marks", include_str!("../migrations/002-marks.sql")),
@@ -1400,6 +1405,7 @@ inventory::submit! { Module {
             notifications: s.get("base/notifications.sink")?,
             custom: s.get(bilibi_custom_fields::SERVICE)?,
             activities: s.get(bilibi_activity::SERVICE)?,
+            events: s.get(bilibi_events::SERVICE)?,
             queue: s.get("base/queue.store")?,
         });
         agent_operations::bind(documents.clone())?;

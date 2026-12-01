@@ -66,6 +66,8 @@ macro_rules! provenance {
 }
 
 inventory::submit! { Contribution::new(MEDIA_SUBJECTS, crate::files::MEDIA_SUBJECT, provenance!(), &MediaSubject { owner: &crate::files::FILES }) }
+inventory::submit! { Contribution::new(bilibi_events::EVENTS, crate::LINKED, provenance!(), &bilibi_events::EventType { version: 1 }) }
+inventory::submit! { Contribution::new(bilibi_events::PERSONAL_EVENTS, crate::LINKED, provenance!(), &bilibi_events::PersonalEvent { person: Some("/person_id"), fields: &["/person_id", "/related/id"] }) }
 
 // `view` and `manage` are the Platform's verbs; the other three are ours.
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &VocabularyContribution {

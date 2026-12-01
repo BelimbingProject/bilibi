@@ -437,6 +437,7 @@ pub(crate) struct Store<'s> {
     pub settings: &'s Settings,
     pub custom: &'s CustomFields,
     pub activities: &'s Activities,
+    pub events: &'s bilibi_events::Events,
     pub artifacts: &'s bilibi_artifacts::Artifacts,
     pub queue: &'s bilibi_queue::Queue,
     pub media: &'s bilibi_media::Media,
@@ -1173,7 +1174,8 @@ impl Store<'_> {
         authorize_proof(tx.sql(), scope, MANAGE).await?;
         // Attached already: the same document, with this link too.
         if let Some(id) = files::attached_document(tx.sql(), scope, artifact_id).await? {
-            self.link(tx, scope, id, related).await?;
+            self.link_with_reason(tx, scope, id, related, "attached")
+                .await?;
             return Ok(id);
         }
         let draft = Draft {
@@ -1183,7 +1185,10 @@ impl Store<'_> {
             related: vec![related.clone()],
             ..Draft::default()
         };
-        Ok(self.create(tx, scope, &draft).await?.id)
+        Ok(self
+            .create_with_reason(tx, scope, &draft, "attached")
+            .await?
+            .id)
     }
 
     /// Everything `create` checks, with no write.
@@ -1352,6 +1357,16 @@ impl Store<'_> {
         scope: &Scope,
         draft: &Draft,
     ) -> WriteResult<Document> {
+        self.create_with_reason(tx, scope, draft, "created").await
+    }
+
+    async fn create_with_reason(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        draft: &Draft,
+        reason: &str,
+    ) -> WriteResult<Document> {
         let plan = self
             .prepare_create(On::Commit(tx.sql()), scope, draft)
             .await?;
@@ -1361,7 +1376,7 @@ impl Store<'_> {
             .as_ref()
             .and_then(|file| file.artifact_id().map(str::to_owned));
         let company = plan.company;
-        let (document, revision) = tx.mutate(move |sql| {
+        let (document, revision, links) = tx.mutate(move |sql| {
             Box::pin(async move {
                 let CreatePlan { company, values, source, external_url, change_log, file, related, revision_label, .. } = plan;
                 let row = sql
@@ -1387,15 +1402,20 @@ impl Store<'_> {
                 if let Some(file) = &file {
                     changes.push(file.attach(sql, tenant).await?);
                 }
+                let mut links = Vec::with_capacity(related.len());
                 for record in &related {
                     let link = insert_link(sql, tenant, user, document.id, record).await?.ok_or(Error::Conflict)?;
                     changes.push(Change { kind: LINK_RECORD.into(), id: link.id, old: json!({}), new: link_values(document.id, &link) });
+                    links.push(link);
                 }
-                Ok(((document, revision), changes))
+                Ok(((document, revision, links), changes))
             })
         })
         .await
         .map_err(write_error)?;
+        for link in &links {
+            crate::events::record_linked(self.events, tx, scope, document.id, link, reason).await?;
+        }
         self.retain_new_file(tx, scope, company, attached.as_deref())
             .await?;
         self.scan_attached(tx, scope, &revision).await?;
@@ -1817,6 +1837,17 @@ impl Store<'_> {
         id: i64,
         record: &Reference,
     ) -> WriteResult<Link> {
+        self.link_with_reason(tx, scope, id, record, "linked").await
+    }
+
+    async fn link_with_reason(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        id: i64,
+        record: &Reference,
+        reason: &str,
+    ) -> WriteResult<Link> {
         let (_, record, existing) = self
             .prepare_link(On::Commit(tx.sql()), scope, id, record)
             .await?;
@@ -1824,22 +1855,25 @@ impl Store<'_> {
             return Ok(link);
         }
         let (tenant, user) = (scope.tenant(), scope.user());
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let link = insert_link(sql, tenant, user, id, &record)
-                    .await?
-                    .ok_or(Error::Conflict)?;
-                let change = Change {
-                    kind: LINK_RECORD.into(),
-                    id: link.id,
-                    old: json!({}),
-                    new: link_values(id, &link),
-                };
-                Ok((link, vec![change]))
+        let link = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let link = insert_link(sql, tenant, user, id, &record)
+                        .await?
+                        .ok_or(Error::Conflict)?;
+                    let change = Change {
+                        kind: LINK_RECORD.into(),
+                        id: link.id,
+                        old: json!({}),
+                        new: link_values(id, &link),
+                    };
+                    Ok((link, vec![change]))
+                })
             })
-        })
-        .await
-        .map_err(write_error)
+            .await
+            .map_err(write_error)?;
+        crate::events::record_linked(self.events, tx, scope, id, &link, reason).await?;
+        Ok(link)
     }
 
     /// Everything `unlink` checks, with no write: the document and the link.

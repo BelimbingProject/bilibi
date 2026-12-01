@@ -692,10 +692,11 @@ impl Store<'_> {
         }
         let before = check.survivor.clone();
         let sources_in = check.sources.clone();
-        let (document, revisions) = tx
+        let (document, revisions, added_links) = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let mut changes: Vec<Change> = Vec::new();
+                    let mut added_links: Vec<Link> = Vec::new();
                     let mut next = before.revision;
                     let mut moved = 0_i64;
                     let mut latest_link = before.external_url.clone();
@@ -785,6 +786,7 @@ impl Store<'_> {
                                     old: json!({}),
                                     new: link_values(before.id, &added),
                                 });
+                                added_links.push(added);
                             }
                         }
                         // Access: explicit grants of active accounts, unioned.
@@ -898,11 +900,15 @@ impl Store<'_> {
                             new: json!({}),
                         });
                     }
-                    Ok(((document, moved), changes))
+                    Ok(((document, moved, added_links), changes))
                 })
             })
             .await
             .map_err(write_error)?;
+        for added in &added_links {
+            crate::events::record_linked(self.events, tx, scope, document.id, added, "merged")
+                .await?;
+        }
         for id in &source_ids {
             self.records
                 .redirect(tx, scope, RECORD, &id.to_string(), &document.id.to_string())
