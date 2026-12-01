@@ -26,7 +26,7 @@ use bilibi_document::{
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::Scope;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::time::Duration;
 use std::{os::unix::fs::PermissionsExt, sync::Arc};
 
@@ -72,6 +72,26 @@ impl Trail {
             )
             .await?;
         self.mark = (row.get(0), row.get(1));
+        Ok(())
+    }
+
+    async fn lineage(&self, db: &Db, document: i64, old: Value, new: Value) -> Result<()> {
+        let found: bool = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM base_audit_mutations
+                   WHERE tenant_id=$1 AND id>$2 AND auditable_type='core.document.document'
+                     AND auditable_id=$3 AND event='updated' AND old_values @> $4 AND new_values @> $5)",
+                &[&self.tenant, &self.mark.0, &document.to_string(), &old, &new],
+            )
+            .await?
+            .get(0);
+        if !found {
+            return Err(
+                format!("missing lineage audit for document {document}: {old} → {new}").into(),
+            );
+        }
         Ok(())
     }
 
@@ -834,6 +854,60 @@ async fn main() -> Result<()> {
             },
         )
         .await?);
+    let hidden_clear_err = write!(db, app, delegate, "core.document.update", |tx| documents
+        .update(
+            &mut tx,
+            &delegate,
+            obs.id,
+            obs.version,
+            &Patch {
+                related_revision_id: Some(None),
+                ..Patch::default()
+            },
+        )
+        .await);
+    if !matches!(hidden_clear_err, Err(WriteError::Invalid(ref errs)) if errs.iter().any(|e| e.field == "related_revision_id"))
+    {
+        return Err(format!(
+            "expected view-access refusal when clearing a revision: {hidden_clear_err:?}"
+        )
+        .into());
+    }
+    let mut obs = obs;
+    for patch in [
+        Patch {
+            related_document_id: Some(None),
+            ..Patch::default()
+        },
+        Patch {
+            relation: Some(Some(" ".into())),
+            ..Patch::default()
+        },
+    ] {
+        let cleared = write!(db, app, scope, "core.document.update", |tx| documents
+            .update(&mut tx, &scope, obs.id, obs.version, &patch)
+            .await?);
+        if cleared.related_document_id.is_some()
+            || cleared.related_revision_id.is_some()
+            || cleared.relation.is_some()
+        {
+            return Err("clearing a relation field did not clear the whole relation".into());
+        }
+        obs = write!(db, app, scope, "core.document.update", |tx| documents
+            .update(
+                &mut tx,
+                &scope,
+                cleared.id,
+                cleared.version,
+                &Patch {
+                    related_document_id: Some(Some(b.id)),
+                    related_revision_id: Some(Some(b_rev1)),
+                    relation: Some(Some("replaces".into())),
+                    ..Patch::default()
+                },
+            )
+            .await?);
+    }
     let a = documents.get(db, &scope, a.id).await?;
     let a = write!(db, app, scope, "core.document.update", |tx| documents
         .update(
@@ -844,11 +918,13 @@ async fn main() -> Result<()> {
             &Patch {
                 related_document_id: Some(Some(b.id)),
                 related_revision_id: Some(Some(b_rev1)),
-                relation: Some(Some("supersedes".into())),
                 ..Patch::default()
             },
         )
         .await?);
+    if a.relation.as_deref() != Some("supersedes") {
+        return Err("adding a related document did not default to supersedes".into());
+    }
     trail.start(db).await?;
     let merged_doc = write!(db, app, scope, "core.document.merge", |tx| documents
         .merge(
@@ -865,6 +941,14 @@ async fn main() -> Result<()> {
         )
         .await?);
     trail.finish(db, "merge", &[a.id, b.id, obs.id]).await?;
+    trail
+        .lineage(
+            db,
+            obs.id,
+            json!({"related_document_id":b.id,"related_revision_id":b_rev1,"relation":"replaces"}),
+            json!({"related_document_id":a.id,"related_revision_id":b_rev1,"relation":"replaces"}),
+        )
+        .await?;
     let obs_after_merge = documents.get(db, &scope, obs.id).await?;
     if merged_doc.survivor.related_document_id.is_some()
         || merged_doc.survivor.related_revision_id.is_some()
@@ -1078,6 +1162,16 @@ async fn main() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         trail.finish(db, action, &audited_ids).await?;
+        if id == copy.id {
+            trail
+                .lineage(
+                    db,
+                    obs.id,
+                    json!({"related_document_id":copy.id,"related_revision_id":copy_rev1,"relation":"supersedes"}),
+                    json!({"related_document_id":null,"related_revision_id":null,"relation":null}),
+                )
+                .await?;
+        }
     }
     let obs_after_del = documents.get(db, &scope, obs.id).await?;
     if obs_after_del.related_document_id.is_some()

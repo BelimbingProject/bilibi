@@ -669,6 +669,13 @@ impl Store<'_> {
             .await?;
         let tenant = scope.tenant();
         let source_ids: Vec<i64> = check.sources.iter().map(|d| d.id).collect();
+        tx.sql()
+            .query(
+                "SELECT id FROM core_documents WHERE tenant_id=$1 AND related_document_id = ANY($2) ORDER BY id FOR UPDATE",
+                &[&tenant, &source_ids],
+            )
+            .await
+            .map_err(Error::from)?;
         // Only active accounts keep their grants; the rest go with the source.
         let grantees: Vec<i64> = tx
             .sql()
@@ -874,7 +881,7 @@ impl Store<'_> {
                         // Keep incoming document lineage pointed at the survivor.
                         // A survivor that pointed at this source cannot point to itself.
                         for row in sql.query(
-                            &format!("SELECT {COLUMNS} FROM core_documents d WHERE d.tenant_id=$1 AND d.related_document_id=$2 FOR UPDATE"),
+                            &format!("SELECT {COLUMNS} FROM core_documents d WHERE d.tenant_id=$1 AND d.related_document_id=$2"),
                             &[&tenant, &source.id],
                         ).await? {
                             let old = store::from_row(&row)?;

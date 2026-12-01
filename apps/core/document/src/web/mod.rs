@@ -28,7 +28,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     download::{Download, DownloadFuture, DownloadRequest, FileBody},
     page::*,
-    Html,
+    Choice, Html,
 };
 use jiff::{civil::Date, Timestamp};
 use serde_json::Value;
@@ -88,6 +88,31 @@ impl Pages {
             display: self.display.clone(),
             locales: self.locales.clone(),
         }
+    }
+    async fn related_revision_choices(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        document: i64,
+    ) -> Result<Option<Vec<Choice>>> {
+        let revisions = match self.documents.revisions(db, scope, document).await {
+            Ok(revisions) => revisions,
+            Err(Error::NotFound | Error::Forbidden) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(Some(
+            revisions
+                .into_iter()
+                .map(|revision| {
+                    let number = revision.revision;
+                    let label = match revision.label {
+                        Some(label) => format!("Revision {number} — {label}"),
+                        None => format!("Revision {number}"),
+                    };
+                    Choice::new(label, revision.id.to_string())
+                })
+                .collect(),
+        ))
     }
     fn call<'a>(
         &self,

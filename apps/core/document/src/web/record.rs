@@ -169,23 +169,6 @@ impl Detail {
         } else {
             json!(submitted)
         };
-        if field == "related_document_id" {
-            let current = self.pages.documents.get(db, scope, self.id).await?;
-            if submitted.trim().is_empty()
-                || submitted.trim().parse::<i64>().ok() != current.related_document_id
-            {
-                patch["related_revision_id"] = Value::Null;
-            }
-            patch["relation"] = if submitted.trim().is_empty() {
-                json!("")
-            } else {
-                json!(current.relation.as_deref().unwrap_or("supersedes"))
-            };
-        }
-        if field == "relation" && submitted.trim().is_empty() {
-            patch["related_document_id"] = Value::Null;
-            patch["related_revision_id"] = Value::Null;
-        }
         let status = match self
             .pages
             .submit(
@@ -1318,14 +1301,10 @@ impl Detail {
             .related_document_id
             .map(|id| id.to_string())
             .unwrap_or_default();
-        let related_visible = if let Some(id) = d.related_document_id {
-            match pages.documents.get(db, scope, id).await {
-                Ok(_) => true,
-                Err(Error::NotFound | Error::Forbidden) => false,
-                Err(error) => return Err(error),
-            }
+        let revisions = if let Some(id) = d.related_document_id {
+            pages.related_revision_choices(db, scope, id).await?
         } else {
-            false
+            None
         };
         let mut related = render(InlineEdit {
             field: self
@@ -1333,51 +1312,33 @@ impl Detail {
                 .allow_empty()
                 .input_type("number"),
         })?;
-        if related_visible {
+        if let (Some(id), Some(_)) = (d.related_document_id, &revisions) {
             related.push(&render(ActionLink {
                 id: "document-related-document-link",
-                href: &super::path(d.related_document_id.unwrap_or_default()),
+                href: &super::path(id),
                 body: Html::text("Open"),
                 ..ActionLink::default()
             })?);
         }
         items.push(("Related document", "related-document", related));
-        let rev_choices = if related_visible {
-            if let Some(id) = d.related_document_id {
-                pages
-                    .documents
-                    .revisions(db, scope, id)
-                    .await?
-                    .into_iter()
-                    .map(|r| {
-                        Choice::new(
-                            format!(
-                                "Revision {}{}",
-                                r.revision,
-                                r.label
-                                    .as_ref()
-                                    .map(|l| format!(" — {l}"))
-                                    .unwrap_or_default()
-                            ),
-                            r.id.to_string(),
-                        )
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
-        let related_rev_id = d
-            .related_revision_id
-            .map(|id| id.to_string())
-            .unwrap_or_default();
-        let related_rev_label = rev_choices
+        let related_visible = revisions.is_some();
+        let rev_choices = revisions.unwrap_or_default();
+        let selected_revision = d.related_revision_id.map(|id| id.to_string());
+        let selected = rev_choices
             .iter()
-            .find(|c| c.value == related_rev_id)
-            .map(|c| c.label.clone())
-            .unwrap_or_else(|| related_rev_id.clone());
+            .find(|choice| Some(choice.value.as_str()) == selected_revision.as_deref())
+            .cloned();
+        let current = selected.as_ref().map_or(
+            (
+                "",
+                if selected_revision.is_some() {
+                    "Unavailable"
+                } else {
+                    ""
+                },
+            ),
+            |choice| (choice.value.as_str(), choice.label.as_str()),
+        );
         items.push((
             "Related revision",
             "related-revision",
@@ -1385,7 +1346,7 @@ impl Detail {
                 words,
                 d,
                 "related_revision_id",
-                (&related_rev_id, &related_rev_label),
+                current,
                 rev_choices,
                 editable && related_visible,
             )?,

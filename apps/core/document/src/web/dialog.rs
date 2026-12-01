@@ -445,6 +445,15 @@ impl NewDocument {
         Source::parse(self.state.value("source")).unwrap_or_default()
     }
 
+    fn related_document_id(&self) -> Option<i64> {
+        self.state
+            .value("related_document_id")
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+    }
+
     /// The dialog's own events; `false` for an event it does not own.
     pub async fn event(
         &mut self,
@@ -456,7 +465,13 @@ impl NewDocument {
         uploads: &mut Uploads,
     ) -> Result<bool> {
         match name {
-            "document_change" => self.read(db, pages, scope, value).await?,
+            "document_change" => {
+                let previous = self.related_document_id();
+                self.read(db, pages, scope, value).await?;
+                if self.related_document_id() != previous {
+                    self.state.values.remove("related_revision_id");
+                }
+            }
             "upload" => self.state.receive(db, pages, scope, uploads).await?,
             "pick_related" => {
                 let (kind, id) = value["record"]
@@ -566,29 +581,17 @@ impl NewDocument {
             "status",
             "sync_id",
             "revision_label",
+            "relation",
         ] {
             put(key);
         }
-        if !self.state.value("related_document_id").trim().is_empty() {
-            if let Ok(id) = self
-                .state
-                .value("related_document_id")
-                .trim()
-                .parse::<i64>()
-            {
-                input["related_document_id"] = json!(id);
-            }
-            if !self.state.value("related_revision_id").trim().is_empty() {
-                if let Ok(rev) = self
-                    .state
-                    .value("related_revision_id")
-                    .trim()
+        for key in ["related_document_id", "related_revision_id"] {
+            let value = self.state.value(key).trim();
+            if !value.is_empty() {
+                input[key] = value
                     .parse::<i64>()
-                {
-                    input["related_revision_id"] = json!(rev);
-                }
+                    .map_or_else(|_| json!(value), |id| json!(id));
             }
-            input["relation"] = json!(self.state.value("relation"));
         }
         match self.source() {
             Source::Internal => {
@@ -623,31 +626,6 @@ impl NewDocument {
                 .insert("file".into(), vec!["needs to be uploaded first".into()]);
             return Ok(None);
         }
-        let related = self.state.value("related_document_id").trim();
-        if !related.is_empty() && related.parse::<i64>().ok().is_none_or(|id| id <= 0) {
-            self.state.errors.insert(
-                "related_document_id".into(),
-                vec!["needs a positive document ID".into()],
-            );
-            return Ok(None);
-        }
-        let related_rev = self.state.value("related_revision_id").trim();
-        if !related_rev.is_empty() {
-            if related_rev.parse::<i64>().ok().is_none_or(|id| id <= 0) {
-                self.state.errors.insert(
-                    "related_revision_id".into(),
-                    vec!["needs a positive revision ID".into()],
-                );
-                return Ok(None);
-            }
-            if related.is_empty() {
-                self.state.errors.insert(
-                    "related_revision_id".into(),
-                    vec!["needs a related document".into()],
-                );
-                return Ok(None);
-            }
-        }
         let call = pages.call(scope, credential, "create", "core.document.create");
         match pages.contracts.submit(db, &call, self.input()).await {
             Ok(result) => Ok(result["result"]["id"].as_i64()),
@@ -659,17 +637,36 @@ impl NewDocument {
         }
     }
 
-    pub fn render(
+    pub async fn render(
         &self,
+        db: &Db,
         pages: &Pages,
+        scope: &Scope,
         uploads: &Uploads,
         words: (&bilibi_grid::RecordWords, &bilibi_grid::RecordWords),
-        prefix: &str,
-        cancel_event: &str,
         framed: bool,
     ) -> Result<Html> {
+        let prefix = "documents-new";
+        let cancel_event = "close_modal";
         let (words, revision_words) = words;
         let state = &self.state;
+        let revision_options = match self.related_document_id() {
+            Some(id) => pages.related_revision_choices(db, scope, id).await?,
+            None => None,
+        };
+        let revision = state.field(
+            words,
+            "documents",
+            prefix,
+            "related_revision_id",
+            "Related revision",
+        );
+        let revision = match revision_options {
+            Some(options) => select(revision, options, "None"),
+            None => select(revision, Vec::new(), "None")
+                .disabled()
+                .hint("Enter a related document you can view."),
+        };
         let mut body = state.feedback(words, revision_words, prefix)?;
         let mut fields = vec![select(
             state.field(words, "documents", prefix, "source", "Source"),
@@ -733,16 +730,7 @@ impl NewDocument {
                 )
                 .kind(InputKind::Number)
                 .hint("Optional document you can view."),
-            state
-                .field(
-                    words,
-                    "documents",
-                    prefix,
-                    "related_revision_id",
-                    "Related revision ID",
-                )
-                .kind(InputKind::Number)
-                .hint("Optional revision ID of the related document."),
+            revision,
             select(
                 state.field(words, "documents", prefix, "relation", "Relation"),
                 choices(&[

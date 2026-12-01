@@ -892,6 +892,18 @@ pub(crate) async fn finalize_document_delete(
             changes.push(Change { kind: crate::ACCESS_RECORD.into(), id: row.get(0), old: json!({"document_id":document,"user_id":row.get::<_,i64>(1),"view":row.get::<_,bool>(2),"download":row.get::<_,bool>(3),"manage":row.get::<_,bool>(4),"share":row.get::<_,bool>(5)}), new: json!({}) });
         }
         changes.extend(crate::customer::remove_all(sql, tenant, document).await?);
+        for row in sql.query(
+            &format!("SELECT {} FROM core_documents d WHERE d.tenant_id=$1 AND d.related_document_id=$2 ORDER BY d.id FOR UPDATE", crate::store::COLUMNS),
+            &[&tenant, &document],
+        ).await? {
+            let old = crate::store::from_row(&row)?;
+            let row = sql.query_one(
+                &format!("UPDATE core_documents d SET related_document_id=NULL,related_revision_id=NULL,relation=NULL,version=d.version+1,updated_at=now() WHERE d.tenant_id=$1 AND d.id=$2 RETURNING {}", crate::store::COLUMNS),
+                &[&tenant, &old.id],
+            ).await?;
+            let new = crate::store::from_row(&row)?;
+            changes.push(Change { kind: crate::RECORD.into(), id: old.id, old: crate::store::audit_values(&old), new: crate::store::audit_values(&new) });
+        }
         let file_ids: Vec<i64> = sql.query(
             "SELECT file_id FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2 AND file_id IS NOT NULL",
             &[&tenant, &document],
@@ -908,18 +920,6 @@ pub(crate) async fn finalize_document_delete(
             &[&tenant, &file_ids],
         ).await?.iter().map(from_row) {
             changes.push(Change { kind: FILE_RECORD.into(), id: row.id, old: audit_values(&row), new: json!({}) });
-        }
-        for row in sql.query(
-            &format!("SELECT {} FROM core_documents d WHERE d.tenant_id=$1 AND d.related_document_id=$2 FOR UPDATE", crate::store::COLUMNS),
-            &[&tenant, &document],
-        ).await? {
-            let old = crate::store::from_row(&row)?;
-            let row = sql.query_one(
-                &format!("UPDATE core_documents d SET related_document_id=NULL,related_revision_id=NULL,relation=NULL,version=d.version+1,updated_at=now() WHERE d.tenant_id=$1 AND d.id=$2 RETURNING {}", crate::store::COLUMNS),
-                &[&tenant, &old.id],
-            ).await?;
-            let new = crate::store::from_row(&row)?;
-            changes.push(Change { kind: crate::RECORD.into(), id: old.id, old: crate::store::audit_values(&old), new: crate::store::audit_values(&new) });
         }
         sql.execute("DELETE FROM core_documents WHERE tenant_id=$1 AND id=$2", &[&tenant, &document]).await?;
         changes.push(Change { kind: crate::RECORD.into(), id: document, old: json!({"name":row.get::<_,String>(0),"version":row.get::<_,i64>(1),"deleting":true}), new: json!({}) });

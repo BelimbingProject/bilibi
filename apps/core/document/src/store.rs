@@ -1139,17 +1139,12 @@ impl Store<'_> {
                     ));
                 } else {
                     let doc_changed = before.is_none_or(|d| d.related_document_id != Some(target));
-                    let rev_changed = values.related_revision_id.is_some()
-                        && before.is_none_or(|d| {
-                            d.related_document_id != Some(target)
-                                || d.related_revision_id != values.related_revision_id
-                        });
+                    let rev_changed =
+                        before.and_then(|d| d.related_revision_id) != values.related_revision_id;
                     if doc_changed || rev_changed {
                         match self.get(on.client(), scope, target).await {
                             Ok(_) => {
-                                if let (true, Some(rev_id)) =
-                                    (rev_changed, values.related_revision_id)
-                                {
+                                if let Some(rev_id) = values.related_revision_id {
                                     let exists = if rev_id > 0 {
                                         on.client()
                                             .query_opt(
@@ -1546,6 +1541,23 @@ impl Store<'_> {
         let stored = self
             .check_custom(on, scope, &patch.custom, &before.custom)
             .await;
+        let relation = patch
+            .relation
+            .as_ref()
+            .map(|value| model::text(&mut errors, "relation", value.as_deref(), 10));
+        let clears_relation = relation == Some(None);
+        let related_document_id = patch.related_document_id.unwrap_or(if clears_relation {
+            None
+        } else {
+            before.related_document_id
+        });
+        let related_revision_id = patch.related_revision_id.unwrap_or(
+            if !clears_relation && related_document_id == before.related_document_id {
+                before.related_revision_id
+            } else {
+                None
+            },
+        );
         let values = Values {
             name,
             publish_date: patch.publish_date.unwrap_or(before.publish_date),
@@ -1562,25 +1574,16 @@ impl Store<'_> {
                 None => before.sync_id.clone(),
                 Some(v) => model::text(&mut errors, "sync_id", v.as_deref(), model::SYNC_ID_MAX),
             },
-            related_document_id: patch
-                .related_document_id
-                .unwrap_or(before.related_document_id),
-            related_revision_id: {
-                let target = patch
-                    .related_document_id
-                    .unwrap_or(before.related_document_id);
-                if target != before.related_document_id && patch.related_revision_id.is_none() {
-                    None
-                } else {
-                    patch
-                        .related_revision_id
-                        .unwrap_or(before.related_revision_id)
-                }
-            },
-            relation: match &patch.relation {
-                None => before.relation.clone(),
-                Some(v) => model::text(&mut errors, "relation", v.as_deref(), 10),
-            },
+            related_document_id,
+            related_revision_id,
+            relation: relation.unwrap_or_else(|| {
+                related_document_id.map(|_| {
+                    before
+                        .relation
+                        .clone()
+                        .unwrap_or_else(|| "supersedes".into())
+                })
+            }),
         };
         if let Err(WriteError::Invalid(mut refused)) = stored {
             errors.append(&mut refused);
