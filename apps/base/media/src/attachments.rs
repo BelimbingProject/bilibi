@@ -7,9 +7,9 @@
 //! registered `SubjectOwner` for the live subject and the matching
 //! `SubjectAction`, scoped to the caller's tenant, and a public id (ULID) from
 //! another tenant is simply absent. Filesystem and database work cannot share a
-//! rollback, so the calls that write or remove bytes take a plain connection;
-//! `submit_attachments`/`retain_drafts` only change rows and compose into the
-//! owner's own `MutationTransaction`.
+//! rollback, so attachment calls that touch bytes take `&mut Db` to own their
+//! transactions and release idle connections across I/O; `submit_attachments`,
+//! `retain_drafts` and `release_drafts` compose into `MutationTransaction`.
 use crate::{
     audit, release_if_idle, storage, upload, Error, FileStream, Media, NewAsset, Placement, Result,
     Rules, ScanState, Stored, StreamFile, SubjectAction, Upload,

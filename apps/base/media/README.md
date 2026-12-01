@@ -44,7 +44,7 @@ refuse with `MimeDetectionUnavailable` instead of trusting the client.
 - `put_public_raster_image` is the identity-image variant for company marks and account pictures: PNG, JPEG or WebP only, with the same byte inspection, size bound and signed delivery.
 - `put_derivative_bytes(db, scope, Derivative, Placement, bytes, metadata)` stores a derivative under an existing original with the type detected and bytes written off-connection, then locks and rechecks the parent inside the registering transaction.
 - `register_original` / `register_derivative` record bytes an authorized owner already placed, inside the owner's `MutationTransaction`; they touch no file.
-- Calls that write, read, stream or remove stored bytes take `db: &mut Db` on purpose: files and rows cannot share a rollback so Media owns its transactions, and Media releases any idle pooled connection across upload inspection, load-slot waits and disk I/O. Do not start a transaction you might roll back around a file write.
+- Asset and attachment calls that write, read, stream or remove stored bytes take `db: &mut Db` on purpose (erasure byte removal below still takes `&mut Client` per row-locked transaction): files and rows cannot share a rollback so Media owns its transactions, and Media releases any idle pooled connection across upload inspection, load-slot waits and disk I/O. Do not start a transaction you might roll back around a file write.
 - `delete_asset(db, scope, id)` commits the row deletions first (tree, children first), releases the idle checkout, then removes files off-connection. A file that cannot be removed reports `CleanupFailed`; the operator reconciles the disk. A legal hold (`base/privacy`) on any asset of the tree refuses it (`Held`).
 - A write whose registration fails removes the new file again, unless the failure was the commit itself: the server may have committed, so the file stays rather than leave a row naming a missing file.
 - When files and rows part anyway (a crash between them, `CleanupFailed`, a restored backup), list both sides with the host command below. It reads every mapped disk and every tenant and changes nothing; the operator removes or restores what it names.
@@ -216,7 +216,7 @@ or update path: the API refuses (`ImmutableAttachment`), a database trigger
 refuses raw writes, and the asset foreign key refuses removing the bytes.
 Audit records name the binding, never filename, key or bytes.
 
-`submit_attachments`, `retain_drafts` and `release_drafts` compose into the owner's business transaction, so a rollback undoes the binding. Everything that writes, reads, streams or removes bytes takes `&mut Db`, so Media owns its transactions and releases any idle pooled connection across disk I/O.
+`submit_attachments`, `retain_drafts` and `release_drafts` compose into the owner's business transaction, so a rollback undoes the binding. The other attachment calls above take `&mut Db`, so Media owns its transactions and releases any idle pooled connection across disk I/O.
 
 The Web host serves `GET /media/attachments/{public_id}` for a signed-in
 session only (no session redirects to `/login`; not found and wrong tenant are

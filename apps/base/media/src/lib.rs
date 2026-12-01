@@ -4,12 +4,12 @@
 //! workflow; it is not a browser endpoint. Read `README.md` before use.
 //!
 //! Bytes live on operator-mapped private disks and metadata in
-//! `base_media_assets`. Filesystem work and database work cannot share a
-//! rollback, so every writing call that touches bytes owns its transaction and
-//! takes a plain connection: the type system keeps callers from wrapping a file
-//! write in a transaction they might roll back. `register_*` only records
-//! metadata for bytes an owner already produced, and composes into the owner's
-//! `MutationTransaction`.
+//! `base_media_assets`. Filesystem and database work cannot share a rollback,
+//! so calls that write, read, stream or remove stored bytes take `&mut Db`:
+//! Media owns its transactions (preventing a rolled-back file write) and
+//! releases any idle pooled connection across disk I/O and load-slot waits.
+//! `register_*` only records metadata for bytes an owner already placed, and
+//! composes into the owner's `MutationTransaction`.
 mod agent;
 mod attachments;
 mod contributions;
