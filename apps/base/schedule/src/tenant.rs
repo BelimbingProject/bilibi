@@ -189,11 +189,13 @@ impl Schedule {
         if job_ids.len() != rows.len() {
             return Ok(true);
         }
-        if job_ids.is_empty() {
-            return Ok(false);
+        for batch in job_ids.chunks(1000) {
+            let states = bilibi_queue::states(client, tenant, batch).await?;
+            if states.iter().any(|job| !job.state.terminal()) {
+                return Ok(true);
+            }
         }
-        let states = bilibi_queue::states(client, tenant, &job_ids).await?;
-        Ok(states.iter().any(|job| !job.state.terminal()))
+        Ok(false)
     }
 
     /// A tenant administrator runs one each-tenant definition now inside a
