@@ -506,6 +506,17 @@ async fn main() -> Result<()> {
                 serde_json::to_string_pretty(&page.entries).map_err(|_| Error::Internal)?
             );
         }
+        "history-held" => {
+            // A read handler's shape: the door already holds the unit's one
+            // connection in a transaction, so the facade takes the transaction.
+            let client = db.get_mut().await?;
+            let tx = client.transaction().await?;
+            let page = engine
+                .history_in(&tx, &scope, "ReferenceRecord", id, None, 50)
+                .await?;
+            tx.commit().await?;
+            println!("held entries={}", page.entries.len());
+        }
         "attribution" => {
             let client = db.get().await?;
             let row = client.query_one(
