@@ -194,13 +194,20 @@ async fn main() -> AnyResult<()> {
         .services
         .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
 
-    // 1. Authz discovers contributed all-portal roles and excludes staff/grant-all roles.
-    let all_roles = grants.portal_roles();
+    // 1. Authz discovers reconciled contributed all-portal roles and excludes staff/grant-all roles.
+    let all_roles = {
+        let client = db.get().await?;
+        assert!(grants
+            .portal_roles(&**client, portal.scope())
+            .await
+            .is_err());
+        grants.portal_roles(&**client, &admin).await?
+    };
     assert!(all_roles.iter().any(|r| r.code == PORTAL_ROLE));
     assert!(all_roles.iter().any(|r| r.code == EXTRA_ROLE));
     assert!(!all_roles.iter().any(|r| r.code == "core_admin"));
     assert!(!all_roles.iter().any(|r| r.code == "tenant_owner"));
-    println!("ok   Grants::portal_roles returns only contributed all-portal non-grant-all roles");
+    println!("ok   Grants::portal_roles returns only reconciled contributed all-portal non-grant-all roles");
 
     // 2. Authz enforces audience rules on Grants::set_customer_portal_role_in.
     {
@@ -366,5 +373,41 @@ async fn main() -> AnyResult<()> {
         bilibi_authz::authorize_portal(&**client, &portal, PORTAL_ACCOUNT).await?;
     }
     println!("ok   extra portal role removed via contract; customer loses extra key and keeps base portal access");
+
+    // 7. Unreconciled extra portal roles are omitted from list and refused with field errors by preview and commit.
+    {
+        let client = db.get_mut().await?;
+        client
+            .execute(
+                "DELETE FROM roles WHERE tenant_id=1 AND code=$1",
+                &[&EXTRA_ROLE],
+            )
+            .await?;
+        assert!(!grants
+            .portal_roles(&**client, &admin)
+            .await?
+            .iter()
+            .any(|r| r.code == EXTRA_ROLE));
+        assert!(!access
+            .portal_roles(&**client, &admin)
+            .await?
+            .iter()
+            .any(|r| r.code == EXTRA_ROLE));
+        assert!(access
+            .preview_account_role(&**client, &admin, customer_user, EXTRA_ROLE, true)
+            .await?
+            .is_err());
+        let mut tx = boundary
+            .begin(
+                client,
+                admin.mutation_context("walkthrough.unreconciled_role"),
+            )
+            .await?;
+        assert!(access
+            .set_account_role_in(&mut tx, &admin, customer_user, EXTRA_ROLE, true)
+            .await?
+            .is_err());
+    }
+    println!("ok   unreconciled extra portal role is omitted from list and refused with field errors by preview and commit");
     Ok(())
 }

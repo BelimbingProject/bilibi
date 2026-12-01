@@ -454,11 +454,6 @@ impl PortalPage {
         let cross_tenant = self
             .linked_recovery
             .is_some_and(|(tenant, _)| tenant != scope.tenant());
-        let all_roles = self.pages.access.all_portal_roles();
-        let role_names: HashMap<&str, &str> = all_roles
-            .iter()
-            .map(|r| (r.code.as_str(), r.name.as_str()))
-            .collect();
         let account_roles = if cross_tenant || rows.is_empty() {
             BTreeMap::new()
         } else {
@@ -499,7 +494,7 @@ impl PortalPage {
                             .map_or("—", String::as_str),
                     ),
                 )
-                .slot("roles", role_badges(assigned, &role_names)?)
+                .slot("roles", role_badges(assigned)?)
                 .slot(
                     "access",
                     render(Badge {
@@ -1590,7 +1585,7 @@ impl PortalPage {
                 if role.is_empty() {
                     return Err(Error::Invalid);
                 }
-                let (event, contract, done) = role_event_spec(&self.pages.access, action, &role);
+                let (event, contract, done) = role_event_spec(action, &role);
                 match self.submit(db, scope, credential, event, contract, json!({"id": id, "role": role})).await {
                     Ok(Some(Ok(()))) => self.flash(StatusKind::Success, done),
                     Ok(Some(Err(_))) | Err(Error::NotFound) => self.flash(StatusKind::Error, "Nothing changed. The account or role may have changed already; reload to see it."),

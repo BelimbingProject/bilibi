@@ -24,31 +24,21 @@ pub struct AccountRoleChange {
 }
 
 impl PortalService {
-    /// Every contributed all-portal role defined in this composition, ordered
-    /// by code (includes `portal_customer`).
-    pub fn all_portal_roles(&self) -> Vec<PortalRoleInfo> {
-        self.grants.portal_roles()
-    }
-
-    /// Extra contributed all-portal roles beyond the base `portal_customer`
-    /// role, ordered by code.
-    pub fn extra_portal_roles(&self) -> Vec<PortalRoleInfo> {
-        self.grants
-            .portal_roles()
-            .into_iter()
-            .filter(|role| role.code != PORTAL_ROLE)
-            .collect()
-    }
-
-    /// Extra contributed all-portal roles staff may assign to customer
-    /// accounts: `VIEW`.
+    /// Extra contributed, reconciled all-portal roles staff may assign to
+    /// customer accounts in `scope.tenant()`: `VIEW`.
     pub async fn portal_roles(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Vec<PortalRoleInfo>> {
         authorize_key(client, scope, VIEW).await?;
-        Ok(self.extra_portal_roles())
+        Ok(self
+            .grants
+            .portal_roles(client, scope)
+            .await?
+            .into_iter()
+            .filter(|role| role.code != PORTAL_ROLE)
+            .collect())
     }
 
     /// Assigned contributed all-portal role codes for the given customer
@@ -65,21 +55,34 @@ impl PortalService {
             .await
     }
 
-    fn resolve_extra_role(&self, code: &str) -> Checked<PortalRoleInfo> {
+    async fn resolve_extra_role(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        code: &str,
+        assigned: bool,
+    ) -> Result<Checked<PortalRoleInfo>> {
         let code = code.trim();
         if code.is_empty() {
-            return Err(vec![field("role", "can't be blank")]);
+            return Ok(Err(vec![field("role", "can't be blank")]));
         }
         if code == PORTAL_ROLE {
-            return Err(vec![field(
+            return Ok(Err(vec![field(
                 "role",
                 "portal_customer is managed through portal access, not extra roles",
-            )]);
+            )]));
         }
-        self.extra_portal_roles()
-            .into_iter()
-            .find(|role| role.code == code)
-            .ok_or_else(|| vec![field("role", "must be a contributed extra portal role")])
+        match self
+            .grants
+            .portal_role(client, scope, code, assigned)
+            .await?
+        {
+            Some(role) => Ok(Ok(role)),
+            None => Ok(Err(vec![field(
+                "role",
+                "must be a reconciled contributed extra portal role",
+            )])),
+        }
     }
 
     /// Checks giving (`assigned == true`) or removing (`assigned == false`) an
@@ -94,7 +97,10 @@ impl PortalService {
         assigned: bool,
     ) -> Result<Checked<AccountRoleChange>> {
         authorize_key(client, scope, MANAGE).await?;
-        let role = match self.resolve_extra_role(code) {
+        let role = match self
+            .resolve_extra_role(client, scope, code, assigned)
+            .await?
+        {
             Ok(role) => role,
             Err(errors) => return Ok(Err(errors)),
         };
@@ -144,7 +150,10 @@ impl PortalService {
         assigned: bool,
     ) -> Result<Checked<AccountRoleChange>> {
         authorize_key(tx.sql(), scope, MANAGE).await?;
-        let role = match self.resolve_extra_role(code) {
+        let role = match self
+            .resolve_extra_role(tx.sql(), scope, code, assigned)
+            .await?
+        {
             Ok(role) => role,
             Err(errors) => return Ok(Err(errors)),
         };
@@ -171,9 +180,20 @@ impl PortalService {
                 },
             )]));
         }
-        self.grants
+        match self
+            .grants
             .set_customer_portal_role_in(tx, scope, user, &role.code, assigned)
-            .await?;
+            .await
+        {
+            Ok(_) => {}
+            Err(Error::Invalid) => {
+                return Ok(Err(vec![field(
+                    "role",
+                    "must be a reconciled contributed extra portal role",
+                )]));
+            }
+            Err(error) => return Err(error),
+        }
         let roles = self
             .grants
             .customer_portal_roles(tx.sql(), scope, &[user])

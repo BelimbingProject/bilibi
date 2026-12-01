@@ -5,7 +5,6 @@ use askama::Template;
 use bilibi_authz::grants::PortalRoleInfo;
 use bilibi_database::{Error, Result};
 use bilibi_ui::{Badge, BadgeKind, BuiltinColumn, FlashMap, Html, Toggle};
-use std::collections::HashMap;
 
 pub(crate) fn request_builtins() -> Vec<BuiltinColumn> {
     let column = |field: bilibi_ui::RecordField| field.builtin().expect("request column");
@@ -79,8 +78,15 @@ pub(crate) fn optional_id<T>(
     }
 }
 
+fn role_display_name(code: &str) -> &str {
+    bilibi_authz::vocabulary()
+        .ok()
+        .and_then(|v| v.roles.get(code))
+        .map_or(code, |role| role.definition.name)
+}
+
 /// Renders the Roles cell badges for one customer account row.
-pub(crate) fn role_badges(assigned: &[String], names: &HashMap<&str, &str>) -> Result<Html> {
+pub(crate) fn role_badges(assigned: &[String]) -> Result<Html> {
     if assigned.is_empty() {
         return Ok(Html::text("—"));
     }
@@ -89,7 +95,7 @@ pub(crate) fn role_badges(assigned: &[String], names: &HashMap<&str, &str>) -> R
         if idx > 0 {
             cell.push(&Html::text(" "));
         }
-        let label = names.get(code.as_str()).copied().unwrap_or(code.as_str());
+        let label = role_display_name(code.as_str());
         let badge = Html::render(&Badge {
             kind: BadgeKind::Neutral,
             dot: false,
@@ -138,21 +144,29 @@ pub(crate) async fn load_modal(
         *roles_account = None;
         return Ok(Html::EMPTY);
     };
-    let all_roles = access.all_portal_roles();
+    let mut extra_roles = access.portal_roles(&**client, scope).await?;
     let assigned = access
         .account_roles(&**client, scope, &[account_id])
         .await?
         .remove(&account_id)
         .unwrap_or_default();
-    render_modal(flash, &account, &all_roles, &assigned)
+    for code in &assigned {
+        if code != PORTAL_ROLE && !extra_roles.iter().any(|role| role.code == *code) {
+            if let Some(role) = access
+                .grants
+                .portal_role(&**client, scope, code, false)
+                .await?
+            {
+                extra_roles.push(role);
+            }
+        }
+    }
+    extra_roles.sort_by(|a, b| a.code.cmp(&b.code));
+    render_modal(flash, &account, &extra_roles, &assigned)
 }
 
 /// Resolves event metadata and display label for a portal role toggle event.
-pub(crate) fn role_event_spec(
-    access: &crate::facade::PortalService,
-    action: &str,
-    role: &str,
-) -> (&'static str, &'static str, String) {
+pub(crate) fn role_event_spec(action: &str, role: &str) -> (&'static str, &'static str, String) {
     let (event, contract, verb) = if action == "grant_portal_role" {
         (
             "grant_portal_role",
@@ -166,11 +180,7 @@ pub(crate) fn role_event_spec(
             "Removed",
         )
     };
-    let label = access
-        .extra_portal_roles()
-        .into_iter()
-        .find(|item| item.code == role)
-        .map_or_else(|| role.to_owned(), |item| item.name);
+    let label = role_display_name(role);
     (event, contract, format!("{verb} {label}."))
 }
 
@@ -188,16 +198,19 @@ pub(crate) fn contract_error(error: bilibi_agent_api::Error) -> Error {
 pub(crate) fn render_modal(
     flash: FlashMap<'_>,
     account: &bilibi_user::CustomerAccount,
-    all_roles: &[PortalRoleInfo],
+    available_extra: &[PortalRoleInfo],
     assigned: &[String],
 ) -> Result<Html> {
-    let base_name = all_roles
-        .iter()
-        .find(|role| role.code == PORTAL_ROLE)
-        .map_or("Portal customer", |role| role.name.as_str());
+    let base_name = bilibi_authz::vocabulary()
+        .ok()
+        .and_then(|v| v.roles.get(PORTAL_ROLE))
+        .map_or("Portal customer", |role| role.definition.name);
     let has_base = assigned.iter().any(|code| code == PORTAL_ROLE);
     let mut extra_roles = Vec::new();
-    for role in all_roles.iter().filter(|role| role.code != PORTAL_ROLE) {
+    for role in available_extra
+        .iter()
+        .filter(|role| role.code != PORTAL_ROLE)
+    {
         let on = assigned.iter().any(|code| code == &role.code);
         let toggle_id = format!("customer-role-toggle-{}", role.code);
         let toggle = Html::render(&Toggle {
