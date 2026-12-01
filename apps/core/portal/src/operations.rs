@@ -32,6 +32,9 @@ pub const REVOKE: &str = "core.portal.invitation.revoke";
 pub const ACCOUNTS: &str = "core.portal.account.list";
 pub const ACCOUNT_REVOKE: &str = "core.portal.account.revoke";
 pub const ACCOUNT_RESTORE: &str = "core.portal.account.restore";
+pub const ROLES: &str = "core.portal.role.list";
+pub const ACCOUNT_ROLE_GRANT: &str = "core.portal.account.role.grant";
+pub const ACCOUNT_ROLE_REVOKE: &str = "core.portal.account.role.revoke";
 pub const REGISTRATIONS: &str = "core.portal.registration.list";
 pub const APPROVE: &str = "core.portal.registration.approve";
 pub const REJECT: &str = "core.portal.registration.reject";
@@ -103,11 +106,19 @@ fn id(input: &Value) -> bilibi_agent_api::Result<i64> {
         .filter(|id| *id > 0)
         .ok_or(Error::Invalid.into())
 }
+fn role_code(input: &Value) -> bilibi_agent_api::Result<String> {
+    let code = bilibi_agent_api::text_field(input, "role");
+    if code.trim().is_empty() || code.len() > 200 {
+        return Err(Error::Invalid.into());
+    }
+    Ok(code)
+}
 
 enum Read {
     Site,
     List,
     Accounts,
+    Roles,
     Registrations,
 }
 impl ReadHandler for Read {
@@ -154,15 +165,27 @@ impl ReadHandler for Read {
                         .accounts(client, scope, page, size)
                         .await
                         .map_err(found)?;
+                    let ids: Vec<i64> = entries.iter().map(|account| account.id).collect();
+                    let roles = access
+                        .account_roles(client, scope, &ids)
+                        .await
+                        .map_err(found)?;
                     Ok(Output::Page(Page {
                         entries: Data::Json(json!(entries
                             .iter()
-                            .map(account_json)
+                            .map(|account| account_with_roles_json(
+                                account,
+                                roles.get(&account.id).map(Vec::as_slice).unwrap_or(&[])
+                            ))
                             .collect::<Vec<_>>())),
                         page: page as u64,
                         page_size: size as u64,
                         total: total as u64,
                     }))
+                }
+                Self::Roles => {
+                    let items = access.portal_roles(client, scope).await.map_err(found)?;
+                    Ok(Output::Data(Data::Json(json!({ "items": items }))))
                 }
                 Self::List => {
                     let page = input["page"].as_i64().unwrap_or(1).max(1);
@@ -192,6 +215,8 @@ enum Write {
     Revoke,
     /// Revoke (`false`) or restore (`true`) a customer's portal access.
     Access(bool),
+    /// Give (`true`) or remove (`false`) an extra contributed portal role.
+    AccountRole(bool),
     Approve,
     Reject,
 }
@@ -262,6 +287,23 @@ impl Write {
                         format!("Revoke portal access for {} <{}>; their portal sessions end now", account.name, account.email)
                     },
                     "before": account_json(&account),
+                })
+            }
+            Self::AccountRole(assigned) => {
+                let role = role_code(input)?;
+                let change = checked(
+                    access
+                        .preview_account_role(client, scope, id(input)?, &role, *assigned)
+                        .await
+                        .map_err(found)?,
+                )?;
+                json!({
+                    "summary": if *assigned {
+                        format!("Give portal role {} ({}) to {} <{}>", change.role.name, change.role.code, change.account.name, change.account.email)
+                    } else {
+                        format!("Remove portal role {} ({}) from {} <{}>", change.role.name, change.role.code, change.account.name, change.account.email)
+                    },
+                    "after": account_with_roles_json(&change.account, &change.roles),
                 })
             }
             Self::Revoke => {
@@ -348,6 +390,16 @@ impl WriteHandler for Write {
                         .await
                         .map_err(found)?,
                 )?),
+                Self::AccountRole(assigned) => {
+                    let role = role_code(input)?;
+                    let change = checked(
+                        access
+                            .set_account_role_in(tx, scope, id(input)?, &role, *assigned)
+                            .await
+                            .map_err(found)?,
+                    )?;
+                    account_with_roles_json(&change.account, &change.roles)
+                }
                 Self::Revoke => checked(
                     access
                         .revoke_in(tx, scope, id(input)?)
@@ -387,6 +439,18 @@ fn revoke_schema() -> Value {
 fn account_json(account: &bilibi_user::CustomerAccount) -> Value {
     json!({"id": account.id, "name": account.name, "email": account.email, "person_id": account.person.get(), "company_id": account.organisation, "active": account.active})
 }
+fn account_with_roles_json(account: &bilibi_user::CustomerAccount, roles: &[String]) -> Value {
+    json!({"id": account.id, "name": account.name, "email": account.email, "person_id": account.person.get(), "company_id": account.organisation, "active": account.active, "roles": roles})
+}
+fn account_role_schema() -> Value {
+    json!({"type":"object","required":["id","role"],"properties":{
+        "id":{"type":"integer","minimum":1,"description":"The customer account's id, from core.portal.account.list."},
+        "role":{"type":"string","maxLength":200,"description":"Contributed extra portal role code from core.portal.role.list (not portal_customer)."}
+    }})
+}
+fn roles_output() -> Value {
+    json!({"type":"object","properties":{"items":{"type":"array","items":{"type":"object","description":"code, name and description of each contributed extra all-portal role."}}}})
+}
 fn approve_schema() -> Value {
     json!({"type":"object","required":["id","person_id"],"properties":{
         "id":{"type":"integer","minimum":1,"description":"The request's id, from core.portal.registration.list."},
@@ -404,7 +468,7 @@ fn account_schema() -> Value {
     json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1,"description":"The customer account's id, from core.portal.account.list."}}})
 }
 fn accounts_output() -> Value {
-    json!({"type":"array","items":{"type":"object","description":"id, name, email, person_id, company_id (null for a private customer) and active (false once access is revoked)."}})
+    json!({"type":"array","items":{"type":"object","description":"id, name, email, person_id, company_id (null for a private customer), active (false once access is revoked) and roles (assigned contributed portal role codes)."}})
 }
 fn site_output() -> Value {
     json!({"type":"object","description":"site: title and enabled (the public site's, set with base.public.site.set), registration, version and sign_in (the portal sign-in path), or null when the workspace has no public site."})
@@ -426,7 +490,10 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/portal.agent", Provena
         Operation { key: REGISTRATIONS, title: "List requests for a customer account", summary: "Requests people made on this tenant's portal, newest first. A request is confirmed by email before it waits for a decision.", keywords: &["portal", "customer", "registration", "request", "signup"], capability: VIEW, input: list_schema, output: registrations_output, handler: Handler::Read(&Read::Registrations), channels: Channels::Every, step_up: &[] },
         Operation { key: APPROVE, title: "Approve a request for a customer account", summary: "Approve a confirmed request: the customer is invited as the Person you choose (and through one of its affiliations for a business customer), with the request's name and confirmed address. Match or create the Person first.", keywords: &["portal", "customer", "registration", "request", "approve", "invite"], capability: MANAGE, input: approve_schema, output: record_output, handler: Handler::SafeWrite(&Write::Approve), channels: Channels::Every, step_up: &[] },
         Operation { key: REJECT, title: "Reject a request for a customer account", summary: "Reject a confirmed request. The person is not told, and may ask again.", keywords: &["portal", "customer", "registration", "request", "reject"], capability: MANAGE, input: reject_schema, output: record_output, handler: Handler::SafeWrite(&Write::Reject), channels: Channels::Every, step_up: &[] },
-        Operation { key: ACCOUNTS, title: "List customer accounts", summary: "This tenant's customer portal accounts, newest first, with whether each still has access.", keywords: &["portal", "customer", "account", "access"], capability: VIEW, input: list_schema, output: accounts_output, handler: Handler::Read(&Read::Accounts), channels: Channels::Every, step_up: &[] },
+        Operation { key: ACCOUNTS, title: "List customer accounts", summary: "This tenant's customer portal accounts, newest first, with whether each still has access and its assigned portal roles.", keywords: &["portal", "customer", "account", "access", "role"], capability: VIEW, input: list_schema, output: accounts_output, handler: Handler::Read(&Read::Accounts), channels: Channels::Every, step_up: &[] },
+        Operation { key: ROLES, title: "List extra portal roles", summary: "Contributed all-portal roles beyond portal_customer that staff may assign to a customer account.", keywords: &["portal", "customer", "role", "permission"], capability: VIEW, input: empty_schema, output: roles_output, handler: Handler::Read(&Read::Roles), channels: Channels::Every, step_up: &[] },
+        Operation { key: ACCOUNT_ROLE_GRANT, title: "Give a customer an extra portal role", summary: "Assign a contributed all-portal role beyond portal_customer to one customer account, audited as the acting staff member.", keywords: &["portal", "customer", "account", "role", "grant", "assign"], capability: MANAGE, input: account_role_schema, output: record_output, handler: Handler::SafeWrite(&Write::AccountRole(true)), channels: Channels::Every, step_up: &[] },
+        Operation { key: ACCOUNT_ROLE_REVOKE, title: "Remove an extra portal role from a customer", summary: "Remove a contributed all-portal role beyond portal_customer from one customer account, audited as the acting staff member.", keywords: &["portal", "customer", "account", "role", "revoke", "remove"], capability: MANAGE, input: account_role_schema, output: record_output, handler: Handler::SafeWrite(&Write::AccountRole(false)), channels: Channels::Every, step_up: &[] },
         Operation { key: ACCOUNT_REVOKE, title: "Revoke a customer's portal access", summary: "Suspend a customer account: it cannot sign in, and every portal session it holds ends at once. Restore it with core.portal.account.restore.", keywords: &["portal", "customer", "account", "revoke", "suspend", "access"], capability: MANAGE, input: account_schema, output: record_output, handler: Handler::SafeWrite(&Write::Access(false)), channels: Channels::Every, step_up: &[] },
         Operation { key: ACCOUNT_RESTORE, title: "Restore a customer's portal access", summary: "Let a revoked customer account sign in again. No session comes back; the customer signs in.", keywords: &["portal", "customer", "account", "restore", "access"], capability: MANAGE, input: account_schema, output: record_output, handler: Handler::SafeWrite(&Write::Access(true)), channels: Channels::Every, step_up: &[] },
         Operation { key: REVOKE, title: "Revoke a customer invitation", summary: "Stop a pending invitation's link from working. An account already made from an accepted invitation is not touched.", keywords: &["portal", "customer", "invitation", "revoke", "cancel"], capability: MANAGE, input: revoke_schema, output: record_output, handler: Handler::SafeWrite(&Write::Revoke), channels: Channels::Every, step_up: &[] },

@@ -1,0 +1,37 @@
+{#- Portal roles modal for one customer account (`src/roles_ui.rs`). Uses
+    shared `dialog::modal`, `ui::badge`, `ui::toggle` and `ui::button`. -#}
+{%- import "components.html" as ui -%}
+{%- import "dialog.html" as dialog -%}
+{% call dialog::modal(id="customer-roles-modal", title="Portal roles", cancel_event="close_roles", owns_flash=true, messages=flash, close_icon=true) %}
+<div class="mt-3 space-y-4">
+<div class="text-sm text-ink-muted">
+<p class="font-medium text-ink-strong">{{ account_name }}</p>
+<p>{{ account_email }}</p>
+</div>
+<div class="border-t border-line pt-3 flex items-center justify-between gap-3">
+<div class="min-w-0">
+<p class="text-sm font-medium text-ink-strong">{{ base_name }}</p>
+<p class="text-xs text-ink-muted">Included with active portal access.</p>
+</div>
+{% call ui::badge(kind=bilibi_ui::BadgeKind::Neutral) %}{% if has_base %}Assigned{% else %}Not assigned{% endif %}{% endcall %}
+</div>
+{% if extra_roles.is_empty() %}
+<p class="border-t border-line pt-3 text-sm text-ink-muted">No extra portal roles are available.</p>
+{% else %}
+<div class="border-t border-line pt-3 space-y-3">
+{% for role in extra_roles %}
+<div id="customer-role-row-{{ role.code }}" class="flex items-center justify-between gap-4">
+<div class="min-w-0">
+<p class="text-sm font-medium text-ink-strong">{{ role.name }}</p>
+{% if !role.description.is_empty() %}<p class="text-xs text-ink-muted">{{ role.description }}</p>{% endif %}
+</div>
+{{ role.toggle }}
+</div>
+{% endfor %}
+</div>
+{% endif %}
+<div class="flex items-center justify-end pt-2">
+{% call ui::button(button_type="button", event="close_roles", id="customer-roles-done") %}Done{% endcall %}
+</div>
+</div>
+{% endcall %}
