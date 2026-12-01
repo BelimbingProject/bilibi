@@ -7,6 +7,7 @@
 use crate::{facade::PortalService, ACCOUNT_PATH, PORTAL_ACCOUNT, TWO_FACTOR_PATH};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::contributions::{Access, Embed, EmbedContext, Viewer, EMBEDS};
+use bilibi_module_registry::RegistryError;
 use bilibi_tenancy::PortalScope;
 use bilibi_ui::{
     page::{
@@ -54,6 +55,15 @@ pub fn home_panels() -> bilibi_module_registry::Result<Arc<[HomePanel]>> {
         }
     }
     panels.sort_by(|a, b| a.embed.cmp(b.embed));
+    if panels.len() > PanelSpec::MAX_PER_PAGE {
+        let ids: Vec<_> = panels.iter().map(|panel| panel.embed).collect();
+        return Err(RegistryError::Contribution(format!(
+            "{HOME_SLOT} supports at most {} embeds, found {}: {}",
+            PanelSpec::MAX_PER_PAGE,
+            ids.len(),
+            ids.join(", ")
+        )));
+    }
     Ok(panels.into())
 }
 
@@ -85,7 +95,6 @@ impl Home {
             .map_or_else(|| scope.tenant_name.clone(), |site| site.title);
         let (capabilities, notice) = {
             let client = db.get().await?;
-            bilibi_authz::authorize_portal(&**client, portal, PORTAL_ACCOUNT).await?;
             let capabilities = bilibi_authz::effective_capabilities(&**client, scope).await?;
             let notice = self
                 .access

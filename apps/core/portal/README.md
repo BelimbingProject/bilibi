@@ -30,7 +30,8 @@ The walkthrough opens the staff page, saves and reopens the setup form, and veri
 The signed-in home page (`/portal`) is a live page that renders `core.portal.welcome_notice` through [Base Templates](../../base/templates/README.md#word-a-portal-notice) alongside contributed `portal.home` embeds. The customer's own company or tenant can choose the language and publish wording through the template operations. The text can name the portal and the customer's sign-in address. Administrators inspect, preview and restore published wording on **Administration → Customisations**.
 
 - **Portal home embeds:** Core Portal discovers `Embed` contributions with `EmbedContext::Portal` and `slot == "portal.home"`, sorted deterministically by contribution ID and filtered by each embed's `Access::Portal(...)` capability against the signed-in customer's `PortalScope`.
-- Admitted embeds mount as live panels inside `LivePanelStack` below the welcome card. Core Portal passes the anchor ID as `panel` in `PanelSpec.path`. The ID is `portal-home-panel-` followed by the lowercase SHA-256 hex digest of the exact contribution ID. Web reauthorizes every panel independently on mount, refresh and event, and leaves refused anchors empty.
+- Startup rejects a composition with more than 32 `portal.home` embeds, the [live page panel limit](../../../docs/live-pages.md#server-declared-panels-and-background-updates).
+- Admitted embeds mount as live panels inside `LivePanelStack` below the welcome card. Use the anchor ID supplied as `panel` in `PanelSpec.path` for the root element of the fragment. Web reauthorizes every panel independently on mount, refresh and event, and leaves refused anchors empty.
 - Domains populate `/portal` by contributing `portal.home` embeds (implementing `Page::mount` on their `PageService<PortalScope, Error>`) without replacing Core Portal's home route.
 
 ## Invitations

@@ -514,12 +514,34 @@ async fn http_get(port: u16, host: &str, path: &str, token: &str) -> Result<(u16
     Ok((status, body))
 }
 
+fn home_anchors(html: &str) -> Vec<&str> {
+    let mut anchors = Vec::new();
+    for slot in html.split("data-live-panel-slot").skip(1) {
+        let (_, inner) = slot.split_once('>').expect("panel slot opening tag");
+        let (id, _) = inner
+            .trim_start()
+            .strip_prefix("<div id=\"")
+            .and_then(|element| element.split_once('"'))
+            .expect("panel slot contains an anchor");
+        assert!(!id.is_empty() && id.len() <= 128, "invalid panel ID length");
+        assert!(
+            id.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)),
+            "invalid panel ID characters"
+        );
+        assert!(!anchors.contains(&id), "duplicate panel anchor {id}");
+        anchors.push(id);
+    }
+    anchors
+}
+
 async fn mount_portal_home(
     port: u16,
     host: &str,
     token: &str,
-    expected_fragments: usize,
-) -> Result<Vec<(String, String)>> {
+    expected: &[(&str, &str)],
+) -> Result<()> {
+    const REQUEST_ID: u64 = 1;
     let mut req = format!("ws://127.0.0.1:{port}/portal/live")
         .into_client_request()
         .map_err(|_| Error::Internal)?;
@@ -542,46 +564,66 @@ async fn mount_portal_home(
         .map_err(|_| Error::Internal)?;
     socket
         .send(Message::Text(
-            json!({"type": "mount", "request_id": 1, "path": "/portal", "params": {}})
+            json!({"type": "mount", "request_id": REQUEST_ID, "path": "/portal", "params": {}})
                 .to_string()
                 .into(),
         ))
         .await
         .map_err(|_| Error::Internal)?;
-    let (mut saw_page, mut fragments) = (false, Vec::new());
+    let (mut saw_page, mut fragments) = (false, 0);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        let wait = if saw_page && fragments.len() >= expected_fragments {
-            Duration::from_millis(200)
+    loop {
+        let wait_until = if saw_page && fragments == expected.len() {
+            deadline.min(tokio::time::Instant::now() + Duration::from_millis(200))
         } else {
-            Duration::from_secs(5)
+            deadline
         };
-        let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(wait, socket.next()).await
-        else {
-            if saw_page && fragments.len() >= expected_fragments {
-                break;
-            }
-            continue;
+        let text = match tokio::time::timeout_at(wait_until, socket.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => text,
+            Ok(Some(Ok(Message::Close(_))) | None) | Err(_) => break,
+            Ok(Some(Ok(_))) => continue,
+            Ok(Some(Err(_))) => return Err(Error::Internal),
         };
         let msg: Value = serde_json::from_str(&text).map_err(|_| Error::Internal)?;
         match msg.get("type").and_then(Value::as_str) {
-            Some("page") if msg["request_id"] == 1 => saw_page = true,
-            Some("fragment") => fragments.push((
-                msg.get("target")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                msg.get("html")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-            )),
+            Some("error") => panic!("portal mount failed: {msg}"),
+            Some("page") => {
+                assert!(!saw_page, "duplicate portal mount page");
+                assert_eq!(msg["request_id"].as_u64(), Some(REQUEST_ID));
+                assert_eq!(msg["target"], "app");
+                let html = msg["html"].as_str().expect("mount page HTML");
+                assert!(html.contains("id=\"portal-home-welcome\""));
+                let anchors = home_anchors(html);
+                assert!(
+                    anchors
+                        .iter()
+                        .copied()
+                        .eq(expected.iter().map(|entry| entry.0)),
+                    "unexpected mount page anchors: {anchors:?}"
+                );
+                saw_page = true;
+            }
+            Some("fragment") => {
+                assert!(saw_page, "fragment arrived before the mount page");
+                let &(target, text) = expected.get(fragments).expect("unexpected mount fragment");
+                assert_eq!(msg["request_id"].as_u64(), Some(REQUEST_ID));
+                assert_eq!(msg["target"], target);
+                let html = msg["html"].as_str().expect("mount fragment HTML");
+                let (opening_tag, _) = html.trim_start().split_once('>').expect("fragment root");
+                let root_id = format!("id=\"{target}\"");
+                assert!(opening_tag
+                    .split_ascii_whitespace()
+                    .any(|attr| attr == root_id));
+                assert!(html.contains(text), "wrong content for panel {target}");
+                fragments += 1;
+            }
             _ => {}
         }
     }
     let _ = socket.close(None).await;
     assert!(saw_page, "mount page reply arrived on /portal/live");
-    Ok(fragments)
+    assert_eq!(fragments, expected.len(), "missing portal mount fragments");
+    Ok(())
 }
 
 async fn grant_portal_role(db: &Db, customer_id: i64, code: &str) -> Result<()> {
@@ -676,10 +718,6 @@ async fn home_embeds() -> Result<std::process::ExitCode> {
         )
         .into_future(),
     );
-    let home_anchor =
-        "portal-home-panel-d79a47031be414d6ddb97d618133595ffbb2dce549de56790355134427e01d84";
-    let extra_anchor =
-        "portal-home-panel-24c3e7d4ab7cf3601f7d114f9d6e6ef13e4f3290ebefbf08f6007e5e60bdc4e6";
 
     // 1. Customer without embed capabilities sees only the welcome card.
     db.release();
@@ -688,8 +726,8 @@ async fn home_embeds() -> Result<std::process::ExitCode> {
     assert!(
         body.contains("data-live-socket=\"/portal/live\"") && body.contains("portal-home-welcome")
     );
-    assert!(!body.contains("id=\"portal-home-panel-"));
-    assert!(mount_portal_home(port, host, &token, 0).await?.is_empty());
+    assert!(home_anchors(&body).is_empty());
+    mount_portal_home(port, host, &token, &[]).await?;
     println!("ok   portal.home omits unauthorized embeds");
 
     // 2. Customer with reference.portal.view sees only the home panel.
@@ -697,27 +735,24 @@ async fn home_embeds() -> Result<std::process::ExitCode> {
     db.release();
     let (code, body) = http_get(port, host, "/portal", &token).await?;
     assert_eq!(code, 200);
-    assert!(body.contains(home_anchor) && !body.contains(extra_anchor));
-    let fragments = mount_portal_home(port, host, &token, 1).await?;
-    assert_eq!(fragments.len(), 1);
-    assert_eq!(fragments[0].0, home_anchor);
-    assert!(fragments[0].1.contains(&format!("id=\"{home_anchor}\"")));
-    assert!(fragments[0].1.contains("home: person 1, an individual"));
+    let [home_anchor] = home_anchors(&body)[..] else {
+        panic!("expected one authorized home anchor");
+    };
+    let home = (home_anchor, "home: person 1, an individual");
+    mount_portal_home(port, host, &token, &[home]).await?;
     println!("ok   portal.home mounts authorized embed live");
 
     // 3. Customer with both capabilities sees both panels in deterministic order.
     grant_portal_role(db, customer_id, "portal_reference_extra").await?;
     db.release();
-    let (code, body) = http_get(port, host, "/portal", &token).await?;
+    let (code, both_body) = http_get(port, host, "/portal", &token).await?;
     assert_eq!(code, 200);
-    assert!(body.find(extra_anchor).expect("extra") < body.find(home_anchor).expect("home"));
-    let fragments = mount_portal_home(port, host, &token, 2).await?;
-    assert_eq!(fragments.len(), 2);
-    assert_eq!(fragments[0].0, extra_anchor);
-    assert!(fragments[0].1.contains(&format!("id=\"{extra_anchor}\"")));
-    assert!(fragments[0].1.contains("extra: person 1, an individual"));
-    assert_eq!(fragments[1].0, home_anchor);
-    assert!(fragments[1].1.contains("home: person 1, an individual"));
+    let [extra_anchor, second_anchor] = home_anchors(&both_body)[..] else {
+        panic!("expected two distinct authorized home anchors");
+    };
+    assert_eq!(second_anchor, home_anchor);
+    let extra = (extra_anchor, "extra: person 1, an individual");
+    mount_portal_home(port, host, &token, &[extra, home]).await?;
     println!("ok   portal.home orders multiple embeds deterministically");
 
     server.abort();
