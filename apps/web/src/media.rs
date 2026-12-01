@@ -39,19 +39,29 @@ pub async fn stream(
     };
     let result = async {
         // The public site streams one image: its own logo.
-        if app.site == crate::Site::Public {
+        let public_site = if app.site == crate::Site::Public {
             let site = app.public_scope().map_err(|_| Error::NotFound)?;
             if !app.public.logo_matches(db, &site, id).await? {
                 return Err(Error::NotFound);
             }
-        }
+            Some(site)
+        } else {
+            None
+        };
         let media = app
             .services
             .get::<Media>("base/media.store")
             .map_err(|_| Error::StorageUnavailable)?;
-        media
+        let file = media
             .open_signed_asset(db, id, query.get("token").map_or("", String::as_str))
-            .await
+            .await?;
+        if let Some(site) = public_site {
+            if !app.public.logo_matches(db, &site, id).await? {
+                return Err(Error::NotFound);
+            }
+            db.release();
+        }
+        Ok(file)
     }
     .await;
     match result {

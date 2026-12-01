@@ -742,6 +742,7 @@ impl Media {
     ) -> Result<Asset> {
         storage::write(roots, place.disk, place.key, bytes).await?;
         let mut committing = false;
+        let mut tx_clean = true;
         let result = async {
             let action = if derivative_of.is_some() {
                 "media.derive"
@@ -753,6 +754,7 @@ impl Media {
                 .boundary
                 .begin(client, scope.mutation_context(action))
                 .await?;
+            tx_clean = false;
             let step = match derivative_of {
                 None => self.register_original(&mut tx, scope, place, new).await,
                 Some(of) => {
@@ -764,16 +766,23 @@ impl Media {
                 Ok(asset) => {
                     committing = true;
                     tx.commit().await?;
+                    tx_clean = true;
                     Ok(asset)
                 }
                 Err(error) => {
-                    let _ = tx.rollback().await;
+                    if tx.rollback().await.is_ok() {
+                        tx_clean = true;
+                    }
                     Err(error)
                 }
             }
         }
         .await;
-        release_if_idle(db);
+        if tx_clean {
+            release_if_idle(db);
+        } else {
+            db.discard();
+        }
         // A failed commit may still have committed on the server: keep the
         // bytes, so a row never names a missing file (an orphan file is the
         // smaller fault).
@@ -788,15 +797,33 @@ impl Media {
     /// `CleanupFailed` and needs operator reconciliation. A legal hold on any
     /// asset of the tree refuses it (`Held`).
     pub async fn delete_asset(&self, db: &mut Db, scope: &Scope, id: i64) -> Result<()> {
-        let deleted = {
+        let mut clean = true;
+        let deleted = async {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-            let (holds, mut hold_guard) = RecordHolds::acquire(client, scope.tenant()).await?;
-            let client = hold_guard.client();
-            let deleted = self.delete_tree(client, scope, id, &holds).await;
-            hold_guard.release().await?;
+            let (holds, mut hold_guard) = match RecordHolds::acquire(client, scope.tenant()).await {
+                Ok(acquired) => acquired,
+                Err(error) => {
+                    clean = false;
+                    return Err(error.into());
+                }
+            };
+            let deleted = self
+                .delete_tree(hold_guard.client(), scope, id, &holds, &mut clean)
+                .await;
+            if clean {
+                if let Err(error) = hold_guard.release().await {
+                    clean = false;
+                    return Err(error.into());
+                }
+            }
             deleted
-        };
-        release_if_idle(db);
+        }
+        .await;
+        if clean {
+            release_if_idle(db);
+        } else {
+            db.discard();
+        }
         let (roots, files) = deleted?;
         let mut failed = false;
         for (disk, key) in files.iter().rev() {
@@ -813,66 +840,84 @@ impl Media {
         scope: &Scope,
         id: i64,
         holds: &RecordHolds,
+        clean: &mut bool,
     ) -> Result<(Value, Vec<(String, String)>)> {
         let mut tx = self
             .boundary
             .begin(client, scope.mutation_context("media.delete"))
             .await?;
-        let root = tx
-            .sql()
-            .query_opt(
-                &format!("SELECT {COLUMNS} FROM base_media_assets WHERE id=$1 AND tenant_id=$2 FOR UPDATE"),
-                &[&id, &scope.tenant()],
-            )
-            .await?
-            .map(|row| stored(&row))
-            .ok_or(Error::NotFound)?;
-        if self.private_tree(tx.sql(), id).await? {
-            return Err(Error::PrivateAsset);
-        }
-        // Lock each level before discovering its children, like a derivative insert.
-        let mut tree = vec![root];
-        let mut frontier = vec![id];
-        for depth in 0.. {
-            let rows = tx
+        *clean = false;
+        let step = async {
+            let root = tx
                 .sql()
-                .query(
-                    &format!("SELECT {COLUMNS} FROM base_media_assets WHERE parent_id=ANY($1) AND tenant_id=$2 ORDER BY id FOR UPDATE"),
-                    &[&frontier, &scope.tenant()],
+                .query_opt(
+                    &format!("SELECT {COLUMNS} FROM base_media_assets WHERE id=$1 AND tenant_id=$2 FOR UPDATE"),
+                    &[&id, &scope.tenant()],
                 )
-                .await?;
-            if rows.is_empty() {
-                break;
+                .await?
+                .map(|row| stored(&row))
+                .ok_or(Error::NotFound)?;
+            if self.private_tree(tx.sql(), id).await? {
+                return Err(Error::PrivateAsset);
             }
-            if depth >= 32 {
-                return Err(Error::InvalidAsset);
-            }
-            frontier = rows.iter().map(|row| row.get("id")).collect();
-            tree.extend(rows.iter().map(stored));
-        }
-        let ids: Vec<i64> = tree.iter().map(|row| row.asset.id).collect();
-        if !holds.records(tx.sql(), ASSET_KIND, &ids).await?.is_empty() {
-            return Err(Error::Held);
-        }
-        let changes: Vec<Change> = tree
-            .iter()
-            .rev()
-            .map(|row| Change {
-                kind: "base/media/asset".into(),
-                id: row.asset.id,
-                old: audit(row),
-                new: json!({}),
-            })
-            .collect();
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                sql.execute("DELETE FROM base_media_assets WHERE id=ANY($1)", &[&ids])
+            // Lock each level before discovering its children, like a derivative insert.
+            let mut tree = vec![root];
+            let mut frontier = vec![id];
+            for depth in 0.. {
+                let rows = tx
+                    .sql()
+                    .query(
+                        &format!("SELECT {COLUMNS} FROM base_media_assets WHERE parent_id=ANY($1) AND tenant_id=$2 ORDER BY id FOR UPDATE"),
+                        &[&frontier, &scope.tenant()],
+                    )
                     .await?;
-                Ok(((), changes))
+                if rows.is_empty() {
+                    break;
+                }
+                if depth >= 32 {
+                    return Err(Error::InvalidAsset);
+                }
+                frontier = rows.iter().map(|row| row.get("id")).collect();
+                tree.extend(rows.iter().map(stored));
+            }
+            let ids: Vec<i64> = tree.iter().map(|row| row.asset.id).collect();
+            if !holds.records(tx.sql(), ASSET_KIND, &ids).await?.is_empty() {
+                return Err(Error::Held);
+            }
+            let changes: Vec<Change> = tree
+                .iter()
+                .rev()
+                .map(|row| Change {
+                    kind: "base/media/asset".into(),
+                    id: row.asset.id,
+                    old: audit(row),
+                    new: json!({}),
+                })
+                .collect();
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    sql.execute("DELETE FROM base_media_assets WHERE id=ANY($1)", &[&ids])
+                        .await?;
+                    Ok(((), changes))
+                })
             })
-        })
-        .await?;
-        tx.commit().await?;
+            .await?;
+            Ok::<_, Error>(tree)
+        }
+        .await;
+        let tree = match step {
+            Ok(tree) => {
+                tx.commit().await?;
+                *clean = true;
+                tree
+            }
+            Err(error) => {
+                if tx.rollback().await.is_ok() {
+                    *clean = true;
+                }
+                return Err(error);
+            }
+        };
         let roots = self.disks(&*client).await?;
         let files = tree.into_iter().map(|row| (row.disk, row.key)).collect();
         Ok((roots, files))

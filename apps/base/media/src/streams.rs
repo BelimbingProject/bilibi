@@ -176,19 +176,17 @@ impl Media {
             self.prepare_tenant_public_asset(&**client, tenant, id)
                 .await?
         };
-        let expected_disk = source.row.disk.clone();
-        let expected_key = source.row.key.clone();
         release_if_idle(db);
-        let file = source.open().await?;
+        let file = self.stream(&source.roots, &source.row).await?;
         {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let current = self.public_stored(&**client, tenant, id).await?;
-            if current.disk != expected_disk || current.key != expected_key {
+            if current.disk != source.row.disk || current.key != source.row.key {
                 return Err(Error::NotFound);
             }
         }
         release_if_idle(db);
-        Ok(file)
+        file.ok_or(Error::StorageUnavailable)
     }
 
     pub async fn prepare_tenant_public_asset(
@@ -236,14 +234,7 @@ impl Media {
             (row, roots)
         };
         release_if_idle(db);
-        let Some(bytes) = self.load(&roots, &row.disk, &row.key).await? else {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let current = self.signed(&**client, id, token).await?;
-            if current.disk != row.disk || current.key != row.key {
-                return Err(Error::NotFound);
-            }
-            return Err(Error::StorageUnavailable);
-        };
+        let bytes = self.load(&roots, &row.disk, &row.key).await?;
         {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let current = self.signed(&**client, id, token).await?;
@@ -252,6 +243,7 @@ impl Media {
             }
         }
         release_if_idle(db);
+        let bytes = bytes.ok_or(Error::StorageUnavailable)?;
         Ok(StreamFile {
             bytes,
             filename: filename(&row),
@@ -271,14 +263,7 @@ impl Media {
             (row, roots)
         };
         release_if_idle(db);
-        let Some(file) = self.stream(&roots, &row).await? else {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let current = self.signed(&**client, id, token).await?;
-            if current.disk != row.disk || current.key != row.key {
-                return Err(Error::NotFound);
-            }
-            return Err(Error::StorageUnavailable);
-        };
+        let file = self.stream(&roots, &row).await?;
         {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let current = self.signed(&**client, id, token).await?;
@@ -287,7 +272,7 @@ impl Media {
             }
         }
         release_if_idle(db);
-        Ok(file)
+        file.ok_or(Error::StorageUnavailable)
     }
 }
 

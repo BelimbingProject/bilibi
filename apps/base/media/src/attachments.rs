@@ -296,12 +296,14 @@ impl Media {
         );
         storage::write(&roots, &disk, &key, &file.bytes).await?;
         let mut committing = false;
+        let mut tx_clean = true;
         let result = async {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let mut tx = self
                 .boundary
                 .begin(client, scope.mutation_context("media.attachment.upload"))
                 .await?;
+            tx_clean = false;
             let step = async {
                 self.subjects
                     .authorize(tx.sql(), scope, kind, SubjectAction::Upload, id)
@@ -370,16 +372,23 @@ impl Media {
                 Ok(summary) => {
                     committing = true;
                     tx.commit().await?;
+                    tx_clean = true;
                     Ok(summary)
                 }
                 Err(error) => {
-                    let _ = tx.rollback().await;
+                    if tx.rollback().await.is_ok() {
+                        tx_clean = true;
+                    }
                     Err(error)
                 }
             }
         }
         .await;
-        release_if_idle(db);
+        if tx_clean {
+            release_if_idle(db);
+        } else {
+            db.discard();
+        }
         // A failed commit may still have committed: keep the bytes rather
         // than leave a draft naming a missing file.
         if result.is_err() && !committing {
@@ -582,14 +591,7 @@ impl Media {
             (asset, roots)
         };
         release_if_idle(db);
-        let Some(bytes) = self.load(&roots, &asset.disk, &asset.key).await? else {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let (current, _) = self.downloadable(&**client, scope, public_id).await?;
-            if current.asset.id != asset.asset.id {
-                return Err(Error::NotFound);
-            }
-            return Err(Error::StorageUnavailable);
-        };
+        let bytes = self.load(&roots, &asset.disk, &asset.key).await?;
         {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let (current, trail) = self.downloadable(&**client, scope, public_id).await?;
@@ -599,9 +601,12 @@ impl Media {
             {
                 return Err(Error::NotFound);
             }
-            audit_download(&**client, scope, DOWNLOADED, trail).await?;
+            if bytes.is_some() {
+                audit_download(&**client, scope, DOWNLOADED, trail).await?;
+            }
         }
         release_if_idle(db);
+        let bytes = bytes.ok_or(Error::StorageUnavailable)?;
         Ok(StreamFile {
             bytes,
             filename: asset
@@ -628,14 +633,7 @@ impl Media {
             (asset, roots)
         };
         release_if_idle(db);
-        let Some(file) = self.stream(&roots, &asset).await? else {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let (current, _) = self.downloadable(&**client, scope, public_id).await?;
-            if current.asset.id != asset.asset.id {
-                return Err(Error::NotFound);
-            }
-            return Err(Error::StorageUnavailable);
-        };
+        let file = self.stream(&roots, &asset).await?;
         {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let (current, trail) = self.downloadable(&**client, scope, public_id).await?;
@@ -645,10 +643,12 @@ impl Media {
             {
                 return Err(Error::NotFound);
             }
-            audit_download(&**client, scope, DOWNLOADED, trail).await?;
+            if file.is_some() {
+                audit_download(&**client, scope, DOWNLOADED, trail).await?;
+            }
         }
         release_if_idle(db);
-        Ok(file)
+        file.ok_or(Error::StorageUnavailable)
     }
     /// The one check of both downloads: the tenant's row, the owner's
     /// `Download` (a refusal is audited), a private asset, then the scan rule.
@@ -708,15 +708,33 @@ impl Media {
         if !valid_public_id(public_id) {
             return Err(Error::NotFound);
         }
-        let discarded = {
+        let mut clean = true;
+        let discarded = async {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-            let (holds, mut hold_guard) = RecordHolds::acquire(client, scope.tenant()).await?;
-            let client = hold_guard.client();
-            let discarded = self.discard(client, scope, public_id, &holds).await;
-            hold_guard.release().await?;
+            let (holds, mut hold_guard) = match RecordHolds::acquire(client, scope.tenant()).await {
+                Ok(acquired) => acquired,
+                Err(error) => {
+                    clean = false;
+                    return Err(error.into());
+                }
+            };
+            let discarded = self
+                .discard(hold_guard.client(), scope, public_id, &holds, &mut clean)
+                .await;
+            if clean {
+                if let Err(error) = hold_guard.release().await {
+                    clean = false;
+                    return Err(error.into());
+                }
+            }
             discarded
-        };
-        release_if_idle(db);
+        }
+        .await;
+        if clean {
+            release_if_idle(db);
+        } else {
+            db.discard();
+        }
         let (roots, file) = discarded?;
         Self::remove_files_at(&roots, &[file]).await
     }
@@ -726,41 +744,58 @@ impl Media {
         scope: &Scope,
         public_id: &str,
         holds: &RecordHolds,
+        clean: &mut bool,
     ) -> Result<(Value, (String, String))> {
         let mut tx = self
             .boundary
             .begin(client, scope.mutation_context("media.attachment.discard"))
             .await?;
-        let uploader = Self::acting(&tx, scope)?;
-        let row = tx
-            .sql()
-            .query_opt(
-                &format!("{SELECT} WHERE a.tenant_id=$1 AND a.public_id=$2 FOR UPDATE OF a"),
-                &[&scope.tenant(), &public_id],
-            )
-            .await?
-            .ok_or(Error::NotFound)?;
-        let row = bound(&row)?;
-        if row.summary.state != AttachmentState::Draft {
-            return Err(Error::ImmutableAttachment);
+        *clean = false;
+        let step = async {
+            let uploader = Self::acting(&tx, scope)?;
+            let row = tx
+                .sql()
+                .query_opt(
+                    &format!("{SELECT} WHERE a.tenant_id=$1 AND a.public_id=$2 FOR UPDATE OF a"),
+                    &[&scope.tenant(), &public_id],
+                )
+                .await?
+                .ok_or(Error::NotFound)?;
+            let row = bound(&row)?;
+            if row.summary.state != AttachmentState::Draft {
+                return Err(Error::ImmutableAttachment);
+            }
+            if row.summary.uploaded_by != uploader {
+                return Err(Error::NotUploader);
+            }
+            if held(tx.sql(), holds, &row).await? {
+                return Err(Error::Held);
+            }
+            self.subjects
+                .authorize(
+                    tx.sql(),
+                    scope,
+                    &row.summary.subject_type,
+                    SubjectAction::Discard,
+                    &row.summary.subject_id,
+                )
+                .await?;
+            self.remove_draft(&mut tx, scope.tenant(), &row).await
         }
-        if row.summary.uploaded_by != uploader {
-            return Err(Error::NotUploader);
-        }
-        if held(tx.sql(), holds, &row).await? {
-            return Err(Error::Held);
-        }
-        self.subjects
-            .authorize(
-                tx.sql(),
-                scope,
-                &row.summary.subject_type,
-                SubjectAction::Discard,
-                &row.summary.subject_id,
-            )
-            .await?;
-        let file = self.remove_draft(&mut tx, scope.tenant(), &row).await?;
-        tx.commit().await?;
+        .await;
+        let file = match step {
+            Ok(file) => {
+                tx.commit().await?;
+                *clean = true;
+                file
+            }
+            Err(error) => {
+                if tx.rollback().await.is_ok() {
+                    *clean = true;
+                }
+                return Err(error);
+            }
+        };
         let roots = self.disks(&*client).await?;
         Ok((roots, file))
     }

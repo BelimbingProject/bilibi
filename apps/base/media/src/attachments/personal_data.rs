@@ -226,12 +226,12 @@ impl Media {
             Ok(found) => found,
             Err(withheld) => return Ok(File::Withheld(withheld)),
         };
-        let Some(bytes) = bytes else {
-            return Ok(File::Withheld(Withheld::Missing));
-        };
         if live_id != asset_id || live_asset.disk != asset.disk || live_asset.key != asset.key {
             return Err(Error::NotFound);
         }
+        let Some(bytes) = bytes else {
+            return Ok(File::Withheld(Withheld::Missing));
+        };
         Ok(File::Read {
             content_type: live_asset
                 .asset

@@ -165,7 +165,8 @@ impl Media {
         let mut after = 0_i64;
         loop {
             state.files.clear();
-            let (batch_len, removed, roots) = {
+            state.clean = true;
+            let batch = async {
                 let client = db.get_mut().await?;
                 let candidates = client
                     .query(
@@ -176,11 +177,18 @@ impl Media {
                     )
                     .await?;
                 let Some(last) = candidates.last() else {
-                    break;
+                    return Ok::<Option<BatchOutcome>, Error>(None);
                 };
                 after = last.get("id");
-                let (holds, mut hold_guard) = RecordHolds::acquire(client, tenant).await?;
-                let removed = self
+                let roots = self.disks(&**client).await;
+                let (holds, mut hold_guard) = match RecordHolds::acquire(client, tenant).await {
+                    Ok(acquired) => acquired,
+                    Err(error) => {
+                        state.clean = false;
+                        return Err(error.into());
+                    }
+                };
+                let mut removed = self
                     .remove_batch(
                         hold_guard.client(),
                         tenant,
@@ -190,18 +198,32 @@ impl Media {
                         &mut state,
                     )
                     .await;
-                hold_guard.release().await?;
-                let roots = if state.files.is_empty() {
-                    None
-                } else {
-                    Some(self.disks(&**client).await)
-                };
-                (candidates.len() as i64, removed, roots)
+                if state.clean {
+                    if let Err(error) = hold_guard.release().await {
+                        state.clean = false;
+                        if removed.is_ok() {
+                            removed = Err(error.into());
+                        }
+                    }
+                }
+                Ok(Some(BatchOutcome {
+                    len: candidates.len() as i64,
+                    removed,
+                    roots,
+                }))
+            }
+            .await;
+            if state.clean {
+                crate::release_if_idle(db);
+            } else {
+                db.discard();
+            }
+            let Some(outcome) = batch? else {
+                break;
             };
-            crate::release_if_idle(db);
             if !state.files.is_empty() {
-                match roots {
-                    Some(Ok(roots)) => {
+                match outcome.roots {
+                    Ok(roots) => {
                         for file in &state.files {
                             if Self::remove_files_at(&roots, std::slice::from_ref(file))
                                 .await
@@ -211,13 +233,13 @@ impl Media {
                             }
                         }
                     }
-                    Some(Err(_)) | None => {
+                    Err(_) => {
                         state.report.file_failures += state.files.len() as u64;
                     }
                 }
             }
-            removed?;
-            if batch_len < CLEANUP_BATCH {
+            outcome.removed?;
+            if outcome.len < CLEANUP_BATCH {
                 break;
             }
         }
@@ -265,21 +287,41 @@ impl Media {
                 agent_permission: None,
             };
             let mut tx = self.boundary.begin(client, context).await?;
-            let row = tx
-                .sql()
-                .query_opt(
-                    &format!("{SELECT} WHERE a.tenant_id=$1 AND a.public_id=$2 AND a.state='draft' AND a.retained_at IS NULL AND a.created_at < now()-make_interval(secs => $3) FOR UPDATE OF a"),
-                    &[&tenant, &public_id, &age],
-                )
-                .await?;
-            let Some(row) = row else {
-                tx.rollback().await?;
-                continue;
-            };
-            let file = self.remove_draft(&mut tx, tenant, &bound(&row)?).await?;
-            tx.commit().await?;
-            state.report.removed += 1;
-            state.files.push(file);
+            state.clean = false;
+            let step = async {
+                let row = tx
+                    .sql()
+                    .query_opt(
+                        &format!("{SELECT} WHERE a.tenant_id=$1 AND a.public_id=$2 AND a.state='draft' AND a.retained_at IS NULL AND a.created_at < now()-make_interval(secs => $3) FOR UPDATE OF a"),
+                        &[&tenant, &public_id, &age],
+                    )
+                    .await?;
+                let Some(row) = row else {
+                    return Ok::<_, Error>(None);
+                };
+                self.remove_draft(&mut tx, tenant, &bound(&row)?)
+                    .await
+                    .map(Some)
+            }
+            .await;
+            match step {
+                Ok(Some(file)) => {
+                    tx.commit().await?;
+                    state.clean = true;
+                    state.report.removed += 1;
+                    state.files.push(file);
+                }
+                Ok(None) => {
+                    tx.rollback().await?;
+                    state.clean = true;
+                }
+                Err(error) => {
+                    if tx.rollback().await.is_ok() {
+                        state.clean = true;
+                    }
+                    return Err(error);
+                }
+            }
         }
         Ok(())
     }
@@ -289,4 +331,11 @@ impl Media {
 struct BatchState {
     report: Cleanup,
     files: Vec<(String, String)>,
+    clean: bool,
+}
+
+struct BatchOutcome {
+    len: i64,
+    removed: Result<()>,
+    roots: Result<Value>,
 }

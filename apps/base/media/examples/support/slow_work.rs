@@ -501,7 +501,7 @@ pub async fn run(media: Arc<Media>, actor: Scope, root: &str, png: &[u8]) -> DbR
 
         // 4b. Concurrent token expiry during open_signed_asset.
         let signer = Signer::from_hex(std::env::var("BILIBI_MEDIA_SIGNING_KEY").ok().as_deref());
-        let exp = now_unix() + 1;
+        let exp = now_unix() + 2;
         let short_token = signer
             .sign(clean_asset.id, 1, exp)
             .map_err(|_| bilibi_database::Error::Internal)?;
@@ -516,7 +516,7 @@ pub async fn run(media: Arc<Media>, actor: Scope, root: &str, png: &[u8]) -> DbR
         });
         tokio::time::sleep(Duration::from_millis(80)).await;
         unrelated_query(&pool).await?;
-        while now_unix() <= exp {
+        while now_unix() < exp {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         ensure(
