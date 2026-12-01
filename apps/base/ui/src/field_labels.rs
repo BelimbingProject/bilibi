@@ -8,6 +8,12 @@ tokio::task_local! {
 pub struct FieldLabels(pub BTreeMap<String, String>);
 
 impl FieldLabels {
+    /// Whether an enclosing `FieldLabels::during` scope is already active on
+    /// this task.
+    pub fn is_active() -> bool {
+        WORDS.try_with(|_| ()).is_ok()
+    }
+
     /// Runs `render` with these labels. A plain function, not an `async fn`,
     /// so `render` is held once rather than twice (#965).
     pub fn during<F: Future>(&self, render: F) -> impl Future<Output = F::Output> {

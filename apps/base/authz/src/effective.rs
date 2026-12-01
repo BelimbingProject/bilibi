@@ -181,6 +181,8 @@ pub struct Effective {
     pub reach: BTreeMap<&'static str, Reach>,
     /// Whether the tenant is the platform operator's, where platform keys count.
     pub operator: bool,
+    /// Whether `scope` holds installation-owner standing on this connection.
+    pub owner: bool,
 }
 impl Effective {
     /// How far `key` reaches: `None` when it is not held.
@@ -387,6 +389,7 @@ async fn effective_in_company(
         grant_all,
         reach,
         operator,
+        owner,
     })
 }
 

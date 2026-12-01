@@ -215,23 +215,26 @@ impl Instance {
         settings: &Settings,
         client: &(impl GenericClient + Sync),
     ) -> bilibi_database::Result<Self> {
-        let role = settings
-            .get_global(client, INSTANCE_ROLE_KEY)
-            .await?
-            .as_str()
+        let values = settings
+            .get_globals(
+                client,
+                &[INSTANCE_ROLE_KEY, INSTANCE_LABEL_KEY, INSTANCE_COLOUR_KEY],
+            )
+            .await?;
+        let role = values
+            .get(INSTANCE_ROLE_KEY)
+            .and_then(Value::as_str)
             .and_then(Role::parse)
             .ok_or(bilibi_database::Error::Invalid)?;
-        let label = settings
-            .get_global(client, INSTANCE_LABEL_KEY)
-            .await?
-            .as_str()
+        let label = values
+            .get(INSTANCE_LABEL_KEY)
+            .and_then(Value::as_str)
             .map(str::trim)
             .filter(|label| !label.is_empty())
             .map_or_else(|| role.label().to_owned(), str::to_owned);
-        let colour = settings
-            .get_global(client, INSTANCE_COLOUR_KEY)
-            .await?
-            .as_str()
+        let colour = values
+            .get(INSTANCE_COLOUR_KEY)
+            .and_then(Value::as_str)
             .and_then(Colour::parse)
             .unwrap_or_else(|| role.colour());
         Ok(Self {
