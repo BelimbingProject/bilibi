@@ -1,10 +1,25 @@
 # Settings editor (P3)
 
-**Use it for:** showing your settings on the System Settings page (give the setting `editor` metadata).
+**Use it for:** showing your settings on the System Settings page (give the setting `editor` metadata), or reading/updating operator and tenant settings via `base/agent_api`.
 
 **Not for:** a settings page of your own.
 
 `/system/settings`, titled **System Settings**, is the operator page for contributed settings. It is its own module because it needs Authz, and Authz depends on `base/settings`: storage stays below Authz, the screen sits above it.
+
+## Operator agent operations
+
+Operators with `base.settings.global.manage` can inspect and change global, tenant-default, and authorized company settings over AI Connect (guide `base.settings_editor.operator`):
+
+| Operation | Capability | Behaviour |
+|---|---|---|
+| `base.settings_editor.setting.list` (read) | `base.settings.global.manage` | Lists authorized settings at `global`, `tenant`, or `company` scope; encrypted values stay `null` (`write_via: "browser_only"`). |
+| `base.settings_editor.setting.set` | `base.settings.global.manage` | Validates and writes one non-secret setting (empty clears the override), enforcing any dynamic `step_up` guard; refuses encrypted or image settings. |
+| `base.settings_editor.setting.clear` | `base.settings.global.manage` | Removes one scope override (allowed for secrets as well, without handling plaintext). |
+| `base.settings_editor.settings.restore` | `base.settings.global.manage` | Restores all overridden settings (or a `keys` subset) at the chosen scope, checking live permissions and per-setting step-up. |
+| `base.settings_editor.image.set` | Signed in (owner capability rechecked) | Attaches a validated Media raster asset ID to a settings `ImageSetting` or global `ImagePanel`. |
+| `base.settings_editor.image.remove` | Signed in (owner capability rechecked) | Clears a settings `ImageSetting` or global `ImagePanel` override. |
+
+Secret setting values (`encrypted: true`) are written only through the browser `save_secret_setting` event (`Pending::HumanOnly`) so plaintext secrets never enter agent context. Run `operator-settings-walkthrough` against a disposable database to exercise all six operator contracts and browser `PageContracts` / `save_secret_setting` paths.
 
 ## Tenant agent operations
 

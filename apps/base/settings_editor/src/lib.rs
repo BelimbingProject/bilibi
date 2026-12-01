@@ -4,10 +4,15 @@
 mod agent;
 mod form;
 mod image_panel;
+mod operator_agent;
+mod operator_schemas;
 mod reveal;
 mod web;
 
 pub use image_panel::EMBED as IMAGE_EMBED;
+pub use operator_agent::{
+    IMAGE_REMOVE, IMAGE_SET, SETTINGS_RESTORE, SETTING_CLEAR, SETTING_LIST, SETTING_SET,
+};
 
 use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::Error;
@@ -147,10 +152,21 @@ inventory::submit! {
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/audit", "base/agent_api", "base/settings", "base/step_up", "base/ui", "base/menu", "base/media", "base/labels"],
         migrations: &[],
         services: &[Service { id: "base/settings_editor.agent", factory: |services| {
-            if !agent::bind(
-                services.get("base/settings.store")?,
-                services.get(bilibi_step_up::SERVICE)?,
-            ) {
+            let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
+            let settings: Arc<bilibi_settings::Settings> = services.get("base/settings.store")?;
+            let step_up: Arc<bilibi_step_up::StepUp> = services.get(bilibi_step_up::SERVICE)?;
+            let images = catalog.entries::<ImageSetting>(IMAGE_SETTINGS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImageSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?;
+            let panels = catalog.entries::<ImagePanel>(IMAGE_PANELS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImagePanel>()?))).collect::<bilibi_module_registry::Result<_>>()?;
+            if !agent::bind(settings.clone(), step_up.clone())
+                || !operator_agent::bind(
+                    settings,
+                    services.get("base/tenancy.parties")?,
+                    step_up,
+                    services.get(bilibi_media::SERVICE)?,
+                    images,
+                    panels,
+                )
+            {
                 return Err(RegistryError::Service("base/settings_editor agent operations were bound twice".into()));
             }
             Ok(Arc::new(()))
@@ -162,6 +178,7 @@ inventory::submit! {
                 parties: services.get("base/tenancy.parties")?,
                 step_up: services.get(bilibi_step_up::SERVICE)?,
                 media: services.get(bilibi_media::SERVICE)?,
+                contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 images: catalog.entries::<ImageSetting>(IMAGE_SETTINGS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImageSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?,
                 panels: catalog.entries::<ImagePanel>(IMAGE_PANELS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImagePanel>()?))).collect::<bilibi_module_registry::Result<_>>()?,
             })))))
@@ -169,12 +186,24 @@ inventory::submit! {
     }
 }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/settings_editor.pages", bilibi_module_registry::Provenance { module: "base/settings_editor", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/settings_editor.pages",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["save_settings", "save_image_setting", "remove_image_setting", "restore_defaults"],
-        reason: "ADR 01 follow-up: Saving or restoring settings, including files and secrets.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+    contracts: &[
+        ("save_settings", operator_agent::SETTING_SET),
+        ("save_settings", operator_agent::SETTING_CLEAR),
+        ("restore_defaults", operator_agent::SETTINGS_RESTORE),
+        ("save_image_setting", operator_agent::IMAGE_SET),
+        ("remove_image_setting", operator_agent::IMAGE_REMOVE),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::Multiple(&[
+        bilibi_module_registry::contributions::Pending::Temporary {
+            events: &["save_image_setting"],
+            reason: "Storing an uploaded image puts its bytes into Media outside a contract before image.set persists the setting.",
+            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+        },
+        bilibi_module_registry::contributions::Pending::HumanOnly {
+            events: &["save_secret_setting"],
+            reason: "Secret setting values are entered directly by a human operator so plaintext secrets never enter agent context.",
+        },
+    ]),
 }) }

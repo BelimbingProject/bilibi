@@ -1,9 +1,9 @@
 //! Core Administrator settings for instance identity.
 use super::{
-    render, Colour, Instance, Pages, Role, INSTANCE_COLOUR_KEY, INSTANCE_LABEL_KEY,
-    INSTANCE_MANAGE, INSTANCE_ROLE_KEY,
+    render, Colour, Instance, Role, SystemPages, INSTANCE_COLOUR_KEY, INSTANCE_LABEL_KEY,
+    INSTANCE_MANAGE, INSTANCE_ROLE_KEY, INSTANCE_SAVE,
 };
-use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_settings::{Settings, Target};
 use bilibi_step_up::StepUp;
 use bilibi_tenancy::Scope;
@@ -18,7 +18,7 @@ use std::sync::Arc;
 pub const SERVICE: &str = "base/system.instances";
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str = "Set this instance as Dev, Staging, or Production";
-const CHANGE_ROLE: &str = "base.system.instance.role.change";
+pub const CHANGE_ROLE: &str = "base.system.instance.role.change";
 bilibi_step_up::declare!(
     "base/system",
     bilibi_step_up::Operation::new(CHANGE_ROLE, "Change the server role")
@@ -38,8 +38,8 @@ pub struct Instances {
 pub struct InstanceSettings {
     pub expected_role: Role,
     pub role: Role,
-    pub label: String,
-    pub colour: String,
+    pub label: Option<String>,
+    pub colour: Option<String>,
 }
 impl Instances {
     async fn core_administrator(
@@ -52,7 +52,7 @@ impl Instances {
                 .iter()
                 .any(|role| role.is_system && role.code.as_deref() == Some("core_admin")))
     }
-    async fn authorize_in(
+    pub async fn authorize_in(
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
     ) -> Result<()> {
@@ -75,12 +75,44 @@ impl Instances {
         let client = db.get().await?;
         Instance::resolve(&self.settings, &**client).await
     }
+    pub async fn read_stored(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+    ) -> Result<(Instance, Option<String>, Option<String>)> {
+        let instance = Instance::resolve(&self.settings, client).await?;
+        let values = self
+            .settings
+            .get_globals(client, &[INSTANCE_LABEL_KEY, INSTANCE_COLOUR_KEY])
+            .await?;
+        let stored_label = values
+            .get(INSTANCE_LABEL_KEY)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let stored_colour = values
+            .get(INSTANCE_COLOUR_KEY)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        Ok((instance, stored_label, stored_colour))
+    }
     pub async fn save(&self, db: &mut Db, scope: &Scope, input: InstanceSettings) -> Result<()> {
         let client = db.get_mut().await?;
         let mut tx = self
             .boundary
             .begin(&mut *client, scope.mutation_context("system.instance.save"))
             .await?;
+        self.save_in(&mut tx, scope, input).await?;
+        tx.commit().await
+    }
+    pub async fn save_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        input: InstanceSettings,
+    ) -> Result<()> {
         Self::authorize_in(tx.sql(), scope).await?;
         // Serialize role changes and compare the page's role before spending a code.
         tx.sql()
@@ -94,20 +126,21 @@ impl Instances {
             return Err(Error::Invalid);
         }
         if input.role != before.role {
-            self.step_up
-                .require_code(
-                    scope,
-                    CHANGE_ROLE,
-                    &format!(
-                        "instance.role:{}:{}",
-                        before.role.env_value(),
-                        input.role.env_value()
-                    ),
-                )
-                .await?;
+            let target = format!(
+                "instance.role:{}:{}",
+                before.role.env_value(),
+                input.role.env_value()
+            );
+            if scope.agent().is_some() {
+                self.step_up.require(scope, CHANGE_ROLE, &target).await?;
+            } else {
+                self.step_up
+                    .require_code(scope, CHANGE_ROLE, &target)
+                    .await?;
+            }
             self.settings
                 .put(
-                    &mut tx,
+                    tx,
                     scope,
                     Target::Global,
                     INSTANCE_ROLE_KEY,
@@ -122,17 +155,18 @@ impl Instances {
             if key == INSTANCE_COLOUR_KEY && before.role == Role::Production {
                 continue;
             }
+            let Some(value) = value else {
+                continue;
+            };
             if value.trim().is_empty() {
-                self.settings
-                    .delete(&mut tx, scope, Target::Global, key)
-                    .await?;
+                self.settings.delete(tx, scope, Target::Global, key).await?;
             } else {
                 self.settings
-                    .put(&mut tx, scope, Target::Global, key, json!(value.trim()))
+                    .put(tx, scope, Target::Global, key, json!(value.trim()))
                     .await?;
             }
         }
-        tx.commit().await
+        Ok(())
     }
 }
 pub(super) struct EnforcementPolicy {
@@ -150,14 +184,14 @@ impl bilibi_step_up::Enforcement for EnforcementPolicy {
 }
 
 pub(super) struct Editor {
-    pages: Pages,
+    pages: SystemPages,
     role: Role,
     flash: Option<String>,
     draft: Option<Value>,
     pending: Option<InstanceSettings>,
 }
 impl Editor {
-    pub(super) async fn new(db: &Db, pages: Pages) -> Result<Self> {
+    pub(super) async fn new(db: &Db, pages: SystemPages) -> Result<Self> {
         let role = pages.instances.resolve(db).await?.role;
         Ok(Self {
             pages,
@@ -168,8 +202,10 @@ impl Editor {
         })
     }
     pub(super) async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
-        let client = db.get().await?;
-        Instances::authorize_in(&**client, scope).await?;
+        {
+            let client = db.get().await?;
+            Instances::authorize_in(&**client, scope).await?;
+        }
         if self.pending.is_some() {
             return super::action_gate(
                 &self.pages.instances.step_up,
@@ -307,8 +343,8 @@ impl Editor {
         Ok(InstanceSettings {
             expected_role: self.role,
             role,
-            label: text(INSTANCE_LABEL_KEY).into(),
-            colour: colour.into(),
+            label: Some(text(INSTANCE_LABEL_KEY).into()),
+            colour: Some(colour.into()),
         })
     }
 }
@@ -342,17 +378,28 @@ impl LiveState<Scope, Error> for Editor {
                                 return Err(Error::Invalid);
                             }
                         };
-                        let scope = request
-                            .scope
-                            .clone()
-                            .presenting_step_up(proof.unwrap_or(""));
+                        let scope =
+                            proof.map(|code| request.scope.clone().presenting_step_up(code));
+                        let scope = scope.as_ref().unwrap_or(request.scope);
                         self.flash = None;
                         let result = match input {
                             Ok(input) => {
                                 let result = self
                                     .pages
-                                    .instances
-                                    .save(request.db, &scope, input.clone())
+                                    .writer
+                                    .submit(
+                                        request.db,
+                                        scope,
+                                        request.credential,
+                                        "save_instance",
+                                        INSTANCE_SAVE,
+                                        json!({
+                                            "expected_role": input.expected_role.env_value(),
+                                            "role": input.role.env_value(),
+                                            "label": input.label.clone(),
+                                            "colour": input.colour.clone(),
+                                        }),
+                                    )
                                     .await;
                                 if matches!(
                                     result,

@@ -19,10 +19,12 @@
 //! Issue 130 asks for a tenant scope.
 use crate::{
     form::{self, Field, Plan, Step},
+    operator_agent::{self, IMAGE_REMOVE, IMAGE_SET, SETTINGS_RESTORE, SETTING_CLEAR, SETTING_SET},
     reveal::{self, Refusal, Reveal},
     ImageSetting, COMPANY_MANAGE, GLOBAL_MANAGE,
 };
 use askama::Template;
+use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_authz::authorize_operator;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_party_ids::OrganisationId;
@@ -155,12 +157,15 @@ impl Picked {
     }
 }
 
+pub(crate) const PAGES: &str = "base/settings_editor.pages";
+
 pub struct Core {
     pub settings: Arc<Settings>,
     pub boundary: Arc<MutationBoundary>,
     pub parties: Arc<PartyProofs>,
     pub step_up: Arc<StepUp>,
     pub media: Arc<bilibi_media::Media>,
+    pub contracts: Arc<PageContracts>,
     pub images: HashMap<&'static str, &'static ImageSetting>,
     pub panels: HashMap<&'static str, &'static crate::ImagePanel>,
 }
@@ -384,7 +389,47 @@ impl Editor {
         Ok(())
     }
 
-    async fn event(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn submit_contract(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        input: Value,
+    ) -> Result<Value> {
+        let call = Call {
+            scope,
+            credential,
+            service: PAGES,
+            event,
+            contract,
+        };
+        self.core
+            .contracts
+            .submit(db, &call, input)
+            .await
+            .map_err(operator_agent::map_page_error)
+    }
+
+    fn finish_row_save(&mut self) {
+        if let Some((kind, message)) = &self.flash {
+            if *kind == StatusKind::Error {
+                self.row_status = CommitStatus::Error(message.clone());
+            } else {
+                self.draft = None;
+                self.editing = None;
+            }
+        }
+    }
+
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) -> Result<()> {
         let get = |key: &str| payload.get(key).and_then(Value::as_str);
         let event = get("type").ok_or(Error::Invalid)?;
         if let Some(pending) = &self.pending_proof {
@@ -443,27 +488,30 @@ impl Editor {
                 self.row_status = CommitStatus::None;
                 self.uploads.clear(IMAGE_UPLOAD);
             }
-            "save_settings" => {
+            "save_settings" | "save_secret_setting" => {
                 self.row_status = CommitStatus::None;
-                let presented = scope.clone().presenting_step_up(code);
-                if let Err(error) = self.save(db, &presented, payload).await {
+                let presented = (!code.is_empty()).then(|| scope.clone().presenting_step_up(code));
+                let step_scope = presented.as_ref().unwrap_or(scope);
+                if let Err(error) = self
+                    .save(
+                        db,
+                        step_scope,
+                        credential,
+                        payload,
+                        event == "save_secret_setting",
+                    )
+                    .await
+                {
                     return self.proof_refused(error, payload);
                 }
-                if let Some((kind, message)) = &self.flash {
-                    if *kind == StatusKind::Error {
-                        self.row_status = CommitStatus::Error(message.clone());
-                    } else {
-                        self.draft = None;
-                        self.editing = None;
-                    }
-                }
+                self.finish_row_save();
             }
             "save_image_setting" => {
-                self.save_image(db, scope, get("key").unwrap_or_default())
+                self.write_image(db, scope, credential, get("key").unwrap_or_default(), true)
                     .await?
             }
             "remove_image_setting" => {
-                self.remove_image(db, scope, get("key").unwrap_or_default())
+                self.write_image(db, scope, credential, get("key").unwrap_or_default(), false)
                     .await?
             }
             "request_restore" => {
@@ -483,8 +531,11 @@ impl Editor {
             }
             "cancel_restore" => self.pending_restore = None,
             "restore_defaults" => {
-                let presented = scope.clone().presenting_step_up(code);
-                if let Err(error) = self.restore(db, &presented).await {
+                let presented = (!code.is_empty()).then(|| scope.clone().presenting_step_up(code));
+                if let Err(error) = self
+                    .restore(db, presented.as_ref().unwrap_or(scope), credential)
+                    .await
+                {
                     return self.proof_refused(error, payload);
                 }
             }
@@ -518,24 +569,35 @@ impl Editor {
         Ok(())
     }
 
-    async fn save_image(&mut self, db: &mut Db, scope: &Scope, key: &str) -> Result<()> {
+    async fn write_image(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        key: &str,
+        upload: bool,
+    ) -> Result<()> {
         self.row_status = CommitStatus::None;
         if !self.writable(db, scope).await? {
             return Ok(());
         }
         let plan = self.plan(db, scope).await?;
-        let client = db.get_mut().await?;
         let (Some(field), Some(&image)) = (plan.field(key), self.core.images.get(key)) else {
             return Ok(());
         };
-        let upload = IMAGE_UPLOAD;
-        let Some(file) = self.uploads.consume(upload).into_iter().next() else {
-            self.flash(StatusKind::Error, "Choose a PNG, JPEG or WebP image first.");
-            self.row_status = CommitStatus::Error("Choose a PNG, JPEG or WebP image first.".into());
-            return Ok(());
-        };
-        let asset =
-            match crate::image_panel::store(&self.core, &mut *client, scope, image, file).await {
+        let (event, contract, input, ok_msg) = if upload {
+            let Some(file) = self.uploads.consume(IMAGE_UPLOAD).into_iter().next() else {
+                self.flash(StatusKind::Error, "Choose a PNG, JPEG or WebP image first.");
+                self.row_status =
+                    CommitStatus::Error("Choose a PNG, JPEG or WebP image first.".into());
+                return Ok(());
+            };
+            let asset = {
+                let client = db.get_mut().await?;
+                crate::image_panel::store(&self.core, &mut *client, scope, image, file).await
+            };
+            db.release();
+            let asset = match asset {
                 Ok(asset) => asset,
                 Err(message) => {
                     self.flash(StatusKind::Error, message);
@@ -543,113 +605,89 @@ impl Editor {
                     return Ok(());
                 }
             };
-        let target = self.target();
-        let mut tx = self
-            .core
-            .boundary
-            .begin(
-                &mut *client,
-                scope.mutation_context(format!("settings.{}.save", self.picked.audit_name())),
+            (
+                "save_image_setting",
+                IMAGE_SET,
+                operator_agent::scope_input(
+                    self.target(),
+                    json!({ "key": field.key, "asset_id": asset.id }),
+                ),
+                format!("{} uploaded.", field.editor.label),
             )
-            .await?;
+        } else {
+            (
+                "remove_image_setting",
+                IMAGE_REMOVE,
+                operator_agent::scope_input(self.target(), json!({ "key": field.key })),
+                format!("{} removed.", field.editor.label),
+            )
+        };
         if let Err(error) = self
-            .core
-            .settings
-            .put(&mut tx, scope, target, field.key, json!(asset.id))
+            .submit_contract(db, scope, credential, event, contract, input)
             .await
         {
             return self.refused(error, Some(field));
         }
-        if let Err(error) = tx.commit().await {
-            return self.refused(error, Some(field));
-        }
-        self.flash(
-            StatusKind::Success,
-            format!("{} uploaded.", field.editor.label),
-        );
+        self.uploads.clear(IMAGE_UPLOAD);
+        self.flash(StatusKind::Success, ok_msg);
         self.editing = None;
-        self.row_status = CommitStatus::None;
         Ok(())
     }
 
-    async fn remove_image(&mut self, db: &mut Db, scope: &Scope, key: &str) -> Result<()> {
-        self.row_status = CommitStatus::None;
+    async fn save(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+        secret_event: bool,
+    ) -> Result<()> {
         if !self.writable(db, scope).await? {
             return Ok(());
         }
         let plan = self.plan(db, scope).await?;
         let Some(field) = plan
-            .field(key)
-            .filter(|field| self.core.images.contains_key(field.key))
+            .fields
+            .iter()
+            .find(|field| self.editing.as_deref() == Some(field.key))
         else {
             return Ok(());
         };
-        let target = self.target();
-        let client = db.get_mut().await?;
-        let mut tx = self
-            .core
-            .boundary
-            .begin(
-                &mut *client,
-                scope.mutation_context(format!("settings.{}.save", self.picked.audit_name())),
-            )
-            .await?;
-        if let Err(error) = self
-            .core
-            .settings
-            .delete(&mut tx, scope, target, field.key)
-            .await
-        {
-            return self.refused(error, Some(field));
-        }
-        if let Err(error) = tx.commit().await {
-            return self.refused(error, Some(field));
-        }
-        self.uploads.clear(IMAGE_UPLOAD);
-        self.flash(
-            StatusKind::Success,
-            format!("{} removed.", field.editor.label),
-        );
-        self.editing = None;
-        Ok(())
-    }
-
-    async fn save(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
-        if !self.writable(db, scope).await? {
+        let Some(submitted) = payload
+            .get(format!("settings[{}]", field.key))
+            .and_then(Value::as_str)
+        else {
             return Ok(());
+        };
+        if field.encrypted() != secret_event {
+            return Err(Error::Invalid);
         }
-        // Planned in full before anything is written, so a bad later field
-        // cannot leave earlier ones committed by a save that reported failure.
-        let plan = self.plan(db, scope).await?;
-        let mut steps = Vec::new();
-        for field in &plan.fields {
-            if self.editing.as_deref() != Some(field.key) {
-                continue;
-            }
-            let Some(submitted) = payload
-                .get(format!("settings[{}]", field.key))
-                .and_then(Value::as_str)
-            else {
-                continue;
-            };
-            // Keep non-secret drafts when the live transport resets an answered
-            // form. Never retain or render a secret submission after refusal.
-            self.draft = (!field.encrypted()).then(|| submitted.to_owned());
-            match form::decide(field, submitted) {
-                Ok(Step::Skip) => {}
-                Ok(Step::Write(_))
-                    if field.encrypted() && !self.core.settings.encryption_available() =>
-                {
-                    self.flash(
-                        StatusKind::Error,
-                        format!(
-                            "{}: cannot be changed until the settings encryption key is configured",
-                            field.editor.label
-                        ),
-                    );
+        // Keep non-secret drafts when the live transport resets an answered
+        // form. Never retain or render a secret submission after refusal.
+        self.draft = (!secret_event).then(|| submitted.to_owned());
+        let outcome = if secret_event {
+            reveal::save_secret(
+                db,
+                reveal::SecretContext {
+                    boundary: &self.core.boundary,
+                    settings: &self.core.settings,
+                    step_up: &self.core.step_up,
+                },
+                scope,
+                self.target(),
+                self.picked.audit_name(),
+                field,
+                submitted,
+            )
+            .await
+        } else {
+            let contract = match form::decide(field, submitted) {
+                Ok(Step::Skip) => {
+                    self.flash(StatusKind::Info, form::saved_message(0, 0));
                     return Ok(());
                 }
-                Ok(step) => steps.push((field, step)),
+                Ok(Step::Clear) => SETTING_CLEAR,
+                Ok(Step::Write(_)) => SETTING_SET,
                 Err(message) => {
                     self.flash(
                         StatusKind::Error,
@@ -657,133 +695,78 @@ impl Editor {
                     );
                     return Ok(());
                 }
-            }
-        }
-        for (field, _) in &steps {
-            if let Err(error) = self.require_change_step_up(scope, field).await {
-                return match error {
-                    Error::StepUpRequired { .. } | Error::Unauthorized => Err(error),
-                    error => self.refused(error, Some(field)),
-                };
-            }
-        }
-        let (mut written, mut cleared) = (0, 0);
-        if !steps.is_empty() {
-            let target = self.target();
-            let action = format!("settings.{}.save", self.picked.audit_name());
-            let client = db.get_mut().await?;
-            let mut tx = self
-                .core
-                .boundary
-                .begin(&mut *client, scope.mutation_context(action))
-                .await?;
-            for (field, step) in steps {
-                let result = match step {
-                    Step::Write(value) => {
-                        written += 1;
-                        self.core
-                            .settings
-                            .put(&mut tx, scope, target, field.key, value)
-                            .await
+            };
+            let input = if contract == SETTING_CLEAR {
+                operator_agent::scope_input(self.target(), json!({ "key": field.key }))
+            } else {
+                operator_agent::scope_input(
+                    self.target(),
+                    json!({ "key": field.key, "value": submitted }),
+                )
+            };
+            self.submit_contract(db, scope, credential, "save_settings", contract, input)
+                .await
+                .map(|_| {
+                    if contract == SETTING_CLEAR {
+                        (0, 1)
+                    } else {
+                        (1, 0)
                     }
-                    Step::Clear => {
-                        cleared += 1;
-                        self.core
-                            .settings
-                            .delete(&mut tx, scope, target, field.key)
-                            .await
-                    }
-                    Step::Skip => Ok(()),
-                };
-                if let Err(error) = result {
-                    // Dropping the transaction rolls every step back.
-                    return self.refused(error, Some(field));
-                }
-            }
-            if let Err(error) = tx.commit().await {
-                return self.refused(error, None);
-            }
-        }
-        let kind = if written + cleared == 0 {
-            StatusKind::Info
-        } else {
-            StatusKind::Success
+                })
         };
-        self.flash(kind, form::saved_message(written, cleared));
-        Ok(())
+        match outcome {
+            Ok((written, cleared)) => {
+                let kind = if written + cleared == 0 {
+                    StatusKind::Info
+                } else {
+                    StatusKind::Success
+                };
+                self.flash(kind, form::saved_message(written, cleared));
+                Ok(())
+            }
+            Err(error @ (Error::StepUpRequired { .. } | Error::Unauthorized)) => Err(error),
+            Err(error) => self.refused(error, Some(field)),
+        }
     }
 
-    async fn restore(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+    async fn restore(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         if !self.writable(db, scope).await? {
             self.pending_restore = None;
             return Ok(());
         }
-        let Some(held) = &self.pending_restore else {
+        let Some(held) = self.pending_restore.take() else {
             return Ok(());
         };
-        // Asked now, not read off the page: a save since the dialog opened may
-        // already have cleared one, and a revoked field is no longer shown.
-        let plan = self.plan(db, scope).await?;
-        let fields: Vec<&Field> = plan
-            .fields
-            .iter()
-            .filter(|field| field.overridden && held.iter().any(|key| key == field.key))
-            .collect();
-        for field in &fields {
-            if let Err(error) = self.require_change_step_up(scope, field).await {
-                return match error {
-                    Error::StepUpRequired { .. } | Error::Unauthorized => Err(error),
-                    error => self.refused(error, Some(field)),
-                };
-            }
-        }
-        self.pending_restore = None;
-        if !fields.is_empty() {
-            let target = self.target();
-            let action = format!("settings.{}.restore", self.picked.audit_name());
-            let client = db.get_mut().await?;
-            let mut tx = self
-                .core
-                .boundary
-                .begin(&mut *client, scope.mutation_context(action))
-                .await?;
-            for field in &fields {
-                if let Err(error) = self
-                    .core
-                    .settings
-                    .delete(&mut tx, scope, target, field.key)
-                    .await
-                {
-                    return self.refused(error, Some(field));
-                }
-            }
-            if let Err(error) = tx.commit().await {
-                return self.refused(error, None);
-            }
-        }
-        let kind = if fields.is_empty() {
-            StatusKind::Info
-        } else {
-            StatusKind::Success
-        };
-        self.flash(kind, form::restored_message(fields.len()));
-        Ok(())
-    }
-
-    /// A protected field asks for the holder's code before any write.
-    async fn require_change_step_up(&self, scope: &Scope, field: &Field) -> Result<()> {
-        let Some(guard) = self.core.step_up.guarding_setting(field.key) else {
-            return Ok(());
-        };
-        self.core
-            .step_up
-            .require(
+        let input = operator_agent::scope_input(self.target(), json!({ "keys": held }));
+        match self
+            .submit_contract(
+                db,
                 scope,
-                guard.operation.key,
-                &format!("setting:{}", field.key),
+                credential,
+                "restore_defaults",
+                SETTINGS_RESTORE,
+                input,
             )
             .await
+        {
+            Ok(reply) => {
+                let count = reply["result"]["restored"].as_u64().unwrap_or(0) as usize;
+                let kind = if count == 0 {
+                    StatusKind::Info
+                } else {
+                    StatusKind::Success
+                };
+                self.flash(kind, form::restored_message(count));
+                Ok(())
+            }
+            Err(error @ (Error::StepUpRequired { .. } | Error::Unauthorized)) => {
+                self.pending_restore = Some(held);
+                Err(error)
+            }
+            Err(error) => self.refused(error, None),
+        }
     }
+
     fn proof_refused(&mut self, error: Error, input: &Value) -> Result<()> {
         let Error::StepUpRequired { reason, .. } = error else {
             return Err(error);
@@ -801,7 +784,7 @@ impl Editor {
             let event = input["type"].as_str().ok_or(Error::Internal)?;
             let mut pending = json!({"type": event});
             match event {
-                "save_settings" => {
+                "save_settings" | "save_secret_setting" => {
                     let key = self.editing.as_deref().ok_or(Error::Internal)?;
                     let field = format!("settings[{key}]");
                     pending[field.as_str()] = input.get(&field).cloned().ok_or(Error::Internal)?;
@@ -828,6 +811,10 @@ impl Editor {
                 self.pick(Picked::Global);
                 COMPANY_GONE.to_owned()
             }
+            Error::Refused(message) => match label {
+                Some(label) => format!("{label}: {message}"),
+                None => message,
+            },
             // A value its own definition accepts is refused by a rule over
             // related settings: say which.
             Error::Invalid => match (label, field) {
@@ -1082,6 +1069,8 @@ impl Editor {
                 id: &form_id,
                 event: if image.is_some() {
                     "save_image_setting"
+                } else if field.encrypted() {
+                    "save_secret_setting"
                 } else {
                     "save_settings"
                 },
@@ -1505,7 +1494,10 @@ impl LiveState<Scope, Error> for Editor {
                     self.list = list(values)?;
                     self.apply_scope(request.db, request.scope).await?;
                 }
-                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
+                LiveInput::Event(value) => {
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
+                }
             }
             let html = self.render(request.db, request.scope).await?;
             let notice = match &self.flash {

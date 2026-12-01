@@ -3,12 +3,12 @@
 //! step-up operation on the installation floor, and every attempt is
 //! recorded before plaintext can leave. No audit row, no value.
 use crate::{
-    form::{Field, Plan},
+    form::{self, Field, Plan, Step},
     SECRET_VIEW,
 };
 use bilibi_audit::{record_action, Attribution};
 use bilibi_authz::{decide, explicitly_granted};
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_settings::{Settings, Target};
 use bilibi_step_up::StepUp;
 use bilibi_tenancy::Scope;
@@ -135,4 +135,67 @@ async fn audit(
     .await
     .map(|_| ())
     .map_err(|_| Error::Internal)
+}
+
+/// Services needed to persist a browser-only secret change without an attribute override.
+pub struct SecretContext<'a> {
+    pub boundary: &'a MutationBoundary,
+    pub settings: &'a Settings,
+    pub step_up: &'a StepUp,
+}
+
+/// Saves or clears one encrypted setting directly from the browser form so
+/// plaintext secrets never cross agent operations.
+pub async fn save_secret(
+    db: &mut Db,
+    ctx: SecretContext<'_>,
+    scope: &Scope,
+    target: Target,
+    audit_scope: &str,
+    field: &Field,
+    submitted: &str,
+) -> Result<(usize, usize)> {
+    let step = form::decide(field, submitted).map_err(Error::refused)?;
+    if matches!(step, Step::Write(_)) && !ctx.settings.encryption_available() {
+        return Err(Error::refused(
+            "cannot be changed until the settings encryption key is configured",
+        ));
+    }
+    if let Some(guard) = ctx.step_up.guarding_setting(field.key) {
+        ctx.step_up
+            .require(
+                scope,
+                guard.operation.key,
+                &format!("setting:{}", field.key),
+            )
+            .await?;
+    }
+    if matches!(step, Step::Skip) {
+        return Ok((0, 0));
+    }
+    let client = db.get_mut().await?;
+    let mut tx = ctx
+        .boundary
+        .begin(
+            &mut *client,
+            scope.mutation_context(format!("settings.{audit_scope}.save")),
+        )
+        .await?;
+    let counts = match step {
+        Step::Write(value) => {
+            ctx.settings
+                .put(&mut tx, scope, target, field.key, value)
+                .await?;
+            (1, 0)
+        }
+        Step::Clear => {
+            ctx.settings
+                .delete(&mut tx, scope, target, field.key)
+                .await?;
+            (0, 1)
+        }
+        Step::Skip => (0, 0),
+    };
+    tx.commit().await?;
+    Ok(counts)
 }

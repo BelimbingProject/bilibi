@@ -19,14 +19,14 @@
 //! setting's transaction, so a reader who may not change the setting gets an
 //! empty anchor and no control.
 use crate::{
-    web::{Core, IMAGE_TYPES, IMAGE_UPLOAD},
+    web::{Core, IMAGE_TYPES, IMAGE_UPLOAD, PAGES},
     ImagePanel, ImageSetting,
 };
 use askama::Template;
+use bilibi_agent_api::page::Call;
 use bilibi_authz::{authorize_operator, effective_capabilities};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
-use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
@@ -199,7 +199,7 @@ impl Panel {
     }
 
     /// Stores the chosen file and names it in the setting. `true` when saved.
-    async fn save(&mut self, db: &mut Db, scope: &Scope) -> Result<bool> {
+    async fn save(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<bool> {
         if !self.writable(db, scope).await? {
             return Ok(false);
         }
@@ -207,54 +207,55 @@ impl Panel {
             self.notice = Some("Choose a PNG, JPEG or WebP image first.");
             return Ok(false);
         };
-        let client = db.get_mut().await?;
-        let asset = match store(&self.core, &mut *client, scope, &self.setting.image, file).await {
+        let asset = {
+            let client = db.get_mut().await?;
+            store(&self.core, &mut *client, scope, &self.setting.image, file).await
+        };
+        db.release();
+        let asset = match asset {
             Ok(asset) => asset,
             Err(message) => {
                 self.notice = Some(message);
                 return Ok(false);
             }
         };
-        self.write(client, scope, Some(asset.id)).await
+        self.write(
+            db,
+            scope,
+            credential,
+            "save_image_setting",
+            crate::operator_agent::IMAGE_SET,
+            json!({ "key": self.key, "asset_id": asset.id }),
+        )
+        .await
     }
 
     /// Puts `asset` in the setting, or clears it, asking the capability again
     /// in the write's own transaction. `true` when saved.
     async fn write(
         &mut self,
-        client: &mut tokio_postgres::Client,
+        db: &mut Db,
         scope: &Scope,
-        asset: Option<i64>,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        input: Value,
     ) -> Result<bool> {
-        let mut tx = self
+        let call = Call {
+            scope,
+            credential,
+            service: PAGES,
+            event,
+            contract,
+        };
+        match self
             .core
-            .boundary
-            .begin(client, scope.mutation_context("settings.global.save"))
-            .await?;
-        let allowed = authorize_operator(tx.sql(), scope, self.setting.capability)
+            .contracts
+            .submit(db, &call, input)
             .await
-            .map(|_| ());
-        let written = match (allowed, asset) {
-            (Err(error), _) => Err(error),
-            (Ok(()), Some(asset)) => {
-                self.core
-                    .settings
-                    .put(&mut tx, scope, Target::Global, self.key, json!(asset))
-                    .await
-            }
-            (Ok(()), None) => {
-                self.core
-                    .settings
-                    .delete(&mut tx, scope, Target::Global, self.key)
-                    .await
-            }
-        };
-        let committed = match written {
-            Ok(()) => tx.commit().await,
-            Err(error) => Err(error),
-        };
-        match committed {
-            Ok(()) => Ok(true),
+            .map_err(crate::operator_agent::map_page_error)
+        {
+            Ok(_) => Ok(true),
             Err(Error::Unauthorized) => Err(Error::Unauthorized),
             Err(Error::Forbidden) => {
                 self.notice = Some(DENIED);
@@ -353,12 +354,22 @@ impl LiveState<Scope, Error> for Panel {
             if let LiveInput::Event(value) = request.input {
                 self.notice = None;
                 let saved = match value.get("type").and_then(Value::as_str) {
-                    Some("save_image_setting") => self.save(request.db, request.scope).await?,
+                    Some("save_image_setting") => {
+                        self.save(request.db, request.scope, request.credential)
+                            .await?
+                    }
                     Some("remove_image_setting") => {
                         self.uploads.clear(IMAGE_UPLOAD);
                         if self.writable(request.db, request.scope).await? {
-                            let client = request.db.get_mut().await?;
-                            self.write(&mut *client, request.scope, None).await?
+                            self.write(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                "remove_image_setting",
+                                crate::operator_agent::IMAGE_REMOVE,
+                                json!({ "key": self.key }),
+                            )
+                            .await?
                         } else {
                             false
                         }

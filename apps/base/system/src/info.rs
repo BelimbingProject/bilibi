@@ -1,6 +1,6 @@
 //! Mount-time facts. Probe failure is visible, never a fabricated zero or a
 //! claim that an unobserved subsystem is healthy. No credentials are rendered.
-use super::{render, Pages};
+use super::{render, SystemPages};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::Result;
@@ -118,7 +118,7 @@ fn card(id: &str, title: &str, values: Vec<(&str, Option<String>)>) -> Result<Ht
     })
 }
 
-pub(super) async fn page(db: &mut Db, pages: &Pages, scope: &Scope) -> Result<String> {
+pub(super) async fn page(db: &mut Db, pages: &SystemPages, scope: &Scope) -> Result<String> {
     let process = pages.perf.process(db).await;
     let diagnostics = pages.perf.diagnostics(db).await;
     // A new live query, independent of the successful route authorization.
@@ -302,11 +302,11 @@ pub(super) async fn page(db: &mut Db, pages: &Pages, scope: &Scope) -> Result<St
 /// Keep mount-time facts stable while the shared transport services shell
 /// panels and live authorization. A refresh checks access, not the probes.
 pub(super) struct Snapshot {
-    pages: Pages,
+    pages: SystemPages,
     html: Option<String>,
 }
 impl Snapshot {
-    pub(super) fn new(pages: Pages) -> Self {
+    pub(super) fn new(pages: SystemPages) -> Self {
         Self { pages, html: None }
     }
 }

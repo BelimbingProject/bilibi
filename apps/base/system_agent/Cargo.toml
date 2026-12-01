@@ -1,0 +1,34 @@
+[package]
+name = "bilibi-system-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bilibi-agent-api.workspace = true
+bilibi-authz.workspace = true
+bilibi-database.workspace = true
+bilibi-locale.workspace = true
+bilibi-mail.workspace = true
+bilibi-module-registry.workspace = true
+bilibi-perf.workspace = true
+bilibi-system.workspace = true
+bilibi-tenancy.workspace = true
+bilibi-ui.workspace = true
+inventory.workspace = true
+serde_json.workspace = true
+tokio-postgres.workspace = true
+
+[dev-dependencies]
+bilibi-base = { path = ".." }
+bilibi-core = { path = "../../core" }
+bilibi-database-pool.workspace = true
+bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
+bilibi-web.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

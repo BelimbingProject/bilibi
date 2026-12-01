@@ -1,6 +1,6 @@
 //! The unfiltered contribution catalog with live actor decisions. Hiding an
 //! ancestor does not change the Allowed column: that is the item's own rule.
-use super::{render, Pages, MENU_VIEW};
+use super::{render, SystemPages, MENU_VIEW};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -41,12 +41,12 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 
 pub(super) struct Inspector {
-    pages: Pages,
+    pages: SystemPages,
     list: ListState,
     columns: ListColumns,
 }
 impl Inspector {
-    pub(super) fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
+    pub(super) fn new(pages: SystemPages, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,

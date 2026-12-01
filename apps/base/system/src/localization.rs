@@ -1,4 +1,4 @@
-use super::{render, Pages, LOCALIZATION_MANAGE};
+use super::{render, SystemPages, LOCALE_SET, LOCALIZATION_MANAGE};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -9,40 +9,17 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     Button, ButtonVariant, Card, Fact, Facts, FlashMap, Header, Html, PageVariant, StatusKind,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str = "Set the language and regional formats for the whole system.";
 pub(super) struct Editor {
-    pages: Pages,
+    pages: SystemPages,
     flash: Option<(StatusKind, String)>,
 }
 impl Editor {
-    pub(super) fn new(pages: Pages) -> Self {
+    pub(super) fn new(pages: SystemPages) -> Self {
         Self { pages, flash: None }
-    }
-    async fn save(&self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
-        let locale = value
-            .get("localization[locale]")
-            .and_then(Value::as_str)
-            .filter(|locale| bilibi_locale::supports(locale))
-            .ok_or(Error::Invalid)?;
-        let client = db.get_mut().await?;
-        let mut tx = self
-            .pages
-            .boundary
-            .begin(
-                &mut *client,
-                scope.mutation_context("system.localization.save"),
-            )
-            .await?;
-        // Reauthorize on the same transaction that persists the manual choice.
-        bilibi_authz::authorize_operator(tx.sql(), scope, LOCALIZATION_MANAGE).await?;
-        self.pages
-            .locales
-            .put_global(&mut tx, scope, locale)
-            .await?;
-        tx.commit().await
     }
     pub(super) async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
         let client = db.get().await?;
@@ -124,7 +101,23 @@ impl LiveState<Scope, Error> for Editor {
                 if value.get("type").and_then(Value::as_str) != Some("save_locale") {
                     return Err(Error::Invalid);
                 }
-                let (kind, message) = match self.save(request.db, request.scope, value).await {
+                let result = match value.get("localization[locale]").and_then(Value::as_str) {
+                    Some(locale) => {
+                        self.pages
+                            .writer
+                            .submit(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                "save_locale",
+                                LOCALE_SET,
+                                json!({ "locale": locale }),
+                            )
+                            .await
+                    }
+                    None => Err(Error::Invalid),
+                };
+                let (kind, message) = match result {
                     Ok(()) => (StatusKind::Success, "Installation locale saved."),
                     Err(Error::Invalid) => (StatusKind::Error, "Choose a supported locale."),
                     Err(Error::Forbidden) => (

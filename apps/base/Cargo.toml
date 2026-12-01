@@ -57,6 +57,7 @@ bilibi-setup-packs = { path = "setup_packs" }
 bilibi-software = { path = "software" }
 bilibi-step-up = { path = "step_up" }
 bilibi-system = { path = "system" }
+bilibi-system-agent = { path = "system_agent" }
 bilibi-templates = { path = "templates" }
 bilibi-tenancy = { path = "tenancy" }
 bilibi-tiling = { path = "tiling" }
