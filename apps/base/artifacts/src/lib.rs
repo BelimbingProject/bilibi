@@ -158,29 +158,18 @@ pub trait Owner: Send + Sync + 'static {
     fn read_requires_desk(&self) -> bool {
         true
     }
-    /// Lock owner records needed to prove access before locking an artifact.
-    /// The proof is repeated in each transaction that reads or publishes bytes.
-    fn lock_access<'a>(
+    /// Lock the mutable owner records that `authorize` depends on for these
+    /// `references` (the target, and copy source when protecting a copy),
+    /// before `base_artifacts` rows are locked.
+    fn lock_for<'a>(
         &'a self,
         _tx: &'a MutationTransaction<'_>,
         _scope: &'a Scope,
         _company: OrganisationId,
-    ) -> ProofFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
-    }
-    /// Lock the mutable owner records that `authorize` depends on for these
-    /// `references` (the target, and copy source when protecting a copy),
-    /// before `base_artifacts` rows are locked. Defaults to
-    /// [`Owner::lock_access`].
-    fn lock_for<'a>(
-        &'a self,
-        tx: &'a MutationTransaction<'_>,
-        scope: &'a Scope,
-        company: OrganisationId,
         _operation: Operation,
         _references: &'a [Reference],
     ) -> ProofFuture<'a, ()> {
-        self.lock_access(tx, scope, company)
+        Box::pin(async { Ok(()) })
     }
     /// Check the owner's current policy on the operation's own connection or
     /// transaction. This client can also read settings and other owner data.

@@ -200,14 +200,16 @@ impl<O: Owner> Owned<'_, O> {
                 }
                 let (root, days, max) = self.storage_policy(tx.sql(), expiry_days).await?;
                 if bytes.len() as u64 > max {
+                    tx.rollback().await?;
                     return Err(Error::Invalid);
                 }
                 if root != prepared_root {
                     if attempt > 0 {
+                        tx.rollback().await?;
                         return Err(Error::Policy);
                     }
                     attempt += 1;
-                    drop(tx);
+                    tx.rollback().await?;
                     release_if_idle(db);
                     storage::prepare_root(root.clone()).await?;
                     prepared_root = root;
@@ -259,37 +261,55 @@ impl<O: Owner> Owned<'_, O> {
         let published = async {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let mut tx = self.begin(client, "artifacts.publish").await?;
-            self.owner
-                .lock_for(&tx, self.scope, self.company, Operation::Create, &lock_refs)
-                .await?;
-            if let Some(source) = source {
-                self.check_copy_source(&tx, source).await?;
-            }
-            let row = self.fetch(&tx, &id).await?;
-            self.authorize(tx.sql(), Operation::Create, Some(&row.metadata.reference))
-                .await?;
-            if retention.is_some() {
-                self.authorize(tx.sql(), Operation::Retain, Some(&row.metadata.reference))
+            let step = async {
+                self.owner
+                    .lock_for(&tx, self.scope, self.company, Operation::Create, &lock_refs)
                     .await?;
+                if let Some(source) = source {
+                    self.check_copy_source(&tx, source).await?;
+                }
+                let row = self.fetch(&tx, &id).await?;
+                self.authorize(tx.sql(), Operation::Create, Some(&row.metadata.reference))
+                    .await?;
+                if retention.is_some() {
+                    self.authorize(tx.sql(), Operation::Retain, Some(&row.metadata.reference))
+                        .await?;
+                }
+                if row.deleted || row.ready || row.expired || row.purged {
+                    return Err(Error::NotFound);
+                }
+                storage::publish_staged(&mut staged, &row.root)?;
+                let mut row = self.transition(&mut tx, &row, "ready").await?;
+                if let Some(retention) = &retention {
+                    row = self.retain_published(&mut tx, row, retention).await?;
+                }
+                self.audit(&tx, &row, "artifacts.publish").await?;
+                Ok::<_, Error>(row.metadata)
             }
-            if row.deleted || row.ready || row.expired || row.purged {
-                return Err(Error::NotFound);
+            .await;
+            match step {
+                Ok(metadata) => {
+                    tx.commit().await?;
+                    Ok(metadata)
+                }
+                Err(error) => {
+                    let _ = tx.rollback().await;
+                    Err(error)
+                }
             }
-            storage::publish_staged(&mut staged, &row.root)?;
-            let mut row = self.transition(&mut tx, &row, "ready").await?;
-            if let Some(retention) = &retention {
-                row = self.retain_published(&mut tx, row, retention).await?;
-            }
-            self.audit(&tx, &row, "artifacts.publish").await?;
-            tx.commit().await?;
-            Ok::<_, Error>(row.metadata)
         }
         .await;
         release_if_idle(db);
 
         match published {
             Ok(metadata) => {
-                storage::finish_staged(staged, true).await?;
+                if let Err(error) = storage::finish_staged(staged, true).await {
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "artifacts: post-commit staging cleanup failed" => "artifacts: post-commit staging cleanup failed ({})",
+                        error.code()
+                    );
+                }
                 Ok(metadata)
             }
             Err(error) => {
@@ -398,32 +418,49 @@ impl<O: Owner> Owned<'_, O> {
                     // The denial rolls back with the read, which must not commit
                     // as a read: decide again outside it, so the decision log
                     // keeps the refusal. The read stays refused either way.
-                    drop(tx);
+                    let _ = tx.rollback().await;
                     let _ = self
                         .authorize(&**client, Operation::Read, Some(&row.metadata.reference))
                         .await;
+                } else {
+                    let _ = tx.rollback().await;
                 }
                 return Err(error);
             }
             if !row.ready || row.deleted || row.expired || row.purged {
+                tx.rollback().await?;
                 return Err(Error::NotFound);
             }
             check(context, tx.sql()).await?;
             if self.fetch(&tx, id).await?.expired {
+                tx.rollback().await?;
                 return Err(Error::NotFound);
             }
+            tx.rollback().await?;
             (row.root, row.metadata)
         };
         release_if_idle(db);
 
         // Phase 2: read bytes and verify SHA-256 completely outside the checkout.
-        let bytes = storage::read_and_verify(
+        let bytes = match storage::read_and_verify(
             root,
             id.to_owned(),
             expected.byte_size as usize,
             expected.sha256.clone(),
         )
-        .await?;
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(Error::Storage(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                let client = db.get().await.map_err(bilibi_database::Error::from)?;
+                let row = self.find(&**client, id, "").await?;
+                if !row.ready || row.deleted || row.purged || row.expired {
+                    return Err(Error::NotFound);
+                }
+                return Err(Error::Storage(error));
+            }
+            Err(error) => return Err(error),
+        };
 
         // Phase 3: lock owner records -> artifact row, reauthorize, recheck
         // state/expiry/callback and commit read evidence before returning bytes.
@@ -450,25 +487,30 @@ impl<O: Owner> Owned<'_, O> {
                 .await;
             if let Err(error) = refused {
                 if matches!(error, Error::Database(bilibi_database::Error::Forbidden)) {
-                    drop(tx);
+                    let _ = tx.rollback().await;
                     let _ = self
                         .authorize(&**client, Operation::Read, Some(&row.metadata.reference))
                         .await;
+                } else {
+                    let _ = tx.rollback().await;
                 }
                 return Err(error);
             }
             if !row.ready || row.deleted || row.expired || row.purged {
+                tx.rollback().await?;
                 return Err(Error::NotFound);
             }
             if row.metadata.sha256 != expected.sha256
                 || row.metadata.byte_size != expected.byte_size
             {
+                tx.rollback().await?;
                 return Err(Error::Integrity);
             }
             check(context, tx.sql()).await?;
             // The callback may wait (an owner's eligibility queries) past the
             // deadline; judge expiry again on the live clock before committing.
             if self.fetch(&tx, id).await?.expired {
+                tx.rollback().await?;
                 return Err(Error::NotFound);
             }
             self.audit(&tx, &row, "artifacts.read").await?;
@@ -568,12 +610,14 @@ impl<O: Owner> Owned<'_, O> {
             self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
                 .await?;
             if !row.deleted {
+                tx.rollback().await?;
                 return Err(Error::Invalid);
             }
             if row.purged {
                 tx.commit().await?;
                 return Ok(());
             }
+            tx.rollback().await?;
             row.root
         };
         release_if_idle(db);
@@ -589,6 +633,7 @@ impl<O: Owner> Owned<'_, O> {
             self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
                 .await?;
             if !row.deleted {
+                tx.rollback().await?;
                 return Err(Error::Invalid);
             }
             if !row.purged {
@@ -649,6 +694,7 @@ impl<O: Owner> Owned<'_, O> {
             self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
                 .await?;
             if row.purged || (row.ready && !row.deleted) {
+                tx.rollback().await?;
                 return Ok(false);
             }
             if !row.deleted {

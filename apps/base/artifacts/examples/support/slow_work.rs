@@ -105,6 +105,7 @@ impl Drop for BlockingPause {
 /// Owner whose authorization depends on a mutable `walkthrough_artifact_tickets`
 /// row and locks it `FOR SHARE` in `lock_for` before `base_artifacts` locks.
 struct LockedTickets {
+    create_authz: AtomicUsize,
     read_authz: AtomicUsize,
     purge_authz: AtomicUsize,
     lock_for_calls: AtomicUsize,
@@ -118,6 +119,7 @@ struct LockedTickets {
 impl LockedTickets {
     fn new() -> Self {
         Self {
+            create_authz: AtomicUsize::new(0),
             read_authz: AtomicUsize::new(0),
             purge_authz: AtomicUsize::new(0),
             lock_for_calls: AtomicUsize::new(0),
@@ -184,6 +186,9 @@ impl Owner for LockedTickets {
         reference: Option<&'a Reference>,
     ) -> ProofFuture<'a, ()> {
         Box::pin(async move {
+            if operation == Operation::Create {
+                self.create_authz.fetch_add(1, Ordering::SeqCst);
+            }
             if operation == Operation::Read {
                 self.read_authz.fetch_add(1, Ordering::SeqCst);
             }
@@ -305,6 +310,7 @@ pub(crate) async fn run(
 
     // 1. put() releases the 1-slot pool during prepare_and_hash.
     let doc_id = {
+        owner.create_authz.store(0, Ordering::SeqCst);
         let pause = BlockingPause::acquire(&worker_handle);
         let (store_c, actor_c, owner_c, pool_c) = (
             Arc::clone(&store),
@@ -325,11 +331,9 @@ pub(crate) async fn run(
                 .await
         });
         wait_until("put to enter prepare_and_hash and release slot", || async {
-            Ok(pool.status().available == 1)
+            Ok(owner.create_authz.load(Ordering::SeqCst) >= 1 && pool.status().available == 1)
         })
         .await?;
-        // Give the worker a beat to reach prepare_and_hash, then prove the 1-slot pool is free.
-        tokio::time::sleep(Duration::from_millis(40)).await;
         probe_one_slot_pool(&pool, "unrelated query during put prepare_and_hash").await?;
         pause.release();
         let meta = task.await??;

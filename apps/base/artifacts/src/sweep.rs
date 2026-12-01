@@ -126,9 +126,11 @@ impl Artifacts {
                 .begin(client, system.mutation_context("artifacts.sweep"))
                 .await?;
             let Some(row) = lock(&tx, owner, tenant, id).await? else {
+                tx.rollback().await?;
                 return Ok(false);
             };
             if row.purged || row.refusal().is_some() || !(row.expired || row.deleted) {
+                tx.rollback().await?;
                 return Ok(false);
             }
             let root = row.root.clone();
@@ -154,6 +156,7 @@ impl Artifacts {
                 .begin(client, system.mutation_context("artifacts.sweep"))
                 .await?;
             let Some(row) = lock(&tx, owner, tenant, id).await? else {
+                tx.rollback().await?;
                 return Ok(false);
             };
             if !row.purged {
@@ -184,9 +187,11 @@ impl Artifacts {
             .begin(client, system.mutation_context("artifacts.purge_failed"))
             .await?;
         let Some(row) = lock(&tx, owner, tenant, id).await? else {
+            tx.rollback().await?;
             return Ok(());
         };
         if row.purged {
+            tx.rollback().await?;
             return Ok(());
         }
         let attempts = row.attempts + 1;

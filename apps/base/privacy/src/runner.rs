@@ -809,6 +809,7 @@ enum Finish {
 }
 
 enum AccessStep {
+    Completed,
     Done,
     Busy,
     DiscardDone,
@@ -826,10 +827,7 @@ async fn finish_access_released(
 ) -> Result<Finish> {
     let artifact = match request.export_artifact.clone() {
         Some(existing) => existing,
-        None => {
-            documents::delete_unfiled_exports(privacy, db, scope, &request).await?;
-            Box::pin(documents::export(privacy, db, scope, &request)).await?
-        }
+        None => Box::pin(documents::export(privacy, db, scope, &request)).await?,
     };
     let built_now = request.export_artifact.is_none();
     let outcome = match FinishGuard::take(db, id).await {
@@ -852,6 +850,12 @@ async fn finish_access_released(
                 })
             } else {
                 requests::eligible(privacy, &*client, scope, fresh.company).await?;
+                let exports = documents::live_exports(privacy, &*client, scope, &fresh).await?;
+                let artifact_live = exports.iter().any(|(_, export_id)| export_id == &artifact);
+                let other_exports: Vec<_> = exports
+                    .into_iter()
+                    .filter(|(_, export_id)| export_id != &artifact)
+                    .collect();
                 let client = guard.client().await?;
                 let mut tx = execution.begin(client, "privacy.request.complete").await?;
                 // Publication takes turns with erasure approval: check once more under the
@@ -861,22 +865,52 @@ async fn finish_access_released(
                     tx.rollback().await?;
                     guard.release().await?;
                     Ok(AccessStep::Restart)
-                } else {
-                    complete(&mut tx, scope, &fresh, artifact.clone(), false).await?;
-                    privacy
-                        .engine
-                        .transition_in(
-                            &mut tx,
-                            scope,
-                            SUBJECT,
-                            id,
-                            "completed",
-                            bilibi_workflow::Request::default(),
-                        )
-                        .await?;
-                    tx.commit().await?;
+                } else if !artifact_live {
+                    tx.rollback().await?;
                     guard.release().await?;
-                    Ok(AccessStep::Done)
+                    Ok(AccessStep::Busy)
+                } else {
+                    let step = async {
+                        complete(&mut tx, scope, &fresh, artifact.clone(), false).await?;
+                        privacy
+                            .engine
+                            .transition_in(
+                                &mut tx,
+                                scope,
+                                SUBJECT,
+                                id,
+                                "completed",
+                                bilibi_workflow::Request::default(),
+                            )
+                            .await
+                    }
+                    .await;
+                    let committed = match step {
+                        Ok(_) => tx.commit().await,
+                        Err(error) => {
+                            let _ = tx.rollback().await;
+                            Err(error)
+                        }
+                    };
+                    match committed {
+                        Ok(()) => {
+                            guard.release().await?;
+                            Ok(AccessStep::Completed)
+                        }
+                        Err(error) => {
+                            if !other_exports.is_empty() {
+                                let _ = documents::delete_export_list(
+                                    privacy,
+                                    guard.db(),
+                                    scope,
+                                    &other_exports,
+                                )
+                                .await;
+                            }
+                            let _ = guard.release().await;
+                            return Err(error);
+                        }
+                    }
                 }
             }
         }
@@ -888,6 +922,12 @@ async fn finish_access_released(
         Err(error) => Err(error),
     };
     match outcome {
+        Ok(AccessStep::Completed) => {
+            let _ =
+                documents::delete_unfiled_exports_except(privacy, db, scope, &request, &artifact)
+                    .await;
+            Ok(Finish::Done)
+        }
         Ok(AccessStep::Done) => Ok(Finish::Done),
         Ok(AccessStep::Busy) => Ok(Finish::Busy),
         Ok(AccessStep::DiscardDone) => {

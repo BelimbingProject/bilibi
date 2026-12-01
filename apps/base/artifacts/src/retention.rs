@@ -435,6 +435,7 @@ impl<O: Owner> Owned<'_, O> {
         let row = self.fetch(&tx, id).await?;
         self.authorize(tx.sql(), Operation::Purge, None).await?;
         if row.purged {
+            tx.rollback().await?;
             return Ok(());
         }
         let attempts = i64::from(row.attempts) + 1;
@@ -524,8 +525,10 @@ impl<O: Owner> Owned<'_, O> {
             self.authorize(tx.sql(), Operation::Purge, None).await?;
             let row = self.held(&tx, id).await?;
             if let Some(refusal) = row.refusal() {
+                tx.rollback().await?;
                 return Err(refusal);
             }
+            tx.rollback().await?;
             row.root
         };
         crate::lifecycle::release_if_idle(db);
@@ -540,6 +543,7 @@ impl<O: Owner> Owned<'_, O> {
             self.authorize(tx.sql(), Operation::Purge, None).await?;
             let row = self.held(&tx, id).await?;
             if let Some(refusal) = row.refusal() {
+                tx.rollback().await?;
                 return Err(refusal);
             }
             tx.sql().execute("UPDATE base_artifacts SET deleted_at=COALESCE(deleted_at,clock_timestamp()),purged_at=clock_timestamp(),purge_held_at=NULL WHERE id=$1", &[&row.key]).await?;
