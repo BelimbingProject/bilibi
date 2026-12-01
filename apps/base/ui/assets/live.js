@@ -64,8 +64,7 @@
   const editedDrafts = new WeakSet();
   let reconnecting = false;
   let stopped = false; // the server cleared the page: no reconnect
-  let pendingTenantRedirect = null;
-  let tenantRedirectTimer = null;
+  let tenantReconnectTimer = null;
   let unconfirmed = 0; // in-flight intents lost to a dropped socket
   const holders = new Set(); // hooks holding work only this page carries across a drop (BilibiLive.hold)
   let retryDelay = 500;
@@ -218,16 +217,7 @@
 
   // Another tab finished loading under a new tenant, so the replacement
   // session cookie is now committed in this browser profile.
-  window.addEventListener('bilibi:tenant-switched', () => {
-    if (pendingTenantRedirect) {
-      const to = pendingTenantRedirect;
-      pendingTenantRedirect = null;
-      clearTimeout(tenantRedirectTimer);
-      tenantRedirectTimer = null;
-      location.assign(to);
-      return;
-    }
-    if (stopped || !document.querySelector('[data-live]')) return;
+  function dropSocket() {
     clearTimeout(retryTimer);
     retryTimer = null;
     if (socket) {
@@ -236,8 +226,15 @@
       socket.close();
       socket = null;
     }
+  }
+  function reconnectTenant() {
+    clearTimeout(tenantReconnectTimer);
+    tenantReconnectTimer = null;
+    if (stopped || !document.querySelector('[data-live]')) return;
+    dropSocket();
     connect();
-  });
+  }
+  window.addEventListener('bilibi:tenant-switched', reconnectTenant);
 
   function enqueue(intent, meta = {}) {
     const entry = {intent, source: meta.source || null, form: meta.form || null,
@@ -407,27 +404,16 @@
         return;
       }
     }
+    if (message.type === 'tenant_switch') {
+      // This tab's session moved to another tenant. Reconnect once the
+      // switching tab's replacement cookie is in place; the new socket
+      // resolves the active page against the new tenant.
+      dropSocket();
+      clearTimeout(tenantReconnectTimer);
+      tenantReconnectTimer = setTimeout(reconnectTenant, 400);
+      return;
+    }
     if (message.type === 'page') {
-      if (message.redirect && message.tenant_switch) {
-        stopped = true;
-        clearTimeout(retryTimer);
-        retryTimer = null;
-        if (socket) {
-          socket.onmessage = null;
-          socket.onclose = null;
-          socket.close();
-          socket = null;
-        }
-        pendingTenantRedirect = message.redirect;
-        clearTimeout(tenantRedirectTimer);
-        tenantRedirectTimer = setTimeout(() => {
-          const to = pendingTenantRedirect;
-          pendingTenantRedirect = null;
-          tenantRedirectTimer = null;
-          if (to) location.assign(to);
-        }, 400);
-        return;
-      }
       // Consent replies can hand the browser back to an OAuth client.
       if (message.redirect) { location.assign(message.redirect); return; }
       const saved = document.getElementById('app-shell')?.bilibiSavedPreferences;

@@ -2122,16 +2122,11 @@ async fn reload(socket: &mut WebSocket, path: &str) {
     let _ = socket.send(Message::Text(message.to_string().into())).await;
 }
 
-/// Sends another tab whose session moved to a different tenant to the resolved
-/// address for the new tenant. `tenant_switch: true` lets `live.js` wait for
-/// the switching tab's replacement session cookie before navigating.
-async fn reload_tenant_switch(socket: &mut WebSocket, path: &str) {
-    let path = if path.is_empty() {
-        crate::shell::DASHBOARD_PATH
-    } else {
-        path
-    };
-    let message = json!({"type":"page", "target":"app", "html":"", "url":Value::Null, "notice":"", "rows":0, "redirect":path, "tenant_switch":true, "request_id":Value::Null, "history":"replace"});
+/// Tells another tab whose session moved to a different tenant to reconnect
+/// once the switching tab's replacement cookie is in place; the new socket
+/// resolves its active page against the new tenant on mount.
+async fn reconnect_tenant_switch(socket: &mut WebSocket) {
+    let message = json!({"type":"tenant_switch"});
     let _ = socket.send(Message::Text(message.to_string().into())).await;
 }
 
@@ -2343,23 +2338,8 @@ pub async fn run<S: Side>(
             terminated = terminations.recv() => {
                 match terminated {
                     Ok(event) if event.id == stored => {
-                        if let Some(replacement) = event.replacement {
-                            let active_path = session
-                                .step_up
-                                .as_ref()
-                                .map_or(session.path.as_str(), |gate| gate.path.as_str());
-                            let destination = if S::SHELL {
-                                crate::shell::tenant_destination_for_session(
-                                    db,
-                                    &app,
-                                    &replacement,
-                                    Some(active_path),
-                                )
-                                .await
-                            } else {
-                                crate::shell::DASHBOARD_PATH.to_owned()
-                            };
-                            reload_tenant_switch(&mut socket, &destination).await;
+                        if event.tenant_switch {
+                            reconnect_tenant_switch(&mut socket).await;
                         } else {
                             reload(&mut socket, &session.path).await;
                         }

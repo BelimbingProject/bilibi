@@ -233,7 +233,7 @@ impl UserService {
         )
         .await?;
         tx.commit().await?;
-        self.sessions.announce_tenant_switch(token, &new_token);
+        self.sessions.announce_tenant_switch(token);
         Ok(TenantEntry::Entered(Login {
             token: new_token,
             csrf: new_csrf,
@@ -280,7 +280,7 @@ impl UserService {
             .await?;
         tx.commit().await?;
         if ended {
-            self.sessions.announce_tenant_switch(old, new);
+            self.sessions.announce_tenant_switch(old);
         }
         Ok(())
     }

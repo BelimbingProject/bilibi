@@ -95,10 +95,11 @@ impl Default for Policy {
 #[derive(Clone, Debug)]
 pub struct Terminated {
     pub id: String,
-    /// The stored id ([`session_id`]) of the replacement session when this
-    /// session ended because the browser moved to another tenant. Ordinary
-    /// endings carry `None` and return through the page they held.
-    pub replacement: Option<String>,
+    /// The session ended because the browser moved to another tenant: its
+    /// pages reconnect once the replacement cookie is in place and resolve
+    /// their active page against the new tenant. Ordinary endings return
+    /// through the page they held.
+    pub tenant_switch: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialRevocationReason {
@@ -1035,25 +1036,19 @@ impl Sessions {
         for id in ids {
             let _ = self.terminations.send(Terminated {
                 id,
-                replacement: None,
+                tenant_switch: false,
             });
         }
     }
-    /// Closes live pages of the session `old_token` opened, whose bearer was
-    /// rotated while moving tenants to `new_token`. The host resolves each
-    /// tab's active page against the replacement session, falling back to
-    /// `/dashboard` when it is unavailable in the new tenant.
-    pub fn announce_tenant_switch(&self, old_token: &str, new_token: &str) {
+    /// Closes live pages of the session `token` opened, whose bearer was
+    /// rotated while moving tenants. Each page reconnects with the
+    /// replacement cookie, and the host resolves its active page against the
+    /// new tenant, falling back to `/dashboard` when it is unavailable there.
+    pub fn announce_tenant_switch(&self, token: &str) {
         let _ = self.terminations.send(Terminated {
-            id: session_id(old_token),
-            replacement: Some(session_id(new_token)),
+            id: session_id(token),
+            tenant_switch: true,
         });
-    }
-    /// Proves a live staff session from its stored id ([`session_id`]) without
-    /// recording activity. Used by the host to resolve another tab's
-    /// destination against the replacement session after a tenant switch.
-    pub async fn check_id(&self, client: &(impl GenericClient + Sync), id: &str) -> Result<Scope> {
-        self.resolve_id(client, id, false, AccountKind::Staff).await
     }
     /// The host subscribes once per live socket and closes the socket whose
     /// session is announced. A lagged receiver missed announcements; the next

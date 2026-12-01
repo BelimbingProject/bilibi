@@ -810,6 +810,10 @@ pub struct TenantForm {
 /// Query parameters and parameterized record paths are dropped so tenant-scoped
 /// record identifiers, filters and tile URLs never cross a tenant boundary.
 pub(crate) fn tenant_return_path(app: &App, back: &str) -> Option<&'static str> {
+    tenant_return_route(app, back).map(|(path, _)| path)
+}
+
+fn tenant_return_route(app: &App, back: &str) -> Option<(&'static str, Access)> {
     let local = crate::landing::local_path(back.trim())?;
     let path = local.split(['?', '#']).next().unwrap_or(local);
     let (bound, _) = crate::routes::resolve(app, path).ok()?;
@@ -819,7 +823,7 @@ pub(crate) fn tenant_return_path(app: &App, back: &str) -> Option<&'static str> 
     {
         return None;
     }
-    Some(bound.route.path)
+    Some((bound.route.path, bound.route.access))
 }
 
 /// Resolves the page a browser should land on after switching into `scope`'s
@@ -831,20 +835,17 @@ pub(crate) async fn tenant_destination(
     scope: &Scope,
     back: Option<&str>,
 ) -> String {
-    let Some(path) = back.and_then(|back| tenant_return_path(app, back)) else {
+    let Some((path, access)) = back.and_then(|back| tenant_return_route(app, back)) else {
         return DASHBOARD_PATH.to_owned();
     };
-    let Ok((bound, _)) = crate::routes::resolve(app, path) else {
-        return DASHBOARD_PATH.to_owned();
-    };
-    if crate::routes::admit_scope(db, app, bound.route.access, scope, None)
+    if crate::routes::admit_scope(db, app, access, scope, None)
         .await
         .is_err()
     {
         return DASHBOARD_PATH.to_owned();
     }
     if matches!(
-        bound.route.access.base(),
+        access.base(),
         Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE)
     ) {
         let Ok(instances) = app
@@ -862,26 +863,6 @@ pub(crate) async fn tenant_destination(
         }
     }
     path.to_owned()
-}
-
-/// Resolves `back` against the live staff session identified by its stored
-/// digest (`session_id`), falling back to `/dashboard` when unavailable.
-pub(crate) async fn tenant_destination_for_session(
-    db: &Db,
-    app: &App,
-    session_id: &str,
-    back: Option<&str>,
-) -> String {
-    let scope = {
-        let Ok(client) = db.get().await else {
-            return DASHBOARD_PATH.to_owned();
-        };
-        match app.security.sessions.check_id(&**client, session_id).await {
-            Ok(scope) => scope,
-            Err(_) => return DASHBOARD_PATH.to_owned(),
-        }
-    };
-    tenant_destination(db, app, &scope, back).await
 }
 
 /// Changes the installation-level tenant membership for this browser profile.

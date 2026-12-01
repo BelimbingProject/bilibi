@@ -61,8 +61,7 @@
       this.onKey = (event) => this.key(event);
       this.onInput = (event) => { if (event.target.matches('[data-company-filter]')) this.filterCompanies(event.target); };
       this.onChange = (event) => {
-        if (!event.target.matches('#app-tenant-choice')) return;
-        this.submitTenant(event.target.form);
+        if (event.target.matches('#app-tenant-choice')) event.target.form?.requestSubmit();
       };
       this.onSubmit = (event) => {
         if (event.target.matches('#app-company-form')) this.submitCompany(event.target);
@@ -137,12 +136,6 @@
     updateTenantReturn(form) {
       const back = form.querySelector('[data-tenant-return]');
       if (back) back.value = `${window.location.pathname}${window.location.search}`;
-    }
-    submitTenant(form) {
-      if (!form) return;
-      this.updateTenantReturn(form);
-      if (form.requestSubmit) form.requestSubmit();
-      else form.submit();
     }
     click(event) {
       const button = event.target.closest('button');

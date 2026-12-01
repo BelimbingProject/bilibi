@@ -234,7 +234,7 @@ impl Sessions {
             for id in ids {
                 let _ = sessions.send(Terminated {
                     id,
-                    replacement: None,
+                    tenant_switch: false,
                 });
             }
         });
