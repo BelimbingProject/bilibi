@@ -230,7 +230,8 @@ impl Panel {
         .await
     }
 
-    /// Puts `asset` or clears it through `PageContracts::submit`. `true` when saved.
+    /// Puts `asset` in the setting, or clears it, asking the capability again
+    /// in the write's own transaction. `true` when saved.
     async fn write(
         &mut self,
         db: &mut Db,

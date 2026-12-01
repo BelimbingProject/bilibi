@@ -662,6 +662,8 @@ impl Editor {
         if field.encrypted() != secret_event {
             return Err(Error::Invalid);
         }
+        // Keep non-secret drafts when the live transport resets an answered
+        // form. Never retain or render a secret submission after refusal.
         self.draft = (!secret_event).then(|| submitted.to_owned());
         let outcome = if secret_event {
             reveal::save_secret(

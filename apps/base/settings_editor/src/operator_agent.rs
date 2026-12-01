@@ -200,6 +200,29 @@ impl WriteHandler for Write {
     }
 }
 
+async fn inherited_value(
+    bound: &Bound,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    target: Target,
+    field: &Field,
+) -> bilibi_agent_api::Result<Value> {
+    if field.encrypted() {
+        return Ok(Value::Null);
+    }
+    let parent = match target {
+        Target::Global => return Ok((field.definition.default)()),
+        Target::Tenant => Target::Global,
+        Target::Company(_) => Target::Tenant,
+        Target::User { .. } => return Err(bilibi_agent_api::Error::Backend(Error::Invalid)),
+    };
+    let mut values = bound
+        .settings
+        .resolve_masked(client, scope, parent, &[field.key])
+        .await?;
+    Ok(values.remove(field.key).ok_or(Error::Internal)?.value)
+}
+
 async fn preview(
     kind: &Write,
     bound: &Bound,
@@ -228,7 +251,7 @@ async fn preview(
             let (action, step) = parse_decision(field, input)?;
             let after = match step {
                 Step::Skip => field.value.clone(),
-                Step::Clear => Value::Null,
+                Step::Clear => inherited_value(bound, client, scope, target, field).await?,
                 Step::Write(value) => value,
             };
             Ok(json!({
@@ -256,6 +279,8 @@ async fn preview(
                 "company_id": company_id,
                 "overridden": field.overridden,
                 "encrypted": field.encrypted(),
+                "before_value": field.value,
+                "after_value": if field.overridden { inherited_value(bound, client, scope, target, field).await? } else { field.value.clone() },
                 "step_up_required": field.overridden && bound.step_up.guarding_setting(field.key).is_some(),
             }))
         }
@@ -404,6 +429,8 @@ async fn commit(
             }))
         }
         Write::Restore => {
+            // Asked now, not read off the page: a save since the dialog opened may
+            // already have cleared one, and a revoked field is no longer shown.
             let plan = plan_for_target(bound, tx.sql(), scope, target).await?;
             let filter = parse_restore_keys(input)?;
             let fields: Vec<Field> = plan

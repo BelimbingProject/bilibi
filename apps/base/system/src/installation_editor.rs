@@ -49,6 +49,19 @@ impl Instances {
         InstallationMode::resolve(&self.settings, client).await
     }
 
+    pub async fn installation_mode_for_update_in(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+    ) -> Result<InstallationMode> {
+        client
+            .execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                &[&"base/system.installation-mode"],
+            )
+            .await?;
+        InstallationMode::resolve(&self.settings, client).await
+    }
+
     pub fn customer_extensions(&self) -> Vec<&'static str> {
         self.composition.customer_extensions()
     }
@@ -94,13 +107,7 @@ impl Instances {
         mode: InstallationMode,
     ) -> Result<()> {
         bilibi_tenancy::prove_owner(tx.sql(), scope).await?;
-        tx.sql()
-            .execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-                &[&"base/system.installation-mode"],
-            )
-            .await?;
-        let before = InstallationMode::resolve(&self.settings, tx.sql()).await?;
+        let before = self.installation_mode_for_update_in(tx.sql()).await?;
         if before != expected {
             return Err(Error::Invalid);
         }

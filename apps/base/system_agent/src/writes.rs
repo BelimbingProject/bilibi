@@ -35,10 +35,10 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let bound = crate::bound()?;
             let facts = if let Some(tx) = client.transaction() {
-                preview(self, bound, tx, scope, input).await?
+                preview(self, bound, tx, scope, input, true).await?
             } else {
                 let sql = client.sql_client().await?;
-                preview(self, bound, sql, scope, input).await?
+                preview(self, bound, sql, scope, input, false).await?
             };
             Ok(facts.into())
         })
@@ -116,6 +116,7 @@ async fn preview(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     input: &Value,
+    transactional: bool,
 ) -> bilibi_agent_api::Result<Value> {
     match kind {
         Write::Locale => {
@@ -156,12 +157,12 @@ async fn preview(
             } else {
                 settings.label.trim().to_owned()
             };
-            let effective_colour =
-                if before.role == Role::Production || settings.colour.trim().is_empty() {
-                    settings.role.colour().as_str().to_owned()
-                } else {
-                    settings.colour.trim().to_owned()
-                };
+            let colour = if before.role == Role::Production {
+                stored_colour.as_deref().and_then(Colour::parse)
+            } else {
+                Colour::parse(settings.colour.trim())
+            };
+            let effective_colour = colour.unwrap_or_else(|| settings.role.colour()).as_str();
             Ok(json!({
                 "before": {
                     "role": before.role.env_value(),
@@ -182,7 +183,14 @@ async fn preview(
             bilibi_tenancy::prove_owner(client, scope).await?;
             let expected = parse_mode("expected_mode", &text_field(input, "expected_mode"))?;
             let mode = parse_mode("mode", &text_field(input, "mode"))?;
-            let before = bound.instances.installation_mode_in(client).await?;
+            let before = if transactional {
+                bound
+                    .instances
+                    .installation_mode_for_update_in(client)
+                    .await?
+            } else {
+                bound.instances.installation_mode_in(client).await?
+            };
             if before != expected {
                 return Err(invalid(
                     "expected_mode",
@@ -224,6 +232,7 @@ async fn commit(
     match kind {
         Write::Locale => {
             let locale = parse_locale(input)?;
+            // Reauthorize on the same transaction that persists the manual choice.
             authorize_operator(tx.sql(), scope, LOCALIZATION_MANAGE).await?;
             bound.locales.put_global(tx, scope, &locale).await?;
             let after = bound.locales.resolve_global(tx.sql(), scope, None).await?;
