@@ -62,6 +62,7 @@ main { padding: 10px 12px; }
 .banner .role { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 2px 6px; border-radius: 4px; border: 1px solid; }
 .banner .label { font-size: 15px; font-weight: 700; }
 .banner .message { font-size: 12px; }
+#review-instance { overflow-wrap: anywhere; }
 [data-tone="info"] { background: var(--info-surface); border-color: var(--info); color: var(--info-ink); }
 [data-tone="success"] { background: var(--success-surface); border-color: var(--success); color: var(--success-ink); }
 [data-tone="warning"] { background: var(--warning-surface); border-color: var(--warning); color: var(--warning-ink); }
@@ -234,16 +235,22 @@ const ROLE_MESSAGE = {
   staging: 'Test copy. Changes here do not affect production.',
 };
 function banner(instance) {
+  const box = document.getElementById('banner');
+  if (instance.role === 'production') {
+    box.replaceChildren();
+    return;
+  }
   const tone = instance.colour || 'info';
-  document.getElementById('banner').replaceChildren(el('div', { class: 'banner', data: { tone }, id: 'instance-banner' }, [
+  box.replaceChildren(el('div', { class: 'banner', data: { tone }, id: 'instance-banner' }, [
     el('span', { class: 'role', text: ROLE_WORD[instance.role] || instance.role }),
     el('span', { class: 'label', text: instance.label }),
     ROLE_MESSAGE[instance.role] ? el('span', { class: 'message', text: ROLE_MESSAGE[instance.role] }) : null,
   ]));
 }
 function instanceLine(instance) {
-  return el('p', { class: 'small', id: 'review-instance', 'data-tone': instance.colour }, [
-    'On ', el('strong', { text: instance.label }), (ROLE_WORD[instance.role] || instance.role) === instance.label ? '.' : ' (' + (ROLE_WORD[instance.role] || instance.role) + ').',
+  const role = ROLE_WORD[instance.role] || instance.role;
+  return el('p', { class: 'small', id: 'review-instance', 'data-tone': instance.role === 'production' ? null : instance.colour }, [
+    'On ', el('strong', { text: instance.label }), role !== instance.label ? ' (' + role + ')' : '', ' at ' + instance.origin + '.',
     ROLE_MESSAGE[instance.role] ? ' ' + ROLE_MESSAGE[instance.role] : '',
   ]);
 }
@@ -537,11 +544,10 @@ async function review(key, input, verb) {
     el('span', { class: 'muted', text: 'When the new version is ready:' }),
     ...['auto', 'ask'].map((mode) => el('label', { class: 'row' }, [el('input', { type: 'radio', name: 'switch', value: mode, checked: state.switchMode === mode, onchange: () => { state.switchMode = mode; input.switch = mode; review(key, input, verb); } }), mode === 'auto' ? 'switch to it at once' : 'copy it now, ask me before the pause'])),
   ]) : null;
-  const productionNote = instance().role === 'production' && key !== 'base.software.cancel'
-    ? alertBox('danger', 'This changes Production. Pick a quiet time: it pauses for about ' + plural(facts.pause_minutes || 1, 'minute') + '.', 'production-note') : null;
+  const role = inst.environment || instance().role;
   show(
     el('h1', { text: verb + '?' }),
-    instanceLine({ role: inst.environment || instance().role, label: inst.label || instance().label, colour: instance().colour }),
+    instanceLine({ role, label: inst.label || instance().label, origin: inst.origin || instance().origin, colour: instance().colour }),
     el('div', { class: 'card stack', id: 'review' }, [
       el('p', {}, [el('strong', { text: facts.summary || '' })]),
       factsList(key, facts),
@@ -552,7 +558,6 @@ async function review(key, input, verb) {
       facts.steps ? el('details', {}, [el('summary', { text: plural(facts.steps.length, 'step') }), el('ol', { class: 'small' }, facts.steps.map((s) => el('li', { text: s.label + (s.pauses ? ' (the instance pauses from here)' : '') })))]) : null,
       switchRow,
     ]),
-    productionNote,
     needsSetup ? el('p', { class: 'small muted', id: 'twofa-setup' }, [el('a', { href: facts.two_factor_setup_url, target: '_blank', rel: 'noopener', text: 'Set up 2FA', onclick: (event) => { event.preventDefault(); request('ui/open-link', { url: facts.two_factor_setup_url }).catch(() => flash('warning', 'Open My settings in Bilibi and set up 2FA.')); } }), ' to make this change.']) : needsCode ? el('div', { class: 'twofa stack', id: 'twofa' }, [codeField]) : null,
     el('div', { class: 'row' }, [needsSetup ? null : confirm, el('button', { class: 'quiet', onclick: renderHome, text: 'Back' }), el('span', { class: 'grow' })]),
   );

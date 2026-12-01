@@ -410,8 +410,8 @@ impl Instance {
             "notice": self.agent_notice(),
         })
     }
-    /// The shared badge for sign-in and the shell. The workspace shell shows
-    /// only Staging because its status bar already names the other roles.
+    /// Sign-in uses this badge for Dev and Staging. The workspace top bar
+    /// uses it for Staging so the test environment is visible in both bars.
     pub fn badge(&self) -> askama::Result<Html> {
         let title = self.notice();
         Html::render(&InstanceBadge {
@@ -421,7 +421,7 @@ impl Instance {
             title: &title,
         })
     }
-    /// The status bar always names the role, including Production.
+    /// The status bar names the role on Dev and Staging.
     pub fn status(&self, editable: bool) -> askama::Result<Html> {
         Html::render(&InstanceStatus {
             id: "app-env",
@@ -433,14 +433,16 @@ impl Instance {
             editable,
         })
     }
-    /// The banner at the top of a review or confirmation, in every role,
-    /// production included. `class` places it (`mb-4`).
+    /// The server identity at the top of a review or confirmation.
+    /// Production uses plain text. `class` places the note (`mb-4`).
     pub fn banner(&self, id: &str, class: &str) -> askama::Result<Html> {
         Html::render(&InstanceBanner {
             id,
             tone: self.colour.status(),
             role: self.role.env_value(),
+            role_label: self.role.label(),
             label: &self.label,
+            origin: &self.origin,
             message: self.role.consequence(),
             class,
         })

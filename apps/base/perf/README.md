@@ -90,7 +90,9 @@ BILIBI_DISPOSABLE_PERF_DEMO=yes DATABASE_URL=postgres://... \
 
 ## Server diagnostics
 
-Platform operators with `admin.system.perf.view` (included in the System Viewer role) can open **Diagnostics** at `/system/diagnostics`. The status-bar tag opens a panel with the source, message, occurrence count and last-seen time for each group. **All diagnostics** opens the read-only list, which also shows severity. Both views show up to 100 groups, with errors first and the most recently seen first within each severity. Times follow the shell’s display policy.
+Platform operators with `admin.system.perf.view` (included in the System Viewer role) can open **Diagnostics** at `/system/diagnostics`. The tag on the left of the status bar opens a panel with the source, message, occurrence count and last-seen time for each group. **All diagnostics** opens the read-only list, which also shows severity and has a pin button beside the title. Both views show up to 100 groups, with errors first and the most recently seen first within each severity. The times shown follow your workspace time settings.
+
+When groups are available, **Copy** beside the tag copies every loaded group as plain text, including groups beyond the display limit. Each group includes its severity, source, message, occurrence count, and exact first- and last-seen times in UTC. The copied text also indicates when some diagnostics could not be loaded.
 
 The tag counts all retained error occurrences when there are errors and all retained warning occurrences otherwise, including groups beyond the display limit. The shell refreshes the panel on its normal live refresh. An empty successful read hides the tag. If a provider fails, both views indicate that some diagnostics could not be loaded and keep the results from successful providers. With no results in that case, the tag reads **Diagnostics unavailable**. A failure of the shell embed itself leaves diagnostics hidden and the staff page usable.
 

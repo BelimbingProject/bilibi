@@ -14,7 +14,8 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    BuiltinColumn, FlexRow, FlexTable, Header, Html, ListColumns, StatusbarTag, TableEmpty,
+    BuiltinColumn, Card, CopyTextButton, FlexRow, FlexTable, Header, Html, ListColumns,
+    StatusbarTag, TableEmpty,
 };
 use futures_util::FutureExt;
 use std::{collections::HashMap, sync::Arc};
@@ -80,6 +81,35 @@ pub(crate) fn providers(
         .map(|entry| entry.get::<Provider>())
         .collect()
 }
+fn copy_payload(rows: &[Row], errors: i64, warnings: i64, unavailable: bool) -> Result<String> {
+    let mut lines = vec![
+        "Bilibi server diagnostics".to_owned(),
+        format!(
+            "Summary: {errors} error{}, {warnings} warning{} ({} group{})",
+            if errors == 1 { "" } else { "s" },
+            if warnings == 1 { "" } else { "s" },
+            rows.len(),
+            if rows.len() == 1 { "" } else { "s" },
+        ),
+    ];
+    if unavailable {
+        lines.push("Availability: partial (some diagnostic providers could not be loaded)".into());
+    }
+    lines.push(String::new());
+    for (index, row) in rows.iter().enumerate() {
+        let first = jiff::Timestamp::try_from(row.first_seen).map_err(|_| Error::Internal)?;
+        let last = jiff::Timestamp::try_from(row.last_seen).map_err(|_| Error::Internal)?;
+        lines.push(format!(
+            "{}. [{}] {} — {} (count: {}, first seen: {first}, last seen: {last})",
+            index + 1,
+            row.severity,
+            row.source,
+            row.message,
+            row.count,
+        ));
+    }
+    Ok(lines.join("\n"))
+}
 fn panel(
     rows: Vec<Row>,
     unavailable: bool,
@@ -105,6 +135,7 @@ fn panel(
     } else {
         format!("{count} {word}{}", if count == 1 { "" } else { "s" })
     };
+    let visible = unavailable || !rows.is_empty();
     let tag = Html::render(&StatusbarTag {
         id: "app-diagnostics-tag",
         label: &label,
@@ -114,17 +145,18 @@ fn panel(
         quiet: false,
     })
     .map_err(|_| Error::Internal)?;
-    let link = Html::render(&bilibi_ui::ActionLink {
-        id: "app-diagnostics-all",
-        icon: "",
-        title: "Open diagnostics",
-        href: PATH,
-        method: "",
-        body: Html::text("All diagnostics"),
-    })
-    .map_err(|_| Error::Internal)?;
-    let visible = unavailable || !rows.is_empty();
-    let mut body = availability(unavailable)?;
+    let actions = if rows.is_empty() {
+        Html::EMPTY
+    } else {
+        let payload = copy_payload(&rows, errors, warnings, unavailable)?;
+        Html::render(&CopyTextButton {
+            id: "app-diagnostics-copy",
+            text: &payload,
+            label: "Copy",
+        })
+        .map_err(|_| Error::Internal)?
+    };
+    let mut body = availability(unavailable, "")?;
     for (index, row) in rows.into_iter().take(ROW_LIMIT).enumerate() {
         let at = jiff::Timestamp::try_from(row.last_seen).map_err(|_| Error::Internal)?;
         let rendered = display.render(
@@ -156,24 +188,37 @@ fn panel(
             .map_err(|_| Error::Internal)?,
         );
     }
-    body.push(&link);
+    body.push(
+        &Html::render(&bilibi_ui::ActionLink {
+            id: "app-diagnostics-all",
+            icon: "",
+            title: "Open diagnostics",
+            href: PATH,
+            method: "",
+            body: Html::text("All diagnostics"),
+        })
+        .map_err(|_| Error::Internal)?,
+    );
     Ok(Html::render(&bilibi_ui::StatusbarPanel {
         id: "app-diagnostics",
         panel_id: "app-diagnostics-panel",
         label: "Diagnostics",
         visible,
+        align_left: true,
         tag,
+        actions,
         body,
     })
     .map_err(|_| Error::Internal)?
     .to_string())
 }
-fn availability(unavailable: bool) -> Result<Html> {
+fn availability(unavailable: bool, class: &str) -> Result<Html> {
     if !unavailable {
         return Ok(Html::EMPTY);
     }
     Html::render(&bilibi_ui::Alert {
         kind: bilibi_ui::StatusKind::Warning,
+        class,
         body: Html::text("Some diagnostics could not be loaded."),
         ..Default::default()
     })
@@ -227,7 +272,7 @@ impl State {
             ..Header::default()
         })
         .map_err(|_| Error::Internal)?;
-        body.push(&availability(unavailable)?);
+        body.push(&availability(unavailable, "mb-2")?);
         let entries = rows
             .iter()
             .take(ROW_LIMIT)
@@ -257,6 +302,7 @@ impl State {
         let mut table = FlexTable::new("diagnostics-table", self.columns.flex_columns(), entries);
         table.event = "diagnostics_grid";
         table.caption = "Diagnostics";
+        table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -265,8 +311,23 @@ impl State {
         } else {
             "No diagnostics have been recorded."
         })));
-        body.push(&Html::render(&table).map_err(|_| Error::Internal)?);
-        Ok(body.to_string())
+        let table_html = Html::render(&table).map_err(|_| Error::Internal)?;
+        body.push(
+            &Html::render(&Card {
+                id: "diagnostics-list",
+                inner_class: "p-0",
+                body: table_html,
+                ..Card::default()
+            })
+            .map_err(|_| Error::Internal)?,
+        );
+        Ok(Html::render(&bilibi_ui::Page {
+            id: "diagnostics-index",
+            body,
+            ..bilibi_ui::Page::default()
+        })
+        .map_err(|_| Error::Internal)?
+        .to_string())
     }
 }
 /// The line under the page title, shared with `Page::description` so page search matches it.

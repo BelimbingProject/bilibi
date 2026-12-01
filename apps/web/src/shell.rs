@@ -520,11 +520,8 @@ pub(crate) fn read_shell_embed<T, F: std::future::Future<Output = Result<T>>>(
 pub(crate) fn empty_diagnostics() -> Html {
     Html::render(&bilibi_ui::StatusbarPanel {
         id: DIAGNOSTICS_TARGET,
-        panel_id: "",
-        label: "",
-        visible: false,
-        tag: Html::default(),
-        body: Html::default(),
+        align_left: true,
+        ..bilibi_ui::StatusbarPanel::default()
     })
     .unwrap_or_default()
 }
