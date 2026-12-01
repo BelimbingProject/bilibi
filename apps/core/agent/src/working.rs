@@ -353,34 +353,43 @@ impl WriteHandler for SwitchTenant {
                 ));
             }
             let entering = access.entry(tx.sql(), scope, &connection, target).await?;
-            let acting = match entering {
-                Some(entering) => {
-                    let agent = scope.agent().ok_or(Error::Forbidden)?;
-                    let mut entering = entering
-                        .for_agent(
-                            connection.id,
-                            connection.enabled_session.as_deref(),
-                            agent.trace().to_owned(),
-                            agent.self_report().cloned(),
-                        )
-                        .with_agent_permission(agent.permission());
-                    if let Some(code) = scope.step_up_code() {
-                        entering = entering.presenting_step_up(code.expose());
-                    }
-                    if !agent.permission().skips_extra_two_factor() {
-                        access
-                            .users
-                            .require_agent_entry_factor(&entering)
-                            .await
-                            .map_err(entry_refusal)?;
-                    }
+            let returning_home = entering.is_none();
+            let entering = match entering {
+                Some(entering) => entering,
+                None => {
                     access
                         .users
-                        .record_agent_tenant_switch(tx.sql(), &entering, scope.tenant())
-                        .await?;
+                        .acting_scope(tx.sql(), scope, connection.tenant, connection.user)
+                        .await?
+                }
+            };
+            let acting = {
+                let agent = scope.agent().ok_or(Error::Forbidden)?;
+                let mut entering = entering
+                    .for_agent(
+                        connection.id,
+                        connection.enabled_session.as_deref(),
+                        agent.trace().to_owned(),
+                        agent.self_report().cloned(),
+                    )
+                    .with_agent_permission(agent.permission());
+                if let Some(code) = scope.step_up_code() {
+                    entering = entering.presenting_step_up(code.expose());
+                }
+                access
+                    .users
+                    .require_agent_entry_factor(&entering)
+                    .await
+                    .map_err(entry_refusal)?;
+                access
+                    .users
+                    .record_agent_tenant_switch(tx.sql(), &entering, scope.tenant())
+                    .await?;
+                if returning_home {
+                    None
+                } else {
                     Some((entering.tenant(), entering.user()))
                 }
-                None => None,
             };
             let (id, from) = (connection.id, scope.tenant());
             let cancelled = tx
@@ -588,7 +597,7 @@ fn switch_output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS,"core/agent.working",Provenance { module:"core/agent",source:file!(),line:line!() },&Definitions {
     operations:&[
         Operation { key:TENANTS,title:"List the tenants you can work in",summary:"The tenants your person belongs to, which one this AI connection works in now, and which one it was approved in.",keywords:&["tenant","switch","workspace","membership","customer","current"],capability:SIGNED_IN,input:empty_schema,output:tenants_output,handler:Handler::Read(&Tenants),channels:AGENT_ONLY,step_up:&[] },
-        Operation { key:SWITCH_TENANT,title:"Switch the tenant this AI works in",summary:"Move this AI connection into another tenant your person belongs to (core.agent.tenant.list). Plan and commit only, never a review_entries card. If step_up_required returns confirm_url, ask the person to confirm there, wait with core.agent.confirm.status and retry. Switching tenants resets Permissions to Review & approve; own tenant_id moves back. Skip review & extra 2FA omits only the AI-specific tenant-entry factor. If refused for sign-in, sign in to that tenant in the browser first.",keywords:&["tenant","switch","workspace","membership","change","enter","move"],capability:SIGNED_IN,input:tenant_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchTenant),channels:AGENT_ONLY,step_up:&[bilibi_user::SIGN_IN] },
+        Operation { key:SWITCH_TENANT,title:"Switch the tenant this AI works in",summary:"Move this AI connection into another tenant your person belongs to (core.agent.tenant.list). Plan and commit only, never a review_entries card. If step_up_required returns confirm_url, ask the person to confirm there, wait with core.agent.confirm.status and retry. Switching tenants resets Permissions to Review & approve; own tenant_id moves back. The target tenant's sign-in 2FA policy applies at every permission level. If refused for sign-in, sign in to that tenant in the browser first.",keywords:&["tenant","switch","workspace","membership","change","enter","move"],capability:SIGNED_IN,input:tenant_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchTenant),channels:AGENT_ONLY,step_up:&[bilibi_user::SIGN_IN] },
         Operation { key:SWITCH_COMPANY,title:"Switch the company this AI works in",summary:"Choose the company of the current tenant this AI connection works in, as the top-bar company switcher does in the browser. Plan and commit only, never a review_entries card.",keywords:&["company","switch","desk","workplace","current","change"],capability:SIGNED_IN,input:company_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchCompany),channels:AGENT_ONLY,step_up:&[] },
     ],
         guides: &[],

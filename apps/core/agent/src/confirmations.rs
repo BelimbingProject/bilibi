@@ -231,7 +231,7 @@ impl AgentAccess {
             {
                 match self.entry(&**client, scope, &connection, target).await {
                     Ok(Some(entering)) => (entering.tenant(), entering.user()),
-                    Ok(None) => (scope.tenant(), scope.user()),
+                    Ok(None) => (connection.tenant, connection.user),
                     Err(_) => return Err(OAuthError::AccessDenied),
                 }
             } else {
@@ -344,7 +344,9 @@ impl AgentAccess {
             });
             if status == "confirmed" {
                 body["step_up_window_opened"] = json!(true);
-                body["permission"] = json!(row.get::<_, String>(7));
+                let stored = crate::permission_from_code(&row.get::<_, String>(7))?;
+                body["permission"] =
+                    json!(effective_permission(&**client, scope, stored).await?.code());
             } else if kind == "permission" {
                 body["requested_permission"] = json!(row.get::<_, Option<String>>(5));
             }
@@ -595,7 +597,8 @@ impl AgentAccess {
 
         let working_tenant: i64 = conn.get::<_, Option<i64>>(2).unwrap_or(conn_tenant);
         let working_user: i64 = conn.get::<_, Option<i64>>(3).unwrap_or(conn_user);
-        let working_admitted = (working_tenant, working_user) == (tenant, user)
+        let working_admitted = ((working_tenant, working_user) == (tenant, user)
+            || (conn_tenant, conn_user) == (tenant, user))
             && (working_tenant == conn_tenant
                 || self
                     .sessions

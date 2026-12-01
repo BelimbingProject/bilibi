@@ -311,6 +311,41 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "valid token:      connection={} tenant={} user={} organisation={:?} person={:?}",
         claims.connection, claims.tenant, claims.user, claims.organisation, claims.person
     );
+    db.get().await?.batch_execute(
+        "INSERT INTO users(id,tenant_id,identity_id,name) VALUES(9001,2,1,'Ada Manager') ON CONFLICT DO NOTHING;
+         INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'core.agent.permission.skip-review'),(1,1,'core.agent.permission.full-access') ON CONFLICT DO NOTHING;
+         INSERT INTO user_two_factor(identity_id,secret,confirmed_at) VALUES(1,'{}',now()) ON CONFLICT (identity_id) DO UPDATE SET confirmed_at=now();
+         INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',2,'tenant',2,'{\"core.user.sign_in\":\"on\"}',false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value;"
+    ).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "production").await?;
+    db.get().await?.execute(
+        "UPDATE core_agent_connections SET enabled_session_id=$2,permission_level='full' WHERE id=$1",
+        &[&connection_id, &bilibi_base::session::session_id("walkthrough-1-1")],
+    ).await?;
+    let mut full_claims = claims.clone();
+    full_claims.enabled_session = Some(bilibi_base::session::session_id("walkthrough-1-1"));
+    let authority = AgentPlan {
+        grants: &grants,
+        claims: &full_claims,
+    };
+    let full_scope = grants.seal(db, &full_claims, "tenant-factor", None).await?;
+    if full_scope.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    let switch = [PlannedOperation {
+        key: "core.agent.tenant.switch".into(),
+        input: json!({"tenant_id": 2}),
+    }];
+    plans.preview(db, &authority, &switch).await?;
+    if !matches!(plans.commit(db, &full_scope, &authority, &switch).await,
+        Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { operation, .. })) if operation == bilibi_user::SIGN_IN)
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("Full access still requires the target tenant's sign-in factor: true");
+    db.get().await?.batch_execute("DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=2; DELETE FROM user_two_factor WHERE identity_id=1; DELETE FROM users WHERE id=9001 AND tenant_id=2;").await?;
     println!(
         "wrong resource:   {}",
         outcome(

@@ -28,7 +28,7 @@ Two capabilities cap the levels a role may choose: `core.agent.permission.skip-r
 
 Every direct AI write remains attributed to the signed-in person and the AI connection. Audit stores the permission code on the mutation and action and shows its plain label in Audit Actions, Data Mutations and Record History.
 
-The same `/ai/confirm/{id}` pattern serves an ordinary `step_up_required` refusal. It records the target tenant and operation, opens the connection's usual step-up window or one-use fresh check, and does not change the app's permission. **Skip review & extra 2FA** suppresses only the separate AI tenant-entry factor; it never suppresses an operation's declared step-up.
+The same `/ai/confirm/{id}` pattern serves an ordinary `step_up_required` refusal. It records the target tenant and operation, opens the connection's usual step-up window or one-use fresh check, and does not change the app's permission. **Skip review & extra 2FA** suppresses only checks that exist solely for AI Connect; the target tenant’s sign-in policy and other ordinary step-up policies still apply.
 
 ## Context
 

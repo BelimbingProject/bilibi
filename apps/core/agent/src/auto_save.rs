@@ -198,6 +198,12 @@ impl WriteHandler for SetPermission {
             let access = access()?;
             let connection = calling_connection(access, tx.sql(), scope, true).await?;
             let requested = requested_permission(input)?;
+            let current = crate::effective_permission(tx.sql(), scope, connection.permission)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => AgentError::Backend(error),
+                    _ => AgentError::Forbidden,
+                })?;
             let allowed = crate::effective_permission(tx.sql(), scope, requested)
                 .await
                 .map_err(|error| match error {
@@ -239,7 +245,7 @@ impl WriteHandler for SetPermission {
             );
             Ok(Output::from(json!({
                 "status": "confirmation_required",
-                "permission": connection.permission.code(),
+                "permission": current.code(),
                 "requested_permission": requested.code(),
                 "confirm_id": created.id,
                 "confirm_url": confirm_url,
