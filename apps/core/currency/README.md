@@ -12,6 +12,8 @@ The one currency list, the currencies each tenant has used, a base currency, dat
 | Convert an amount | `currencies.convert(client, scope, &Request::new(amount, "USD", "MYR", date))` |
 | Convert to the base currency | `currencies.convert_to_base(client, scope, amount, "USD", date)` |
 | The base currency | `currencies.base(client, scope, company)` |
+| The viewer's preferred display currency | `currencies.display_currency(client, scope)` (`None` when unset or for a system principal) |
+| Convert an amount for read-only display | `currencies.convert_to_display(client, scope, amount, "USD", today)` (`None` when unset; `Some(Err(Refusal::NoRate { .. }))` when no current rate exists) |
 
 Never keep a free-text currency code, your own minor-units list or your own rate table. Never store `f64`: amounts are `rust_decimal::Decimal` (re-exported as `bilibi_currency::Decimal`), and JSON carries them as strings.
 
@@ -27,6 +29,12 @@ Never keep a free-text currency code, your own minor-units list or your own rate
 - Setting `currency.base` (tenant, and company to override). `null` until set: `base` answers `None` and `convert_to_base` refuses with `NoBase`. The pages and `core.currency.base.set` are its operator UI; they accept any currency that is not withdrawn and mark it used in the same write.
 - When it is unset, the Currencies page suggests the primary company's country currency from Geonames. It never saves the suggestion unasked.
 - Conversion through the base uses the tenant's base. A company's own base is for reports and forms; `base(.., Some(company))` reads it.
+
+## Preferred display currency
+
+- Setting `currency.display` (`DISPLAY_KEY`, user scope). `null` until set, so pages fall back to each record's currency or the reporting currency.
+- A signed-in person chooses or clears it on **My settings › Appearance** (`/settings/appearance`), restores the default on **My settings › Customisations**, or calls `core.currency.display.read` and `core.currency.display.set` (`SIGNED_IN`). Any current ISO 4217 currency is accepted; withdrawn and unknown codes are refused, impersonation and system principals are refused on write, and the preference does not mark the currency used by the tenant.
+- Domains read `currencies.display_currency(client, scope)` or call `currencies.convert_to_display(client, scope, amount, from, today)` on their caller's connection to show live-rate amounts beside each record's stored currency without changing stored amounts or historical rates. Fall back cleanly when the result is `None` (unset) or `Some(Err(Refusal::NoRate { .. }))` (no recent rate).
 
 ## Rates
 
@@ -59,7 +67,7 @@ All three are tenant capabilities contributed to `tenant_owner`. `current`, `cho
 - `/currencies`: one page, one menu item, two tabs kept in the address.
   - **Base currency** (the default): the tenant's base currency and each company's own, chosen in place from every current currency, the used ones first.
   - **Exchange rates** (`?tab=rates`): the rates, edited in place, a dialog to add one, the row's delete icon that opens a confirm, and a currency conversion calculator: two rows of an amount and its currency that answer each other through the same `convert` modules use, with the rate's date and source on one line and "Add this rate" when none is recent enough. The tab's guidance says how long a rate applies and the oldest rate a conversion uses. The date fields start as today in the reader's display zone; in browser-local display mode they start empty, because only the browser knows the day.
-- Operations: `core.currency.list`, `.rates.list` and `.convert` (reads), and the reviewed writes `.base.set`, `.rates.set` and `.rates.delete`. The pages call these same contracts (`PageWrites`).
+- Operations: `core.currency.list`, `.rates.list`, `.convert` and `.display.read` (reads), and the reviewed writes `.base.set`, `.display.set`, `.rates.set` and `.rates.delete`. The Currencies and My settings › Appearance pages call these same contracts (`PageWrites`).
 
 ## Runtime check
 

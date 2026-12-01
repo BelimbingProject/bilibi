@@ -275,7 +275,12 @@ impl Page<Scope, Error> for Pages {
                 "appearance" if request.query.is_empty() => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
                     let stored = Stored::load(request.db, &self.users, scope).await?;
-                    Box::new(AppearancePage::new(self.users.clone(), stored, scope))
+                    Box::new(AppearancePage::new(
+                        self.users.clone(),
+                        self.contracts.clone(),
+                        stored,
+                        scope,
+                    ))
                 }
                 "notifications" => crate::inbox::mount_page(self, request.query)?,
                 "bell" => crate::inbox::mount_bell(self),

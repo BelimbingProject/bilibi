@@ -7,13 +7,19 @@
 //! another account.
 use crate::{PreferenceError, Presentation, UserService};
 use askama::Template;
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    Error as ContractError,
+};
+use bilibi_currency::Currency;
 use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_security::Scope;
 use bilibi_ui::{
     page::{Change, LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
-    Choice, Field, FlashGroup, FlashMap, Header, Html, InputKind,
+    Choice, Combobox, Field, FlashGroup, FlashMap, Header, Html, InputKind,
 };
+use serde_json::json;
 use std::sync::Arc;
 
 const SAVED: &str = "Settings saved.";
@@ -50,13 +56,16 @@ struct AppearanceView {
     themes: Vec<ThemeChoice>,
     locale: Html,
     timezone: Html,
+    display_currency: Html,
 }
 
-/// What the page shows: the stored values and the installation default the
-/// locale prompt names.
+/// What the page shows: the stored values, the installation default the
+/// locale prompt names, and the current ISO 4217 choices for display currency.
 pub struct Stored {
     presentation: Presentation,
     installation_locale: &'static str,
+    display_currency: String,
+    currencies: Vec<Currency>,
 }
 
 impl Stored {
@@ -64,9 +73,18 @@ impl Stored {
         let client = db.get().await?;
         let presentation = crate::presentation(users, &**client, scope).await?;
         let installation = users.locales.resolve_global(&**client, scope, None).await?;
+        let display = users.currencies.display_currency(&**client, scope).await?;
+        let mut currencies = users.currencies.current(&**client, scope).await?;
+        // Keep a previously chosen currency readable and replaceable even if
+        // ISO later withdraws it.
+        if let Some(selected) = display.as_ref().filter(|currency| currency.withdrawn) {
+            currencies.insert(0, selected.clone());
+        }
         Ok(Self {
             presentation,
             installation_locale: installation.locale,
+            display_currency: display.map_or_else(String::new, |currency| currency.code),
+            currencies,
         })
     }
 }
@@ -92,7 +110,7 @@ pub fn render(stored: &Stored, flash: FlashMap<'_>) -> Result<String, Error> {
         }))?,
         current: bilibi_ui::SettingsTab::Appearance,
         heading: "Theme",
-        subheading: "Choose your theme, language, region and time display.",
+        subheading: "Choose your theme, language, region, time display and display currency.",
         themes: THEME_CHOICES
             .map(|(value, label, detail)| ThemeChoice {
                 value,
@@ -129,8 +147,19 @@ pub fn render(stored: &Stored, flash: FlashMap<'_>) -> Result<String, Error> {
                         .map(|(value, label)| Choice::new(label, value))
                         .into(),
                 )
-                .hint("Choose which time zone to use for dates and times.")
-                .wrapper_class("mb-0"),
+                .hint("Choose which time zone to use for dates and times."),
+        ))?,
+        display_currency: fragment(Html::render(
+            &Combobox::new(
+                crate::contributions::DISPLAY_CURRENCY.anchor,
+                "appearance[display_currency]",
+            )
+            .label(crate::contributions::DISPLAY_CURRENCY.title)
+            .options(stored.currencies.iter().map(Currency::choice).collect())
+            .value(&stored.display_currency)
+            .placeholder("Choose a currency")
+            .hint("Show live-rate amounts in this currency beside each record's own currency. Leave empty to follow each record.")
+            .wrapper_class("mb-0"),
         ))?,
     };
     view.render().map_err(|_| Error::Internal)
@@ -147,6 +176,8 @@ enum Event {
         locale: Option<String>,
         #[serde(rename = "appearance[timezone_mode]")]
         timezone_mode: Option<String>,
+        #[serde(rename = "appearance[display_currency]")]
+        display_currency: Option<String>,
     },
     ClearFlash {
         key: String,
@@ -155,6 +186,7 @@ enum Event {
 
 pub struct AppearancePage {
     pub users: Arc<UserService>,
+    pub contracts: Arc<PageContracts>,
     pub stored: Stored,
     notice: Notice,
     recipient: Change,
@@ -168,9 +200,15 @@ struct Notice {
 }
 
 impl AppearancePage {
-    pub fn new(users: Arc<UserService>, stored: Stored, scope: &Scope) -> Self {
+    pub fn new(
+        users: Arc<UserService>,
+        contracts: Arc<PageContracts>,
+        stored: Stored,
+        scope: &Scope,
+    ) -> Self {
         Self {
             users,
+            contracts,
             stored,
             notice: Notice::default(),
             recipient: Change {
@@ -185,6 +223,7 @@ impl AppearancePage {
         &mut self,
         request: &mut LiveRequest<'_, Scope>,
         submitted: [(&'static str, &'static str, Option<String>, String); 3],
+        display_currency: Option<String>,
     ) -> Result<(), Error> {
         let mut saved = Vec::new();
         let mut refused: Vec<(&str, PreferenceError)> = Vec::new();
@@ -214,6 +253,45 @@ impl AppearancePage {
                     | Error::Internal),
                 )) => return Err(error),
                 Err(error) => refused.push((field, error)),
+            }
+        }
+        if let Some(value) = display_currency
+            .map(|value| value.trim().to_owned())
+            .filter(|value| *value != self.stored.display_currency)
+        {
+            let input = if value.is_empty() {
+                json!({})
+            } else {
+                json!({ "code": value })
+            };
+            let call = Call {
+                scope: request.scope,
+                credential: request.credential,
+                service: "core/user.pages",
+                event: "save",
+                contract: bilibi_currency::DISPLAY_SET,
+            };
+            match self.contracts.submit(request.db, &call, input).await {
+                Ok(_) => saved.push("Display currency"),
+                Err(ContractError::Backend(
+                    error @ (Error::Unauthorized
+                    | Error::Database(_)
+                    | Error::Pool(_)
+                    | Error::Internal),
+                )) => return Err(error),
+                Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                    if request.scope.impersonator().is_some() {
+                        refused.push(("Display currency", PreferenceError::Impersonating));
+                    } else {
+                        return Err(Error::Forbidden);
+                    }
+                }
+                Err(ContractError::InvalidInput(_)) => {
+                    refused.push(("Display currency", PreferenceError::Invalid));
+                }
+                Err(_) => {
+                    refused.push(("Display currency", PreferenceError::Other(Error::Invalid)))
+                }
             }
         }
         self.stored = Stored::load(request.db, &self.users, request.scope).await?;
@@ -287,7 +365,9 @@ impl LiveState<Scope, Error> for AppearancePage {
                 match source.recv().await {
                     Ok(change)
                         if (change.key == crate::THEME_KEY
-                            || change.key == bilibi_datetime::MODE_KEY)
+                            || change.key == bilibi_datetime::MODE_KEY
+                            || change.key == bilibi_locale::LOCALE_KEY
+                            || change.key == bilibi_currency::DISPLAY_KEY)
                             && change.scope.kind == bilibi_settings::ScopeKind::User
                             && change.scope.tenant == recipient.tenant
                             && Some(change.scope.id) == recipient.user => {}
@@ -318,6 +398,7 @@ impl LiveState<Scope, Error> for AppearancePage {
                             theme,
                             locale,
                             timezone_mode,
+                            display_currency,
                         } => {
                             let presentation = &self.stored.presentation;
                             let submitted = [
@@ -335,7 +416,7 @@ impl LiveState<Scope, Error> for AppearancePage {
                                     presentation.own_locale.to_owned(),
                                 ),
                             ];
-                            self.save(&mut request, submitted).await?;
+                            self.save(&mut request, submitted, display_currency).await?;
                         }
                         Event::ClearFlash { key } => match key.as_str() {
                             "success" => self.notice.success = false,

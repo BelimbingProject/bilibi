@@ -7,11 +7,15 @@
 //! ```sh
 //! BILIBI_CURRENCY_DEMO=disposable cargo run -p bilibi-currency --example currency-walkthrough --locked
 //! ```
-use bilibi_currency::{Currencies, Date, Decimal, RateInput, Request, SERVICE};
+use bilibi_agent_api::page::{Call, PageContracts, SERVICE as PAGE_CONTRACTS};
+use bilibi_currency::{
+    Currencies, Date, Decimal, RateInput, Refusal, Request, DISPLAY_READ, DISPLAY_SET, SERVICE,
+};
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
+use serde_json::json;
 use std::str::FromStr;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -72,21 +76,26 @@ async fn main() -> Result<(), Error> {
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
+    async fn login(
+        db: &mut Db,
+        app: &bilibi_web::App,
+        email: &str,
+    ) -> Result<(Scope, String), Error> {
         let login = app
             .user
             .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(db, &login.token).await?)
+        Ok((app.security.guard(db, &login.token).await?, login.token))
     }
-    let admin = login(db, &app, "admin@example.test").await?;
-    let viewer = login(db, &app, "viewer@example.test").await?;
-    let other = login(db, &app, "manager@other.example.test").await?;
+    let (admin, _admin_token) = login(db, &app, "admin@example.test").await?;
+    let (viewer, viewer_token) = login(db, &app, "viewer@example.test").await?;
+    let (other, _other_token) = login(db, &app, "manager@other.example.test").await?;
+    let contracts = app.services.get::<PageContracts>(PAGE_CONTRACTS)?;
     grants.reconcile(db).await?;
     let client = db.get_mut().await?;
     // Re-runs start from the seeded list.
     client
-        .batch_execute("DELETE FROM currency_rates; DELETE FROM currency_tenant_used; DELETE FROM base_settings WHERE key='currency.base'")
+        .batch_execute("DELETE FROM currency_rates; DELETE FROM currency_tenant_used; DELETE FROM base_settings WHERE key IN ('currency.base','currency.display')")
         .await?;
     let listed: i64 = client
         .query_one("SELECT count(*) FROM currencies", &[])
@@ -423,5 +432,139 @@ async fn main() -> Result<(), Error> {
         Request::new(money("100"), "USD", "MYR", day("2026-10-28")),
     )
     .await?;
+
+    println!("== per-account preferred display currency");
+    // Unset by default for every account.
+    if currencies.display_currency(sql, &viewer).await?.is_some() {
+        return Err("expected viewer preferred display currency to start unset".into());
+    }
+    if currencies
+        .convert_to_display(sql, &viewer, money("100"), "USD", day("2026-10-28"))
+        .await?
+        .is_some()
+    {
+        return Err("expected convert_to_display to return None when unset".into());
+    }
+    db.release();
+    let initial = contracts
+        .read(db, &viewer, DISPLAY_READ, &json!({}))
+        .await?;
+    if !initial["result"]["code"].is_null() {
+        return Err(format!("expected null code from DISPLAY_READ, got {initial}").into());
+    }
+    let initial_version = initial["result"]["version"]
+        .as_str()
+        .ok_or("missing version from DISPLAY_READ")?
+        .to_owned();
+    let display_call = Call {
+        scope: &viewer,
+        credential: &viewer_token,
+        service: "core/user.pages",
+        event: "save",
+        contract: DISPLAY_SET,
+    };
+    // Withdrawn and unknown codes are refused.
+    if contracts
+        .submit(db, &display_call, json!({"code": "HRK"}))
+        .await
+        .is_ok()
+    {
+        return Err("expected withdrawn HRK display currency to be refused".into());
+    }
+    if contracts
+        .submit(db, &display_call, json!({"code": "ZZZ"}))
+        .await
+        .is_ok()
+    {
+        return Err("expected unknown ZZZ display currency to be refused".into());
+    }
+    // Any signed-in viewer (without admin.currency.view) sets their own display currency.
+    let saved_eur = contracts
+        .submit(
+            db,
+            &display_call,
+            json!({"code": "EUR", "version": initial_version}),
+        )
+        .await?;
+    if saved_eur["result"]["code"] != "EUR" {
+        return Err(format!("expected EUR saved, got {saved_eur}").into());
+    }
+    // Stale version is refused.
+    if contracts
+        .submit(
+            db,
+            &display_call,
+            json!({"code": "MYR", "version": initial_version}),
+        )
+        .await
+        .is_ok()
+    {
+        return Err("expected stale version to conflict".into());
+    }
+    {
+        let sql = db.get().await?;
+        // Setting a personal display currency does not mark it used by the tenant.
+        let eur = currencies
+            .get(&**sql, &viewer, "EUR")
+            .await?
+            .ok_or("EUR missing from catalog")?;
+        if eur.used {
+            return Err("personal display currency must not mark EUR used by tenant".into());
+        }
+        // Admin's preference remains unset (per-account isolation).
+        if currencies.display_currency(&**sql, &admin).await?.is_some() {
+            return Err("viewer display currency leaked to admin".into());
+        }
+        // No EUR rate exists: convert_to_display falls back cleanly with Refusal::NoRate.
+        match currencies
+            .convert_to_display(&**sql, &viewer, money("100"), "USD", day("2026-10-28"))
+            .await?
+        {
+            Some(Err(Refusal::NoRate { from, to, .. })) if from == "USD" && to == "EUR" => {}
+            other => {
+                return Err(format!("expected NoRate for USD->EUR, got {other:?}").into());
+            }
+        }
+    }
+    // Switch viewer to MYR where a rate exists, then verify live-rate conversion.
+    let saved_myr = contracts
+        .submit(db, &display_call, json!({"code": "MYR"}))
+        .await?;
+    let myr_version = saved_myr["result"]["version"]
+        .as_str()
+        .ok_or("missing version after setting MYR")?
+        .to_owned();
+    {
+        let sql = db.get().await?;
+        let converted = currencies
+            .convert_to_display(&**sql, &viewer, money("100"), "USD", day("2026-10-28"))
+            .await?
+            .ok_or("expected Some conversion for viewer")?
+            .map_err(|refusal| format!("unexpected refusal: {}", refusal.message()))?;
+        show(
+            "viewer display conversion (100 USD -> preferred MYR)",
+            (&converted.amount, &converted.to, converted.quote.path),
+        );
+        if converted.to != "MYR" || converted.amount != money("423.00") {
+            return Err(format!("unexpected conversion result: {converted:?}").into());
+        }
+    }
+    // Clear preference with version (same path as My settings -> Customisations restore).
+    let cleared = contracts
+        .submit(db, &display_call, json!({"version": myr_version}))
+        .await?;
+    if !cleared["result"]["code"].is_null() {
+        return Err(format!("expected null code after clearing, got {cleared}").into());
+    }
+    {
+        let sql = db.get().await?;
+        if currencies
+            .display_currency(&**sql, &viewer)
+            .await?
+            .is_some()
+        {
+            return Err("expected viewer display currency to be None after clear".into());
+        }
+    }
     Ok(())
 }

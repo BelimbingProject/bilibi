@@ -3,6 +3,7 @@
 //! conversion every module shares. A Domain may depend on Core but never on
 //! another Domain, so a list kept in one Domain could not be shared.
 //! Contract: `README.md`; decision: ADR 08.
+mod display;
 mod facade;
 mod operations;
 mod web;
@@ -14,6 +15,7 @@ pub use facade::{
 /// Civil dates in this API are `jiff::civil::Date`; this saves a caller the
 /// extra dependency edge.
 pub use jiff::civil::Date;
+pub use operations::{DISPLAY_READ, DISPLAY_SET};
 pub use rust_decimal::Decimal;
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
@@ -45,6 +47,9 @@ pub const RATES_MANAGE: &str = "admin.currency.rates.manage";
 /// The base currency's setting: a code, for the tenant or one company; null
 /// until set.
 pub const BASE_KEY: &str = "currency.base";
+/// The signed-in account's preferred display currency: a code, or null to
+/// follow the record or reporting currency.
+pub const DISPLAY_KEY: &str = "currency.display";
 /// How old a rate may be and still be used, in days; 0 means no limit.
 pub const MAX_AGE_KEY: &str = "currency.rates.max_age_days";
 
@@ -78,7 +83,7 @@ macro_rules! provenance {
 inventory::submit! {
     Module {
         id: "core/currency", layer: Layer::Core,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/settings", "base/ui", "base/agent_api", "base/menu", "base/party_ids", "core/address", "core/company", "base/datetime", "base/locale"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/settings", "base/ui", "base/agent_api", "base/labels", "base/menu", "base/party_ids", "core/address", "core/company", "base/datetime", "base/locale"],
         migrations: &[MIGRATION, MIGRATION_COMMON_NAMES, MIGRATION_USED],
         services: &[
             Service { id: SERVICE, factory: |services| {
@@ -141,6 +146,14 @@ fn code_or_null(value: &Value) -> bool {
 // which a settings form would not know.
 inventory::submit! { Contribution::new(DEFINITIONS, BASE_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: &[ScopeKind::Tenant, ScopeKind::Company], default: || Value::Null, nullable: true, encrypted: false,
+    minimum: None, maximum: None,
+    validator: Some(Validator { accepts: code_or_null, message: "Use a three-letter currency code such as MYR." }),
+    editor: None,
+})) }
+// My settings › Appearance and `core.currency.display.set` are the UI for an
+// account's preferred display currency: they refuse withdrawn codes.
+inventory::submit! { Contribution::new(DEFINITIONS, DISPLAY_KEY, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::String, scopes: &[ScopeKind::User], default: || Value::Null, nullable: true, encrypted: false,
     minimum: None, maximum: None,
     validator: Some(Validator { accepts: code_or_null, message: "Use a three-letter currency code such as MYR." }),
     editor: None,
