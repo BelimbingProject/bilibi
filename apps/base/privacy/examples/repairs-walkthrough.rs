@@ -356,14 +356,9 @@ async fn hurry(client: &Client, worker: &str, request: i64, last: bool) -> Resul
     Ok(())
 }
 /// `export.json` of a completed access request, read as the operator does.
-async fn export_json(
-    privacy: &Privacy,
-    client: &mut Client,
-    scope: &Scope,
-    id: i64,
-) -> Result<Value> {
+async fn export_json(privacy: &Privacy, db: &mut Db, scope: &Scope, id: i64) -> Result<Value> {
     let (_, bytes, _) = privacy
-        .request_document(client, scope, id, Some("Walkthrough check"))
+        .request_document(db, scope, id, Some("Walkthrough check"))
         .await?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     let mut text = String::new();
@@ -524,18 +519,29 @@ async fn main() -> Result<()> {
         }
         tx.commit().await?;
     }
-    // A request document's filing fails while its request is listed here.
+    // A request document's filing fails while its request is listed here:
+    // `walkthrough_unfiled` fails inside the update (rolled back before commit),
+    // while `walkthrough_unfiled_commit` fails at COMMIT (ambiguous commit
+    // leaving an unfiled export behind).
     client
         .batch_execute(
             "CREATE TABLE IF NOT EXISTS walkthrough_unfiled(request_id bigint PRIMARY KEY); \
+             CREATE TABLE IF NOT EXISTS walkthrough_unfiled_commit(request_id bigint PRIMARY KEY); \
              CREATE OR REPLACE FUNCTION walkthrough_unfiled() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
                IF EXISTS (SELECT 1 FROM walkthrough_unfiled WHERE request_id = NEW.id) \
                   AND ((NEW.export_artifact IS NOT NULL AND OLD.export_artifact IS NULL) \
                     OR (NEW.certificate_artifact IS NOT NULL AND OLD.certificate_artifact IS NULL)) THEN \
                  RAISE EXCEPTION 'walkthrough: filing the document fails'; END IF; RETURN NEW; END $$; \
+             CREATE OR REPLACE FUNCTION walkthrough_unfiled_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+               IF EXISTS (SELECT 1 FROM walkthrough_unfiled_commit WHERE request_id = NEW.id) \
+                  AND (NEW.export_artifact IS NOT NULL AND OLD.export_artifact IS NULL) THEN \
+                 RAISE EXCEPTION 'walkthrough: filing commit fails'; END IF; RETURN NEW; END $$; \
              DROP TRIGGER IF EXISTS walkthrough_unfiled ON base_privacy_requests; \
              CREATE TRIGGER walkthrough_unfiled BEFORE UPDATE ON base_privacy_requests \
-               FOR EACH ROW EXECUTE FUNCTION walkthrough_unfiled();",
+               FOR EACH ROW EXECUTE FUNCTION walkthrough_unfiled(); \
+             DROP TRIGGER IF EXISTS walkthrough_unfiled_commit ON base_privacy_requests; \
+             CREATE CONSTRAINT TRIGGER walkthrough_unfiled_commit AFTER UPDATE ON base_privacy_requests \
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION walkthrough_unfiled_commit();",
         )
         .await?;
     let executor = bilibi_base::queue::Executor::from_services(
@@ -602,7 +608,7 @@ async fn main() -> Result<()> {
             MATCHES - 3
         ),
     )?;
-    let export = export_json(&privacy, &mut client, &admin.scope, paged.id).await?;
+    let export = export_json(&privacy, db, &admin.scope, paged.id).await?;
     let entry = store_entry(&export, STORE).ok_or("export.json has no probe store")?;
     check(
         entry["unconfirmed_matches"].as_i64() == Some(MATCHES as i64 - 3),
@@ -642,28 +648,42 @@ async fn main() -> Result<()> {
         reach(&client, &attempts, 1, 90).await? >= 1,
         "the first finish attempt failed to file its export",
     )?;
-    let orphans = documents(&client, first.id, "export").await?;
+    let rolled_back = documents(&client, first.id, "export").await?;
     check(
-        orphans.len() == 1,
-        &format!("one unfiled export is stored ({})", orphans.len()),
-    )?;
-    hurry(&client, bilibi_privacy::FINISH_WORKER, first.id, false).await?;
-    check(
-        reach(&client, &attempts, 2, 90).await? >= 2,
-        "the second finish attempt failed too",
-    )?;
-    let after = documents(&client, first.id, "export").await?;
-    check(
-        after.len() == 1 && after != orphans,
+        rolled_back.is_empty(),
         &format!(
-            "the retry deleted the unfiled export before building its own: {} live, first gone {}",
-            after.len(),
-            !after.contains(&orphans[0])
+            "the rolled-back finish discarded its unfiled export ({} live)",
+            rolled_back.len()
         ),
     )?;
     client
         .execute(
             "DELETE FROM walkthrough_unfiled WHERE request_id=$1",
+            &[&first.id],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO walkthrough_unfiled_commit(request_id) VALUES($1)",
+            &[&first.id],
+        )
+        .await?;
+    hurry(&client, bilibi_privacy::FINISH_WORKER, first.id, false).await?;
+    check(
+        reach(&client, &attempts, 2, 90).await? >= 2,
+        "the second finish attempt failed at commit",
+    )?;
+    let orphans = documents(&client, first.id, "export").await?;
+    check(
+        orphans.len() == 1,
+        &format!(
+            "the ambiguous commit left one unfiled export untouched ({})",
+            orphans.len()
+        ),
+    )?;
+    client
+        .execute(
+            "DELETE FROM walkthrough_unfiled_commit WHERE request_id=$1",
             &[&first.id],
         )
         .await?;
@@ -674,9 +694,10 @@ async fn main() -> Result<()> {
     check(
         first.status == "completed"
             && live.len() == 1
-            && first.export_artifact.as_ref() == live.first(),
+            && first.export_artifact.as_ref() == live.first()
+            && !live.contains(&orphans[0]),
         &format!(
-            "completed with exactly its filed export live ({} live)",
+            "completed with only its filed export live and the earlier orphan removed ({} live)",
             live.len()
         ),
     )?;
@@ -706,6 +727,18 @@ async fn main() -> Result<()> {
         unfiled.id
     );
     reach(&client, &attempts, 1, 90).await?;
+    client
+        .execute(
+            "DELETE FROM walkthrough_unfiled WHERE request_id=$1",
+            &[&unfiled.id],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO walkthrough_unfiled_commit(request_id) VALUES($1)",
+            &[&unfiled.id],
+        )
+        .await?;
     hurry(&client, bilibi_privacy::FINISH_WORKER, unfiled.id, true).await?;
     let failed = format!(
         "SELECT (status='failed')::int::bigint FROM base_privacy_requests WHERE id={}",
@@ -887,7 +920,7 @@ async fn main() -> Result<()> {
             state("wt_gone/gone.records")
         ),
     )?;
-    let export = export_json(&privacy, &mut client, &admin.scope, moved.id).await?;
+    let export = export_json(&privacy, db, &admin.scope, moved.id).await?;
     check(
         export["stores_not_installed"] == json!(["wt_gone/gone.records"])
             && store_entry(&export, STORE).is_some(),

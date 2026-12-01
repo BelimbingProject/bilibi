@@ -666,16 +666,8 @@ impl Documents {
         scope: &Scope,
         artifact_ids: &[String],
     ) -> Result<Vec<(String, WriteError)>> {
-        let client = db.get_mut().await?;
-        let scope = self.fresh(&**client, scope).await?;
-        Ok(files::discard(
-            client,
-            &scope,
-            &self.boundary,
-            &self.artifacts,
-            artifact_ids,
-        )
-        .await)
+        let scope = self.fresh(&**db.get().await?, scope).await?;
+        Ok(files::discard(db, &scope, &self.boundary, &self.artifacts, artifact_ids).await)
     }
 
     /// One document the reader may see through an explicit user
@@ -891,17 +883,27 @@ impl Documents {
         id: i64,
         revision: i32,
     ) -> WriteResult<File> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let scope = self.fresh(&**client, scope).await?;
-        let read = match self.store().get(&**client, &scope, id).await {
-            Ok(document) => files::read(client, &scope, &self.artifacts, &document, revision).await,
+        let (scope, document) = {
+            let client = db.get().await.map_err(Error::from)?;
+            let scope = self.fresh(&**client, scope).await?;
+            let document = self.store().get(&**client, &scope, id).await;
+            (scope, document)
+        };
+        let read = match document {
+            Ok(document) => files::read(db, &scope, &self.artifacts, &document, revision).await,
             Err(error) => Err(error.into()),
         };
         if matches!(
             read,
             Err(WriteError::Forbidden | WriteError::Access(Error::Forbidden))
         ) {
-            files::record_refused(client, &scope, id, revision).await?;
+            files::record_refused(
+                &**db.get().await.map_err(Error::from)?,
+                &scope,
+                id,
+                revision,
+            )
+            .await?;
         }
         read
     }
@@ -1066,17 +1068,13 @@ impl Documents {
     /// removes the file if it is not attached within a day. Needs `core.document.manage`
     /// and the download grant on the source. A link has no file to copy.
     pub async fn copy_file(&self, db: &mut Db, scope: &Scope, id: i64) -> WriteResult<StoredFile> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let scope = self.fresh(&**client, scope).await?;
-        let document = self.store().copyable(&**client, &scope, id).await?;
-        let file = files::read(
-            &mut *client,
-            &scope,
-            &self.artifacts,
-            &document,
-            document.revision,
-        )
-        .await?;
+        let (scope, document) = {
+            let client = db.get().await.map_err(Error::from)?;
+            let scope = self.fresh(&**client, scope).await?;
+            let document = self.store().copyable(&**client, &scope, id).await?;
+            (scope, document)
+        };
+        let file = files::read(db, &scope, &self.artifacts, &document, document.revision).await?;
         db.release();
         files::store(
             db,
@@ -1399,8 +1397,7 @@ impl Documents {
             .unverified_portal_rules(portal)
             .await
             .map_err(WriteError::from)?;
-        let client = db.get_mut().await.map_err(Error::from)?;
-        customer::read(client, &self.artifacts, portal, id, &rules).await
+        customer::read(db, &self.artifacts, portal, id, &rules).await
     }
 }
 

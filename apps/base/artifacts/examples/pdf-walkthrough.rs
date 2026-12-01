@@ -360,7 +360,7 @@ async fn main() -> Result<()> {
             .map(|m| (&m.id, &m.content_type, m.byte_size)),
     );
     let metadata = stored?;
-    let read = documents.read(db.get_mut().await?, &metadata.id).await?;
+    let read = documents.read(db, &metadata.id).await?;
     std::fs::write(out.join("generated.pdf"), &read.bytes)?;
     println!(
         "read back {} bytes, validate={:?}, sha256 {}",
@@ -421,7 +421,7 @@ async fn main() -> Result<()> {
     show(
         "store_pdf rejects non-PDF bytes",
         documents
-            .store_pdf(db.get_mut().await?, reference(), b"%PDF-1.4 not really")
+            .store_pdf(db, reference(), b"%PDF-1.4 not really")
             .await
             .map(|m| m.id),
     );
@@ -430,7 +430,7 @@ async fn main() -> Result<()> {
     show(
         "store_pdf accepts a valid multi-page PDF",
         documents
-            .store_pdf(db.get_mut().await?, reference(), &multi)
+            .store_pdf(db, reference(), &multi)
             .await
             .map(|m| (m.byte_size, m.content_type)),
     );

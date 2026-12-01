@@ -378,10 +378,10 @@ async fn answer(
                 privacy
                     .issuer
                     .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
-            let minimum = privacy.evidence_minimum(client, scope).await?;
+            let minimum = privacy.evidence_minimum(&**db.get().await?, scope).await?;
             if state == "pending" {
-                let (holds, mut hold_guard) = Holds::acquire(client, scope, &grant).await?;
-                let client = hold_guard.client();
+                let (holds, mut hold_guard) = Holds::acquire(db, scope, &grant).await?;
+                let client = hold_guard.client().await?;
                 let mut tx = execution.begin(client, "privacy.request.erase").await?;
                 let locked = tx
                     .sql()
@@ -413,8 +413,7 @@ async fn answer(
             } else if finished {
                 return Ok(());
             }
-            let (holds, mut hold_guard) = Holds::acquire(client, scope, &grant).await?;
-            let guarded = hold_guard.client();
+            let (holds, mut hold_guard) = Holds::acquire(db, scope, &grant).await?;
             let progress = Steps {
                 execution,
                 scope,
@@ -424,11 +423,11 @@ async fn answer(
                 minimum: &minimum,
             };
             data.handler
-                .after_erase(guarded, scope, &subject, &grant, &holds, &progress)
+                .after_erase(hold_guard.db(), scope, &subject, &grant, &holds, &progress)
                 .await?;
             hold_guard.release().await?;
             let mut tx = execution
-                .begin(client, "privacy.request.erase_finished")
+                .begin(db.get_mut().await?, "privacy.request.erase_finished")
                 .await?;
             let answer = stored_answer(&tx, scope, id, key).await?;
             record_answer(&mut tx, scope, id, key, &answer, true).await?;
@@ -537,15 +536,11 @@ struct Steps<'a> {
     minimum: &'a Minimum,
 }
 impl Progress for Steps<'_> {
-    fn record<'a>(
-        &'a self,
-        client: &'a mut tokio_postgres::Client,
-        mut step: Erased,
-    ) -> HandlerFuture<'a, ()> {
+    fn record<'a>(&'a self, db: &'a mut Db, mut step: Erased) -> HandlerFuture<'a, ()> {
         Box::pin(async move {
             let mut tx = self
                 .execution
-                .begin(client, "privacy.request.erase_step")
+                .begin(db.get_mut().await?, "privacy.request.erase_step")
                 .await?;
             clear_evidence(&tx, self.grant, &mut step, self.minimum).await?;
             let mut answer = stored_answer(&tx, self.scope, self.id, self.key).await?;
@@ -773,6 +768,10 @@ impl<'a> FinishGuard<'a> {
         Ok(Self(db, key, false))
     }
 
+    fn db(&mut self) -> &mut Db {
+        self.0
+    }
+
     async fn client(&mut self) -> Result<&mut tokio_postgres::Client> {
         Ok(&mut **self.0.get_mut().await?)
     }
@@ -807,6 +806,145 @@ enum Finish {
     Done,
     /// Another finish holds the request, or a store is answering again.
     Busy,
+}
+
+enum AccessStep {
+    Completed,
+    Done,
+    Busy,
+    DiscardDone,
+    DiscardBusy,
+}
+
+async fn finish_access_released(
+    db: &mut Db,
+    privacy: &Privacy,
+    execution: &Execution,
+    scope: &Scope,
+    id: i64,
+    request: RequestView,
+) -> Result<Finish> {
+    let artifact = match request.export_artifact.clone() {
+        Some(existing) => existing,
+        None => Box::pin(documents::export(privacy, db, scope, &request)).await?,
+    };
+    let built_now = request.export_artifact.is_none();
+    let outcome = match FinishGuard::take(db, id).await {
+        Ok(mut guard) => {
+            let client = guard.client().await?;
+            let fresh = privacy.request(&*client, scope, id).await?;
+            if fresh.status != "running" || (built_now && fresh.export_artifact.is_some()) {
+                guard.release().await?;
+                Ok(if built_now {
+                    AccessStep::DiscardDone
+                } else {
+                    AccessStep::Done
+                })
+            } else if fresh.stores.iter().any(|s| s.state == "pending") {
+                guard.release().await?;
+                Ok(if built_now {
+                    AccessStep::DiscardBusy
+                } else {
+                    AccessStep::Busy
+                })
+            } else {
+                requests::eligible(privacy, &*client, scope, fresh.company).await?;
+                let artifact_live = documents::live_exports(privacy, &*client, scope, &fresh)
+                    .await?
+                    .iter()
+                    .any(|(_, export_id)| export_id == &artifact);
+                let client = guard.client().await?;
+                let mut tx = execution.begin(client, "privacy.request.complete").await?;
+                // Publication takes turns with erasure approval: check once more under the
+                // guard, and never publish what an erasure has overtaken.
+                requests::person_guard(tx.sql(), scope.tenant(), fresh.person, false).await?;
+                if !current_export(tx.sql(), scope, &fresh).await? {
+                    tx.rollback().await?;
+                    let restarted = async {
+                        let client = guard.client().await?;
+                        restart_export(privacy, client, execution, scope, &fresh).await
+                    }
+                    .await;
+                    match restarted {
+                        Ok(()) => {
+                            guard.release().await?;
+                            Ok(if built_now {
+                                AccessStep::DiscardDone
+                            } else {
+                                AccessStep::Done
+                            })
+                        }
+                        Err(error) => {
+                            let _ = guard.release().await;
+                            Err(error)
+                        }
+                    }
+                } else if !artifact_live {
+                    tx.rollback().await?;
+                    guard.release().await?;
+                    Ok(AccessStep::Busy)
+                } else {
+                    let step = async {
+                        complete(&mut tx, scope, &fresh, artifact.clone(), false).await?;
+                        privacy
+                            .engine
+                            .transition_in(
+                                &mut tx,
+                                scope,
+                                SUBJECT,
+                                id,
+                                "completed",
+                                bilibi_workflow::Request::default(),
+                            )
+                            .await
+                    }
+                    .await;
+                    match step {
+                        Ok(_) => {
+                            tx.commit().await?;
+                            guard.release().await?;
+                            Ok(AccessStep::Completed)
+                        }
+                        Err(error) => {
+                            let _ = tx.rollback().await;
+                            let _ = guard.release().await;
+                            Err(error)
+                        }
+                    }
+                }
+            }
+        }
+        Err(Error::Conflict) => Ok(if built_now {
+            AccessStep::DiscardBusy
+        } else {
+            AccessStep::Busy
+        }),
+        Err(error) => Err(error),
+    };
+    match outcome {
+        Ok(AccessStep::Completed) => {
+            let _ =
+                documents::delete_unfiled_exports_except(privacy, db, scope, &request, &artifact)
+                    .await;
+            Ok(Finish::Done)
+        }
+        Ok(AccessStep::Done) => Ok(Finish::Done),
+        Ok(AccessStep::Busy) => Ok(Finish::Busy),
+        Ok(AccessStep::DiscardDone) => {
+            documents::discard_export(privacy, db, scope, &request, &artifact).await?;
+            Ok(Finish::Done)
+        }
+        Ok(AccessStep::DiscardBusy) => {
+            documents::discard_export(privacy, db, scope, &request, &artifact).await?;
+            Ok(Finish::Busy)
+        }
+        Err(error) => {
+            if built_now {
+                let _ = documents::discard_export(privacy, db, scope, &request, &artifact).await;
+            }
+            Err(error)
+        }
+    }
 }
 
 async fn finish(
@@ -844,8 +982,8 @@ async fn finish(
             privacy
                 .issuer
                 .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
-        let (holds, mut hold) = Holds::acquire(client, scope, &grant).await?;
-        let client = hold.client();
+        let (holds, mut hold) = Holds::acquire(guard.db(), scope, &grant).await?;
+        let client = hold.client().await?;
         let person_hold = holds.person_hold(&*client, &grant).await?;
         let snapshot = serde_json::to_value(&request).map_err(|_| Error::Internal)?;
         let (prepared, reference, _, facts) =
@@ -875,98 +1013,83 @@ async fn finish(
         expected_hold = Some(person_hold);
         prepared_certificate = Some((bytes, reference, facts));
     }
-    let client = guard.client().await?;
     let access = request.kind != RequestKind::Erasure;
-    if access && !current_export(&*client, scope, &request).await? {
-        // An erasure of the person was approved since the stores read: read again.
-        restart_export(privacy, client, execution, scope, &request).await?;
+    if access {
+        let client = guard.client().await?;
+        if !current_export(&*client, scope, &request).await? {
+            // An erasure of the person was approved since the stores read: read again.
+            restart_export(privacy, client, execution, scope, &request).await?;
+            guard.release().await?;
+            return Ok(Finish::Done);
+        }
         guard.release().await?;
-        return Ok(Finish::Done);
+        return finish_access_released(db, privacy, execution, scope, id, request).await;
     }
     // A hold on the person keeps their earlier exports and what their
     // requests recorded; the owed cleanup forgets them once it is released.
     // The guard stays until the completion commits.
-    let mut hold_guard = None;
-    let (client, forget, certificate_options) = if access {
-        (client, false, None)
-    } else {
-        let grant =
-            privacy
-                .issuer
-                .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
-        let (holds, mut hold) = Holds::acquire(client, scope, &grant).await?;
-        let current_hold = holds.person_hold(&*hold.client(), &grant).await?;
-        if expected_hold.is_some_and(|expected| expected != current_hold) {
+    let grant = privacy
+        .issuer
+        .erasure(scope.tenant(), Cause::Request(id), Some(request.person));
+    let (holds, mut hold) = Holds::acquire(guard.db(), scope, &grant).await?;
+    let current_hold = holds.person_hold(&**hold.db().get().await?, &grant).await?;
+    if expected_hold.is_some_and(|expected| expected != current_hold) {
+        hold.release().await?;
+        guard.release().await?;
+        return Ok(Finish::Busy);
+    }
+    let mut certificate_options = None;
+    if let Some((_, _, facts)) = &prepared_certificate {
+        let (_, _, options, current) =
+            documents::prepare_certificate(privacy, hold.client().await?, scope, &request).await?;
+        if &current != facts {
             hold.release().await?;
-            drop(hold_guard);
             guard.release().await?;
             return Ok(Finish::Busy);
         }
-        let mut certificate_options = None;
-        if let Some((_, _, facts)) = &prepared_certificate {
-            let (_, _, options, current) =
-                documents::prepare_certificate(privacy, hold.client(), scope, &request).await?;
-            if &current != facts {
-                hold.release().await?;
-                drop(hold_guard);
-                guard.release().await?;
-                return Ok(Finish::Busy);
-            }
-            certificate_options = Some(options);
-        }
-        let client = hold_guard.insert(hold).client();
-        let forget = current_hold.is_none();
-        if forget {
-            documents::delete_exports(privacy, client, scope, &grant, request.person).await?;
-        }
-        (client, forget, certificate_options)
-    };
-    // An earlier attempt may have stored its document and failed before
-    // filing it (#562): its export goes before another is built, so no copy
-    // of the person's data is left unreferenced; its certificate, retained
-    // and complete, is filed instead of rendering another.
-    let artifact = match request.kind {
-        RequestKind::Access | RequestKind::Portability => match &request.export_artifact {
-            Some(id) => id.clone(),
-            None => {
-                documents::delete_unfiled_exports(privacy, client, scope, &request).await?;
-                Box::pin(documents::export(privacy, client, scope, &request)).await?
-            }
-        },
-        RequestKind::Erasure => match &request.certificate_artifact {
-            Some(id) => id.clone(),
-            None => {
-                match documents::unfiled_certificate(privacy, &*client, scope, &request).await? {
-                    Some(id) => id,
-                    None => {
-                        let (Some((bytes, reference, _)), Some(options)) =
-                            (prepared_certificate, certificate_options)
-                        else {
-                            return Ok(Finish::Busy);
-                        };
-                        Box::pin(documents::store_certificate(
-                            privacy, client, scope, &request, reference, options, &bytes,
-                        ))
-                        .await?
-                    }
+        certificate_options = Some(options);
+    }
+    let forget = current_hold.is_none();
+    if forget {
+        documents::delete_exports(privacy, hold.db(), scope, &grant, request.person).await?;
+    }
+    let artifact = match &request.certificate_artifact {
+        Some(id) => id.clone(),
+        None => {
+            match documents::unfiled_certificate(
+                privacy,
+                &**hold.db().get().await?,
+                scope,
+                &request,
+            )
+            .await?
+            {
+                Some(id) => id,
+                None => {
+                    let (Some((bytes, reference, _)), Some(options)) =
+                        (prepared_certificate, certificate_options)
+                    else {
+                        hold.release().await?;
+                        guard.release().await?;
+                        return Ok(Finish::Busy);
+                    };
+                    Box::pin(documents::store_certificate(
+                        privacy,
+                        hold.db(),
+                        scope,
+                        &request,
+                        reference,
+                        options,
+                        &bytes,
+                    ))
+                    .await?
                 }
             }
-        },
-    };
-    let mut tx = execution.begin(client, "privacy.request.complete").await?;
-    if access {
-        // Publication takes turns with erasure approval: check once more
-        // under the guard, and never publish what an erasure has overtaken.
-        requests::person_guard(tx.sql(), scope.tenant(), request.person, false).await?;
-        if !current_export(tx.sql(), scope, &request).await? {
-            tx.rollback().await?;
-            documents::discard_export(privacy, client, scope, &request, &artifact).await?;
-            restart_export(privacy, client, execution, scope, &request).await?;
-            drop(hold_guard);
-            guard.release().await?;
-            return Ok(Finish::Done);
         }
-    }
+    };
+    let mut tx = execution
+        .begin(hold.client().await?, "privacy.request.complete")
+        .await?;
     complete(&mut tx, scope, &request, artifact, forget).await?;
     privacy
         .engine
@@ -980,10 +1103,7 @@ async fn finish(
         )
         .await?;
     tx.commit().await?;
-    if let Some(hold_guard) = hold_guard.take() {
-        hold_guard.release().await?;
-    }
-    drop(hold_guard);
+    hold.release().await?;
     guard.release().await?;
     Ok(Finish::Done)
 }
@@ -1210,11 +1330,13 @@ impl Privacy {
     /// failure.
     pub(crate) async fn resume_erasures(
         &self,
-        client: &mut tokio_postgres::Client,
+        db: &mut Db,
         scope: &Scope,
         minimum: &Minimum,
     ) -> Result<()> {
-        let open: Vec<(i64, i64)> = client
+        let open: Vec<(i64, i64)> = db
+            .get()
+            .await?
             .query(
                 "SELECT id,request_id FROM base_privacy_resumptions WHERE tenant_id=$1 AND done_at IS NULL \
                  AND (not_before IS NULL OR not_before <= clock_timestamp()) ORDER BY last_run_at NULLS FIRST,id LIMIT $2",
@@ -1226,7 +1348,7 @@ impl Privacy {
             .collect();
         let mut failed = false;
         for (resumption, request) in open {
-            let outcome = Box::pin(self.resume(client, scope, request, minimum)).await;
+            let outcome = Box::pin(self.resume(db, scope, request, minimum)).await;
             let (result, owed) = match &outcome {
                 Ok(answer) => (
                     serde_json::to_value(answer).map_err(|_| Error::Internal)?,
@@ -1239,7 +1361,10 @@ impl Privacy {
             };
             let mut tx = self
                 .boundary
-                .begin(client, scope.mutation_context("privacy.request.resume"))
+                .begin(
+                    db.get_mut().await?,
+                    scope.mutation_context("privacy.request.resume"),
+                )
                 .await?;
             let tenant = scope.tenant();
             tx.mutate(move |sql| {
@@ -1274,43 +1399,49 @@ impl Privacy {
     /// not asked again. Returns what it did and kept.
     async fn resume(
         &self,
-        client: &mut tokio_postgres::Client,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         minimum: &Minimum,
     ) -> Result<Answer> {
         let tenant = scope.tenant();
-        let mut request = requests::load(&*client, tenant, id, false).await?;
-        if request.kind != RequestKind::Erasure || request.status != "completed" {
-            return Err(Error::Conflict);
-        }
-        request.confirmed = requests::confirmed(&*client, tenant, id).await?;
+        let (request, owing) = {
+            let client = db.get().await?;
+            let mut request = requests::load(&**client, tenant, id, false).await?;
+            if request.kind != RequestKind::Erasure || request.status != "completed" {
+                return Err(Error::Conflict);
+            }
+            request.confirmed = requests::confirmed(&**client, tenant, id).await?;
+            let owing: Vec<String> = client
+                .query(
+                    &format!(
+                        "SELECT s.store FROM base_privacy_request_stores s WHERE s.tenant_id=$1 AND s.request_id=$2 AND {OWING}"
+                    ),
+                    &[&tenant, &id],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            (request, owing)
+        };
         let grant = self
             .issuer
             .erasure(tenant, Cause::Request(id), Some(request.person));
-        let owing: Vec<String> = client
-            .query(
-                &format!(
-                    "SELECT s.store FROM base_privacy_request_stores s WHERE s.tenant_id=$1 AND s.request_id=$2 AND {OWING}"
-                ),
-                &[&tenant, &id],
-            )
-            .await?
-            .iter()
-            .map(|row| row.get(0))
-            .collect();
         let answer = std::sync::Mutex::new(Answer::default());
         for (key, _, data) in self.stores.iter() {
             if !owing.iter().any(|store| store.as_str() == key) {
                 continue;
             }
             let subject = requests::subject_for(&request, key);
-            let (holds, mut hold_guard) = Holds::acquire(client, scope, &grant).await?;
-            let guarded = hold_guard.client();
+            let (holds, mut hold_guard) = Holds::acquire(db, scope, &grant).await?;
             let erased = async {
                 let mut tx = self
                     .boundary
-                    .begin(guarded, scope.mutation_context("privacy.request.resume"))
+                    .begin(
+                        hold_guard.client().await?,
+                        scope.mutation_context("privacy.request.resume"),
+                    )
                     .await?;
                 requests::person_guard(tx.sql(), tenant, request.person, true).await?;
                 let mut erased = data
@@ -1326,8 +1457,7 @@ impl Privacy {
             hold_guard.release().await?;
             let erased = erased?;
             answer.lock().map_err(|_| Error::Internal)?.add(&erased);
-            let (holds, mut hold_guard) = Holds::acquire(client, scope, &grant).await?;
-            let guarded = hold_guard.client();
+            let (holds, mut hold_guard) = Holds::acquire(db, scope, &grant).await?;
             let steps = Resumed {
                 privacy: self,
                 scope,
@@ -1337,7 +1467,7 @@ impl Privacy {
             };
             let cleaned = data
                 .handler
-                .after_erase(guarded, scope, &subject, &grant, &holds, &steps)
+                .after_erase(hold_guard.db(), scope, &subject, &grant, &holds, &steps)
                 .await;
             hold_guard.release().await?;
             cleaned?;
@@ -1347,16 +1477,21 @@ impl Privacy {
         // are deleted and every request about them forgets its personal text
         // (a staged export is then read again), unless a hold on the person
         // still keeps them: the cleanup then stays owed.
-        let (holds, mut hold_guard) = Holds::acquire(client, scope, &grant).await?;
-        let guarded = hold_guard.client();
+        let (holds, mut hold_guard) = Holds::acquire(db, scope, &grant).await?;
         let cleanup = async {
-            if let Some(hold) = holds.person_hold(&*guarded, &grant).await? {
+            if let Some(hold) = holds
+                .person_hold(&**hold_guard.db().get().await?, &grant)
+                .await?
+            {
                 return Ok(Some(hold));
             }
-            documents::delete_exports(self, guarded, scope, &grant, request.person).await?;
+            documents::delete_exports(self, hold_guard.db(), scope, &grant, request.person).await?;
             let mut tx = self
                 .boundary
-                .begin(guarded, scope.mutation_context("privacy.request.resume"))
+                .begin(
+                    hold_guard.client().await?,
+                    scope.mutation_context("privacy.request.resume"),
+                )
                 .await?;
             requests::person_guard(tx.sql(), tenant, request.person, true).await?;
             let person = request.person;
@@ -1417,17 +1552,13 @@ struct Resumed<'a> {
     answer: &'a std::sync::Mutex<Answer>,
 }
 impl Progress for Resumed<'_> {
-    fn record<'a>(
-        &'a self,
-        client: &'a mut tokio_postgres::Client,
-        mut step: Erased,
-    ) -> HandlerFuture<'a, ()> {
+    fn record<'a>(&'a self, db: &'a mut Db, mut step: Erased) -> HandlerFuture<'a, ()> {
         Box::pin(async move {
             let tx = self
                 .privacy
                 .boundary
                 .begin(
-                    client,
+                    db.get_mut().await?,
                     self.scope.mutation_context("privacy.request.resume"),
                 )
                 .await?;

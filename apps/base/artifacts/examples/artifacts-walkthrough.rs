@@ -1,5 +1,7 @@
 //! Manual running-service walkthrough. Explicit disposable DB only; prints real
 //! outcomes and durable state for inspection. No assertions or test harness.
+#[path = "support/slow_work.rs"]
+mod slow_work;
 use bilibi_artifacts::{Artifacts, Operation, Owner, Reference};
 use bilibi_database::MutationBoundary;
 use bilibi_module_registry::Services;
@@ -33,11 +35,18 @@ impl Owner for Tickets {
             let subject = reference.map(|r| r.subject.as_str()).unwrap_or("ticket-1");
             let row = client.query_opt("SELECT 1 FROM walkthrough_artifact_tickets WHERE subject=$1 AND tenant_id=$2 AND company_id=$3 AND open AND account_id=$4", &[&subject,&scope.tenant(),&company.get(),&scope.user()]).await?;
             row.ok_or(bilibi_database::Error::Forbidden)?;
-            // A fixture-only filesystem outage at the second Create check,
-            // after the durable reservation and before the writer opens bytes.
+            // A fixture-only filesystem outage after the durable reservation
+            // has been recorded and before bytes publish.
             if operation == Operation::Create
                 && self.fail_write.load(Ordering::SeqCst) > 0
-                && self.fail_write.fetch_add(1, Ordering::SeqCst) == 2
+                && client
+                    .query_opt(
+                        "SELECT 1 FROM base_artifacts WHERE subject=$1 AND ready_at IS NULL AND deleted_at IS NULL",
+                        &[&subject],
+                    )
+                    .await?
+                    .is_some()
+                && self.fail_write.swap(0, Ordering::SeqCst) > 0
             {
                 std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o500))
                     .map_err(|_| bilibi_database::Error::Internal)?;
@@ -113,16 +122,19 @@ async fn main() -> Result<()> {
     services.install(&modules)?;
     let store = services.get::<Artifacts>("base/artifacts.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let client = db.get_mut().await?;
-    let actor = authentication
-        .authenticate(&**client, 1, 1, "walkthrough".into())
-        .await?;
-    let peer = authentication
-        .authenticate(&**client, 1, 2, "walkthrough".into())
-        .await?;
-    let other = authentication
-        .authenticate(&**client, 2, 5, "walkthrough".into())
-        .await?;
+    let (actor, peer, other) = {
+        let client = db.get().await?;
+        let actor = authentication
+            .authenticate(&**client, 1, 1, "walkthrough".into())
+            .await?;
+        let peer = authentication
+            .authenticate(&**client, 1, 2, "walkthrough".into())
+            .await?;
+        let other = authentication
+            .authenticate(&**client, 2, 5, "walkthrough".into())
+            .await?;
+        (actor, peer, other)
+    };
     let company = OrganisationId::new(1).map_err(|_| "invalid company")?;
     let owner = Tickets {
         root: root.clone(),
@@ -132,14 +144,14 @@ async fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("recover") {
         show(
             "separate-process recovery",
-            documents.recover(client, 100).await,
+            documents.recover(db, 100).await,
         );
-        inventory(client, &root).await?;
+        inventory(db.get().await?, &root).await?;
         return Ok(());
     }
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
-    client.batch_execute("CREATE TABLE IF NOT EXISTS walkthrough_artifact_tickets(subject text PRIMARY KEY,tenant_id bigint,company_id bigint,account_id bigint,open boolean); INSERT INTO walkthrough_artifact_tickets VALUES('ticket-1',1,1,1,true) ON CONFLICT(subject) DO UPDATE SET open=true; INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING;").await?;
+    db.get().await?.batch_execute("CREATE TABLE IF NOT EXISTS walkthrough_artifact_tickets(subject text PRIMARY KEY,tenant_id bigint,company_id bigint,account_id bigint,open boolean); INSERT INTO walkthrough_artifact_tickets VALUES('ticket-1',1,1,1,true) ON CONFLICT(subject) DO UPDATE SET open=true; INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING;").await?;
     let settings = services.get::<Settings>("base/settings.store")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     for (key, value) in [
@@ -148,7 +160,7 @@ async fn main() -> Result<()> {
     ] {
         let mut tx = boundary
             .begin(
-                client,
+                db.get_mut().await?,
                 actor.mutation_context("artifacts.walkthrough.configure"),
             )
             .await?;
@@ -159,13 +171,13 @@ async fn main() -> Result<()> {
     }
     println!("== private publication and integrity");
     let original = documents
-        .put(client, reference(), b"private receipt", "text/plain")
+        .put(db, reference(), b"private receipt", "text/plain")
         .await?;
     println!("published {}", original.id);
     show(
         "authorized read",
         documents
-            .read(client, &original.id)
+            .read(db, &original.id)
             .await
             .map(|d| (d.metadata.id, d.bytes.len())),
     );
@@ -173,7 +185,7 @@ async fn main() -> Result<()> {
         "same-tenant unauthorized actor",
         store
             .for_owner(&peer, company, &owner)
-            .read(client, &original.id)
+            .read(db, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -181,7 +193,7 @@ async fn main() -> Result<()> {
         "cross-tenant read",
         store
             .for_owner(&other, company, &owner)
-            .read(client, &original.id)
+            .read(db, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -189,21 +201,23 @@ async fn main() -> Result<()> {
         "same-owner-id substitute adapter",
         store
             .for_owner(&actor, company, &Substitute)
-            .read(client, &original.id)
+            .read(db, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
-    client
+    db.get()
+        .await?
         .execute("UPDATE walkthrough_artifact_tickets SET open=false", &[])
         .await?;
     show(
         "owner revoked after publication",
         documents
-            .read(client, &original.id)
+            .read(db, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
-    client
+    db.get()
+        .await?
         .execute("UPDATE walkthrough_artifact_tickets SET open=true", &[])
         .await?;
     let path = std::path::Path::new(&root).join(&original.id);
@@ -211,7 +225,7 @@ async fn main() -> Result<()> {
     show(
         "tampered content",
         documents
-            .read(client, &original.id)
+            .read(db, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
@@ -220,17 +234,18 @@ async fn main() -> Result<()> {
     show(
         "permissive file mode",
         documents
-            .read(client, &original.id)
+            .read(db, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     println!("== checked read crossing its expiry");
     let brief = documents
-        .put_expiring(&mut *client, reference(), b"brief export", "text/plain", 1)
+        .put_expiring(db, reference(), b"brief export", "text/plain", 1)
         .await?;
     // Fixture-only: bring the deadline to three seconds from now.
-    client
+    db.get()
+        .await?
         .execute(
             "UPDATE base_artifacts SET expires_at=clock_timestamp()+interval '3 seconds' WHERE public_id=$1",
             &[&brief.id],
@@ -246,25 +261,24 @@ async fn main() -> Result<()> {
     show(
         "checked read before the deadline",
         documents
-            .read_checked(client, &brief.id, &0.0, waits)
+            .read_checked(db, &brief.id, &0.0, waits)
             .await
             .map(|d| d.bytes.len()),
     );
     show(
         "checked read begun before the deadline, check ends after it",
         documents
-            .read_checked(client, &brief.id, &4.0, waits)
+            .read_checked(db, &brief.id, &4.0, waits)
             .await
             .map(|d| d.bytes.len()),
     );
     show(
         "plain read after the deadline",
-        documents
-            .read(client, &brief.id)
-            .await
-            .map(|d| d.bytes.len()),
+        documents.read(db, &brief.id).await.map(|d| d.bytes.len()),
     );
-    let reads: i64 = client
+    let reads: i64 = db
+        .get()
+        .await?
         .query_one(
             "SELECT count(*) FROM base_audit_actions WHERE event='artifacts.read' AND payload->>'artifact_id'=$1",
             &[&brief.id],
@@ -274,81 +288,87 @@ async fn main() -> Result<()> {
     println!("artifacts.read audit rows for it: {reads}");
     // Fixture clock ages only new reservations, without modifying the immutable
     // production ledger. This makes recovery immediately observable.
-    client.batch_execute("CREATE FUNCTION walkthrough_artifact_age() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.created_at=clock_timestamp()-interval '2 hours'; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_age BEFORE INSERT ON base_artifacts FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_age();").await?;
+    db.get().await?.batch_execute("CREATE FUNCTION walkthrough_artifact_age() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.created_at=clock_timestamp()-interval '2 hours'; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_age BEFORE INSERT ON base_artifacts FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_age();").await?;
     println!("== filesystem failure after durable reservation");
     owner.fail_write.store(1, Ordering::SeqCst);
     show(
         "writer root becomes unavailable",
         documents
-            .put(client, reference(), b"failed FS publication", "text/plain")
+            .put(db, reference(), b"failed FS publication", "text/plain")
             .await,
     );
     owner.fail_write.store(0, Ordering::SeqCst);
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
     println!("== database/audit failure after synced file write");
-    client.batch_execute("CREATE FUNCTION walkthrough_artifact_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.publish' THEN RAISE EXCEPTION 'fixture publication audit outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_fail();").await?;
+    db.get().await?.batch_execute("CREATE FUNCTION walkthrough_artifact_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.publish' THEN RAISE EXCEPTION 'fixture publication audit outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_fail();").await?;
     show(
         "publication audit rollback",
         documents
-            .put(client, reference(), b"failed DB publication", "text/plain")
+            .put(db, reference(), b"failed DB publication", "text/plain")
             .await,
     );
-    client.batch_execute("DROP TRIGGER walkthrough_artifact_fail ON base_audit_actions; DROP FUNCTION walkthrough_artifact_fail(); DROP TRIGGER walkthrough_artifact_age ON base_artifacts; DROP FUNCTION walkthrough_artifact_age();").await?;
+    db.get().await?.batch_execute("DROP TRIGGER walkthrough_artifact_fail ON base_audit_actions; DROP FUNCTION walkthrough_artifact_fail(); DROP TRIGGER walkthrough_artifact_age ON base_artifacts; DROP FUNCTION walkthrough_artifact_age();").await?;
     println!("== read audit failure returns no document");
-    client.batch_execute("CREATE FUNCTION walkthrough_artifact_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.read' THEN RAISE EXCEPTION 'fixture read audit outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_fail();").await?;
+    db.get().await?.batch_execute("CREATE FUNCTION walkthrough_artifact_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.read' THEN RAISE EXCEPTION 'fixture read audit outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_fail();").await?;
     show(
         "read with unavailable audit",
         documents
-            .read(client, &original.id)
+            .read(db, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
-    client.batch_execute("DROP TRIGGER walkthrough_artifact_fail ON base_audit_actions; DROP FUNCTION walkthrough_artifact_fail();").await?;
+    db.get().await?.batch_execute("DROP TRIGGER walkthrough_artifact_fail ON base_audit_actions; DROP FUNCTION walkthrough_artifact_fail();").await?;
     println!("== unlink failure after committed tombstone");
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500))?;
     show(
         "delete with unavailable root",
-        documents.delete(client, &original.id).await,
+        documents.delete(db, &original.id).await,
     );
     show(
         "tombstoned read",
         documents
-            .read(client, &original.id)
+            .read(db, &original.id)
             .await
             .map(|d| d.bytes.len()),
     );
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
     println!("== database failure after successful unlink");
     let unlinked = documents
-        .put(
-            client,
-            reference(),
-            b"purge rollback document",
-            "text/plain",
-        )
+        .put(db, reference(), b"purge rollback document", "text/plain")
         .await?;
-    client.batch_execute("CREATE FUNCTION walkthrough_artifact_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.purge' THEN RAISE EXCEPTION 'fixture purge audit outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_fail();").await?;
+    db.get().await?.batch_execute("CREATE FUNCTION walkthrough_artifact_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.purge' THEN RAISE EXCEPTION 'fixture purge audit outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_fail();").await?;
     show(
         "purge audit rollback after unlink",
-        documents.delete(client, &unlinked.id).await,
+        documents.delete(db, &unlinked.id).await,
     );
-    client.batch_execute("DROP TRIGGER walkthrough_artifact_fail ON base_audit_actions; DROP FUNCTION walkthrough_artifact_fail();").await?;
-    client
+    db.get().await?.batch_execute("DROP TRIGGER walkthrough_artifact_fail ON base_audit_actions; DROP FUNCTION walkthrough_artifact_fail();").await?;
+    db.get()
+        .await?
         .execute("UPDATE walkthrough_artifact_tickets SET open=false", &[])
         .await?;
     show(
         "maintenance denied before candidate selection",
-        documents.recover(client, 100).await,
+        documents.recover(db, 100).await,
     );
-    client
+    db.get()
+        .await?
         .execute("UPDATE walkthrough_artifact_tickets SET open=true", &[])
         .await?;
     // A ready control document must survive recovery.
     let control = documents
-        .put(client, reference(), b"ready control document", "text/plain")
+        .put(db, reference(), b"ready control document", "text/plain")
         .await?;
     println!("control artifact {}", control.id);
     println!("== pending durable states; run again with recover");
-    inventory(client, &root).await?;
+    inventory(db.get().await?, &root).await?;
+    db.release();
+    slow_work::run(
+        &std::env::var("DATABASE_URL")?,
+        store,
+        actor,
+        company,
+        &root,
+    )
+    .await?;
     Ok(())
 }

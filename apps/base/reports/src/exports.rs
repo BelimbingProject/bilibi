@@ -96,6 +96,34 @@ impl Owner for ExportOwner {
     fn owner_id(&self) -> &'static str {
         "base/reports.exports"
     }
+    fn lock_for<'a>(
+        &'a self,
+        tx: &'a MutationTransaction<'_>,
+        scope: &'a Scope,
+        company: OrganisationId,
+        _operation: Operation,
+        references: &'a [Reference],
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async move {
+            let mut ids: Vec<i64> = references
+                .iter()
+                .filter_map(|r| r.subject.strip_prefix("report-export-"))
+                .filter_map(|id| id.parse::<i64>().ok())
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            if ids.is_empty() {
+                return Ok(());
+            }
+            tx.sql()
+                .query(
+                    "SELECT 1 FROM base_report_exports WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3) ORDER BY id FOR SHARE",
+                    &[&scope.tenant(), &company.get(), &ids],
+                )
+                .await?;
+            Ok(())
+        })
+    }
     fn authorize<'a>(
         &'a self,
         client: &'a dyn bilibi_tenancy::ReadClient,
@@ -308,11 +336,10 @@ impl Reports {
                 "What you may see of this report has changed since the file was made. Prepare it again.".into(),
             ));
         }
-        let client = db.get_mut().await.map_err(Error::from)?;
         let document = self
             .artifacts
             .for_owner(scope, company, &ExportOwner)
-            .read(&mut *client, &artifact)
+            .read(db, &artifact)
             .await
             .map_err(|_| ReportError::NotFound)?;
         Ok(crate::File {
@@ -381,7 +408,7 @@ impl Reports {
         let owned = self.artifacts.for_owner(scope, company, &ExportOwner);
         // Expired exports of the company go first; a failure here is not
         // this export's concern.
-        let _ = owned.purge_expired(client).await;
+        let _ = owned.purge_expired(db).await;
         db.release();
         let cap = match self.queued_rows(db, scope).await {
             Ok(cap) => cap,
@@ -441,21 +468,23 @@ impl Reports {
                 };
             }
         };
-        let Ok(client) = db.get_mut().await else {
-            return self
-                .give_up(db, execution, scope, export, "database_unavailable", quiet)
-                .await;
-        };
-        let days = match self
-            .setting(&**client, scope, contributions::EXPORT_DAYS_KEY)
-            .await
-        {
-            Ok(days) => days as i64,
-            Err(_) => {
-                db.release();
+        let days = {
+            let Ok(client) = db.get().await else {
                 return self
-                    .give_up(db, execution, scope, export, "settings_unavailable", quiet)
+                    .give_up(db, execution, scope, export, "database_unavailable", quiet)
                     .await;
+            };
+            match self
+                .setting(&**client, scope, contributions::EXPORT_DAYS_KEY)
+                .await
+            {
+                Ok(days) => days as i64,
+                Err(_) => {
+                    db.release();
+                    return self
+                        .give_up(db, execution, scope, export, "settings_unavailable", quiet)
+                        .await;
+                }
             }
         };
         let reference = Reference {
@@ -463,7 +492,7 @@ impl Reports {
             kind: "report-export".into(),
         };
         let stored = owned
-            .put_expiring(client, reference, &file.bytes, file.content_type, days)
+            .put_expiring(db, reference, &file.bytes, file.content_type, days)
             .await;
         db.release();
         let metadata = match stored {

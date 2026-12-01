@@ -144,7 +144,7 @@ impl DiscardJob {
             match self
                 .artifacts
                 .for_owner(scope, company, &FILES)
-                .delete(&mut *client, artifact)
+                .delete(db, artifact)
                 .await
             {
                 Ok(()) | Err(bilibi_artifacts::Error::NotFound) => {}
@@ -153,7 +153,7 @@ impl DiscardJob {
             }
         }
         let mut tx = execution
-            .begin(&mut *client, "core.document.discard_file")
+            .begin(db.get_mut().await?, "core.document.discard_file")
             .await?;
         let id = row.id;
         let old = audit_values(&row);

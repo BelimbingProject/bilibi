@@ -728,32 +728,25 @@ impl BulkData {
         scope: &Scope,
         id: i64,
     ) -> Result<(String, Vec<u8>)> {
-        let object = db.get_mut().await?;
-        let client: &mut tokio_postgres::Client = object;
-        let run = load(client, scope, id, false).await?;
+        let run = load(&**db.get().await?, scope, id, false).await?;
         let artifact = run.artifact.as_deref().ok_or(Error::NotFound)?;
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
         let document = self
             .artifacts
             .for_owner(scope, company, &FILES)
-            .read_checked(
-                client,
-                artifact,
-                &(self, scope, id, artifact),
-                |context, tx| {
-                    Box::pin(async move {
-                        let &(bulk, scope, id, artifact) = context;
-                        let run = bulk.export_in(tx, scope, id).await?;
-                        if run.expired || run.artifact.as_deref() != Some(artifact) {
-                            return Err(Error::NotFound);
-                        }
-                        if !run.downloadable {
-                            return Err(Error::Forbidden);
-                        }
-                        Ok(())
-                    })
-                },
-            )
+            .read_checked(db, artifact, &(self, scope, id, artifact), |context, tx| {
+                Box::pin(async move {
+                    let &(bulk, scope, id, artifact) = context;
+                    let run = bulk.export_in(tx, scope, id).await?;
+                    if run.expired || run.artifact.as_deref() != Some(artifact) {
+                        return Err(Error::NotFound);
+                    }
+                    if !run.downloadable {
+                        return Err(Error::Forbidden);
+                    }
+                    Ok(())
+                })
+            })
             .await
             .map_err(crate::artifact)?;
         let stem: String = self
@@ -773,29 +766,32 @@ impl BulkData {
         id: i64,
     ) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?.clone();
-        // The job's connection owns the session guard and is closed on every
-        // exit, including cancellation: a session lock never goes back to
-        // the pool.
+        let initial = load(&**db.get().await?, &scope, id, false).await?;
+        let company = OrganisationId::new(initial.company).map_err(|_| Error::Internal)?;
+        self.purge(db, &scope, company).await;
+        // The job's connection owns the session guard across reading and
+        // publishing and is closed on every exit, including cancellation: a
+        // session lock never goes back to the pool.
         db.mark_session_state();
-        let client: &mut tokio_postgres::Client = db.get_mut().await?;
-        let run = load(&*client, &scope, id, false).await?;
-        client
-            .query_one(
-                crate::privacy::EXPORT_GUARD,
-                &[&scope.tenant(), &run.record_type],
-            )
-            .await?;
-        let run = load(&*client, &scope, id, false).await?;
-        if run.state != ExportState::Running {
-            return Ok(());
-        }
-        let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
-        self.purge(client, &scope, company).await;
-        match self.build(execution, client, &scope, &run).await? {
+        let built = {
+            let client: &mut tokio_postgres::Client = db.get_mut().await?;
+            client
+                .query_one(
+                    crate::privacy::EXPORT_GUARD,
+                    &[&scope.tenant(), &initial.record_type],
+                )
+                .await?;
+            let run = load(&*client, &scope, id, false).await?;
+            if run.state != ExportState::Running {
+                return Ok(());
+            }
+            self.build(execution, client, &scope, &run).await?
+        };
+        match built {
             Ok((rows, bytes, access)) => {
                 let days = self
                     .settings
-                    .get_global(&*client, FILE_DAYS)
+                    .get_global(&**db.get().await?, FILE_DAYS)
                     .await?
                     .as_i64()
                     .ok_or(Error::Internal)?;
@@ -803,7 +799,7 @@ impl BulkData {
                     .artifacts
                     .for_owner(&scope, company, &FILES)
                     .put_expiring(
-                        client,
+                        db,
                         bilibi_artifacts::Reference {
                             subject: format!("export:{id}"),
                             kind: EXPORTED.into(),
@@ -819,7 +815,7 @@ impl BulkData {
                         let finished = self
                             .finish_export(
                                 execution,
-                                client,
+                                db.get_mut().await?,
                                 &scope,
                                 id,
                                 Ok(Made {
@@ -838,36 +834,48 @@ impl BulkData {
                             let _ = self
                                 .artifacts
                                 .for_owner(&scope, company, &FILES)
-                                .delete(client, &stored)
+                                .delete(db, &stored)
                                 .await;
                         }
                         finished.map(|_| ())
                     }
-                    Err(bilibi_artifacts::Error::Invalid) => {
-                        self.finish_export(execution, client, &scope, id, Err(Failed(
-                            "The file is larger than private documents may be. Narrow the list or show fewer columns.".into(),
-                        )))
+                    Err(bilibi_artifacts::Error::Invalid) => self
+                        .finish_export(
+                            execution,
+                            db.get_mut().await?,
+                            &scope,
+                            id,
+                            Err(Failed(
+                                "The file is larger than private documents may be. Narrow the list or show fewer columns.".into(),
+                            )),
+                        )
                         .await
-                        .map(|_| ())
-                    }
+                        .map(|_| ()),
                     Err(bilibi_artifacts::Error::Database(error)) => Err(error),
                     Err(error) => {
                         // A content-free code: the folder is missing or unsafe,
                         // or the disk refused the write.
-                        bilibi_module_registry::server_log!(Error,
+                        bilibi_module_registry::server_log!(
+                            Error,
                             "error: an export could not be stored as a private document: {}",
                             error.code()
                         );
-                        self.finish_export(execution, client, &scope, id, Err(Failed(
-                            "The file could not be stored: private documents are not available on this server. Ask your administrator.".into(),
-                        )))
+                        self.finish_export(
+                            execution,
+                            db.get_mut().await?,
+                            &scope,
+                            id,
+                            Err(Failed(
+                                "The file could not be stored: private documents are not available on this server. Ask your administrator.".into(),
+                            )),
+                        )
                         .await
                         .map(|_| ())
                     }
                 }
             }
             Err(failed) => self
-                .finish_export(execution, client, &scope, id, Err(failed))
+                .finish_export(execution, db.get_mut().await?, &scope, id, Err(failed))
                 .await
                 .map(|_| ()),
         }

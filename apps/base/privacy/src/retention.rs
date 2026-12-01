@@ -504,7 +504,7 @@ impl Privacy {
     /// under the hold guard, with one summary for the whole run.
     async fn sweep_class(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         scope: &Scope,
         key: &'static str,
         class: &'static RecordClass,
@@ -514,7 +514,7 @@ impl Privacy {
     ) -> Result<()> {
         let (sweep, cutoff) = self
             .open_sweep(
-                client,
+                db.get_mut().await?,
                 scope,
                 key,
                 Some(companies.company()),
@@ -531,12 +531,14 @@ impl Privacy {
         let mut stopped = Ok(());
         loop {
             let batch = async {
-                let (holds, mut hold_guard) = Holds::acquire(client, scope, &grant).await?;
-                let client = hold_guard.client();
+                let (holds, mut hold_guard) = Holds::acquire(db, scope, &grant).await?;
                 let result = async {
                     let mut tx = self
                         .boundary
-                        .begin(client, scope.mutation_context("privacy.retention.sweep"))
+                        .begin(
+                            hold_guard.client().await?,
+                            scope.mutation_context("privacy.retention.sweep"),
+                        )
                         .await?;
                     let mut swept = class
                         .sweeper
@@ -564,7 +566,12 @@ impl Privacy {
                     break;
                 }
             };
-            cleanup = cleanup.and(class.sweeper.after_sweep(client, scope, &grant).await);
+            cleanup = cleanup.and(
+                class
+                    .sweeper
+                    .after_sweep(db.get_mut().await?, scope, &grant)
+                    .await,
+            );
             acted += swept.acted;
             kept += swept.kept;
             batches += 1;
@@ -573,27 +580,22 @@ impl Privacy {
                 _ => break,
             }
         }
-        let closed = self.close_sweep(client, scope, sweep, (acted, kept, batches));
+        let closed = self.close_sweep(db.get_mut().await?, scope, sweep, (acted, kept, batches));
         closed.await.and(stopped).and(cleanup)
     }
 
     /// The deferred audit erasure: evidence kept for its legal minimum whose
     /// minimum has now passed, in batches under the hold guard. A deferral
     /// whose record or person is held stays open and counts as kept.
-    async fn sweep_evidence(
-        &self,
-        client: &mut Client,
-        scope: &Scope,
-        minimum: &Minimum,
-    ) -> Result<()> {
-        if bilibi_audit::due_evidence(&*client, scope.tenant(), 0, 1)
+    async fn sweep_evidence(&self, db: &mut Db, scope: &Scope, minimum: &Minimum) -> Result<()> {
+        if bilibi_audit::due_evidence(&**db.get().await?, scope.tenant(), 0, 1)
             .await?
             .is_empty()
         {
             return Ok(());
         }
         let (sweep, _) = self
-            .open_sweep(client, scope, AUDIT_EVIDENCE, None, None)
+            .open_sweep(db.get_mut().await?, scope, AUDIT_EVIDENCE, None, None)
             .await?;
         let grant = self
             .issuer
@@ -604,9 +606,9 @@ impl Privacy {
         let mut stopped = Ok(());
         loop {
             let batch = async {
-                let (holds, mut hold_guard) = Holds::acquire(client, scope, &grant).await?;
-                let client = hold_guard.client();
+                let (holds, mut hold_guard) = Holds::acquire(db, scope, &grant).await?;
                 let result = async {
+                    let client = hold_guard.client().await?;
                     let due =
                         bilibi_audit::due_evidence(&*client, scope.tenant(), after, BATCH).await?;
                     let Some(last) = due.last().map(|d| d.deferral) else {
@@ -673,7 +675,7 @@ impl Privacy {
                 }
             }
         }
-        self.close_sweep(client, scope, sweep, (acted, kept, batches))
+        self.close_sweep(db.get_mut().await?, scope, sweep, (acted, kept, batches))
             .await
             .and(stopped)
     }
@@ -685,32 +687,36 @@ impl Privacy {
     /// due audit evidence.
     async fn sweep_tenant(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         authentication: &Authentication,
         tenant: i64,
     ) -> Result<()> {
-        let system =
-            SystemScope::rehydrate(&*client, tenant, Some(bilibi_schedule::PRINCIPAL)).await?;
-        let scope = authentication.for_system(&*client, &system).await?;
-        let minimum = self.evidence_minimum(client, &scope).await?;
-        let mut failed = false;
-        // A failing read of the companies or of one class's settings skips
-        // only that part: owed cleanup and due evidence still run, and the
-        // run then fails and retries.
-        let primary = match self.parties.primary_organisation(&*client, &scope).await {
-            Ok(primary) => primary,
-            Err(_) => {
-                failed = true;
-                None
+        let (scope, minimum, primary, listed, mut failed) = {
+            let client = db.get().await?;
+            let system =
+                SystemScope::rehydrate(&**client, tenant, Some(bilibi_schedule::PRINCIPAL)).await?;
+            let scope = authentication.for_system(&**client, &system).await?;
+            let minimum = self.evidence_minimum(client, &scope).await?;
+            let mut failed = false;
+            // A failing read of the companies or of one class's settings skips
+            // only that part: owed cleanup and due evidence still run, and the
+            // run then fails and retries.
+            let primary = match self.parties.primary_organisation(&**client, &scope).await {
+                Ok(primary) => primary,
+                Err(_) => {
+                    failed = true;
+                    None
+                }
+            };
+            let mut listed = None;
+            if primary.is_some() {
+                match self.parties.organisations_in_scope(&**client, &scope).await {
+                    Ok(companies) => listed = Some(companies),
+                    Err(_) => failed = true,
+                }
             }
+            (scope, minimum, primary, listed, failed)
         };
-        let mut listed = None;
-        if primary.is_some() {
-            match self.parties.organisations_in_scope(&*client, &scope).await {
-                Ok(companies) => listed = Some(companies),
-                Err(_) => failed = true,
-            }
-        }
         if let (Some(primary), Some(companies)) = (primary, listed) {
             let mut listed: Vec<i64> = companies.iter().map(|company| company.id.get()).collect();
             if !listed.contains(&primary.get()) {
@@ -723,7 +729,7 @@ impl Privacy {
                 // so only a company that turned the class on itself can be due.
                 let on = match self
                     .settings
-                    .company_values(&*client, &scope, &setting_keys(key)[0])
+                    .company_values(&**db.get().await?, &scope, &setting_keys(key)[0])
                     .await
                 {
                     Ok(on) => on,
@@ -742,7 +748,7 @@ impl Privacy {
                         primary: company == primary,
                         listed: Arc::clone(&listed),
                     };
-                    let policy = match self.policy(client, &scope, company, key).await {
+                    let policy = match self.policy(&**db.get().await?, &scope, company, key).await {
                         Ok(policy) => policy,
                         Err(_) => {
                             failed = true;
@@ -760,18 +766,15 @@ impl Privacy {
                         continue;
                     }
                     failed |= self
-                        .sweep_class(client, &scope, key, class, &companies, days, &minimum)
+                        .sweep_class(db, &scope, key, class, &companies, days, &minimum)
                         .await
                         .is_err();
                 }
             }
         }
         // Each part runs although another failed; the run still fails, and retries.
-        failed |= self
-            .resume_erasures(client, &scope, &minimum)
-            .await
-            .is_err();
-        failed |= self.sweep_evidence(client, &scope, &minimum).await.is_err();
+        failed |= self.resume_erasures(db, &scope, &minimum).await.is_err();
+        failed |= self.sweep_evidence(db, &scope, &minimum).await.is_err();
         if failed {
             Err(Error::Internal)
         } else {
@@ -827,13 +830,13 @@ impl Handler for SweepJob {
 }
 impl SweepJob {
     async fn run(&self, db: &mut Db) -> Result<()> {
-        let client = db.get_mut().await?;
+        let active = tenants(&**db.get().await?).await?;
         // One tenant's failure does not stop the others; the run retries.
         let mut failed = false;
-        for tenant in tenants(client).await? {
+        for tenant in active {
             failed |= self
                 .privacy
-                .sweep_tenant(&mut *client, &self.authentication, tenant)
+                .sweep_tenant(db, &self.authentication, tenant)
                 .await
                 .is_err();
         }
@@ -872,13 +875,17 @@ impl Handler for ExportPurgeJob {
 }
 impl ExportPurgeJob {
     async fn run(&self, db: &mut Db) -> Result<bool> {
-        let client = db.get_mut().await?;
+        let active = tenants(&**db.get().await?).await?;
         let mut whole = true;
-        for tenant in tenants(client).await? {
-            let system =
-                SystemScope::rehydrate(&**client, tenant, Some(bilibi_schedule::PRINCIPAL)).await?;
-            let scope = self.authentication.for_system(&**client, &system).await?;
-            whole &= crate::documents::purge_exports(&self.privacy, &mut *client, &scope)
+        for tenant in active {
+            let scope = {
+                let client = db.get().await?;
+                let system =
+                    SystemScope::rehydrate(&**client, tenant, Some(bilibi_schedule::PRINCIPAL))
+                        .await?;
+                self.authentication.for_system(&**client, &system).await?
+            };
+            whole &= crate::documents::purge_exports(&self.privacy, db, &scope)
                 .await
                 .unwrap_or(false);
         }

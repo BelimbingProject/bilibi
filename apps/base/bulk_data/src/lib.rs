@@ -462,10 +462,10 @@ impl BulkData {
             })
             .await?;
         tx.commit().await?;
-        self.purge(client, scope, company).await;
+        self.purge(db, scope, company).await;
         let days = self
             .settings
-            .get_global(&*client, FILE_DAYS)
+            .get_global(&**db.get().await?, FILE_DAYS)
             .await?
             .as_i64()
             .ok_or(Error::Internal)?;
@@ -473,7 +473,7 @@ impl BulkData {
             .artifacts
             .for_owner(scope, company, &FILES)
             .put_expiring(
-                client,
+                db,
                 bilibi_artifacts::Reference {
                     subject: id.to_string(),
                     kind: files::SOURCE.into(),
@@ -507,7 +507,7 @@ impl BulkData {
         let mut tx = self
             .boundary
             .begin(
-                client,
+                db.get_mut().await?,
                 scope.mutation_context("base.bulk_data.import.upload"),
             )
             .await?;
@@ -640,19 +640,19 @@ impl BulkData {
         id: i64,
         pass: Pass,
     ) -> Result<(String, Vec<u8>)> {
-        let object = db.get_mut().await?;
-        let client: &mut tokio_postgres::Client = object;
-        let run = self.run(&*client, scope, id).await?;
+        let run = self.run(&**db.get().await?, scope, id).await?;
         let source = run.source.clone().ok_or(Error::NotFound)?;
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
         let document = self
             .artifacts
             .for_owner(scope, company, &FILES)
-            .read(client, &source)
+            .read(db, &source)
             .await
             .map_err(artifact)?;
         let parsed = csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
-        let failed = client
+        let failed = db
+            .get()
+            .await?
             .query(
                 "SELECT row_number,message FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass=$3 AND outcome='error' ORDER BY row_number",
                 &[&scope.tenant(), &run.id, &pass.as_str()],

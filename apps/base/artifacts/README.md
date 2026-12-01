@@ -20,20 +20,15 @@ and scanning policy; `content_type` is descriptive metadata only.
 
 ```rust,ignore
 let documents = artifacts.for_owner(&scope, company_id, &DocumentOwner);
-let metadata = documents.put(&mut client,
+let metadata = documents.put(db,
     Reference { subject: record_id, kind: "evidence".into() },
     &bytes, "application/pdf").await?;
-let document = documents.read(&mut client, &metadata.id).await?;
-documents.delete(&mut client, &metadata.id).await?;
-let report = documents.recover(&mut client, 100).await?;
+let document = documents.read(db, &metadata.id).await?;
+documents.delete(db, &metadata.id).await?;
+let report = documents.recover(db, 100).await?;
 ```
 
-These methods require a plain PostgreSQL `Client`, outside any business
-transaction. Reservations and tombstones must commit before filesystem work.
-No file path, filename or content enters audit payloads. Metadata returned to an
-owner contains no storage path. Reads hold a row lock, recheck permission and
-expiry, validate 0600 regular-file mode, byte count and SHA-256, and commit audit
-evidence before bytes escape. Owners' authenticated download routes must call `read` or `read_checked` every time and return attachments with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. Use `read_checked` when file eligibility also depends on owner-specific checks. Its callback runs before loading bytes, in the same repeatable-read transaction as Artifacts' own authorization and row checks. Expiry is judged again on the live clock after the callback returns, immediately before bytes load, so a slow callback cannot carry a read past the deadline. A read the owner refuses rolls back, then the owner decides again outside it, so the decision log keeps the denial. A1 adds no public download route or screen.
+Storage-facing methods (`put`, `put_expiring`, `put_retained`, `store_pdf`, `persist_unprotected_pdf`, `read`, `read_checked`, `delete`, `delete_batch`, `recover`, `purge_expired`, `retry_purge`, `resolve_purge` and `Artifacts::sweep_expired`) take `&mut bilibi_database::Db`, outside any business transaction. Each releases the pooled connection (unless the caller marked session state) before running blocking filesystem or digest work on Tokio's blocking pool (`spawn_blocking`), then reacquires a connection to revalidate and commit. Reservations and tombstones must commit before filesystem work. No file path, filename or content enters audit payloads. Metadata returned to an owner contains no storage path. Reads authorize before loading bytes, read and verify 0600 regular-file mode, byte count and SHA-256 outside the checkout, then lock affected owner records (`Owner::lock_for`) before locking the artifact row, recheck permission and expiry, and commit audit evidence before bytes escape. Owners whose authorization depends on mutable records (such as prepared report exports or privacy requests) override `Owner::lock_for` to lock those records `FOR SHARE` in deterministic order before `base_artifacts` rows are locked. Owners' authenticated download routes must call `read` or `read_checked` every time and return attachments with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. Use `read_checked` when file eligibility also depends on owner-specific checks. Its callback runs in a repeatable-read transaction both before loading bytes and in the final read transaction after loading bytes. Expiry is judged again on the live clock after the callback returns, immediately before committing, so a slow callback cannot carry a read past the deadline. A read the owner refuses rolls back, then the owner decides again outside it, so the decision log keeps the denial. A1 adds no public download route or screen.
 
 Keep the eligibility callback read-only. On a serialization failure, Artifacts can repeat the entire checked read, including the callback, in a fresh transaction up to twice.
 
@@ -53,23 +48,11 @@ operators; never expose them through a proxy/static server. Root changes affect
 new artifacts only. Keep old roots accessible until their records are purged.
 Back up metadata and the durable private volume together.
 
-Publication commits an audited reservation, locks it, writes/syncs bytes and the
-directory, rechecks authority, then publishes. If writing, permission, SQL or
-audit fails, the inaccessible reservation remains tracked. An ambiguous commit
-may have published: never blindly remove bytes after a database error.
+Publication prepares the storage root and hashes bytes outside the checkout, commits an audited reservation, writes and syncs bytes to a private per-attempt staging file (`.staging-<id>-<attempt>`) outside the checkout, then opens the publication transaction: it locks affected owner records (`Owner::lock_for`) before locking the reservation row `FOR UPDATE`, rechecks authority and reservation state (`!deleted && !ready && !expired && !purged`), links the synced staged file into `<root>/<id>` via non-following, non-overwriting `linkat`, and commits `ready` and `artifacts.publish`. After commit, it releases the checkout, unlinks the staging name and syncs the root directory off-connection. Because `<root>/<id>` is linked only under the reservation row lock while live, a delayed or cancelled writer can never recreate a purged path. If writing, permission, SQL or audit fails, the inaccessible reservation remains tracked. An ambiguous commit may have published: never blindly remove bytes after a database error.
 
-Deletion commits a tombstone first. Owners deleting one logical record with several artifacts use `delete_batch`, which checks every file's retention and legal hold before tombstoning any of them.  An owner about to move or rewrite protected documents (a merge) first calls `ensure_unprotected(client, ids, lock)` on its own connection: `Retained` or `LegalHold` refuses, and on its transaction `lock` holds the rows so a new hold waits for the owner's commit. Physical cleanup then holds the row lock, unlinks/syncs the directory and marks the tombstone purged in an audited commit. A failed unlink leaves a retryable tombstone. If the purge commit fails after unlink, retry accepts an absent file and commits the evidence. Purged metadata remains; database guards forbid hard deletion, authority substitution and lifecycle reversal.
+Deletion commits a tombstone first. Owners deleting one logical record with several artifacts use `delete_batch`, which checks every file's retention and legal hold before tombstoning any of them. An owner about to move or rewrite protected documents (a merge) first calls `ensure_unprotected(client, ids, lock)` on its own connection: `Retained` or `LegalHold` refuses, and on its transaction `lock` holds the rows so a new hold waits for the owner's commit. Physical cleanup verifies delete authority and tombstone state, releases the checkout to unlink `<root>/<id>` (plus any leftover `.staging-<id>-*` files) and sync the directory off-connection, then rechecks authority under the row lock and marks the tombstone purged in an audited commit. A failed unlink leaves a retryable tombstone. If the purge commit fails after unlink, retry accepts an absent file and commits the evidence. Purged metadata remains; database guards forbid hard deletion, authority substitution and lifecycle reversal.
 
-`recover` authorizes maintenance before selecting an ordered bounded batch for
-this tenant/company/concrete owner, then reauthorizes deletion per candidate.
-It reconciles pending tombstones and unpublished reservations older than one
-hour. Rechecking under the row lock protects a writer that published after
-candidate selection. Filesystem operations are synchronous and bounded while
-that lock is held: cancellation cannot leave a background writer creating bytes
-after recovery releases the reservation. Tokio multithread runtimes use `block_in_place` to let other tasks run; use
-a dedicated worker/runtime thread when using a single-thread runtime. Recovery reports individual errors and keeps failed
-rows eligible; callers own retry pacing and operational alerts. `recover` skips
-documents held for an operator (see Retention purge).
+`recover` authorizes maintenance before selecting an ordered bounded batch for this tenant/company/concrete owner, then reauthorizes deletion per candidate. It reconciles pending tombstones and unpublished reservations older than one hour. Rechecking under the row lock protects a writer that published after candidate selection, and staging plus locked `linkat` ensures a cancelled or paused background write never recreates a purged path. Recovery reports individual errors and keeps failed rows eligible; callers own retry pacing and operational alerts. `recover` skips documents held for an operator (see Retention purge).
 
 ## Simple PDFs (A3)
 
@@ -133,7 +116,7 @@ needs an owner `Operation::Retain` grant, except `retention_history`, which need
 commitment.
 
 ```rust,ignore
-let metadata = documents.put_retained(&mut client, reference, &bytes, "application/pdf",
+let metadata = documents.put_retained(db, reference, &bytes, "application/pdf",
     Retention { retain_until, legal_hold: false, reason: Some("Income Tax Act 1967 s.82".into()) }).await?;
 documents.retain(&mut client, &id, later, Some("contract renewed")).await?;
 documents.place_hold(&mut client, &id, Some("case 12")).await?;
@@ -213,7 +196,7 @@ alerting on `failed`; Base enumerates no companies.
 `purge_expired` needs a person in the document's tenant and company, so the
 expired bytes of a company nobody works in again would stay. An owner's
 scheduled job (Schedule's `scheduler` principal) calls
-`Artifacts::sweep_expired(client, &owner)` instead: one bounded batch of that
+`Artifacts::sweep_expired(db, &owner)` instead: one bounded batch of that
 owner's expired or deleted ordinary documents in every tenant, with the same
 batch size, retry interval and attempt limit. Each document is purged in its
 own tenant's audited transaction as the `artifacts-sweeper` system principal,

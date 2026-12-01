@@ -546,7 +546,7 @@ async fn main() -> Result<(), Error> {
     show(
         "company document under company 1 (manager's own)",
         documents
-            .put(&mut client, reference("1"), b"K15 document", "text/plain")
+            .put(db, reference("1"), b"K15 document", "text/plain")
             .await
             .map(|m| (m.id, m.content_type))
             .map_err(|e| e.to_string()),
@@ -554,7 +554,7 @@ async fn main() -> Result<(), Error> {
     show(
         "company document whose reference names company 3",
         documents
-            .put(&mut client, reference("3"), b"K15 document", "text/plain")
+            .put(db, reference("3"), b"K15 document", "text/plain")
             .await
             .map(|m| m.id)
             .map_err(|e| e.to_string()),
@@ -563,7 +563,7 @@ async fn main() -> Result<(), Error> {
         "company document (viewer)",
         artifacts
             .for_owner(&viewer, one, &COMPANY_FILES)
-            .put(&mut client, reference("1"), b"K15 document", "text/plain")
+            .put(db, reference("1"), b"K15 document", "text/plain")
             .await
             .map(|m| m.id)
             .map_err(|e| e.to_string()),
@@ -572,7 +572,7 @@ async fn main() -> Result<(), Error> {
         "company document under archived company 4 (admin)",
         artifacts
             .for_owner(&admin, four, &COMPANY_FILES)
-            .put(&mut client, reference("4"), b"K15 document", "text/plain")
+            .put(db, reference("4"), b"K15 document", "text/plain")
             .await
             .map(|m| m.id)
             .map_err(|e| e.to_string()),
@@ -581,12 +581,7 @@ async fn main() -> Result<(), Error> {
     show(
         "person 1 document filed under company 1 (manager)",
         person_documents
-            .put(
-                &mut client,
-                reference("1"),
-                b"K15 person document",
-                "text/plain",
-            )
+            .put(db, reference("1"), b"K15 person document", "text/plain")
             .await
             .map(|m| (m.id, m.content_type))
             .map_err(|e| e.to_string()),
@@ -594,12 +589,7 @@ async fn main() -> Result<(), Error> {
     show(
         "person 999 document (missing person)",
         person_documents
-            .put(
-                &mut client,
-                reference("999"),
-                b"K15 person document",
-                "text/plain",
-            )
+            .put(db, reference("999"), b"K15 person document", "text/plain")
             .await
             .map(|m| m.id)
             .map_err(|e| e.to_string()),
@@ -608,12 +598,7 @@ async fn main() -> Result<(), Error> {
         "person document (viewer)",
         artifacts
             .for_owner(&viewer, one, &PERSON_FILES)
-            .put(
-                &mut client,
-                reference("1"),
-                b"K15 person document",
-                "text/plain",
-            )
+            .put(db, reference("1"), b"K15 person document", "text/plain")
             .await
             .map(|m| m.id)
             .map_err(|e| e.to_string()),
@@ -622,12 +607,7 @@ async fn main() -> Result<(), Error> {
         "person document filed under archived company 4 (admin)",
         artifacts
             .for_owner(&admin, four, &PERSON_FILES)
-            .put(
-                &mut client,
-                reference("1"),
-                b"K15 person document",
-                "text/plain",
-            )
+            .put(db, reference("1"), b"K15 person document", "text/plain")
             .await
             .map(|m| m.id)
             .map_err(|e| e.to_string()),

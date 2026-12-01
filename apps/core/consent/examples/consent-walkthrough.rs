@@ -673,7 +673,7 @@ async fn main() -> Result<()> {
     let access = settle(&privacy, &**db.get_mut().await?, &admin, access.id).await?;
     summary(&access);
     let (_, bytes, _) = privacy
-        .request_document(db.get_mut().await?, &admin, access.id, None)
+        .request_document(db, &admin, access.id, None)
         .await?;
     let bundle: Value = {
         use std::io::Read;

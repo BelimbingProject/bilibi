@@ -300,7 +300,7 @@ impl ScanJob {
                 let clean = self
                     .documents
                     .media
-                    .download_attachment(&**client, scope, &media_id)
+                    .download_attachment(&**db.get().await?, scope, &media_id)
                     .await
                     .map_err(|error| Error::Refused(format!("Media download failed: {error}")))?;
                 let metadata = self
@@ -308,7 +308,7 @@ impl ScanJob {
                     .artifacts
                     .for_owner(scope, company, &crate::files::FILES)
                     .put(
-                        &mut *client,
+                        db,
                         bilibi_artifacts::Reference {
                             subject: subject.clone(),
                             kind: crate::files::FILE_KIND.into(),
@@ -323,6 +323,7 @@ impl ScanJob {
         } else {
             None
         };
+        let client = db.get_mut().await?;
         let mut tx = execution
             .begin(&mut *client, "core.document.scan_settle")
             .await?;

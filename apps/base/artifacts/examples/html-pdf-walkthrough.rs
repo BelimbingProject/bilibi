@@ -305,7 +305,7 @@ async fn main() -> Result<()> {
     let authentication = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
-    let mut client = bilibi_walkthrough_fixture::checking().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let actor = authentication
         .authenticate(&**client, 1, 1, "walkthrough".into())
         .await?;
@@ -387,7 +387,7 @@ async fn main() -> Result<()> {
             .map(|m| (&m.id, &m.content_type, m.byte_size)),
     );
     let inline = inline?;
-    let read = documents.read(&mut client, &inline.id).await?;
+    let read = documents.read(&mut render_db, &inline.id).await?;
     std::fs::write(out.join("inline.pdf"), &read.bytes)?;
     println!("probe hits after inline: {}", hits.load(Ordering::SeqCst));
 
@@ -400,7 +400,7 @@ async fn main() -> Result<()> {
         view.as_ref().map(|m| (&m.id, &m.content_type, m.byte_size)),
     );
     let view = view?;
-    let read = documents.read(&mut client, &view.id).await?;
+    let read = documents.read(&mut render_db, &view.id).await?;
     std::fs::write(out.join("view.pdf"), &read.bytes)?;
     println!("probe hits after view: {}", hits.load(Ordering::SeqCst));
     let token_path = wire

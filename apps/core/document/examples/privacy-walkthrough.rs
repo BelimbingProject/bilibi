@@ -533,7 +533,7 @@ async fn main() -> Result<()> {
     let access = settle(&privacy, &client, &admin, access.id).await?;
     ensure(access.status == "completed", "the access request completed")?;
     let (_, bytes, _) = privacy
-        .request_document(&mut client, &admin, access.id, None)
+        .request_document(db, &admin, access.id, None)
         .await?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     let bundle: Value = {

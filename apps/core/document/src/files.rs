@@ -28,7 +28,7 @@ use crate::{
 use bilibi_artifacts::{Artifacts, Operation, Owner, Reference};
 use bilibi_audit::{record_action, Attribution};
 use bilibi_authz::{authorize_proof, holds_proof};
-use bilibi_database::{Change, Error, MutationBoundary, MutationTransaction, Result};
+use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_media::{
     AttachmentSubject, Media, Rules as MediaRules, ScanState as MediaScanState, SubjectAction,
     SubjectOwner, Upload as MediaUpload,
@@ -197,6 +197,47 @@ impl Owner for DocumentFiles {
 
     fn owner_id(&self) -> &'static str {
         ARTIFACT_OWNER
+    }
+    fn lock_for<'a>(
+        &'a self,
+        tx: &'a bilibi_database::MutationTransaction<'_>,
+        scope: &'a Scope,
+        company: OrganisationId,
+        operation: Operation,
+        references: &'a [Reference],
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async move {
+            let mut subjects: Vec<String> = references
+                .iter()
+                .filter(|r| r.kind == FILE_KIND)
+                .filter_map(|r| {
+                    uuid::Uuid::parse_str(&r.subject)
+                        .ok()
+                        .map(|u| u.to_string())
+                })
+                .collect();
+            subjects.sort_unstable();
+            subjects.dedup();
+            if subjects.is_empty() {
+                return Ok(());
+            }
+            // Keep parent-before-child lock order: core_documents -> core_document_files -> base_artifacts.
+            if operation == Operation::Read {
+                tx.sql()
+                    .query(
+                        "SELECT 1 FROM core_documents WHERE tenant_id=$1 AND id IN (SELECT r.document_id FROM core_document_revisions r JOIN core_document_files f ON f.tenant_id=r.tenant_id AND f.artifact_id=r.artifact_id WHERE f.tenant_id=$1 AND f.company_id=$2 AND f.subject=ANY($3::text[]::uuid[])) ORDER BY id FOR SHARE",
+                        &[&scope.tenant(), &company.get(), &subjects],
+                    )
+                    .await?;
+            }
+            tx.sql()
+                .query(
+                    "SELECT 1 FROM core_document_files WHERE tenant_id=$1 AND company_id=$2 AND subject=ANY($3::text[]::uuid[]) ORDER BY id FOR SHARE",
+                    &[&scope.tenant(), &company.get(), &subjects],
+                )
+                .await?;
+            Ok(())
+        })
     }
     /// An access export reads the files of the documents related to the
     /// request's person (`privacy.rs`).
@@ -662,16 +703,19 @@ pub(crate) async fn store(
             }
         }
     }
-    let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
     let metadata = if verdict == MediaScanState::Clean {
         let clean = media
-            .download_attachment(client, scope, &staged.public_id)
+            .download_attachment(
+                &**db.get().await.map_err(Error::from)?,
+                scope,
+                &staged.public_id,
+            )
             .await
             .map_err(media_error)?;
         let metadata = artifacts
             .for_owner(scope, company, &FILES)
             .put(
-                client,
+                db,
                 Reference {
                     subject: subject.clone(),
                     kind: FILE_KIND.into(),
@@ -684,6 +728,7 @@ pub(crate) async fn store(
                 bilibi_artifacts::Error::Invalid => WriteError::TooLarge { max_bytes },
                 error => artifact_error(error),
             })?;
+        let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
         if let Err(error) = media.discard_draft(client, scope, &staged.public_id).await {
             bilibi_module_registry::server_log!(
                 Warning,
@@ -701,6 +746,7 @@ pub(crate) async fn store(
         .unwrap_or_else(|| format!("upload:{subject}"));
     let media_public_id = metadata.is_none().then(|| staged.public_id.clone());
 
+    let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
     let mut tx = boundary
         .begin(client, scope.mutation_context("core.document.store_file"))
         .await?;
@@ -936,7 +982,7 @@ pub(crate) async fn finalize_document_delete(
 /// Deletes unattached files from `base/artifacts`, then their ledger rows.
 /// Released revisions use `discard_document` so history is checked together.
 pub(crate) async fn discard(
-    client: &mut Client,
+    db: &mut Db,
     scope: &Scope,
     boundary: &MutationBoundary,
     artifacts: &Artifacts,
@@ -944,7 +990,7 @@ pub(crate) async fn discard(
 ) -> Vec<(String, WriteError)> {
     let mut failed = Vec::new();
     for artifact_id in artifact_ids {
-        if let Err(error) = discard_one(client, scope, boundary, artifacts, artifact_id).await {
+        if let Err(error) = discard_one(db, scope, boundary, artifacts, artifact_id).await {
             failed.push((artifact_id.clone(), error));
         }
     }
@@ -954,7 +1000,7 @@ pub(crate) async fn discard(
 /// Deletes one document's whole attached file set atomically at the Artifact
 /// lifecycle boundary. Metadata and ledger rows remain until finalization.
 pub(crate) async fn discard_document(
-    client: &mut Client,
+    db: &mut Db,
     scope: &Scope,
     artifacts: &Artifacts,
     artifact_ids: &[String],
@@ -962,7 +1008,10 @@ pub(crate) async fn discard_document(
     if artifact_ids.is_empty() {
         return Ok(());
     }
-    let rows: Vec<Ledger> = client
+    let rows: Vec<Ledger> = db
+        .get()
+        .await
+        .map_err(Error::from)?
         .query(
             &format!("SELECT {COLUMNS} FROM core_document_files WHERE tenant_id=$1 AND artifact_id = ANY($2) ORDER BY id"),
             &[&scope.tenant(), &artifact_ids],
@@ -981,35 +1030,38 @@ pub(crate) async fn discard_document(
     let company = OrganisationId::new(rows[0].company_id).map_err(|_| Error::Internal)?;
     artifacts
         .for_owner(scope, company, &FILES)
-        .delete_batch(client, artifact_ids)
+        .delete_batch(db, artifact_ids)
         .await
         .map_err(artifact_error)
 }
 
 async fn discard_one(
-    client: &mut Client,
+    db: &mut Db,
     scope: &Scope,
     boundary: &MutationBoundary,
     artifacts: &Artifacts,
     artifact_id: &str,
 ) -> WriteResult<()> {
-    let row = if let Some(upload) = artifact_id.strip_prefix("upload:") {
-        let subject = uuid::Uuid::parse_str(upload)
-            .map_err(|_| WriteError::NotFound)?
-            .to_string();
-        client
-            .query_opt(
-                &format!("SELECT {COLUMNS} FROM core_document_files WHERE tenant_id=$1 AND subject=$2::text::uuid"),
-                &[&scope.tenant(), &subject],
-            )
-            .await
-    } else {
-        client
-            .query_opt(
-                &format!("SELECT {COLUMNS} FROM core_document_files WHERE tenant_id=$1 AND artifact_id=$2"),
-                &[&scope.tenant(), &artifact_id],
-            )
-            .await
+    let row = {
+        let client = db.get().await.map_err(Error::from)?;
+        if let Some(upload) = artifact_id.strip_prefix("upload:") {
+            let subject = uuid::Uuid::parse_str(upload)
+                .map_err(|_| WriteError::NotFound)?
+                .to_string();
+            client
+                .query_opt(
+                    &format!("SELECT {COLUMNS} FROM core_document_files WHERE tenant_id=$1 AND subject=$2::text::uuid"),
+                    &[&scope.tenant(), &subject],
+                )
+                .await
+        } else {
+            client
+                .query_opt(
+                    &format!("SELECT {COLUMNS} FROM core_document_files WHERE tenant_id=$1 AND artifact_id=$2"),
+                    &[&scope.tenant(), &artifact_id],
+                )
+                .await
+        }
     }
     .map_err(Error::from)?
     .map(|row| from_row(&row))
@@ -1021,12 +1073,15 @@ async fn discard_one(
     if let Some(artifact_id) = &row.artifact_id {
         artifacts
             .for_owner(scope, company, &FILES)
-            .delete(client, artifact_id)
+            .delete(db, artifact_id)
             .await
             .map_err(artifact_error)?;
     }
     let mut tx = boundary
-        .begin(client, scope.mutation_context("core.document.discard_file"))
+        .begin(
+            db.get_mut().await.map_err(Error::from)?,
+            scope.mutation_context("core.document.discard_file"),
+        )
         .await?;
     let tenant = scope.tenant();
     tx.mutate(move |sql| {
@@ -1093,37 +1148,41 @@ pub(crate) async fn record_refused(
 }
 
 pub(crate) async fn read(
-    client: &mut Client,
+    db: &mut Db,
     scope: &Scope,
     artifacts: &Artifacts,
     document: &Document,
     revision: i32,
 ) -> WriteResult<File> {
-    authorize_proof(&*client, scope, DOWNLOAD).await?;
-    if document.deleting_at.is_some() {
-        return Err(WriteError::NotFound);
-    }
-    let row = client
-        .query_opt(
-            "SELECT artifact_id,file_name,scan_status FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2 AND revision=$3",
-            &[&scope.tenant(), &document.id, &revision],
-        )
-        .await
-        .map_err(Error::from)?
-        .ok_or(WriteError::NotFound)?;
-    let (artifact_id, file_name, scan_status): (Option<String>, Option<String>, String) =
-        (row.get(0), row.get(1), row.get(2));
-    if file_name.is_some() && scan_status != "clean" {
-        return Err(WriteError::Quarantined);
-    }
-    // An external revision is a link, not a file.
-    let (Some(artifact_id), Some(file_name)) = (artifact_id, file_name) else {
-        return Err(WriteError::NotFound);
+    let (artifact_id, file_name) = {
+        let client = db.get().await.map_err(Error::from)?;
+        authorize_proof(&**client, scope, DOWNLOAD).await?;
+        if document.deleting_at.is_some() {
+            return Err(WriteError::NotFound);
+        }
+        let row = client
+            .query_opt(
+                "SELECT artifact_id,file_name,scan_status FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2 AND revision=$3",
+                &[&scope.tenant(), &document.id, &revision],
+            )
+            .await
+            .map_err(Error::from)?
+            .ok_or(WriteError::NotFound)?;
+        let (artifact_id, file_name, scan_status): (Option<String>, Option<String>, String) =
+            (row.get(0), row.get(1), row.get(2));
+        if file_name.is_some() && scan_status != "clean" {
+            return Err(WriteError::Quarantined);
+        }
+        // An external revision is a link, not a file.
+        let (Some(artifact_id), Some(file_name)) = (artifact_id, file_name) else {
+            return Err(WriteError::NotFound);
+        };
+        (artifact_id, file_name)
     };
     let company = OrganisationId::new(document.company_id).map_err(|_| Error::Internal)?;
     let file = artifacts
         .for_owner(scope, company, &FILES)
-        .read(client, &artifact_id)
+        .read(db, &artifact_id)
         .await
         .map_err(artifact_error)?;
     Ok(File {

@@ -5,7 +5,7 @@ use crate::{
     grant::{Disclosure, Erasure},
     holds::Holds,
 };
-use bilibi_database::{MutationTransaction, Result};
+use bilibi_database::{Db, MutationTransaction, Result};
 use bilibi_module_registry::{Catalog, Entry, Module, RegistryError, Result as RegistryResult};
 use bilibi_party_ids::PersonId;
 use bilibi_tenancy::Scope;
@@ -323,7 +323,7 @@ pub struct Deferral {
 /// Where a store's `after_erase` records each step as it goes, so a retry
 /// after a failure still reports what earlier attempts did.
 pub trait Progress: Send + Sync {
-    fn record<'a>(&'a self, client: &'a mut Client, step: Erased) -> HandlerFuture<'a, ()>;
+    fn record<'a>(&'a self, db: &'a mut Db, step: Erased) -> HandlerFuture<'a, ()>;
 }
 
 /// Implement on the store owner's own type. `base/privacy` checks the
@@ -352,7 +352,7 @@ pub trait Handler: Send + Sync {
     /// [`File::Withheld`] when its owner keeps the bytes back.
     fn file<'a>(
         &'a self,
-        _client: &'a mut Client,
+        _db: &'a mut Db,
         _scope: &'a Scope,
         _grant: &'a Disclosure,
         _reference: &'a str,
@@ -371,13 +371,13 @@ pub trait Handler: Send + Sync {
         grant: &'a Erasure,
         holds: &'a Holds,
     ) -> HandlerFuture<'a, Erased>;
-    /// Work that needs a plain connection after the erasure committed, such as
+    /// Work that needs a unit of work after the erasure committed, such as
     /// removing files or deleting artifacts. Record each step through
     /// `progress` as soon as it is done. Retried until it succeeds, so it must
     /// be idempotent, and it must keep what `holds` names.
     fn after_erase<'a>(
         &'a self,
-        _client: &'a mut Client,
+        _db: &'a mut Db,
         _scope: &'a Scope,
         _subject: &'a Subject,
         _grant: &'a Erasure,

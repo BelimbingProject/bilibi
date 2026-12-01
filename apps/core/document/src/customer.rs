@@ -588,95 +588,102 @@ async fn refused(
 /// share, an expired or deleting document, no file), `Quarantined` or
 /// `ScanPending` for a file that is not clean.
 pub(crate) async fn read(
-    client: &mut Client,
+    db: &mut bilibi_database::Db,
     artifacts: &Artifacts,
     portal: &PortalScope,
     id: i64,
     rules: &[&PortalStepUp],
 ) -> WriteResult<File> {
-    if let Err(error) = bilibi_authz::authorize_portal(&*client, portal, PORTAL_VIEW).await {
-        if matches!(error, Error::Forbidden) {
-            refused(client, portal, id, None, "no_portal_capability").await?;
+    let (company_id, revision, artifact_id, file_name) = {
+        let client = db.get().await.map_err(Error::from)?;
+        if let Err(error) = bilibi_authz::authorize_portal(&**client, portal, PORTAL_VIEW).await {
+            if matches!(error, Error::Forbidden) {
+                refused(client, portal, id, None, "no_portal_capability").await?;
+            }
+            return Err(error.into());
         }
-        return Err(error.into());
-    }
-    let (tenant, person, company) = customer(portal.scope())?;
-    let row = client
-        .query_opt(
-            &format!(
-                "SELECT d.company_id,d.revision,r.artifact_id,r.file_name,r.scan_status FROM core_documents d
-                 LEFT JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id AND r.revision=d.revision
-                 WHERE {SHARED} AND d.id=$4"
-            ),
-            &[&tenant, &person, &company, &id],
-        )
-        .await
-        .map_err(Error::from)?;
-    let Some(row) = row else {
-        let reason = refusal(client, portal, id).await?;
-        refused(client, portal, id, None, reason).await?;
-        return Err(WriteError::NotFound);
-    };
-    if !rules.is_empty() {
-        let links = client
-            .query(
-                "SELECT record_kind,record_id FROM core_document_links WHERE tenant_id=$1 AND document_id=$2 AND record_kind=ANY($3)",
-                &[&tenant, &id, &rules.iter().map(|rule| rule.kind).collect::<Vec<_>>()],
+        let (tenant, person, company) = customer(portal.scope())?;
+        let row = client
+            .query_opt(
+                &format!(
+                    "SELECT d.company_id,d.revision,r.artifact_id,r.file_name,r.scan_status FROM core_documents d
+                     LEFT JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id AND r.revision=d.revision
+                     WHERE {SHARED} AND d.id=$4"
+                ),
+                &[&tenant, &person, &company, &id],
             )
             .await
             .map_err(Error::from)?;
-        for rule in rules {
-            let ids = links
-                .iter()
-                .filter(|row| row.get::<_, String>(0) == rule.kind)
-                .map(|row| row.get::<_, String>(1))
-                .collect::<Vec<_>>();
-            if ids.is_empty() {
-                continue;
-            }
-            let protected = rule
-                .protection
-                .protected(client, portal, &ids)
+        let Some(row) = row else {
+            let reason = refusal(client, portal, id).await?;
+            refused(client, portal, id, None, reason).await?;
+            return Err(WriteError::NotFound);
+        };
+        if !rules.is_empty() {
+            let links = client
+                .query(
+                    "SELECT record_kind,record_id FROM core_document_links WHERE tenant_id=$1 AND document_id=$2 AND record_kind=ANY($3)",
+                    &[&tenant, &id, &rules.iter().map(|rule| rule.kind).collect::<Vec<_>>()],
+                )
                 .await
-                .map_err(WriteError::from)?;
-            if protected.iter().any(|protected| !ids.contains(protected)) {
-                return Err(WriteError::from(Error::Internal));
+                .map_err(Error::from)?;
+            for rule in rules {
+                let ids = links
+                    .iter()
+                    .filter(|row| row.get::<_, String>(0) == rule.kind)
+                    .map(|row| row.get::<_, String>(1))
+                    .collect::<Vec<_>>();
+                if ids.is_empty() {
+                    continue;
+                }
+                let protected = rule
+                    .protection
+                    .protected(&**client, portal, &ids)
+                    .await
+                    .map_err(WriteError::from)?;
+                if protected.iter().any(|protected| !ids.contains(protected)) {
+                    return Err(WriteError::from(Error::Internal));
+                }
+                if !protected.is_empty() {
+                    refused(client, portal, id, None, "record_step_up").await?;
+                    return Err(WriteError::NotFound);
+                }
             }
-            if !protected.is_empty() {
-                refused(client, portal, id, None, "record_step_up").await?;
-                return Err(WriteError::NotFound);
+        }
+        let (company_id, revision): (i64, i32) = (row.get(0), row.get(1));
+        let (artifact_id, file_name, scan_status): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = (row.get(2), row.get(3), row.get(4));
+        // A file's revision gets its artifact only once its scan settles,
+        // so the scan state is checked before the artifact: a pending or held
+        // file has a name but no artifact yet.
+        let Some(file_name) = file_name else {
+            refused(client, portal, id, Some(revision), "no_file").await?;
+            return Err(WriteError::NotFound);
+        };
+        match scan_status.as_deref() {
+            Some("clean") => {}
+            Some("pending") => {
+                refused(client, portal, id, Some(revision), "scan_pending").await?;
+                return Err(WriteError::ScanPending);
+            }
+            _ => {
+                refused(client, portal, id, Some(revision), "not_clean").await?;
+                return Err(WriteError::Quarantined);
             }
         }
-    }
-    let (company_id, revision): (i64, i32) = (row.get(0), row.get(1));
-    let (artifact_id, file_name, scan_status): (Option<String>, Option<String>, Option<String>) =
-        (row.get(2), row.get(3), row.get(4));
-    // A file's revision gets its artifact only once its scan settles,
-    // so the scan state is checked before the artifact: a pending or held
-    // file has a name but no artifact yet.
-    let Some(file_name) = file_name else {
-        refused(client, portal, id, Some(revision), "no_file").await?;
-        return Err(WriteError::NotFound);
-    };
-    match scan_status.as_deref() {
-        Some("clean") => {}
-        Some("pending") => {
-            refused(client, portal, id, Some(revision), "scan_pending").await?;
-            return Err(WriteError::ScanPending);
-        }
-        _ => {
-            refused(client, portal, id, Some(revision), "not_clean").await?;
-            return Err(WriteError::Quarantined);
-        }
-    }
-    let Some(artifact_id) = artifact_id else {
-        refused(client, portal, id, Some(revision), "no_file").await?;
-        return Err(WriteError::NotFound);
+        let Some(artifact_id) = artifact_id else {
+            refused(client, portal, id, Some(revision), "no_file").await?;
+            return Err(WriteError::NotFound);
+        };
+        (company_id, revision, artifact_id, file_name)
     };
     let company = OrganisationId::new(company_id).map_err(|_| Error::Internal)?;
     match artifacts
         .for_portal(portal, company, &FILES)
-        .read(client, &artifact_id)
+        .read(db, &artifact_id)
         .await
         .map_err(files::artifact_error)
     {
@@ -687,6 +694,7 @@ pub(crate) async fn read(
         }),
         Err(error @ (WriteError::Forbidden | WriteError::NotFound)) => {
             // The share ended or the file changed between the two reads.
+            let client = db.get().await.map_err(Error::from)?;
             refused(client, portal, id, Some(revision), "not_shared").await?;
             Err(error)
         }

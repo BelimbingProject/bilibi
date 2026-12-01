@@ -13,7 +13,7 @@ use crate::{
 use askama::Template;
 use bilibi_artifacts::{HtmlFuture, HtmlOwner, Operation, Owner, PdfOptions, Reference, Retention};
 use bilibi_authz::authorize_proof;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_personal_data::{Erasure, File, FileRef, KeptReason};
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
@@ -58,6 +58,33 @@ pub static DOCUMENTS: RequestDocuments = RequestDocuments;
 impl Owner for RequestDocuments {
     fn owner_id(&self) -> &'static str {
         ARTIFACT_OWNER
+    }
+    fn lock_for<'a>(
+        &'a self,
+        tx: &'a MutationTransaction<'_>,
+        scope: &'a Scope,
+        filed_under: OrganisationId,
+        _operation: Operation,
+        references: &'a [Reference],
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async move {
+            let mut ids: Vec<i64> = references
+                .iter()
+                .filter_map(|reference| request_id(reference).ok())
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            if ids.is_empty() {
+                return Ok(());
+            }
+            tx.sql()
+                .query(
+                    "SELECT 1 FROM base_privacy_requests WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3) ORDER BY id FOR SHARE",
+                    &[&scope.tenant(), &filed_under.get(), &ids],
+                )
+                .await?;
+            Ok(())
+        })
     }
     fn authorize<'a>(
         &'a self,
@@ -263,37 +290,41 @@ fn bundle_name(name: &str) -> String {
 /// (`export_too_large` on the request), never a shorter export.
 pub(crate) async fn export(
     privacy: &Privacy,
-    client: &mut Client,
+    db: &mut Db,
     scope: &Scope,
     request: &RequestView,
 ) -> Result<String> {
     let grant = privacy
         .issuer
         .disclosure(scope.tenant(), request.id, request.person);
-    let limit = privacy
-        .settings
-        .get_global(&*client, "artifacts.max_bytes")
-        .await?
-        .as_u64()
-        .ok_or(Error::Internal)? as usize;
-    let rows = client
-        .query(
-            "SELECT e.store,e.records,e.files,coalesce((s.result->>'unconfirmed')::bigint,0) FROM base_privacy_request_exports e \
-             LEFT JOIN base_privacy_request_stores s ON s.tenant_id=e.tenant_id AND s.request_id=e.request_id AND s.store=e.store \
-             WHERE e.tenant_id=$1 AND e.request_id=$2 ORDER BY e.store",
-            &[&scope.tenant(), &request.id],
-        )
-        .await?;
-    // Stores the request ran in whose module is no longer mounted (#561).
-    let unmounted: Vec<String> = client
-        .query(
-            "SELECT store FROM base_privacy_request_stores WHERE tenant_id=$1 AND request_id=$2 AND state='unmounted' ORDER BY store",
-            &[&scope.tenant(), &request.id],
-        )
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
+    let (limit, rows, unmounted) = {
+        let client = db.get().await?;
+        let limit = privacy
+            .settings
+            .get_global(&**client, "artifacts.max_bytes")
+            .await?
+            .as_u64()
+            .ok_or(Error::Internal)? as usize;
+        let rows = client
+            .query(
+                "SELECT e.store,e.records,e.files,coalesce((s.result->>'unconfirmed')::bigint,0) FROM base_privacy_request_exports e \
+                 LEFT JOIN base_privacy_request_stores s ON s.tenant_id=e.tenant_id AND s.request_id=e.request_id AND s.store=e.store \
+                 WHERE e.tenant_id=$1 AND e.request_id=$2 ORDER BY e.store",
+                &[&scope.tenant(), &request.id],
+            )
+            .await?;
+        // Stores the request ran in whose module is no longer mounted (#561).
+        let unmounted: Vec<String> = client
+            .query(
+                "SELECT store FROM base_privacy_request_stores WHERE tenant_id=$1 AND request_id=$2 AND state='unmounted' ORDER BY store",
+                &[&scope.tenant(), &request.id],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        (limit, rows, unmounted)
+    };
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .unix_permissions(0o600);
@@ -315,7 +346,7 @@ pub(crate) async fn export(
         for (index, file) in refs.iter().enumerate() {
             let (content_type, bytes) = match data
                 .handler
-                .file(client, scope, &grant, &file.reference)
+                .file(db, scope, &grant, &file.reference)
                 .await?
             {
                 File::Read {
@@ -342,7 +373,9 @@ pub(crate) async fn export(
         stores.push(json!({"store": key, "label": data.label, "records": row.get::<_, Value>(1), "files": files,
             "unconfirmed_matches": unconfirmed}));
     }
-    let generated: String = client
+    let generated: String = db
+        .get()
+        .await?
         .query_one(
             "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
             &[],
@@ -367,12 +400,20 @@ pub(crate) async fn export(
     if bytes.len() > limit {
         return Err(Error::Invalid);
     }
-    let days = setting(privacy, client, scope, EXPORT_DAYS, EXPORT_DEFAULT, 365).await?;
+    let days = setting(
+        privacy,
+        &**db.get().await?,
+        scope,
+        EXPORT_DAYS,
+        EXPORT_DEFAULT,
+        365,
+    )
+    .await?;
     let metadata = privacy
         .artifacts
         .for_owner(scope, request.company, &DOCUMENTS)
         .put_expiring(
-            client,
+            db,
             Reference {
                 subject: format!("request:{}", request.id),
                 kind: EXPORT.into(),
@@ -531,7 +572,7 @@ pub(crate) async fn prepare_certificate(
 
 pub(crate) async fn store_certificate(
     privacy: &Privacy,
-    client: &mut Client,
+    db: &mut Db,
     scope: &Scope,
     request: &RequestView,
     reference: Reference,
@@ -542,7 +583,7 @@ pub(crate) async fn store_certificate(
         .artifacts
         .for_owner(scope, request.company, &DOCUMENTS);
     let rendered = owned
-        .persist_unprotected_pdf(client, reference, bytes, &options)
+        .persist_unprotected_pdf(db, reference, bytes, &options)
         .await
         .map_err(render_error)?;
     Ok(rendered.document.id)
@@ -552,7 +593,7 @@ pub(crate) async fn store_certificate(
 /// an erasure of the person overtook it.
 pub(crate) async fn discard_export(
     privacy: &Privacy,
-    client: &mut Client,
+    db: &mut Db,
     scope: &Scope,
     request: &RequestView,
     artifact: &str,
@@ -560,7 +601,7 @@ pub(crate) async fn discard_export(
     match privacy
         .artifacts
         .for_owner(scope, request.company, &DOCUMENTS)
-        .delete(client, artifact)
+        .delete(db, artifact)
         .await
     {
         Ok(()) | Err(bilibi_artifacts::Error::NotFound) => Ok(()),
@@ -575,12 +616,14 @@ pub(crate) async fn discard_export(
 /// already deleted is a no-op.
 pub(crate) async fn delete_exports(
     privacy: &Privacy,
-    client: &mut Client,
+    db: &mut Db,
     scope: &Scope,
     grant: &Erasure,
     person: PersonId,
 ) -> Result<()> {
-    let requests: Vec<i64> = client
+    let requests: Vec<i64> = db
+        .get()
+        .await?
         .query(
             "SELECT id FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=$2 AND kind<>'erasure' ORDER BY id",
             &[&scope.tenant(), &person.get()],
@@ -593,7 +636,7 @@ pub(crate) async fn delete_exports(
         let subject = format!("request:{id}");
         let documents = privacy
             .artifacts
-            .erasable_documents(&*client, scope, grant, &DOCUMENTS, &subject)
+            .erasable_documents(&**db.get().await?, scope, grant, &DOCUMENTS, &subject)
             .await
             .map_err(artifact_error)?;
         for (company, metadata) in documents {
@@ -603,7 +646,7 @@ pub(crate) async fn delete_exports(
             match privacy
                 .artifacts
                 .for_erasure(scope, company, &DOCUMENTS, grant, &subject)
-                .delete(client, &metadata.id)
+                .delete(db, &metadata.id)
                 .await
             {
                 Ok(()) | Err(bilibi_artifacts::Error::NotFound) => {}
@@ -638,19 +681,33 @@ async fn request_documents(
         .collect())
 }
 
-/// Deletes the exports an earlier finish attempt of `request` stored and
-/// never filed, before another is built.
-pub(crate) async fn delete_unfiled_exports(
+/// The request's live export documents, filed on it or not.
+pub(crate) async fn live_exports(
     privacy: &Privacy,
-    client: &mut Client,
+    client: &Client,
     scope: &Scope,
     request: &RequestView,
+) -> Result<Vec<(OrganisationId, String)>> {
+    request_documents(privacy, client, scope, request, EXPORT).await
+}
+
+/// Deletes every live export of `request` other than `keep`.
+pub(crate) async fn delete_unfiled_exports_except(
+    privacy: &Privacy,
+    db: &mut Db,
+    scope: &Scope,
+    request: &RequestView,
+    keep: &str,
 ) -> Result<()> {
-    for (company, artifact) in request_documents(privacy, client, scope, request, EXPORT).await? {
+    let docs = request_documents(privacy, &**db.get().await?, scope, request, EXPORT).await?;
+    for (company, artifact) in docs {
+        if artifact == keep {
+            continue;
+        }
         match privacy
             .artifacts
             .for_owner(scope, company, &DOCUMENTS)
-            .delete(client, &artifact)
+            .delete(db, &artifact)
             .await
         {
             Ok(()) | Err(bilibi_artifacts::Error::NotFound) => {}
@@ -681,12 +738,10 @@ pub(crate) async fn unfiled_certificate(
 /// scheduler; a document that will not go stays for the next run. Every
 /// company any access request was filed under, so an export no request
 /// references any more still expires (#562).
-pub(crate) async fn purge_exports(
-    privacy: &Privacy,
-    client: &mut Client,
-    scope: &Scope,
-) -> Result<bool> {
-    let companies: Vec<i64> = client
+pub(crate) async fn purge_exports(privacy: &Privacy, db: &mut Db, scope: &Scope) -> Result<bool> {
+    let companies: Vec<i64> = db
+        .get()
+        .await?
         .query(
             "SELECT DISTINCT company_id FROM base_privacy_requests WHERE tenant_id=$1 AND kind<>'erasure' ORDER BY company_id",
             &[&scope.tenant()],
@@ -701,7 +756,7 @@ pub(crate) async fn purge_exports(
         match privacy
             .artifacts
             .for_owner(scope, company, &DOCUMENTS)
-            .purge_expired(client)
+            .purge_expired(db)
             .await
         {
             Ok(report) => failed |= !report.failed.is_empty(),
@@ -719,37 +774,42 @@ impl Privacy {
     /// recorded like a reveal.
     pub async fn request_document(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         scope: &Scope,
         id: i64,
         reason: Option<&str>,
     ) -> Result<(String, Vec<u8>, String)> {
-        let request = self.request(&*client, scope, id).await?;
-        // An export's reveal is checked before its bytes are read and recorded
-        // once they are, on this one connection, before they are returned.
-        let (artifact, name, reveal) =
-            match (&request.export_artifact, &request.certificate_artifact) {
-                (Some(artifact), _) => (
-                    artifact.clone(),
-                    format!("privacy-request-{id}-export.zip"),
-                    self.check_export_reveal(&*client, scope, id, reason)
-                        .await?,
-                ),
-                (None, Some(artifact)) => (
-                    artifact.clone(),
-                    format!("privacy-request-{id}-certificate.pdf"),
-                    None,
-                ),
-                (None, None) => return Err(Error::NotFound),
-            };
+        let (company, artifact, name, reveal) = {
+            let client = db.get().await?;
+            let request = self.request(&**client, scope, id).await?;
+            // An export's reveal is checked before its bytes are read and recorded
+            // once they are, before they are returned.
+            let (artifact, name, reveal) =
+                match (&request.export_artifact, &request.certificate_artifact) {
+                    (Some(artifact), _) => (
+                        artifact.clone(),
+                        format!("privacy-request-{id}-export.zip"),
+                        self.check_export_reveal(&**client, scope, id, reason)
+                            .await?,
+                    ),
+                    (None, Some(artifact)) => (
+                        artifact.clone(),
+                        format!("privacy-request-{id}-certificate.pdf"),
+                        None,
+                    ),
+                    (None, None) => return Err(Error::NotFound),
+                };
+            (request.company, artifact, name, reveal)
+        };
         let document = self
             .artifacts
-            .for_owner(scope, request.company, &DOCUMENTS)
-            .read(client, &artifact)
+            .for_owner(scope, company, &DOCUMENTS)
+            .read(db, &artifact)
             .await
             .map_err(artifact_error)?;
         if let Some(reveal) = reveal {
-            self.record_export_reveal(client, scope, reveal).await?;
+            self.record_export_reveal(db.get_mut().await?, scope, reveal)
+                .await?;
         }
         Ok((document.metadata.content_type, document.bytes, name))
     }
