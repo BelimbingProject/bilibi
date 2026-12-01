@@ -121,13 +121,12 @@ impl Instances {
         {
             return Err(Error::Invalid);
         }
-        self.step_up
-            .require_code(
-                scope,
-                CHANGE,
-                &format!("installation.mode:{}:{}", before.as_str(), mode.as_str()),
-            )
-            .await?;
+        let target = format!("installation.mode:{}:{}", before.as_str(), mode.as_str());
+        if scope.agent().is_some() {
+            self.step_up.require(scope, CHANGE, &target).await?;
+        } else {
+            self.step_up.require_code(scope, CHANGE, &target).await?;
+        }
         self.settings
             .put(
                 tx,

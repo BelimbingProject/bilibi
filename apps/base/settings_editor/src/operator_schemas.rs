@@ -294,7 +294,15 @@ pub(crate) fn parse_decision(
         .get("value")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("value", "must be a string"))?;
-    let step = crate::form::decide(field, raw).map_err(|message| invalid("value", message))?;
+    let step = if raw.is_empty() {
+        if field.overridden {
+            Step::Clear
+        } else {
+            Step::Skip
+        }
+    } else {
+        crate::form::decide(field, raw).map_err(|message| invalid("value", message))?
+    };
     let name = match &step {
         Step::Skip => "unchanged",
         Step::Clear => "cleared",

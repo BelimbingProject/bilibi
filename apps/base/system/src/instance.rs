@@ -456,6 +456,11 @@ macro_rules! provenance {
         }
     };
 }
+pub fn valid_instance_label(label: &str) -> bool {
+    let label = label.trim();
+    !label.is_empty() && label.len() <= 40
+}
+
 const GLOBAL: &[ScopeKind] = &[ScopeKind::Global];
 inventory::submit! { Contribution::new(DEFINITIONS, INSTALLATION_MODE_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: GLOBAL, default: || json!("shared"), nullable: false, encrypted: false,
@@ -467,7 +472,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, INSTALLATION_MODE_KEY, prove
 inventory::submit! { Contribution::new(DEFINITIONS, INSTANCE_LABEL_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: GLOBAL, default: || json!(null), nullable: true, encrypted: false,
     minimum: None, maximum: None,
-    validator: Some(Validator { accepts: |value: &Value| value.is_null() || value.as_str().is_some_and(|label| { let label = label.trim(); !label.is_empty() && label.len() <= 40 }), message: "The instance name must be 1 to 40 characters, like Production or Dev (laptop)." }),
+    validator: Some(Validator { accepts: |value: &Value| value.is_null() || value.as_str().is_some_and(valid_instance_label), message: "The instance name must be 1 to 40 characters, like Production or Dev (laptop)." }),
     editor: Some(Editor { group: "Instance", label: "Instance name shown on every page",
         help: "Shown in the banner and in every confirm page so people know which server they are on. The default follows the server's role: Dev, Staging or Production (server owner only).",
         capability: Some(INSTANCE_MANAGE), reveal_duration_ms: 5_000 }),

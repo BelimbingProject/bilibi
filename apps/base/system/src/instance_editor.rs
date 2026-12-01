@@ -126,17 +126,18 @@ impl Instances {
             return Err(Error::Invalid);
         }
         if input.role != before.role {
-            self.step_up
-                .require_code(
-                    scope,
-                    CHANGE_ROLE,
-                    &format!(
-                        "instance.role:{}:{}",
-                        before.role.env_value(),
-                        input.role.env_value()
-                    ),
-                )
-                .await?;
+            let target = format!(
+                "instance.role:{}:{}",
+                before.role.env_value(),
+                input.role.env_value()
+            );
+            if scope.agent().is_some() {
+                self.step_up.require(scope, CHANGE_ROLE, &target).await?;
+            } else {
+                self.step_up
+                    .require_code(scope, CHANGE_ROLE, &target)
+                    .await?;
+            }
             self.settings
                 .put(
                     tx,

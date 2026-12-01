@@ -7,7 +7,8 @@ use bilibi_agent_api::{invalid, text_field, OperationClient, OperationFuture, Wr
 use bilibi_authz::authorize_operator;
 use bilibi_database::MutationTransaction;
 use bilibi_system::{
-    Colour, InstallationMode, InstanceSettings, Instances, Role, LOCALIZATION_MANAGE,
+    valid_instance_label, Colour, InstallationMode, InstanceSettings, Instances, Role,
+    LOCALIZATION_MANAGE,
 };
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -84,6 +85,12 @@ fn parse_instance(input: &Value) -> bilibi_agent_api::Result<InstanceSettings> {
         .get("label")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    if label
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty() && !valid_instance_label(value))
+    {
+        return Err(invalid("label", "must be at most 40 bytes"));
+    }
     let colour = input
         .get("colour")
         .and_then(Value::as_str)

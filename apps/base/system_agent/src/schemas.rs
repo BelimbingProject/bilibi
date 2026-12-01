@@ -90,8 +90,8 @@ pub(crate) fn instance_save_schema() -> Value {
             },
             "label": {
                 "type": "string",
-                "maxLength": 80,
-                "description": "Omit to keep the stored label override; an empty string clears it and uses the role label."
+                "maxLength": 40,
+                "description": "At most 40 bytes. Omit to keep the stored label override; an empty string clears it and uses the role label."
             },
             "colour": {
                 "type": "string",
