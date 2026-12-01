@@ -148,7 +148,9 @@ bilibi_picklists::declare!(
         &[
             Start::new("draft", "Draft"),
             Start::new(ACTIVE, "Active").locked(),
-            Start::new(EXPIRED, "Expired").locked(),
+            Start::new(EXPIRED, "Expired")
+                .locked()
+                .skip_if_full_on_reconcile(),
             Start::new("archived", "Archived"),
         ]
     )

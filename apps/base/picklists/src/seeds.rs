@@ -2,17 +2,16 @@
 //! existing one is left exactly as the operator keeps it (renamed, moved,
 //! retired). The declared default becomes the default only when it is
 //! inserted and the list has none. Each list is reconciled under its list
-//! lock and within the 500-value cap: missing values that cannot fit are
-//! logged and skipped. Tenant provisioning calls [`provision`] and records the
+//! lock and within the 500-value cap. Tenant provisioning calls [`provision`] and records the
 //! returned changes on its own transaction; the production seed runs
 //! [`Seeds`] over every tenant. Nothing runs on boot.
 use crate::{
-    declaration::{PickList, Reach, LISTS, VALUES_MAX},
+    declaration::{PickList, Reach, Start, LISTS, VALUES_MAX},
     values::{change, lock_list, PickValue, COLUMNS},
 };
 use bilibi_audit::{record_action, Attribution};
 use bilibi_database::{seeds::SeedFuture, Change, Error, Result};
-use bilibi_module_registry::Contribution;
+use bilibi_module_registry::{Contribution, RegistryError};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use tokio_postgres::GenericClient;
@@ -32,6 +31,7 @@ async fn reconcile_tenant(
     client: &impl GenericClient,
     tenant: i64,
     lists: &[&'static PickList],
+    existing_tenant: bool,
 ) -> Result<Vec<Change>> {
     let operator = client
         .query_opt(
@@ -55,19 +55,18 @@ async fn reconcile_tenant(
             .iter()
             .map(|row| row.get(0))
             .collect();
-        let missing: Vec<&str> = list
+        let missing: Vec<&Start> = list
             .values
             .iter()
-            .map(|value| value.code)
-            .filter(|code| !present.contains(*code))
+            .filter(|value| !present.contains(value.code))
             .collect();
+        check_capacity(tenant, list, present.len(), &missing, existing_tenant)?;
         let mut count = present.len();
         for (index, value) in list.values.iter().enumerate() {
-            if !missing.contains(&value.code) {
+            if present.contains(value.code) {
                 continue;
             }
             if count >= VALUES_MAX {
-                bilibi_module_registry::server_log!(Warning, "A full pick-list could not add a starting value." => "pick-list {} in tenant {tenant} is full; starting value {} was not added", list.key, value.code);
                 continue;
             }
             let position = (index as i32 + 1) * 10;
@@ -89,19 +88,52 @@ async fn reconcile_tenant(
     Ok(changes)
 }
 
+fn check_capacity(
+    tenant: i64,
+    list: &PickList,
+    count: usize,
+    missing: &[&Start],
+    existing_tenant: bool,
+) -> Result<()> {
+    let mut required = Vec::new();
+    for value in missing {
+        if existing_tenant && count == VALUES_MAX && value.skip_if_full_on_reconcile {
+            bilibi_module_registry::server_log!(Warning, "A full pick-list could not add a starting value." => "pick-list {} in tenant {tenant} is full; starting value {} was not added", list.key, value.code);
+        } else {
+            required.push(value.code);
+        }
+    }
+    if count + required.len() > VALUES_MAX {
+        return Err(Error::Registry(RegistryError::Contribution(format!(
+            "pick-list {} in tenant {tenant} already holds {count} values (retired values count, and values are never deleted), so its new starting values {} cannot fit within the {VALUES_MAX}-value limit. Nothing was changed. The release that declares them must not add starting values to a full list: drop these codes from the declaration or reuse existing codes, then run seed-production again.",
+            list.key, required.join(", ")
+        ))));
+    }
+    Ok(())
+}
+
 async fn reconcile_locked(
     client: &impl GenericClient,
     tenant: i64,
     list: &PickList,
 ) -> Result<Vec<Change>> {
     lock_list(client, tenant, list.key).await?;
-    let mut count: i64 = client
-        .query_one(
-            "SELECT count(*) FROM base_picklist_values WHERE tenant_id=$1 AND list=$2",
+    let present: BTreeSet<String> = client
+        .query(
+            "SELECT code FROM base_picklist_values WHERE tenant_id=$1 AND list=$2",
             &[&tenant, &list.key],
         )
         .await?
-        .get(0);
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let missing: Vec<&Start> = list
+        .values
+        .iter()
+        .filter(|value| value.locked && !present.contains(value.code))
+        .collect();
+    check_capacity(tenant, list, present.len(), &missing, true)?;
+    let mut count = present.len();
     let mut changes = Vec::new();
     for (index, value) in list
         .values
@@ -124,7 +156,7 @@ async fn reconcile_locked(
                 ).await?;
                 changes.push(change(before.to_json(), &PickValue::from_row(&row, list)?));
             }
-        } else if count < VALUES_MAX as i64 {
+        } else if count < VALUES_MAX {
             let position = (index as i32 + 1) * 10;
             let default = list.default == Some(value.code);
             let parents: Vec<&str> = value.parents.to_vec();
@@ -134,8 +166,6 @@ async fn reconcile_locked(
             ).await?;
             changes.push(change(json!({}), &PickValue::from_row(&row, list)?));
             count += 1;
-        } else {
-            bilibi_module_registry::server_log!(Warning, "A full pick-list could not add a locked value." => "pick-list {} in tenant {tenant} is full; locked value {} was not added", list.key, value.code);
         }
     }
     Ok(changes)
@@ -147,7 +177,7 @@ async fn reconcile_locked(
 /// lists go to the platform operator only, so call it after the operator is
 /// marked.
 pub async fn provision(client: &impl GenericClient, tenant: i64) -> Result<Vec<Change>> {
-    reconcile_tenant(client, tenant, &declared()?).await
+    reconcile_tenant(client, tenant, &declared()?, false).await
 }
 
 /// [`provision`] for a deployment command that runs without a
@@ -222,7 +252,7 @@ impl bilibi_database::seeds::SeedExecutor for Seeds {
                 let tenant = row.get(0);
                 let changes = match locked_list {
                     Some(list) => reconcile_locked(tx, tenant, list).await?,
-                    None => reconcile_tenant(tx, tenant, &lists).await?,
+                    None => reconcile_tenant(tx, tenant, &lists, true).await?,
                 };
                 record(tx, tenant, "picklists-reconcile", &changes).await?;
             }
