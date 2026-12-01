@@ -28,13 +28,10 @@ impl Branding {
         client: &tokio_postgres::Client,
     ) -> bilibi_database::Result<PreparedBrand> {
         let stored = self.stored(client).await?;
-        let logo = self.mail_logo(client, stored.logo).await?;
-
-        Ok(PreparedBrand {
-            name: stored.name,
-            accent: stored.accent,
-            logo: logo.map(|source| {
-                Box::pin(async move {
+        let (logo_key, logo) = match self.mail_logo(client, stored.logo).await? {
+            Some((key, source)) => (
+                Some(key),
+                Some(Box::pin(async move {
                     let logo = source.open().await.ok()?;
                     if logo.len > LOGO_MAX_BYTES
                         || !matches!(
@@ -56,8 +53,16 @@ impl Branding {
                         content_type,
                         bytes,
                     })
-                }) as bilibi_mail::LogoFuture
-            }),
+                }) as bilibi_mail::LogoFuture),
+            ),
+            None => (None, None),
+        };
+
+        Ok(PreparedBrand {
+            name: stored.name,
+            accent: stored.accent,
+            logo_key,
+            logo,
         })
     }
 
@@ -65,7 +70,7 @@ impl Branding {
         &self,
         client: &(impl GenericClient + Sync),
         asset: Option<i64>,
-    ) -> bilibi_database::Result<Option<bilibi_media::PublicAssetSource>> {
+    ) -> bilibi_database::Result<Option<(String, bilibi_media::PublicAssetSource)>> {
         let Some(asset) = asset else {
             return Ok(None);
         };
@@ -77,7 +82,7 @@ impl Branding {
             .prepare_tenant_public_asset(client, operator.id, asset)
             .await
         {
-            Ok(file) => Ok(Some(file)),
+            Ok(file) => Ok(Some((format!("{}:{asset}", operator.id), file))),
             Err(bilibi_media::Error::Database(error)) => Err(error),
             _ => Ok(None),
         }
