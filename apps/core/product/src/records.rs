@@ -1,6 +1,7 @@
 use bilibi_database::Error;
 use bilibi_records::{Access, RecordKind, RecordOwner};
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofClient, ProofFuture, ReadClient, Scope};
+use std::collections::{BTreeMap, BTreeSet};
 struct ProductRecords;
 static RECORDS: ProductRecords = ProductRecords;
 impl ProductRecords {
@@ -31,6 +32,43 @@ impl ProductRecords {
             Some(_) => Access::Readable,
         })
     }
+
+    async fn check_many(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        ids: &[String],
+        select: bool,
+    ) -> bilibi_database::Result<BTreeSet<String>> {
+        let mut by_id: BTreeMap<i64, Vec<&str>> = BTreeMap::new();
+        for raw in ids {
+            if let Ok(id) = raw.parse::<i64>() {
+                by_id.entry(id).or_default().push(raw.as_str());
+            }
+        }
+        if by_id.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        match bilibi_authz::authorize_proof(client, scope, crate::VIEW).await {
+            Ok(()) => {}
+            Err(Error::Forbidden) => return Ok(BTreeSet::new()),
+            Err(e) => return Err(e),
+        }
+        let wanted: Vec<i64> = by_id.keys().copied().collect();
+        let sql = if select {
+            "SELECT id FROM core_products WHERE tenant_id=$1 AND id=ANY($2) AND status='active'"
+        } else {
+            "SELECT id FROM core_products WHERE tenant_id=$1 AND id=ANY($2)"
+        };
+        let mut readable = BTreeSet::new();
+        for row in client.query(sql, &[&scope.tenant(), &wanted]).await? {
+            let id: i64 = row.get(0);
+            if let Some(raws) = by_id.get(&id) {
+                readable.extend(raws.iter().map(|raw| (*raw).to_owned()));
+            }
+        }
+        Ok(readable)
+    }
 }
 impl RecordOwner for ProductRecords {
     fn authorize<'a>(
@@ -48,6 +86,22 @@ impl RecordOwner for ProductRecords {
         id: &'a str,
     ) -> ProofFuture<'a, Access> {
         Box::pin(self.check(client, scope, id, true))
+    }
+    fn authorize_many<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>> {
+        Box::pin(self.check_many(client, scope, ids, false))
+    }
+    fn select_many<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>> {
+        Box::pin(self.check_many(client, scope, ids, true))
     }
 }
 bilibi_records::declare!(

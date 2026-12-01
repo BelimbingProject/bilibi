@@ -251,7 +251,7 @@ impl Records {
         }
     }
 
-    fn integer_key(kind: &RecordKind) -> bool {
+    pub(crate) fn integer_key(kind: &RecordKind) -> bool {
         bilibi_grid::installed()
             .ok()
             .and_then(|installed| installed.table(kind.table))
@@ -427,8 +427,9 @@ impl Records {
                 .filter(|(named_kind, _)| *named_kind == key)
                 .map(|(_, id)| id.clone())
                 .collect();
+            let readable = Self::authorize_chunked(kind, tx, scope, &named).await?;
             for id in named {
-                if kind.owner.authorize(tx, scope, &id).await? != Access::Readable {
+                if !readable.contains(&id) {
                     names.remove(&(key, id));
                 }
             }
@@ -575,21 +576,28 @@ impl Records {
                 offset += page_size;
                 let page: Vec<Reference> =
                     page.into_iter().map(|id| Reference::new(key, id)).collect();
-                for resolved in self.resolve_on(tx, scope, &page).await? {
+                let resolved = self.resolve_on(tx, scope, &page).await?;
+                let candidates: Vec<String> = resolved
+                    .iter()
+                    .filter(|item| item.label.is_some() && !seen.contains(&item.id))
+                    .map(|item| item.id.clone())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let selectable = Self::select_chunked(kind, tx, scope, &candidates).await?;
+                for item in resolved {
                     if seen.len() == limit {
                         break;
                     }
-                    let Some(label) = resolved.label else {
+                    let Some(label) = item.label else {
                         continue;
                     };
-                    let selectable =
-                        kind.owner.select(tx, scope, &resolved.id).await? == Access::Readable;
-                    if selectable && seen.insert(resolved.id.clone()) {
+                    if selectable.contains(&item.id) && seen.insert(item.id.clone()) {
                         hits.push(Hit {
                             label,
-                            path: resolved.path,
-                            kind: resolved.reference.kind,
-                            id: resolved.id,
+                            path: item.path,
+                            kind: item.reference.kind,
+                            id: item.id,
                         });
                     }
                 }
@@ -816,29 +824,5 @@ impl Records {
             });
         }
         Ok(counts)
-    }
-}
-
-impl bilibi_grid::SubjectAccess for Records {
-    fn integer_key(&self, kind: &str) -> bool {
-        self.kind(kind).is_some_and(Self::integer_key)
-    }
-
-    fn readable<'a>(
-        &'a self,
-        client: &'a dyn bilibi_tenancy::ProofClient,
-        scope: &'a Scope,
-        kind: &'a str,
-        id: &'a str,
-    ) -> bilibi_tenancy::ProofFuture<'a, bool> {
-        Box::pin(async move {
-            let Some(kind) = self.kind(kind) else {
-                return Ok(false);
-            };
-            let Some(id) = Self::canonical(kind, id) else {
-                return Ok(false);
-            };
-            Ok(kind.owner.authorize(client, scope, &id).await? == Access::Readable)
-        })
     }
 }

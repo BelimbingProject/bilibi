@@ -248,6 +248,7 @@ WALKTHROUGHS=(
   'web|customisations|apps/web|customisations-walkthrough|none|BILIBI_CUSTOMISATIONS_DEMO=disposable|-'
   'web|workspace|apps/web|workspace-walkthrough|none|BILIBI_WORKSPACE_DEMO=disposable|-'
   'web|records|apps/web|records-reference|none|-APP_ORIGIN|-'
+  'web|records-batch-authz|apps/web|records-batch-authz|none|BILIBI_BATCH_AUTHZ=disposable DATABASE_POOL_SIZE=1|-'
   'web|records-equivalence|apps/web|records-equivalence|none||-'
   'web|role-assignment-bounds|apps/web|role-assignment-bounds|seed|BILIBI_ASSIGNMENT_PROOF=disposable|-'
   'web|record-reach|apps/web|record-reach|fixture-seed|BILIBI_RECORD_REACH=disposable|-'

@@ -3,7 +3,7 @@
 //! boot, discovered with no central list. A module that is not mounted
 //! declares nothing, so its kind's references show as unavailable.
 use bilibi_module_registry::{Consumer, Entry, Module, RegistryError, Result};
-use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{PortalScope, ProofClient, ProofFuture, ReadClient, Scope};
 use std::collections::BTreeSet;
 
 pub const KINDS: &str = "base/records.kinds";
@@ -24,6 +24,10 @@ pub enum Access {
 /// Implement on the owner's own type. Load the live record with the caller's
 /// sealed scope and check the owner's own view capability; an id is a
 /// request, never proof. Like Media's `SubjectOwner::authorize`.
+///
+/// Override [`RecordOwner::authorize_many`] (and [`RecordOwner::select_many`])
+/// so list reads, Grid subject checks and picker searches run in a small fixed
+/// number of queries per kind instead of checking one id at a time.
 pub trait RecordOwner: Send + Sync {
     /// Check a new selection. Owners may refuse retired records here while
     /// keeping earlier references readable through `authorize`.
@@ -41,6 +45,55 @@ pub trait RecordOwner: Send + Sync {
         scope: &'a Scope,
         id: &'a str,
     ) -> ProofFuture<'a, Access>;
+    /// Batched `authorize`: return the subset of `ids` that `scope` may view,
+    /// under the exact same rules as [`RecordOwner::authorize`], on the
+    /// caller's connection. Returns an empty set without querying when `ids`
+    /// is empty.
+    ///
+    /// The default checks each id through [`RecordOwner::authorize`]. Override
+    /// it with one capability check and one set query (`id = ANY($...)`) per
+    /// batch.
+    fn authorize_many<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>> {
+        Box::pin(async move {
+            let mut readable = BTreeSet::new();
+            for id in ids {
+                if self.authorize(client, scope, id).await? == Access::Readable {
+                    readable.insert(id.clone());
+                }
+            }
+            Ok(readable)
+        })
+    }
+    /// Batched `select`: return the subset of `ids` that `scope` may select as
+    /// a new reference, under the exact same rules as [`RecordOwner::select`],
+    /// on the caller's connection. Returns an empty set without querying when
+    /// `ids` is empty.
+    ///
+    /// The default checks each id through [`RecordOwner::select`], so an owner
+    /// that overrides `select` never silently bypasses it; an owner whose
+    /// selection rule matches `authorize` should delegate `select_many` to
+    /// `self.authorize_many(client, scope, ids)`.
+    fn select_many<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>> {
+        Box::pin(async move {
+            let mut selectable = BTreeSet::new();
+            for id in ids {
+                if self.select(client, scope, id).await? == Access::Readable {
+                    selectable.insert(id.clone());
+                }
+            }
+            Ok(selectable)
+        })
+    }
 }
 
 /// Which records of one kind currently require the portal session to hold a

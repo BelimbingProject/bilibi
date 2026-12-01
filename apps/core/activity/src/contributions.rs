@@ -9,8 +9,9 @@ use bilibi_module_registry::contributions::{
 use bilibi_module_registry::Contribution;
 use bilibi_records::{Holder, RecordKind, RecordOwner};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, ValueType, DEFINITIONS};
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofClient, ProofFuture, ReadClient, Scope};
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Read the activities the reader created, is assigned or is an account
 /// guest of, and shared ones on records the reader may view.
@@ -139,6 +140,43 @@ impl RecordOwner for ActivityRecords {
                 Err(error) => Err(error),
             }
         })
+    }
+
+    fn authorize_many<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>> {
+        Box::pin(async move {
+            let mut by_id: BTreeMap<i64, Vec<&str>> = BTreeMap::new();
+            for raw in ids {
+                if let Some(id) = raw.parse::<i64>().ok().filter(|id| *id > 0) {
+                    by_id.entry(id).or_default().push(raw.as_str());
+                }
+            }
+            if by_id.is_empty() {
+                return Ok(BTreeSet::new());
+            }
+            let wanted: Vec<i64> = by_id.keys().copied().collect();
+            let allowed = crate::store::readable_proof_many(client, scope, &wanted).await?;
+            let mut readable = BTreeSet::new();
+            for id in allowed {
+                if let Some(raws) = by_id.get(&id) {
+                    readable.extend(raws.iter().map(|raw| (*raw).to_owned()));
+                }
+            }
+            Ok(readable)
+        })
+    }
+
+    fn select_many<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [String],
+    ) -> ProofFuture<'a, BTreeSet<String>> {
+        self.authorize_many(client, scope, ids)
     }
 }
 bilibi_records::declare!(
