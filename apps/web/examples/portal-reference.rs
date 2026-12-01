@@ -142,12 +142,7 @@ impl Page<PortalScope, Error> for Reference {
     fn render<'a>(&'a self, request: PageRequest<'a, PortalScope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let portal = request.scope.ok_or(Error::Unauthorized)?;
-            let key = if request.operation == "extra" {
-                EXTRA
-            } else {
-                VIEW
-            };
-            self.authorize(request.db, portal, key).await?;
+            self.authorize(request.db, portal, VIEW).await?;
             let mut body = Html::render(&Header {
                 title: Html::text("Portal reference"),
                 subtitle: "Records of the signed-in customer only.",
@@ -227,10 +222,10 @@ inventory::submit! { Contribution::new(ROUTES, "portal_reference.page", provenan
 inventory::submit! { Contribution::new(DOWNLOADS, "portal_reference.statement", provenance!(), &Download {
     path: "/portal/reference/statement", service: FILES, operation: "statement", access: Access::Portal(VIEW),
 }) }
-inventory::submit! { Contribution::new(EMBEDS, "portal_reference.home", provenance!(), &Embed {
+inventory::submit! { Contribution::new(EMBEDS, "portal_reference.home-embeds-with-contribution-identifiers-long-enough-to-exceed-the-web-live-panel-target-length-limit-on-the-customer-home-page", provenance!(), &Embed {
     slot: "portal.home", context: EmbedContext::Portal, service: PAGES, operation: "home", access: Access::Portal(VIEW),
 }) }
-inventory::submit! { Contribution::new(EMBEDS, "portal_reference.extra", provenance!(), &Embed {
+inventory::submit! { Contribution::new(EMBEDS, "portal_reference-home.embeds-with-contribution-identifiers-long-enough-to-exceed-the-web-live-panel-target-length-limit-on-the-customer-home-page", provenance!(), &Embed {
     slot: "portal.home", context: EmbedContext::Portal, service: PAGES, operation: "extra", access: Access::Portal(EXTRA),
 }) }
 inventory::submit! { Contribution::new(ITEMS, "portal.reference", provenance!(), &MenuItem::page("portal.reference", "Reference", "/portal/reference")
@@ -617,20 +612,19 @@ async fn home_embeds() -> Result<std::process::ExitCode> {
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
         .reconcile(db)
         .await?;
-    let _ = app
-        .services
+    app.services
         .get::<bilibi_base::public::Public>(bilibi_base::public::SERVICE)?
         .bind_hostname(db, &app.mutations, 1, host, true)
-        .await
-        .map_err(|_| Error::Internal)?;
+        .await?
+        .map_err(|errors| {
+            for error in errors {
+                eprintln!("{}: {}", error.field, error.message);
+            }
+            Error::Invalid
+        })?;
     let (customer_id, token) = {
         let client = db.get_mut().await?;
         let tx = client.transaction().await?;
-        tx.execute(
-            "UPDATE public_sites SET enabled = true WHERE tenant_id = 1",
-            &[],
-        )
-        .await?;
         let customer: i64 = tx
             .query_one(
                 "WITH identity AS (
@@ -682,8 +676,10 @@ async fn home_embeds() -> Result<std::process::ExitCode> {
         )
         .into_future(),
     );
-    let home_anchor = "portal-home-panel-portal_reference-home";
-    let extra_anchor = "portal-home-panel-portal_reference-extra";
+    let home_anchor =
+        "portal-home-panel-d79a47031be414d6ddb97d618133595ffbb2dce549de56790355134427e01d84";
+    let extra_anchor =
+        "portal-home-panel-24c3e7d4ab7cf3601f7d114f9d6e6ef13e4f3290ebefbf08f6007e5e60bdc4e6";
 
     // 1. Customer without embed capabilities sees only the welcome card.
     db.release();
@@ -692,11 +688,11 @@ async fn home_embeds() -> Result<std::process::ExitCode> {
     assert!(
         body.contains("data-live-socket=\"/portal/live\"") && body.contains("portal-home-welcome")
     );
-    assert!(!body.contains(home_anchor) && !body.contains(extra_anchor));
+    assert!(!body.contains("id=\"portal-home-panel-"));
     assert!(mount_portal_home(port, host, &token, 0).await?.is_empty());
     println!("ok   portal.home omits unauthorized embeds");
 
-    // 2. Customer with reference.portal.view sees only portal_reference.home.
+    // 2. Customer with reference.portal.view sees only the home panel.
     grant_portal_role(db, customer_id, "portal_reference_member").await?;
     db.release();
     let (code, body) = http_get(port, host, "/portal", &token).await?;
@@ -705,6 +701,7 @@ async fn home_embeds() -> Result<std::process::ExitCode> {
     let fragments = mount_portal_home(port, host, &token, 1).await?;
     assert_eq!(fragments.len(), 1);
     assert_eq!(fragments[0].0, home_anchor);
+    assert!(fragments[0].1.contains(&format!("id=\"{home_anchor}\"")));
     assert!(fragments[0].1.contains("home: person 1, an individual"));
     println!("ok   portal.home mounts authorized embed live");
 
@@ -717,6 +714,7 @@ async fn home_embeds() -> Result<std::process::ExitCode> {
     let fragments = mount_portal_home(port, host, &token, 2).await?;
     assert_eq!(fragments.len(), 2);
     assert_eq!(fragments[0].0, extra_anchor);
+    assert!(fragments[0].1.contains(&format!("id=\"{extra_anchor}\"")));
     assert!(fragments[0].1.contains("extra: person 1, an individual"));
     assert_eq!(fragments[1].0, home_anchor);
     assert!(fragments[1].1.contains("home: person 1, an individual"));

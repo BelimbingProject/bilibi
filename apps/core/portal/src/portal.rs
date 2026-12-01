@@ -15,6 +15,7 @@ use bilibi_ui::{
     },
     ActionLink, Card, Fact, Facts, Header, Html, LivePanelStack,
 };
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
 
 /// Slot name for embeds contributed onto the signed-in portal home page.
@@ -41,16 +42,9 @@ pub fn home_panels() -> bilibi_module_registry::Result<Arc<[HomePanel]>> {
     {
         let embed = entry.get::<Embed>()?;
         if matches!(embed.context, EmbedContext::Portal) && embed.slot == HOME_SLOT {
-            let suffix: String = entry
-                .id
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                        c
-                    } else {
-                        '-'
-                    }
-                })
+            let suffix: String = Sha256::digest(entry.id.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
                 .collect();
             panels.push(HomePanel {
                 anchor: format!("portal-home-panel-{suffix}"),
