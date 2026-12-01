@@ -222,7 +222,6 @@ impl Pages {
             parent_chosen: None,
             parent_changing: false,
             zone_query: String::new(),
-            zone_hits: Vec::new(),
             zone_changing: false,
             custom_pickers: views::CustomPickers::default(),
         })
@@ -485,9 +484,8 @@ struct CompanyPage {
     parent_hits: Vec<bilibi_records::Hit>,
     parent_chosen: Option<(i64, String)>,
     parent_changing: bool,
-    /// The time zone fact's typed search, its hits and whether Change was pressed.
+    /// The time zone fact's typed search and whether its picker is open.
     zone_query: String,
-    zone_hits: Vec<bilibi_ui::PickerHit>,
     zone_changing: bool,
     /// The record fields' pickers, keyed by `cf_<key>`.
     custom_pickers: views::CustomPickers,
@@ -496,7 +494,11 @@ impl CompanyPage {
     fn close_zone_picker(&mut self) {
         self.zone_changing = false;
         self.zone_query.clear();
-        self.zone_hits.clear();
+    }
+    fn close_parent_picker(&mut self) {
+        self.parent_changing = false;
+        self.parent_query.clear();
+        self.parent_hits.clear();
     }
     fn reconcile_custom(&mut self, definitions: &[bilibi_custom_fields::Definition]) {
         let active: std::collections::BTreeSet<String> = definitions
@@ -526,9 +528,36 @@ impl CompanyPage {
     }
 
     /// Companies whose name contains `query`, without this company itself.
+    /// On the detail page, an open empty picker shows the first 20 active
+    /// companies so the dropdown opens immediately like Jurisdiction.
     async fn search_parents(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.parent_hits = if self.parent_query.trim().is_empty() {
-            Vec::new()
+            if self.operation == "detail" && self.parent_changing {
+                let client = db.get().await?;
+                match bilibi_authz::authorize_key(&**client, scope, crate::VIEW).await {
+                    Ok(()) => client
+                        .query(
+                            "SELECT id, name FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND status <> 'archived' AND ($2::bigint IS NULL OR id <> $2) ORDER BY name, id LIMIT 20",
+                            &[&scope.tenant(), &self.id],
+                        )
+                        .await?
+                        .into_iter()
+                        .map(|row| {
+                            let id: i64 = row.get(0);
+                            bilibi_records::Hit {
+                                kind: "company".into(),
+                                id: id.to_string(),
+                                label: row.get(1),
+                                path: Some(format!("/companies/{id}")),
+                            }
+                        })
+                        .collect(),
+                    Err(Error::Forbidden) => Vec::new(),
+                    Err(error) => return Err(error),
+                }
+            } else {
+                Vec::new()
+            }
         } else {
             let own = self.id.map(|id| id.to_string());
             let mut hits = self
@@ -569,12 +598,7 @@ impl CompanyPage {
             version,
         };
         let status = match self.company.save_fact(db, scope, credential, &edit).await {
-            Ok(()) => {
-                self.parent_changing = false;
-                self.parent_query.clear();
-                self.parent_hits.clear();
-                CommitStatus::Saved
-            }
+            Ok(()) => CommitStatus::Saved,
             Err(crate::WriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
             Err(crate::WriteError::Access(Error::Forbidden)) => CommitStatus::Error(
                 "You may not set that parent, or this company is archived.".into(),
@@ -594,6 +618,7 @@ impl CompanyPage {
             }
             Err(_) => CommitStatus::failure(),
         };
+        self.close_parent_picker();
         self.statuses.put("parent_id", status);
         Ok(())
     }
@@ -991,6 +1016,19 @@ impl CompanyPage {
                     .display(&**client, scope, None, locale.locale)
                     .await?;
                 let time_zone = self.company.time_zone(&**client, scope, id).await?;
+                let zone_hits: Vec<bilibi_ui::PickerHit> = if self.zone_changing {
+                    crate::time_zone::search(&self.zone_query, Some(&time_zone.effective))
+                        .into_iter()
+                        .map(|(name, offset)| bilibi_ui::PickerHit {
+                            value: format!("zone:{name}"),
+                            label: name,
+                            kind_label: offset,
+                            instant: None,
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 self.active_panels = self.allowed_panels(&**client, scope, id).await?;
                 let anchors: Vec<_> = std::iter::once("company-relationships")
                     .chain(self.active_panels.iter().map(|panel| panel.id.as_str()))
@@ -1018,7 +1056,7 @@ impl CompanyPage {
                         zone: views::ZonePicker {
                             zone: &time_zone,
                             query: &self.zone_query,
-                            hits: &self.zone_hits,
+                            hits: &zone_hits,
                             changing: self.zone_changing,
                         },
                         panels: &anchors,
@@ -1331,17 +1369,11 @@ impl CompanyPage {
                 .map_err(Error::refused)?;
                 let query = fields.get("zone_search").cloned().unwrap_or_default();
                 self.zone_query = query.chars().take(64).collect();
-                self.zone_hits = crate::time_zone::search(&self.zone_query)
-                    .into_iter()
-                    .map(|(name, offset)| bilibi_ui::PickerHit {
-                        value: format!("zone:{name}"),
-                        label: name,
-                        kind_label: offset,
-                        instant: None,
-                    })
-                    .collect();
             }
-            "change_time_zone" if self.operation == "detail" => self.zone_changing = true,
+            "change_time_zone" if self.operation == "detail" => {
+                self.close_parent_picker();
+                self.zone_changing = true;
+            }
             "keep_time_zone" if self.operation == "detail" => self.close_zone_picker(),
             "pick_time_zone" | "clear_time_zone" if self.operation == "detail" => {
                 let id = self.id.ok_or(Error::Invalid)?;
@@ -1366,10 +1398,7 @@ impl CompanyPage {
                     )
                     .await
                 {
-                    Ok(_) => {
-                        self.close_zone_picker();
-                        CommitStatus::Saved
-                    }
+                    Ok(_) => CommitStatus::Saved,
                     Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized);
                     }
@@ -1385,6 +1414,7 @@ impl CompanyPage {
                     }
                     Err(_) => CommitStatus::failure(),
                 };
+                self.close_zone_picker();
                 self.statuses.put("time_zone", status);
             }
             "save_legal_entity_type" | "save_structured_field" if self.operation == "detail" => {
@@ -1580,12 +1610,11 @@ impl CompanyPage {
                 }
             }
             "clear_parent" if self.operation == "create" => self.parent_chosen = None,
-            "change_parent" if self.operation == "detail" => self.parent_changing = true,
-            "keep_parent" if self.operation == "detail" => {
-                self.parent_changing = false;
-                self.parent_query.clear();
-                self.parent_hits.clear();
+            "change_parent" if self.operation == "detail" => {
+                self.close_zone_picker();
+                self.parent_changing = true;
             }
+            "keep_parent" if self.operation == "detail" => self.close_parent_picker(),
             "remove_parent" if self.operation == "detail" => {
                 self.save_parent(db, scope, credential, None).await?;
             }
