@@ -1630,7 +1630,9 @@ impl AgentAccess {
             tx.rollback().await?;
             return Err(OAuthError::NotFound);
         }
-        self.working(tx.sql(), &connection, scope.clone()).await?;
+        if requested >= connection.permission {
+            self.working(tx.sql(), &connection, scope.clone()).await?;
+        }
         if requested <= connection.permission {
             self.set_permission_in(&mut tx, &connection, requested)
                 .await?;

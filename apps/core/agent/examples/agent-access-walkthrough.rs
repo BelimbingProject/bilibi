@@ -693,6 +693,91 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         return Err(Error::Internal.into());
     }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=2 AND id=9001",
+            &[],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    let pages = services.get::<bilibi_ui::page::PageService<Scope, Error>>("core/agent.pages")?;
+    let empty = std::collections::HashMap::new();
+    let mut page = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "connections",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let open = json!({"type":"permission", "id":connection_id.to_string()});
+    let lower = json!({"type":"confirm_permission", "level":"review"});
+    let raise = json!({"type":"confirm_permission", "level":"full"});
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&open),
+        db,
+    })
+    .await?;
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&lower),
+        db,
+    })
+    .await?;
+    let row = db.get().await?.query_one("SELECT permission_level, acting_tenant_id, acting_user_id FROM core_agent_connections WHERE id=$1", &[&connection_id]).await?;
+    if row.get::<_, String>(0) != "review"
+        || row.get::<_, Option<i64>>(1) != Some(2)
+        || row.get::<_, Option<i64>>(2) != Some(9001)
+    {
+        return Err(Error::Internal.into());
+    }
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&open),
+        db,
+    })
+    .await?;
+    if page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&raise),
+            db,
+        })
+        .await
+        .is_ok()
+    {
+        return Err(Error::Internal.into());
+    }
+    let stored: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level FROM core_agent_connections WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?
+        .get(0);
+    if stored != "review" {
+        return Err(Error::Internal.into());
+    }
+    println!("Unavailable membership permits lowering and refuses raising: true");
     db.get().await?.execute(
         "UPDATE core_agent_connections SET acting_tenant_id=NULL, acting_user_id=NULL, acting_company_id=NULL, permission_level='full' WHERE id=$1",
         &[&connection_id],
