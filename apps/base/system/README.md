@@ -85,7 +85,7 @@ The label and colour also remain in the generic settings editor behind `admin.sy
 
 The Dev and Staging banner colour field uses the shared `ColourInput`: Blue, Green, Amber and Red each show their name inside that banner colour. “Use role colour (Blue)” (or Amber on Staging) shows the role's default colour and clears the override when saved. The dedicated editor hides the field on Production and preserves the saved override for Dev and Staging. `src/instance.rs` owns the role-to-colour rule.
 
-`Instance::status` and the sign-in badge appear on Dev and Staging. Staging also has a top-bar badge. Reviews and confirmations use `Instance::banner` to show the server label, canonical address and stored role when it differs from the label. Production shows the identity in plain text. Dev and Staging retain their configured colours and explain what changes affect. `Instance::agent_json` identifies plans, commits, MCP and `/.well-known/bilibi`. All use the same resolved identity.
+`Instance::status`, `Instance::badge` and `Instance::banner` render the shared [server identity displays](../../../DESIGN.md#dialogs-and-feedback). `Instance::agent_json` identifies plans, commits, MCP and `/.well-known/bilibi`. All use the same resolved identity.
 
 Base Step-up binds an `Enforcement` policy supplied by `Instances`. It reads the saved role on every check across processes: ordinary operations skip 2FA on Dev; `.always()` operations never skip it. The policy holds no process-local role cache. The server layout is in [`docs/server-install.md`](../../../docs/server-install.md).
 

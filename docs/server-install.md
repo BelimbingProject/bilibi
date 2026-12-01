@@ -198,16 +198,7 @@ The role comes from **`instance.role` in the settings table**. The explicit inst
 
 Builds run in a development workspace, which may live on a Dev server, or in your application repository’s GitHub Actions. The role identifies the instance; it never enables a build job in Bilibi.
 
-Click the role in the status bar to open **Server Instance** (`/system/instance`). A Core Administrator in the platform-operator organisation can change the role, name and colour. Every role change needs a fresh 2FA code, even on Dev, and is audited. Changing the role changes warnings and 2FA rules without moving any data. Other accounts cannot change the role.
-
-The name and colour also remain available in the generic operator settings. Empty name and colour follow the current role:
-
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| Instance name shown on every page | Dev, Staging or Production | What the banner and every confirm page say, like "Production" or "Dev (laptop)" |
-| Banner colour | info (blue), warning (amber), danger (red) by role | One of the design's status colours |
-
-In code, `bilibi_base::system::Instance::resolve` returns the role, label and colour together. **The instance banner, the Software page and the agent confirm pages all read it**, so a purchase order confirmed on Dev and the Software page on Dev cannot disagree about where they are.
+See [Server Instance](../apps/base/system/README.md#instance-identity-srcinstancers) for where to change the role, label and colour after installation and which changes require 2FA.
 
 ## One machine or two
 
