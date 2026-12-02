@@ -84,23 +84,30 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, crate::provenance!(),
 
 bilibi_menu::contribute!(
     "core/work_calendar",
-    bilibi_menu::MenuItem::page("admin.work-calendar", "Work Calendars", CALENDARS_PATH)
+    bilibi_menu::MenuItem::container("admin.work-calendars", "Work calendars")
         .under("admin")
         .icon("calendar-days")
-        .requires(bilibi_menu::Requirement::Capability(LIST))
         .order(60)
+);
+bilibi_menu::contribute!(
+    "core/work_calendar",
+    bilibi_menu::MenuItem::page("admin.work-calendar", "Calendars", CALENDARS_PATH)
+        .under("admin.work-calendars")
+        .icon("calendar-days")
+        .requires(bilibi_menu::Requirement::Capability(LIST))
+        .order(10)
 );
 bilibi_menu::contribute!(
     "core/work_calendar",
     bilibi_menu::MenuItem::page(
         "admin.work-calendar.holiday-sets",
-        "Holiday Sets",
+        "Holiday sets",
         SETS_PATH
     )
-    .under("admin")
+    .under("admin.work-calendars")
     .icon("calendar-date-range")
     .requires(bilibi_menu::Requirement::Capability(LIST))
-    .order(61)
+    .order(20)
 );
 
 // The calendars as a Grid table, keyed by the code other modules store: the

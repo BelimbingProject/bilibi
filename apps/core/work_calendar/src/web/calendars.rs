@@ -316,7 +316,7 @@ impl Calendars {
             Html::EMPTY
         };
         let header = render(Header {
-            title: Html::text("Work Calendars"),
+            title: Html::text("Calendars"),
             subtitle: DESCRIPTION,
             actions,
             ..Header::default()
