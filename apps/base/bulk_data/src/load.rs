@@ -1,4 +1,4 @@
-//! Fast AI Connect and raw streaming import loading (ADR 39).
+//! Fast AI Connect and raw file loading (ADR 39).
 //!
 //! `base.bulk_data.import.load` accepts Tabular JSON (`columns` + `rows`),
 //! JSONL (`jsonl`), or CSV (`csv`), stages the private artifact in
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 
-/// Options for a raw streaming file upload (`BulkData::upload_raw`).
+/// Options for a raw file upload (`BulkData::upload_raw`).
 #[derive(Clone, Debug)]
 pub struct UploadOptions<'a> {
     pub record_type: &'a str,

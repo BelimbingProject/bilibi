@@ -65,6 +65,7 @@ than opening or committing an inner transaction.
 | To read | Take `db: &Db` and call `db.get().await?`. Futures sharing `&Db` share its one connection. |
 | To refuse immediately when no pool slot is free | Call `db.try_get().await?`; creating or checking an available connection can still take time. |
 | A transaction | Take `db: &mut Db` and begin it on `db.get_mut().await?`. It borrows the unit exclusively, so nested work takes the transaction (`&mut MutationTransaction`, `&Transaction`), as the `_in` methods do. |
+| A read that must commit audit evidence before returning | Start through `MutationBoundary::begin_audited_read`. Keep business data unchanged. |
 | Part of the work to undo on its own | A savepoint of the caller's transaction, never a transaction of your own. |
 | A review that must run the owner’s write to calculate its answer | Use the plan’s preview savepoint. The same mutation code runs on the caller’s transaction, then the savepoint rolls back before the review returns. |
 | To wait on something slow outside the database (a model, an HTTP call, a scan, a long render) | `db.release()` first: the connection goes back to the pool and the next use takes one again. |

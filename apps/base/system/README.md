@@ -81,13 +81,13 @@ Use page search to open **Server Instance** (`/system/instance`) on Production. 
 | --- | --- | --- |
 | `instance.role` | Install input | Dev, Staging or Production; only the protected instance page changes it |
 | `instance.label` | Current role word | The name shown to people and agents |
-| `instance.colour` | Blue for Dev, amber for Staging | Overrides the shared badges and banners on Dev and Staging |
+| `instance.colour` | Blue for Dev, amber for Staging | Overrides Dev badges and Staging badges and banners |
 
 The label and colour also remain in the generic settings editor behind `admin.system.instance.manage`. An unset label and colour follow the stored role. The Server Label field displays the current role when no label is saved; saving stores the displayed label. The role has no generic editor, so delegated operators cannot bypass its Core Administrator and 2FA checks.
 
-The Dev and Staging banner colour field uses the shared `ColourInput`: Blue, Green, Amber and Red each show their name inside that banner colour. “Use role colour (Blue)” (or Amber on Staging) shows the role's default colour and clears the override when saved. The dedicated editor hides the field on Production and preserves the saved override for Dev and Staging. `src/instance.rs` owns the role-to-colour rule.
+The Dev and Staging colour field uses the shared `ColourInput`: Blue, Green, Amber and Red each show their name inside that banner colour. “Use role colour (Blue)” (or Amber on Staging) shows the role's default colour and clears the override when saved. The dedicated editor hides the field on Production and preserves the saved override for Dev and Staging. `src/instance.rs` owns the role-to-colour rule.
 
-`Instance::status`, `Instance::badge` and `Instance::banner` render the shared [server identity displays](../../../DESIGN.md#dialogs-and-feedback). `Instance::agent_json` identifies plans, commits, MCP and `/.well-known/bilibi`. The Dev identity appears in the status bar and sign-in. Review banners are shown on Staging and Production. All use the same resolved identity.
+`Instance::status`, `Instance::badge` and `Instance::banner` render the shared [server identity displays](../../../DESIGN.md#dialogs-and-feedback). `Instance::agent_json` identifies plans, commits, MCP and `/.well-known/bilibi`. All use the same resolved identity.
 
 Base Step-up binds an `Enforcement` policy supplied by `Instances`. It reads the saved role on every check across processes: ordinary operations skip 2FA on Dev; `.always()` operations never skip it. The policy holds no process-local role cache. The server layout is in [`docs/server-install.md`](../../../docs/server-install.md).
 

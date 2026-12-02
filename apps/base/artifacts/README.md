@@ -30,6 +30,8 @@ let report = documents.recover(db, 100).await?;
 
 Storage-facing methods (`put`, `put_expiring`, `put_retained`, `store_pdf`, `persist_unprotected_pdf`, `read`, `read_checked`, `delete`, `delete_batch`, `recover`, `purge_expired`, `retry_purge`, `resolve_purge` and `Artifacts::sweep_expired`) take `&mut bilibi_database::Db`, outside any business transaction. Each releases the pooled connection (unless the caller marked session state) before running blocking filesystem or digest work on Tokio's blocking pool (`spawn_blocking`), then reacquires a connection to revalidate and commit. Reservations and tombstones must commit before filesystem work. No file path, filename or content enters audit payloads. Metadata returned to an owner contains no storage path. Reads authorize before loading bytes, read and verify 0600 regular-file mode, byte count and SHA-256 outside the checkout, then lock affected owner records (`Owner::lock_for`) before locking the artifact row, recheck permission and expiry, and commit audit evidence before bytes escape. Owners whose authorization depends on mutable records (such as prepared report exports or privacy requests) override `Owner::lock_for` to lock those records `FOR SHARE` in deterministic order before `base_artifacts` rows are locked. Owners' authenticated download routes must call `read` or `read_checked` every time and return attachments with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. Use `read_checked` when file eligibility also depends on owner-specific checks. Its callback runs in a repeatable-read transaction both before loading bytes and in the final read transaction after loading bytes. Expiry is judged again on the live clock after the callback returns, immediately before committing, so a slow callback cannot carry a read past the deadline. A read the owner refuses rolls back, then the owner decides again outside it, so the decision log keeps the denial. A1 adds no public download route or screen.
 
+`Owned::readable_ids` checks artifact metadata and authorizes the readable references as a batch on the supplied client. It returns IDs only. Download callers still use `read` or `read_checked`.
+
 Keep the eligibility callback read-only. On a serialization failure, Artifacts can repeat the entire checked read, including the callback, in a fresh transaction up to twice.
 
 Operator Settings owns these installation values, gated by
@@ -191,6 +193,8 @@ alerting on `failed`; Base enumerates no companies.
 - A portal customer reads through `for_portal(&PortalScope, company, &Owner).read` (ADR 16). The tenant files a document under its own company, never the customer's, so the check that keeps a business customer to its own company's files is not made there; only `read` is allowed, the owner's `authorize` still decides it with the customer's live scope, and the read is audited as the customer. Every other customer use of `for_owner` keeps that check.
 - `PdfOptions::retained(Retention)` publishes a rendered PDF records-grade, as `put_retained` does.
 
+`purge_expired_kind` limits the owner's company purge to one artifact kind. It passes that kind with an empty subject when asking the owner for `Purge` authority.
+
 ### Scheduled sweep across tenants
 
 `purge_expired` needs a person in the document's tenant and company, so the
@@ -208,7 +212,7 @@ tenant's older documents never starve another tenant's. It
 never takes a retained or held document, records a failure as
 `artifacts.purge_failed` (and `artifacts.purge_held` at the limit) like any
 purge, and answers `purged` and `failed` for the job to report by code. Base
-Bulk Data's `base/bulk_data-file-sweep` is the first caller.
+Bulk Data's `base/bulk_data-file-sweep` is the first caller. The sweep calls `Owner::expire` for an eligible expired file in the same audited transaction, before taking the artifact row lock. An owner can clear data derived from the file there. If the locked file is no longer eligible, that owner work rolls back.
 
 ## HTML PDFs (A4)
 

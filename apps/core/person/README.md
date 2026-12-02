@@ -19,7 +19,7 @@ to 1–100, can exclude an existing ID and includes retired identities. It propo
 candidates without choosing, merging or linking them.
 
 Every public read and write gates on contributed `admin.person.*` capabilities, except the customer's own portal door, which asks for the portal capability `core.person.portal.manage` (see [The customer's own details on the portal](#the-customers-own-details-on-the-portal)).
-The tenant-owner role receives all Person commands; Staff receives list, view, create, update and retire (imports, exports and bulk updates are under Administration). The walkthrough fixture's
+The tenant-owner role receives all Person commands; Staff receives list, view, create, update and retire (see [Bulk Data](../../base/bulk_data/README.md#administration--bulk-data) for the separate import, export and bulk update pages). The walkthrough fixture's
 manager receives all too, its clerk can create and edit and its viewer can read/list. Existing installations run explicit
 `bilibi-web authz-reconcile` after migration; the walkthrough explicitly
 reconciles its disposable fixture before making calls.

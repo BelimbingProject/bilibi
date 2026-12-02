@@ -49,7 +49,7 @@ catalog restrictions cover audit evidence. Mutations and actions commit in one
 after commit. Consumers filter by tenant and reauthorize; fan-out is in process.
 Existing installations run `bilibi-web authz-reconcile` explicitly to add the
 new capabilities to contributed roles. Tenant Owner and the fixture's manager receive all
-commands, Staff all but import (Imports is under Administration), the fixture's clerk create/update, viewer read/list. Roles never follow from a
+commands, Staff all but import (see [Bulk Data](../../base/bulk_data/README.md#administration--bulk-data) for Imports), the fixture's clerk create/update, viewer read/list. Roles never follow from a
 business affiliation.
 
 ## Contact directory columns

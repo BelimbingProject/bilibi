@@ -26,7 +26,7 @@
 
 No agent approval round-trip occurs: the person reviewed the job when they started it, as a page form is reviewed before `Plans::submit`. A contract that declares step-up is not callable from a job (no person is present to give a code), and a system principal's job calls only the contracts whose owner admits that principal by name (`PrincipalWrite`, [ADR 31](./31-tenant-watchers-run-after-commit-as-one-bounded-principal.md)), under the principal's own grants.
 
-**2. Bulk Data discovers job-callable create operations from their declared record kind.** A module may contribute extra import options, an export or a bulk update. The record type contract defines discovery, fields and boot validation. [Bulk Data record types](../../../apps/base/bulk_data/README.md#discovered-imports)
+**2. Bulk Data reuses job-callable writes.** [ADR 39](./39-universal-ai-bulk-imports.md) extends this decision with contract discovery, AI-supplied files and live run controls.
 
 **3. Each row is its own short transaction**, with its result recorded in the same transaction, keyed by run, pass and row. A row's failure never rolls back another, and a retried attempt never writes a row twice. A pass works in time-bounded slices and queues its own continuation, so a long file fits Queue's attempt timeout. The dry run calls the owner's preview and records the check results without changing business records.
 
@@ -45,10 +45,9 @@ No agent approval round-trip occurs: the person reviewed the job when they start
 - **Each module calls its own facade from a job.** It skips the schema, capability and preview that make agent, page and job writes agree, which is ADR 01's point.
 - **A job treats an earlier agent dry run as authorization.** Bilibi does not attest the person's approval, and a large run must recheck each row's live authority and owner preview when that row writes.
 - **Writing rows with raw `INSERT`s, or one transaction for the whole file.** The first bypasses the owner's validation and audit; the second lets one bad row undo every good one and holds locks for minutes.
-- **Storing the file's rows in the database.** The artifact keeps the original bytes for the error file and leaves retention to Artifacts.
+- **Storing the source file in the database.** The artifact keeps the original bytes for the error file and leaves file retention to Artifacts. [Bulk Data](../../../apps/base/bulk_data/README.md#a-run) defines which row values are kept for results.
 
 ## Consequences
 
-- Receiving the file is not a contract yet: Artifacts takes bytes on a plain connection and a plan's input is bounded at 1 MiB, so the Imports page's `receive` event has a temporary allowance. Agents work on runs their person uploaded until agent-supplied files land.
 - A row written by a job is attributed to the person, not to an agent connection that started the run; the run's own start is attributed as it happened.
-- Step-up at the start of a run, agent-supplied files and scheduled exports are later phases of issue 133. No Core record has an owner yet, so owner reassignment is proven through the same path on Core Person's kind, not on an owner field.
+- Step-up at the start of a run and scheduled exports are later phases of issue 133. No Core record has an owner yet, so owner reassignment is proven through the same path on Core Person's kind, not on an owner field.
