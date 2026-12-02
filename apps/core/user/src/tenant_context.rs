@@ -5,11 +5,38 @@
 use crate::{Login, UserService, SIGN_IN};
 use bilibi_audit::{record_action, Attribution, RequestInfo};
 use bilibi_database::Db;
-use bilibi_database::{Change, Error};
+use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_security::Scope;
 use bilibi_tenancy::AccountKind;
 use serde_json::json;
+use std::{future::Future, pin::Pin, sync::Arc};
 use tokio_postgres::GenericClient;
+
+/// Portable browser session rotation facts handed to [`TenantSessionSwitch`]
+/// inside the owning tenant-switch transaction.
+#[derive(Clone, Copy, Debug)]
+pub struct RotatedTenantSession<'a> {
+    pub identity: i64,
+    pub old_session_id: &'a str,
+    pub new_session_id: &'a str,
+    pub from_tenant: i64,
+    pub from_user: i64,
+    pub target_tenant: i64,
+    pub target_user: i64,
+}
+
+pub type TenantSwitchFuture<'a> =
+    Pin<Box<dyn Future<Output = bilibi_database::Result<()>> + Send + 'a>>;
+
+/// Seam for `core/agent` to preserve portable AI Connect session bindings
+/// across browser session-ID rotation without `core/user` touching agent tables.
+pub trait TenantSessionSwitch: Send + Sync {
+    fn rotate<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        rotated: RotatedTenantSession<'a>,
+    ) -> TenantSwitchFuture<'a>;
+}
 
 #[derive(Clone, Debug)]
 pub struct TenantChoice {
@@ -46,6 +73,19 @@ pub enum TenantChoiceRefusal {
 }
 
 impl UserService {
+    /// Registers the owner hook that keeps portable AI Connect switches
+    /// attached across browser tenant session rotation.
+    pub fn bind_tenant_switch(
+        &self,
+        hook: Arc<dyn TenantSessionSwitch>,
+    ) -> bilibi_module_registry::Result<()> {
+        self.tenant_switch.set(hook).map_err(|_| {
+            bilibi_module_registry::RegistryError::Service(
+                "duplicate user tenant session switch binding".into(),
+            )
+        })
+    }
+
     /// Display-only live staff memberships belonging to the signed-in
     /// identity. The switch repeats every proof under a row lock.
     pub async fn tenant_choices(
@@ -198,8 +238,10 @@ impl UserService {
         self.seat_first_owner_in(&mut tx, &target_scope).await?;
         let current_id = bilibi_session::session_id(token);
         let next_id = bilibi_session::session_id(&new_token);
+        let old_session = current_id.clone();
+        let new_session = next_id.clone();
         let next_csrf = new_csrf.clone();
-        let moved = tx
+        let identity = match tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let row = sql.query_opt(
@@ -209,12 +251,28 @@ impl UserService {
                     let Some(row) = row else { return Err(Error::Unauthorized); };
                     let identity: i64 = row.get(0);
                     sql.execute("UPDATE user_identities SET last_tenant_id=$2,updated_at=now() WHERE id=$1 AND status='active' AND deleted_at IS NULL", &[&identity,&target]).await?;
-                    Ok(((), vec![Change { kind: "user.tenant_choice".into(), id: identity, old: json!({"tenant_id":from_tenant}), new: json!({"tenant_id":target}) }]))
+                    Ok((identity, vec![Change { kind: "user.tenant_choice".into(), id: identity, old: json!({"tenant_id":from_tenant}), new: json!({"tenant_id":target}) }]))
                 })
             })
-            .await;
-        if let Err(error) = moved {
-            return Err(error.into());
+            .await
+        {
+            Ok(identity) => identity,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(hook) = self.tenant_switch.get() {
+            hook.rotate(
+                &mut tx,
+                RotatedTenantSession {
+                    identity,
+                    old_session_id: &old_session,
+                    new_session_id: &new_session,
+                    from_tenant,
+                    from_user,
+                    target_tenant: target,
+                    target_user,
+                },
+            )
+            .await?;
         }
         record_action(
             tx.sql(),
@@ -269,17 +327,37 @@ impl UserService {
             bilibi_session::session_id(old),
             bilibi_session::session_id(new),
         );
-        let ended = tx
+        let old_session = old_id.clone();
+        let new_session = new_id.clone();
+        let replaced = tx
             .mutate(move |sql| {
                 Box::pin(async move {
-                    let rows = sql.query("DELETE FROM sessions s USING sessions n,users nu,users ou WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3 AND s.impersonator_id IS NULL AND n.id=$4 AND n.tenant_id<>s.tenant_id AND nu.tenant_id=n.tenant_id AND nu.id=n.user_id AND ou.tenant_id=s.tenant_id AND ou.id=s.user_id AND ou.identity_id=nu.identity_id RETURNING nu.tenant_id", &[&old_id,&tenant,&user,&new_id]).await?;
+                    let rows = sql.query("DELETE FROM sessions s USING sessions n,users nu,users ou WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3 AND s.impersonator_id IS NULL AND n.id=$4 AND n.tenant_id<>s.tenant_id AND nu.tenant_id=n.tenant_id AND nu.id=n.user_id AND ou.tenant_id=s.tenant_id AND ou.id=s.user_id AND ou.identity_id=nu.identity_id RETURNING nu.tenant_id,nu.id,nu.identity_id,(s.authentication_authority='portable' AND n.authentication_authority='portable' AND n.impersonator_id IS NULL AND n.ended_reason IS NULL)", &[&old_id,&tenant,&user,&new_id]).await?;
+                    let info = rows.first().map(|row| (row.get::<_, i64>(0), row.get::<_, i64>(1), row.get::<_, i64>(2), row.get::<_, bool>(3)));
                     let changes = rows.iter().map(|row| Change { kind: "user.tenant_session".into(), id: user, old: json!({"tenant_id":tenant}), new: json!({"tenant_id":row.get::<_, i64>(0)}) }).collect::<Vec<_>>();
-                    Ok((!changes.is_empty(), changes))
+                    Ok((info, changes))
                 })
             })
             .await?;
+        if let Some((target_tenant, target_user, identity, true)) = replaced {
+            if let Some(hook) = self.tenant_switch.get() {
+                hook.rotate(
+                    &mut tx,
+                    RotatedTenantSession {
+                        identity,
+                        old_session_id: &old_session,
+                        new_session_id: &new_session,
+                        from_tenant: tenant,
+                        from_user: user,
+                        target_tenant,
+                        target_user,
+                    },
+                )
+                .await?;
+            }
+        }
         tx.commit().await?;
-        if ended {
+        if replaced.is_some() {
             self.sessions.announce_tenant_switch(old);
         }
         Ok(())
@@ -412,5 +490,83 @@ impl UserService {
         )
         .await?;
         Ok(())
+    }
+
+    /// Resolves the active portable staff identity ID for `(tenant, user)`, if
+    /// both the membership, tenant, and installation-wide identity are active.
+    pub async fn portable_identity_of(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        tenant: i64,
+        user: i64,
+    ) -> bilibi_database::Result<Option<i64>> {
+        if tenant <= 0 || user <= 0 {
+            return Ok(None);
+        }
+        Ok(sql
+            .query_opt(
+                "SELECT i.id FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN tenants t ON t.id=u.tenant_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND i.kind='staff' AND i.status='active' AND i.deleted_at IS NULL AND t.status='active' AND t.deleted_at IS NULL",
+                &[&tenant, &user],
+            )
+            .await?
+            .map(|row| row.get(0)))
+    }
+
+    /// Whether `(tenant, user)` is currently an active staff membership of the
+    /// active portable `identity`.
+    pub async fn holds_portable_identity(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        tenant: i64,
+        user: i64,
+        identity: i64,
+    ) -> bilibi_database::Result<bool> {
+        if identity <= 0 {
+            return Ok(false);
+        }
+        Ok(self.portable_identity_of(sql, tenant, user).await? == Some(identity))
+    }
+
+    /// All active `(tenant_id, user_id)` staff memberships of `identity` in
+    /// active tenants, ordered with the most recently chosen tenant first.
+    pub async fn identity_memberships(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        identity: i64,
+    ) -> bilibi_database::Result<Vec<(i64, i64)>> {
+        if identity <= 0 {
+            return Ok(Vec::new());
+        }
+        Ok(sql
+            .query(
+                "SELECT u.tenant_id,u.id FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN tenants t ON t.id=u.tenant_id WHERE u.identity_id=$1 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND i.kind='staff' AND i.status='active' AND i.deleted_at IS NULL AND t.status='active' AND t.deleted_at IS NULL ORDER BY (u.tenant_id=i.last_tenant_id) DESC NULLS LAST,u.tenant_id,u.id",
+                &[&identity],
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect())
+    }
+
+    /// Another active staff membership `(tenant_id, user_id, person_id)` of
+    /// `identity` outside `(excluding_tenant, excluding_user)`, used to re-home
+    /// a portable AI connection when one customer membership is removed or reset.
+    pub async fn fallback_portable_membership(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        identity: i64,
+        excluding_tenant: i64,
+        excluding_user: i64,
+    ) -> bilibi_database::Result<Option<(i64, i64, Option<i64>)>> {
+        if identity <= 0 {
+            return Ok(None);
+        }
+        Ok(sql
+            .query_opt(
+                "SELECT u.tenant_id,u.id,u.person_id FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN tenants t ON t.id=u.tenant_id WHERE u.identity_id=$1 AND NOT (u.tenant_id=$2 AND u.id=$3) AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND i.kind='staff' AND i.status='active' AND i.deleted_at IS NULL AND t.status='active' AND t.deleted_at IS NULL ORDER BY (u.tenant_id=i.last_tenant_id) DESC NULLS LAST,u.tenant_id,u.id LIMIT 1",
+                &[&identity, &excluding_tenant, &excluding_user],
+            )
+            .await?
+            .map(|row| (row.get(0), row.get(1), row.get(2))))
     }
 }

@@ -113,6 +113,7 @@ pub enum CredentialRevocationReason {
 pub struct SessionClient {
     pub id: String,
     pub name: String,
+    pub authority: AuthenticationAuthority,
 }
 
 /// The proof that admitted a staff browser session. Portable proof belongs to
@@ -158,7 +159,7 @@ impl AuthenticationAuthority {
             } => ("tenant_sso", Some(tenant), Some(provider), Some(company)),
         }
     }
-    fn from_stored(
+    pub(crate) fn from_stored(
         kind: &str,
         tenant: Option<i64>,
         provider: Option<i64>,
@@ -305,6 +306,7 @@ pub struct RevocationAccount {
     tenant: i64,
     user: i64,
     reason: CredentialRevocationReason,
+    sign_in_wide: bool,
 }
 impl RevocationAccount {
     pub fn tenant(self) -> i64 {
@@ -315,6 +317,11 @@ impl RevocationAccount {
     }
     pub fn reason(self) -> CredentialRevocationReason {
         self.reason
+    }
+    /// True when the portable sign-in itself is being reset across every
+    /// membership (`revoke_sign_in`), false for a single-tenant account action.
+    pub fn sign_in_wide(self) -> bool {
+        self.sign_in_wide
     }
 }
 
@@ -398,6 +405,15 @@ impl Sessions {
         user: i64,
         keep: Option<&str>,
     ) -> Result<Vec<String>> {
+        self.revoke_in(tx, user, keep, false).await
+    }
+    pub(crate) async fn revoke_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        user: i64,
+        keep: Option<&str>,
+        sign_in_wide: bool,
+    ) -> Result<Vec<String>> {
         if keep.is_some_and(str::is_empty) {
             return Err(Error::Invalid);
         }
@@ -411,6 +427,7 @@ impl Sessions {
             tenant: tx.context().tenant,
             user,
             reason: ended::revocation_reason(tx),
+            sign_in_wide,
         };
         let revokers = self.credential_revokers()?;
         tx.mutate(move |sql| {
@@ -663,100 +680,6 @@ impl Sessions {
     ) -> Result<Scope> {
         self.resolve(client, token, true, AccountKind::Customer)
             .await
-    }
-    /// Whether the session stored as `id` (a [`session_id`], as an AI
-    /// connection remembers it) is still live for this account. Agent calls
-    /// use this read-only check and therefore never renew browser activity.
-    pub async fn is_live(
-        &self,
-        client: &(impl GenericClient + Sync),
-        tenant: i64,
-        user: i64,
-        id: &str,
-    ) -> Result<bool> {
-        match self.resolve_id(client, id, false, AccountKind::Staff).await {
-            Ok(scope) => Ok(scope.tenant() == tenant && scope.user() == user),
-            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-    /// The authority the live session stored as `id` was admitted with, when
-    /// it is live for this account (`None` otherwise). An AI connection's
-    /// tenant switch reads its holder session's authority this way, without
-    /// renewing browser activity.
-    pub async fn authority_of(
-        &self,
-        client: &(impl GenericClient + Sync),
-        tenant: i64,
-        user: i64,
-        id: &str,
-    ) -> Result<Option<AuthenticationAuthority>> {
-        if !self.is_live(client, tenant, user, id).await? {
-            return Ok(None);
-        }
-        client
-            .query_opt(
-                "SELECT authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id FROM sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND impersonator_id IS NULL",
-                &[&id, &tenant, &user],
-            )
-            .await?
-            .map(|row| {
-                AuthenticationAuthority::from_stored(row.get(0), row.get(1), row.get(2), row.get(3))
-            })
-            .transpose()
-    }
-    /// The signed-in actor's own session, from the proof Tenancy sealed; a
-    /// page uses it to protect the current row without holding the token.
-    pub async fn identify(&self, client: &impl GenericClient, scope: &Scope) -> Result<String> {
-        let row = client
-            .query_opt(
-                "SELECT id FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3",
-                &[&scope.tenant(), &scope.user(), &scope.csrf],
-            )
-            .await?
-            .ok_or(Error::Unauthorized)?;
-        Ok(row.get(0))
-    }
-    /// The current session and the client description recorded at sign-in.
-    pub async fn client(
-        &self,
-        client: &impl GenericClient,
-        scope: &Scope,
-    ) -> Result<SessionClient> {
-        let row = client.query_opt(
-            "SELECT id,COALESCE(NULLIF(user_agent,''),'Browser') FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3 AND impersonator_id IS NULL",
-            &[&scope.tenant(), &scope.user(), &scope.csrf],
-        ).await?.ok_or(Error::Unauthorized)?;
-        Ok(SessionClient {
-            id: row.get(0),
-            name: row.get(1),
-        })
-    }
-
-    /// Active staff sessions belonging to the signed-in account.
-    pub async fn own_sessions(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-    ) -> Result<Vec<OwnSummary>> {
-        agent::own_access(scope)?;
-        let policy = self.policy(client).await?;
-        Ok(client
-            .query(
-                "SELECT id,ip_address,place,user_agent,signed_in_at,last_activity FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $3::double precision) ORDER BY last_activity DESC,id",
-                &[&scope.tenant(), &scope.user(), &(policy.idle_seconds as f64)],
-            )
-            .await?
-            .iter()
-            .map(|row| OwnSummary {
-                id: row.get(0),
-                ip_address: row.get(1),
-                place: row.get(2),
-                user_agent: row.get(3),
-                signed_in_at: row.get(4),
-                last_activity: row.get(5),
-            })
-            .collect())
     }
     /// How many active sessions exist right now, platform-wide: the store is
     /// not tenant-owned, and the dashboard asks the operational question.
@@ -1071,7 +994,7 @@ impl Sessions {
     }
     /// [`Self::resolve`] for a stored id. The session hash Tenancy seals is
     /// the token's SHA-256, which is the id's bytes.
-    async fn resolve_id(
+    pub(crate) async fn resolve_id(
         &self,
         client: &(impl GenericClient + Sync),
         id: &str,

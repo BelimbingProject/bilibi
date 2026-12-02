@@ -4,7 +4,7 @@
 //! so the UI lives in [`SessionPages`] and delegates mutating browser actions
 //! through [`SessionWriter`] to `base/session_agent`, which owns the agent
 //! operations and `PageWrites` contracts.
-use crate::{OwnSummary, Sessions, Summary};
+use crate::{AuthenticationAuthority, OwnSummary, SessionClient, Sessions, Summary};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayPolicy;
 use bilibi_locale::Locales;
@@ -199,5 +199,178 @@ impl Sessions {
             })),
             _ => Err(Error::Conflict),
         }
+    }
+
+    /// Resolves a live non-impersonating staff browser session by stored ID
+    /// without renewing browser activity, returning its fresh scope and
+    /// admission authority.
+    pub async fn live_session(
+        &self,
+        client: &(impl GenericClient + Sync),
+        id: &str,
+    ) -> Result<Option<(Scope, AuthenticationAuthority)>> {
+        let scope = match self.resolve_id(client, id, false, AccountKind::Staff).await {
+            Ok(scope) if scope.impersonator().is_none() => scope,
+            Ok(_) | Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(row) = client
+            .query_opt(
+                "SELECT authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id FROM sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND impersonator_id IS NULL AND ended_reason IS NULL",
+                &[&id, &scope.tenant(), &scope.user()],
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let authority =
+            AuthenticationAuthority::from_stored(row.get(0), row.get(1), row.get(2), row.get(3))?;
+        if !authority.admits_tenant(scope.tenant()) {
+            return Ok(None);
+        }
+        Ok(Some((scope, authority)))
+    }
+
+    /// Whether the session stored as `id` ([`crate::session_id`]) is still
+    /// live for this exact membership, without renewing browser activity.
+    pub async fn is_live(
+        &self,
+        client: &(impl GenericClient + Sync),
+        tenant: i64,
+        user: i64,
+        id: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .live_session(client, id)
+            .await?
+            .is_some_and(|(scope, _)| scope.tenant() == tenant && scope.user() == user))
+    }
+
+    /// The authority the live session stored as `id` was admitted with, when
+    /// it is live for this exact membership (`None` otherwise).
+    pub async fn authority_of(
+        &self,
+        client: &(impl GenericClient + Sync),
+        tenant: i64,
+        user: i64,
+        id: &str,
+    ) -> Result<Option<AuthenticationAuthority>> {
+        Ok(self
+            .live_session(client, id)
+            .await?
+            .filter(|(scope, _)| scope.tenant() == tenant && scope.user() == user)
+            .map(|(_, authority)| authority))
+    }
+
+    /// Resolves the active non-impersonating staff session row behind `scope`
+    /// and returns its stored ID and sign-in authority, without renewing
+    /// browser activity.
+    pub async fn scope_authority(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Option<(String, AuthenticationAuthority)>> {
+        if scope.impersonator().is_some()
+            || scope.agent().is_some()
+            || scope.principal().is_some()
+            || scope.setup_operator().is_some()
+            || scope.csrf.is_empty()
+        {
+            return Ok(None);
+        }
+        let idle = self.policy(client).await?.idle_seconds as f64;
+        let fingerprint = scope.browser_session_fingerprint();
+        let has_fingerprint = fingerprint.is_some();
+        let Some(row) = client
+            .query_opt(
+                "SELECT id,authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3 AND (NOT $4 OR id=encode($5,'hex')) AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $6::double precision)",
+                &[
+                    &scope.tenant(),
+                    &scope.user(),
+                    &scope.csrf,
+                    &has_fingerprint,
+                    &fingerprint,
+                    &idle,
+                ],
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Ok(authority) =
+            AuthenticationAuthority::from_stored(row.get(1), row.get(2), row.get(3), row.get(4))
+        else {
+            return Ok(None);
+        };
+        if !authority.admits_tenant(scope.tenant()) {
+            return Ok(None);
+        }
+        Ok(Some((row.get(0), authority)))
+    }
+
+    /// The signed-in actor's own session, from the proof Tenancy sealed; a
+    /// page uses it to protect the current row without holding the token.
+    pub async fn identify(&self, client: &impl GenericClient, scope: &Scope) -> Result<String> {
+        let row = client
+            .query_opt(
+                "SELECT id FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3",
+                &[&scope.tenant(), &scope.user(), &scope.csrf],
+            )
+            .await?
+            .ok_or(Error::Unauthorized)?;
+        Ok(row.get(0))
+    }
+
+    /// The current session, client description, and admission authority.
+    pub async fn client(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+    ) -> Result<SessionClient> {
+        let row = client
+            .query_opt(
+                "SELECT id,COALESCE(NULLIF(user_agent,''),'Browser'),authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3 AND impersonator_id IS NULL",
+                &[&scope.tenant(), &scope.user(), &scope.csrf],
+            )
+            .await?
+            .ok_or(Error::Unauthorized)?;
+        let authority =
+            AuthenticationAuthority::from_stored(row.get(2), row.get(3), row.get(4), row.get(5))?;
+        if !authority.admits_tenant(scope.tenant()) {
+            return Err(Error::Unauthorized);
+        }
+        Ok(SessionClient {
+            id: row.get(0),
+            name: row.get(1),
+            authority,
+        })
+    }
+
+    /// Active staff sessions belonging to the signed-in account.
+    pub async fn own_sessions(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Vec<OwnSummary>> {
+        own_access(scope)?;
+        let policy = self.policy(client).await?;
+        Ok(client
+            .query(
+                "SELECT id,ip_address,place,user_agent,signed_in_at,last_activity FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $3::double precision) ORDER BY last_activity DESC,id",
+                &[&scope.tenant(), &scope.user(), &(policy.idle_seconds as f64)],
+            )
+            .await?
+            .iter()
+            .map(|row| OwnSummary {
+                id: row.get(0),
+                ip_address: row.get(1),
+                place: row.get(2),
+                user_agent: row.get(3),
+                signed_in_at: row.get(4),
+                last_activity: row.get(5),
+            })
+            .collect())
     }
 }

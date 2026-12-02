@@ -871,20 +871,10 @@ pub(crate) async fn authenticate(
         access.authenticate(db, token, resource).await
     }
     .map_err(fail)?;
-    let allowed = match claims.enabled_session.as_deref() {
-        Some(session) => {
-            let client = db
-                .get()
-                .await
-                .map_err(|error| unavailable(&Error::from(error)))?;
-            app.security
-                .sessions
-                .is_live(&**client, claims.tenant, claims.user, session)
-                .await
-                .map_err(|error| unavailable(&error))?
-        }
-        None => false,
-    };
+    let allowed = access
+        .session_switch_on(db, &claims)
+        .await
+        .map_err(|error| unavailable(&error))?;
     if !allowed {
         let settings_url = format!("{}/settings/ai-connections", origin(app));
         return Err(refusal(

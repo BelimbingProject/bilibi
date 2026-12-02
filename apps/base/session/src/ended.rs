@@ -517,7 +517,7 @@ impl Sessions {
         {
             return Err(Error::Invalid);
         }
-        let mut ended = self.revoke(tx, user, keep).await?;
+        let mut ended = self.revoke_in(tx, user, keep, true).await?;
         if elsewhere.is_empty() {
             return Ok(ended);
         }
@@ -528,6 +528,7 @@ impl Sessions {
                 tenant,
                 user,
                 reason,
+                sign_in_wide: true,
             })
             .collect();
         let count = accounts.len();

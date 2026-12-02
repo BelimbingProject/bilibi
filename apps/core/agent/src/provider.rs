@@ -87,6 +87,7 @@ impl AgentAccess {
             connection: id,
             tenant,
             user,
+            identity: None,
             organisation: scope.actor().organisation(),
             person: scope.actor().person(),
             enabled_session,

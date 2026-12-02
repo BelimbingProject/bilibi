@@ -56,7 +56,10 @@ pub use sso::{
 };
 mod two_factor;
 mod two_factor_ui;
-pub use tenant_context::{AgentEntryRefusal, TenantChoice, TenantChoiceRefusal, TenantEntry};
+pub use tenant_context::{
+    AgentEntryRefusal, RotatedTenantSession, TenantChoice, TenantChoiceRefusal, TenantEntry,
+    TenantSessionSwitch, TenantSwitchFuture,
+};
 pub use two_factor_ui::{PortalConfirm, PortalTwoFactor};
 mod verification;
 mod web;
@@ -309,6 +312,7 @@ pub struct UserService {
     pub(crate) step_up: std::sync::Arc<bilibi_step_up::StepUp>,
     staff_assignments: staff_choices::Assignments,
     pin_routes: Vec<&'static str>,
+    tenant_switch: std::sync::OnceLock<std::sync::Arc<dyn TenantSessionSwitch>>,
 }
 inventory::submit! {
     bilibi_module_registry::Module {
@@ -341,7 +345,7 @@ inventory::submit! {
                     Err(error) => Some(Err(error)),
                 })
                 .collect::<bilibi_module_registry::Result<Vec<_>>>()?;
-            let users = std::sync::Arc::new(UserService {staff_assignments,pin_routes,identities:sso::Registry::default(),sso_grants:services.get("base/authz.grants")?,sso_parties:services.get("base/tenancy.parties")?,sessions:services.get("base/session.sessions")?,mutations:services.get("base/database.mutations")?,authentication:services.get("base/tenancy.authentication")?,persons:services.get(bilibi_person::SERVICE)?,affiliations:services.get(bilibi_affiliation::SERVICE)?,notification_boundary:services.get("base/notifications.sink")?,notifications,mailer:services.get("base/mail.mailer")?,background:services.get(bilibi_database::BACKGROUND)?,independent:services.get(bilibi_database::INDEPENDENT)?,templates:services.get(bilibi_templates::SERVICE)?,media:services.get(bilibi_media::SERVICE)?,settings:services.get("base/settings.store")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,signer:Signer::from_hex(std::env::var("BILIBI_USER_SIGNING_KEY").ok().as_deref()),origin:std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),step_up:services.get(bilibi_step_up::SERVICE)?});
+            let users = std::sync::Arc::new(UserService {staff_assignments,pin_routes,identities:sso::Registry::default(),sso_grants:services.get("base/authz.grants")?,sso_parties:services.get("base/tenancy.parties")?,sessions:services.get("base/session.sessions")?,mutations:services.get("base/database.mutations")?,authentication:services.get("base/tenancy.authentication")?,persons:services.get(bilibi_person::SERVICE)?,affiliations:services.get(bilibi_affiliation::SERVICE)?,notification_boundary:services.get("base/notifications.sink")?,notifications,mailer:services.get("base/mail.mailer")?,background:services.get(bilibi_database::BACKGROUND)?,independent:services.get(bilibi_database::INDEPENDENT)?,templates:services.get(bilibi_templates::SERVICE)?,media:services.get(bilibi_media::SERVICE)?,settings:services.get("base/settings.store")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,signer:Signer::from_hex(std::env::var("BILIBI_USER_SIGNING_KEY").ok().as_deref()),origin:std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),step_up:services.get(bilibi_step_up::SERVICE)?,tenant_switch:std::sync::OnceLock::new()});
             users.register_identity_provider("oidc", std::sync::Arc::new(sso::oidc::Oidc(services.get("base/integration.exchanges")?)))?;
             users.step_up.register(sso::factor::METHOD, std::sync::Arc::new(sso::factor::Factor(users.clone())))?;
             let authenticator = std::sync::Arc::new(two_factor::Authenticator(users.clone()));
