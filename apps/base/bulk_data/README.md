@@ -4,10 +4,19 @@
 
 **Not for:** an import page, CSV parser or bulk-update handler of your own.
 
-`base/bulk_data` lets people bring a module's records in from a CSV file through that module's own write contracts, take a list's records out to CSV through its own list contract, and set one field on many records through its own update contract, for any module that opts in ([ADR 10](../../../docs/architecture/decisions/10-queued-jobs-call-contracts.md), issue 133). Lists tick rows with `FlexTable`'s `Selection` (`apps/base/ui`).
+`base/bulk_data` imports CSV rows through existing write contracts. Modules can also offer CSV export and a bulk update that sets one field across many records. Lists use the selection control in `FlexTable`. [ADR 10](../../../docs/architecture/decisions/10-queued-jobs-call-contracts.md)
+
+## Discovered imports
+
+Products appear in **Admin › Imports** for people who can create products. The product write contract declares the record it creates, and the Records and Grid declarations supply the label, record link and field restrictions.
+
+- Bulk Data discovers reviewed writes that a person's job can call with a tenant capability. The write must declare a created record of its own module and accept CSV values for every required input. Contracts that stage work with `WriteHandler::prepare` need a caller that can run that hook.
+- The operation key identifies the discovered import in saved mappings and runs. An explicit `RecordType.import` takes precedence for the same operation and adds options such as duplicate matching, lookups and Undo.
+- The Imports page and `base.bulk_data.types` show targets using the person's current grants. Upload and start check access again. Each written row uses the existing job caller for the owner's preview, commit and audit.
+
 ## Opting a record type in
 
-Declare a dependency on `base/bulk_data` and contribute one `RecordType` per type, with id `<module>.<name>` (the type's key in runs and saved mappings; keep it stable):
+To configure import options, export or bulk update, declare a dependency on `base/bulk_data` and contribute one `RecordType` per type. The id `<module>.<name>` is the stable key in runs and saved mappings.
 
 ```rust
 inventory::submit! { Contribution::new(bilibi_bulk_data::RECORD_TYPES, "core/person.contacts", provenance!(), &RecordType {

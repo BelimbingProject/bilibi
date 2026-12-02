@@ -1,5 +1,5 @@
-//! The opt-in contribution (issue 133): one entry per record type a module
-//! lets people import, export or update in bulk, naming the contracts that do
+//! The optional contribution: one entry per record type a module
+//! configures for import, export or bulk update, naming the contracts that do
 //! the work. The fields a column can map to are data, not code: the top-level
 //! scalar properties of the create contract's input schema; the fields a bulk
 //! update may set are scalar properties of the update contract's fields that
@@ -17,7 +17,7 @@ pub const RECORD_TYPES: &str = "base/bulk_data.record_types";
 /// A record type people may import, export or update in bulk, contributed with
 /// `Contribution::new(RECORD_TYPES, "<module>.<name>", …)`; that id is the
 /// type's key in runs and saved mappings, so keep it stable.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RecordType {
     /// What the records are called, plural: "Contacts".
     pub label: &'static str,
@@ -28,7 +28,8 @@ pub struct RecordType {
     pub path: Option<&'static str>,
     /// ID property in list records, create results and duplicate candidates.
     pub id: &'static str,
-    /// Import contracts. Use `None` when the type does not support import.
+    /// Explicit import configuration. Discovery can find the create contract
+    /// independently when this is `None`.
     pub import: Option<Import>,
     /// Taking a list's records out to CSV; `None` when the type offers none.
     pub export: Option<Export>,
@@ -40,7 +41,7 @@ pub struct RecordType {
 /// record a list's filters match (resolved once, when the update starts),
 /// each through the owner's update contract as the person, so a record
 /// changed since then is refused by the owner's version fence.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct BulkUpdate {
     /// The owner's capability to update this type in bulk (verb
     /// `bulk-update`), from its own vocabulary; checked again for every
@@ -67,7 +68,7 @@ pub struct BulkUpdate {
 }
 
 /// Taking a list's filtered records out to CSV, with the columns shown.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Export {
     /// The owner's capability to export this type (verb `export`), from its
     /// own vocabulary; checked again when the export runs.
@@ -79,7 +80,7 @@ pub struct Export {
     pub list: &'static str,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Import {
     /// The owner's capability to import this type, from its own vocabulary;
     /// checked again for every row, beside each contract's own.
@@ -91,7 +92,7 @@ pub struct Import {
 }
 
 /// Matching a row to an existing record, and updating it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Duplicates {
     /// The owner's read contract answering candidate records (an array).
     pub read: &'static str,
@@ -169,7 +170,11 @@ pub struct Field {
 pub(crate) struct Registered {
     pub custom: Option<&'static crate::CustomImport>,
     pub key: &'static str,
-    pub definition: &'static RecordType,
+    pub definition: RecordType,
+    /// The write capability of the create contract, beside any import grant.
+    pub create_capability: Option<&'static str>,
+    /// JSON pointer to the returned ID for a discovered create contract.
+    pub created_id: Option<&'static str>,
     pub fields: Vec<Field>,
     pub results: Option<&'static crate::ImportResults>,
     pub undo: Option<&'static crate::ImportUndo>,
@@ -189,6 +194,22 @@ impl Registered {
             .import
             .as_ref()
             .ok_or(bilibi_database::Error::NotFound)
+    }
+
+    pub async fn authorize_import(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &bilibi_tenancy::Scope,
+    ) -> bilibi_database::Result<()> {
+        let import = self.import()?;
+        bilibi_authz::authorize_key(client, scope, import.capability).await?;
+        if let Some(capability) = self
+            .create_capability
+            .filter(|key| *key != import.capability)
+        {
+            bilibi_authz::authorize_key(client, scope, capability).await?;
+        }
+        Ok(())
     }
 }
 
@@ -237,10 +258,10 @@ fn shape(entry: &Entry) -> bilibi_module_registry::Result<()> {
 }
 inventory::submit! { Consumer::new::<RecordType>(RECORD_TYPES, "base/bulk_data", |entries| entries.iter().try_for_each(shape)) }
 
-fn properties(schema: &Value) -> Option<&serde_json::Map<String, Value>> {
+pub(super) fn properties(schema: &Value) -> Option<&serde_json::Map<String, Value>> {
     schema.get("properties")?.as_object()
 }
-fn required(schema: &Value) -> Vec<&str> {
+pub(super) fn required(schema: &Value) -> Vec<&str> {
     schema
         .get("required")
         .and_then(Value::as_array)
@@ -257,7 +278,7 @@ fn label(name: &str) -> String {
         .unwrap_or_default()
 }
 /// A contract property as a field a value can fill.
-fn field(name: &str, schema: &Value, required: bool) -> Option<Field> {
+pub(super) fn field(name: &str, schema: &Value, required: bool) -> Option<Field> {
     Some(Field {
         name: name.to_owned(),
         label: schema
@@ -411,6 +432,7 @@ pub(crate) fn register(
             }
         }
         let mut fields = Vec::new();
+        let mut create_capability = None;
         let mut update_fields = Vec::new();
         let mut limited = BTreeMap::new();
         let mut take_limit = |operation: &RegisteredOperation| {
@@ -420,6 +442,7 @@ pub(crate) fn register(
         if let Some(import) = &record.import {
             let create = writable(import.create)?;
             own(create, "create contract")?;
+            create_capability = Some(create.definition.capability);
             let create_properties = properties(&create.input).ok_or_else(|| {
                 invalid(
                     entry,
@@ -605,7 +628,9 @@ pub(crate) fn register(
             Registered {
                 custom: None,
                 key: entry.id,
-                definition: record,
+                definition: record.clone(),
+                create_capability,
+                created_id: None,
                 fields,
                 results: None,
                 undo: None,
@@ -681,6 +706,7 @@ pub(crate) fn register(
         }
         registered.undo = Some(undo);
     }
+    super::discovery::register(catalog, jobs, &vocabulary, &mut types)?;
     for registered in types.values() {
         for reference in registered
             .definition

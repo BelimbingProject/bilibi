@@ -15,6 +15,10 @@ use serde_json::{json, Value};
 use std::{os::unix::fs::DirBuilderExt, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_postgres::Transaction;
+
+#[path = "support/discovered_import.rs"]
+mod discovered_import;
+
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
@@ -247,6 +251,8 @@ async fn main() -> Result<(), Failure> {
         .mode(0o700)
         .create(&root)?;
     sql.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('artifacts.storage_root',0,'global',0,$1,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO NOTHING", &[&json!(root)]).await?;
+
+    discovered_import::walk(&admin, db, &sql).await?;
 
     println!("\n== record types the manager may import");
     let types = admin.read(db, "base.bulk_data.types", json!({})).await?;

@@ -115,6 +115,15 @@ impl JobContracts {
         Ok(registered)
     }
 
+    /// Operation contracts available to jobs acting as a person. Callers
+    /// still decide the person's capability before offering an operation.
+    pub fn writes(&self) -> impl Iterator<Item = &RegisteredOperation> {
+        self.registry
+            .operations
+            .keys()
+            .filter_map(|key| self.writable(key).ok())
+    }
+
     /// A read contract a job may call (a lookup), open to the job door.
     pub fn readable(&self, key: &str) -> Result<&RegisteredOperation> {
         let registered = self

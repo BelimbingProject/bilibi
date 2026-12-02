@@ -256,7 +256,7 @@ impl BulkData {
     fn exportable(
         &self,
         key: &str,
-    ) -> std::result::Result<(&Registered, &'static crate::Export), WriteError> {
+    ) -> std::result::Result<(&Registered, &crate::Export), WriteError> {
         let registered = self.registered(key)?;
         let export = registered
             .definition

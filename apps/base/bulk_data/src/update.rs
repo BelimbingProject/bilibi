@@ -313,7 +313,7 @@ impl BulkData {
     fn updatable(
         &self,
         key: &str,
-    ) -> std::result::Result<(&Registered, &'static crate::BulkUpdate), WriteError> {
+    ) -> std::result::Result<(&Registered, &crate::BulkUpdate), WriteError> {
         let registered = self.registered(key)?;
         let bulk = registered
             .definition
@@ -368,7 +368,7 @@ impl BulkData {
         let Ok(registered) = self.registered(key) else {
             return Ok(Offers::default());
         };
-        let definition = registered.definition;
+        let definition = &registered.definition;
         let pages = held.contains(VIEW);
         let export = pages
             && definition

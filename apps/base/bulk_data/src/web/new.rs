@@ -9,12 +9,12 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Uploads},
     params,
     upload::UploadSpec,
-    BackLink, Button, ButtonVariant, Card, Field, Form, Header, Html, InputKind, StatusKind,
+    BackLink, Button, ButtonVariant, Card, Combobox, Form, Header, Html, StatusKind,
 };
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str =
-    "Bring records in from a CSV file. You map its columns and check every row before anything is written.";
+    "Choose what to import, then map the CSV columns and check the rows before saving them.";
 /// The file input's name: the key the page consumes by.
 const UPLOAD: &str = "csv";
 
@@ -63,11 +63,9 @@ impl Upload {
                 .map(|info| (info.label.to_owned(), info.key.to_owned()))
                 .collect();
             let mut fields = render(
-                Field::in_form("import", "record_type")
-                    .id("import-record-type")
-                    .kind(InputKind::Select)
+                Combobox::new("import-record-type", "import[record_type]")
                     .label("Records")
-                    .prompt("Choose what the rows are")
+                    .placeholder("Find a record type")
                     .options(choices(&options))
                     .value(self.record_type.clone())
                     .errors(self.error.iter().cloned().collect()),

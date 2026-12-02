@@ -1,7 +1,7 @@
-//! CSV import for any module that opts in (issue 133).
+//! CSV import through agent operation contracts.
 //!
-//! A module contributes a `RecordType` naming its write contracts; a person
-//! uploads a CSV file, maps its columns to the offered fields,
+//! Bulk Data discovers create and load operations or reads a module's
+//! `RecordType` contribution. A person uploads a CSV file, maps its columns to the offered fields,
 //! checks it in a dry run and runs it in the background. Every row is one
 //! call to the owner's contract as that person, from a queued job
 //! (`bilibi_agent_api::job`, ADR 10), each in its own short transaction with
@@ -14,6 +14,7 @@ mod agent;
 mod contributions;
 mod csv;
 mod custom;
+mod discovery;
 mod export;
 mod files;
 mod import;
@@ -260,7 +261,7 @@ impl BulkData {
     fn registered(&self, key: &str) -> std::result::Result<&Registered, WriteError> {
         self.types
             .get(key)
-            .ok_or_else(|| refused("record_type", "is not a record type that can be imported"))
+            .ok_or_else(|| refused("record_type", "is not a registered Bulk Data type"))
     }
     /// A field's label on a record type: what a bulk update sets.
     pub fn field_label<'a>(&'a self, key: &str, field: &'a str) -> &'a str {
@@ -356,7 +357,11 @@ impl BulkData {
         let mut types = Vec::new();
         for registered in self.types.values() {
             let import = registered.definition.import.as_ref();
-            if import.is_some_and(|import| held.contains(import.capability)) {
+            if import.is_some_and(|import| held.contains(import.capability))
+                && registered
+                    .create_capability
+                    .is_some_and(|key| held.contains(key))
+            {
                 types.push(self.info(client, scope, registered).await?);
             }
         }
@@ -371,7 +376,7 @@ impl BulkData {
         key: &str,
     ) -> Result<TypeInfo> {
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
-        bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
+        registered.authorize_import(client, scope).await?;
         self.info(client, scope, registered).await
     }
 
@@ -392,7 +397,7 @@ impl BulkData {
         let object = db.get_mut().await?;
         let client: &mut tokio_postgres::Client = object;
         bilibi_authz::authorize_key(&*client, scope, CREATE).await?;
-        bilibi_authz::authorize_key(&*client, scope, registered.import()?.capability).await?;
+        registered.authorize_import(&*client, scope).await?;
         let company = match work_company(scope, "import") {
             Ok(company) => company,
             Err(WriteError::Invalid(fields)) => {
@@ -1053,7 +1058,7 @@ impl BulkData {
             return Err(refused("run_id", "has no stored file; upload it again"));
         }
         let registered = self.registered(&run.record_type)?;
-        bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
+        registered.authorize_import(client, scope).await?;
         let (offered, restricted) = self.offered(client, scope, registered).await?;
         let restricted: Vec<&Field> = restricted.iter().collect();
         let mut errors = mapping
@@ -1207,7 +1212,7 @@ pub(crate) use provenance;
 
 inventory::submit! { bilibi_module_registry::Module {
     id: "base/bulk_data", layer: bilibi_module_registry::Layer::Base,
-    dependencies: &["base/module_registry", "base/agent_api", "base/artifacts", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/grid", "base/locale", "base/menu", "base/notifications", "base/personal_data", "base/queue", "base/schedule", "base/settings", "base/system", "base/tenancy", "base/ui"],
+    dependencies: &["base/module_registry", "base/agent_api", "base/artifacts", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/grid", "base/locale", "base/menu", "base/notifications", "base/personal_data", "base/queue", "base/records", "base/schedule", "base/settings", "base/system", "base/tenancy", "base/ui"],
     migrations: &[
         ("base-bulk-data-001-imports", include_str!("../migrations/001-imports.sql")),
         ("base-bulk-data-002-exports", include_str!("../migrations/002-exports.sql")),

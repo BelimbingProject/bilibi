@@ -761,6 +761,8 @@ impl Work<'_> {
             outcome,
             if preview {
                 None
+            } else if let Some(pointer) = self.registered.created_id {
+                answer["result"].pointer(pointer).and_then(text_id)
             } else {
                 text_id(&answer["result"][self.registered.definition.id])
             },
