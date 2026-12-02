@@ -551,6 +551,38 @@ impl Media {
         scope: &Scope,
         public_id: &str,
     ) -> Result<Attachment> {
+        Ok(self
+            .inspect_bound_attachment(client, scope, public_id)
+            .await?
+            .summary)
+    }
+
+    /// Inspect attachment metadata after checking today's scan policy. Uses
+    /// the caller's connection or transaction and the owner's `Inspect`
+    /// permission. It opens no bytes and grants no download permission.
+    pub async fn inspect_readable_attachment(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        public_id: &str,
+    ) -> Result<Attachment> {
+        let row = self
+            .inspect_bound_attachment(client, scope, public_id)
+            .await?;
+        let asset = self
+            .readable_private_attachment(client, scope, row.asset_id)
+            .await?;
+        let mut summary = row.summary;
+        summary.scan_state = asset.asset.scan_state;
+        Ok(summary)
+    }
+
+    async fn inspect_bound_attachment(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        public_id: &str,
+    ) -> Result<Bound> {
         if !valid_public_id(public_id) {
             return Err(Error::NotFound);
         }
@@ -561,7 +593,8 @@ impl Media {
             )
             .await?
             .ok_or(Error::NotFound)?;
-        let summary = bound(&row)?.summary;
+        let row = bound(&row)?;
+        let summary = &row.summary;
         self.subjects
             .authorize(
                 client,
@@ -571,7 +604,7 @@ impl Media {
                 &summary.subject_id,
             )
             .await?;
-        Ok(summary)
+        Ok(row)
     }
 
     /// Bytes for one attachment, after the subject's owner allows `Download` for
@@ -691,13 +724,25 @@ impl Media {
             audit_download(client, scope, DOWNLOAD_REFUSED, refused).await?;
             return Err(error);
         }
-        let asset = self.fetch(client, scope.tenant(), row.asset_id).await?;
+        let asset = self
+            .readable_private_attachment(client, scope, row.asset_id)
+            .await?;
+        Ok((asset, trail))
+    }
+
+    async fn readable_private_attachment(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        asset_id: i64,
+    ) -> Result<Stored> {
+        let asset = self.fetch(client, scope.tenant(), asset_id).await?;
         if !asset.private {
             return Err(Error::InvalidAsset);
         }
         // After the owner's answer, so a refused reader learns nothing more.
         self.readable(client, &asset).await?;
-        Ok((asset, trail))
+        Ok(asset)
     }
 
     /// Remove a draft its uploader no longer wants. Only the uploader may (the
