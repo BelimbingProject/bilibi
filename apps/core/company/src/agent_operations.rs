@@ -390,12 +390,16 @@ impl WriteHandler for Create {
                 {
                     return Err(invalid(vec![error]));
                 }
-                let errors = crate::duplicates::check_create(client, scope, &new).await?;
+                let errors =
+                    crate::duplicates::check_create(client, scope, &new, Some(&preview.matches))
+                        .await?;
                 if !errors.is_empty() {
                     return Err(invalid(errors));
                 }
             }
-            if !generated && !client.reserve_preview_value("core.company.code", &company.code) {
+            if !generated
+                && !client.reserve_explicit_preview_code("core.company.code", &company.code)
+            {
                 return Err(invalid(vec![FieldError::new(
                     "code",
                     "has already been taken",

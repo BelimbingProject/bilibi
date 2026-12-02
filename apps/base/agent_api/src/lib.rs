@@ -92,6 +92,9 @@ pub trait OperationClient: bilibi_tenancy::ReadClient {
     fn reserve_preview_value(&self, _namespace: &'static str, _value: &str) -> bool {
         true
     }
+    fn reserve_explicit_preview_code(&self, namespace: &'static str, value: &str) -> bool {
+        self.reserve_preview_value(namespace, value)
+    }
 }
 impl<T: GenericClient + Sync> OperationClient for T {
     fn sql_client(&self) -> bilibi_tenancy::ProofFuture<'_, &tokio_postgres::Client> {
@@ -104,7 +107,26 @@ pub type ReservedValues = BTreeSet<(String, String)>;
 #[derive(Default)]
 pub struct PreviewReservations<'a> {
     prior: Option<&'a ReservedValues>,
-    added: Mutex<ReservedValues>,
+    added: Mutex<BTreeMap<(String, String), bool>>,
+}
+
+impl PreviewReservations<'_> {
+    fn reserve(&self, namespace: &str, value: &str, explicit_code: bool) -> bool {
+        let key = (namespace.to_owned(), value.to_owned());
+        if explicit_code && self.prior.is_some_and(|prior| prior.contains(&key)) {
+            return false;
+        }
+        let mut added = self
+            .added
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let std::collections::btree_map::Entry::Vacant(entry) = added.entry(key) {
+            entry.insert(explicit_code);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 // Reviewed previews retain the actual transaction behind the read adapter.
@@ -140,14 +162,10 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
         Some(self.0)
     }
     fn reserve_preview_value(&self, namespace: &'static str, value: &str) -> bool {
-        let entry = (namespace.to_owned(), value.to_owned());
-        !self.1.prior.is_some_and(|prior| prior.contains(&entry))
-            && self
-                .1
-                .added
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(entry)
+        self.1.reserve(namespace, value, false)
+    }
+    fn reserve_explicit_preview_code(&self, namespace: &'static str, value: &str) -> bool {
+        self.1.reserve(namespace, value, true)
     }
 }
 /// The connection-free read facade used before a handler issues SQL.

@@ -241,7 +241,10 @@ impl JobContracts {
             let added = reservations
                 .added
                 .into_inner()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .into_iter()
+                .filter_map(|(key, explicit_code)| explicit_code.then_some(key))
+                .collect();
             (output.envelope(key), added)
         })
     }

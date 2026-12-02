@@ -147,7 +147,7 @@ pub(super) async fn queue_restricted_company(
             json!({"run_id": id, "version": version, "mapping": {"fields": [
                 {"field": "code", "column": "Code"},
                 {"field": "name", "column": "Name"},
-                {"field": "tax_id", "column": "Tax ID"}
+                {"field": "tax_id", "value": "TAX-WALK"}
             ]}}),
         )
         .await?;
@@ -201,8 +201,31 @@ pub(super) async fn check_restricted_company(
             "The queued Company row should be refused after Tax ID becomes restricted.".into(),
         );
     }
-    println!(
-        "Company import refused a Tax ID restricted after approval without creating the company."
-    );
+    let get = manager
+        .read(db, "base.bulk_data.import.get", json!({"run_id": id}))
+        .await?;
+    let list = manager
+        .read(db, "base.bulk_data.import.list", json!({}))
+        .await?;
+    let listed = list
+        .as_array()
+        .and_then(|runs| runs.iter().find(|run| run["id"] == id))
+        .ok_or("The restricted run was missing from import history.")?;
+    for response in [&get, listed] {
+        let fields = response["mapping"]["fields"]
+            .as_array()
+            .ok_or("The run lost its mapping.")?;
+        if !fields
+            .iter()
+            .any(|field| field["field"] == "code" && field["column"] == "Code")
+            || !fields
+                .iter()
+                .any(|field| field["field"] == "tax_id" && field.get("value").is_none())
+            || response["result"]["error"] != 1
+        {
+            return Err("Import history should retain the result and mapping without the restricted fixed value.".into());
+        }
+    }
+    println!("Company import refused a Tax ID restricted after approval without creating the company, and history hid the fixed value.");
     Ok(())
 }

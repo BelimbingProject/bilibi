@@ -636,7 +636,7 @@ pub async fn create_with_fields(
     lock_code(tx.sql(), tenant, &company.code).await?;
     let mut errors = check_references(tx.sql(), tenant, &company, None).await?;
     errors.extend(crate::hierarchy::check_parent(tx.sql(), scope, None, company.parent_id).await?);
-    errors.extend(crate::duplicates::check_create(tx.sql(), scope, new).await?);
+    errors.extend(crate::duplicates::check_create(tx.sql(), scope, new, None).await?);
     if !errors.is_empty() {
         return Ok(CreateOutcome::Refused(errors));
     }

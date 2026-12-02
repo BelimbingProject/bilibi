@@ -158,7 +158,7 @@ impl WriteHandler for Write {
                     let after =
                         checked(p.preview_create(sql, scope, &product_input(input)?).await?)?;
                     if !after.code.is_empty()
-                        && !client.reserve_preview_value("core.product.code", &after.code)
+                        && !client.reserve_explicit_preview_code("core.product.code", &after.code)
                     {
                         return Err(bilibi_agent_api::invalid(
                             "code",

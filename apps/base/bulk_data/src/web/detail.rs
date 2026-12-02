@@ -512,8 +512,7 @@ impl Detail {
                 for entry in &mut mapping.fields {
                     entry.parent_run = None;
                 }
-                let input =
-                    json!({"record_type": run.record_type, "name": name, "mapping": mapping});
+                let input = json!({"run_id": run.id, "record_type": run.record_type, "name": name, "mapping": mapping});
                 if self
                     .submit(
                         db,
@@ -613,11 +612,18 @@ impl Detail {
                 self.state.page_size as i64,
             )
             .await?;
-        if self.draft.is_none() {
-            self.draft = run
-                .mapping
-                .clone()
-                .or_else(|| info.as_ref().map(|info| guess(info, &run.header)));
+        if run.erased {
+            self.draft = None;
+        } else if let Some(info) = &info {
+            if let Some(draft) = &mut self.draft {
+                draft.redact_fixed_values(|field| info.restricted.iter().any(|name| name == field));
+            } else {
+                self.draft = Some(
+                    run.mapping
+                        .clone()
+                        .unwrap_or_else(|| guess(info, &run.header)),
+                );
+            }
         }
         let label = pages.bulk.label(&run.record_type).to_owned();
         let mut parts = Vec::new();

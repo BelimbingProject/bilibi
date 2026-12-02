@@ -173,6 +173,7 @@ pub enum Action {
     /// Save a mapping by name for a record type, shared in the company.
     SaveMapping {
         record_type: String,
+        run: Option<i64>,
         name: String,
         mapping: Mapping,
     },
@@ -456,6 +457,7 @@ impl BulkData {
                 scope.mutation_context("base.bulk_data.import.upload"),
             )
             .await?;
+        self.guard_import_copy(tx.sql(), scope, registered).await?;
         let (tenant, user, kind) = (scope.tenant(), scope.user(), registered.key);
         let id = tx
             .mutate(move |sql| {
@@ -544,7 +546,10 @@ impl BulkData {
     /// The person's own run.
     pub async fn run(&self, client: &impl GenericClient, scope: &Scope, id: i64) -> Result<Run> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        store::load(client, scope, id, false).await
+        let mut run = store::load(client, scope, id, false).await?;
+        self.redact_run_mappings(client, scope, std::slice::from_mut(&mut run))
+            .await?;
+        Ok(run)
     }
     /// The person's runs, newest first.
     pub async fn runs(
@@ -555,8 +560,52 @@ impl BulkData {
         limit: i64,
     ) -> Result<(Vec<Run>, i64)> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        store::list(client, scope, offset, limit.clamp(1, 100)).await
+        let (mut runs, total) = store::list(client, scope, offset, limit.clamp(1, 100)).await?;
+        self.redact_run_mappings(client, scope, &mut runs).await?;
+        Ok((runs, total))
     }
+
+    async fn redact_run_mappings(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+        runs: &mut [Run],
+    ) -> Result<()> {
+        if !runs.iter().any(|run| {
+            run.mapping
+                .as_ref()
+                .is_some_and(|mapping| mapping.fields.iter().any(|entry| entry.value.is_some()))
+        }) {
+            return Ok(());
+        }
+        let restricted = bilibi_authz::fields::restricted(client, scope).await?;
+        for run in runs {
+            let Some(mapping) = &mut run.mapping else {
+                continue;
+            };
+            let record_type = &run.record_type;
+            if let Some(registered) = self.types.get(record_type.as_str()) {
+                let fields =
+                    bilibi_authz::fields::for_table(registered.definition.table, &restricted)?;
+                mapping.redact_fixed_values(|field| fields.contains(field));
+            } else {
+                mapping.redact_fixed_values(|_| true);
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_reply(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+        mut run: Run,
+    ) -> Result<Value> {
+        self.redact_run_mappings(client, scope, std::slice::from_mut(&mut run))
+            .await?;
+        Ok(run.json(self.label(&run.record_type)))
+    }
+
     /// One pass's row results of the person's run.
     pub async fn rows(
         &self,
@@ -636,10 +685,9 @@ impl BulkData {
         };
         for reference in import.references {
             if let Some(parent) = reference.parent {
-                parents.insert(
-                    reference.field,
-                    store::completed(client, scope, company.get(), &[parent]).await?,
-                );
+                let mut runs = store::completed(client, scope, company.get(), &[parent]).await?;
+                self.redact_run_mappings(client, scope, &mut runs).await?;
+                parents.insert(reference.field, runs);
             }
         }
         Ok(parents)
@@ -830,11 +878,16 @@ impl BulkData {
             }
             Action::SaveMapping {
                 record_type,
+                run,
                 name,
                 mapping,
             } => {
+                if let Some(id) = run {
+                    let source = store::row(client, scope, *id, false).await?;
+                    Self::check_mapping_source(&source, record_type)?;
+                }
                 let (name, existing) = self
-                    .saveable(client, scope, record_type, name, mapping)
+                    .saveable(client, scope, record_type, name, mapping, false)
                     .await?;
                 Ok(
                     json!({"summary": if existing.is_some() { format!("Replace the saved mapping {name}") } else { format!("Save the mapping {name}") }, "record_type": record_type, "name": name, "columns": mapping.columns(), "replaces": existing.is_some()}),
@@ -951,7 +1004,6 @@ impl BulkData {
                     Pass::Run => "running",
                 };
                 let id = old.id;
-                let label = self.label(&old.record_type).to_owned();
                 let run = tx.mutate(move |sql| Box::pin(async move {
                     let cleared = sql.execute("DELETE FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass=$3", &[&tenant, &id, &pass.as_str()]).await?;
                     let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET mapping=$3,state=$4,pass=$5,next_row=0,job_id=$6,trace_id=$7,finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &mapping, &state, &pass.as_str(), &job.id(), &trace]).await?;
@@ -960,7 +1012,7 @@ impl BulkData {
                     new["cleared_rows"] = json!(cleared);
                     Ok((run, vec![Change { kind: "base/bulk_data.run".into(), id, old: evidence(&old), new }]))
                 })).await?;
-                run.json(&label)
+                self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Cancel { run, version } => {
                 let old = store::load(tx.sql(), scope, *run, true).await?;
@@ -972,13 +1024,12 @@ impl BulkData {
                     "cancelled"
                 };
                 let id = old.id;
-                let label = self.label(&old.record_type).to_owned();
                 let run = tx.mutate(move |sql| Box::pin(async move {
                     let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET state=$3,pass=CASE WHEN $3='draft' THEN NULL ELSE pass END,finished_at=clock_timestamp(),version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &state]).await?;
                     let run = Run::from_row(&row)?;
                     Ok((run.clone(), vec![Change { kind: "base/bulk_data.run".into(), id, old: evidence(&old), new: evidence(&run) }]))
                 })).await?;
-                run.json(&label)
+                self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Undo { run, version } => {
                 let old = self.ready_undo(tx.sql(), scope, *run, *version).await?;
@@ -988,21 +1039,27 @@ impl BulkData {
                     .enqueue_for(tx, scope, undo::WORKER, json!({"run": old.id}))
                     .await?;
                 let id = old.id;
-                let label = self.label(&old.record_type).to_owned();
                 let run = tx.mutate(move |sql| Box::pin(async move {
                     let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET state='undoing',undo_next_row=CASE WHEN $4 THEN undo_next_row ELSE 0 END,job_id=$3,undo_started_at=CASE WHEN $4 THEN undo_started_at ELSE clock_timestamp() END,undo_finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &job.id(), &resuming]).await?;
                     let run = Run::from_row(&row)?;
                     Ok((run.clone(), vec![Change { kind: "base/bulk_data.run".into(), id, old: evidence(&old), new: evidence(&run) }]))
                 })).await?;
-                run.json(&label)
+                self.run_reply(tx.sql(), scope, run).await?
             }
             Action::SaveMapping {
                 record_type,
+                run,
                 name,
                 mapping,
             } => {
+                let registered = self.registered(record_type)?;
+                self.guard_import_copy(tx.sql(), scope, registered).await?;
+                if let Some(id) = run {
+                    let source = store::lock(tx.sql(), scope, *id).await?;
+                    Self::check_mapping_source(&source, record_type)?;
+                }
                 let (name, existing) = self
-                    .saveable(tx.sql(), scope, record_type, name, mapping)
+                    .saveable(tx.sql(), scope, record_type, name, mapping, true)
                     .await?;
                 let company = work_company(scope, "import")?.get();
                 let columns = json!(mapping.columns());
@@ -1115,6 +1172,14 @@ impl BulkData {
         }
         Ok(())
     }
+    fn check_mapping_source(run: &Run, record_type: &str) -> std::result::Result<(), WriteError> {
+        if run.record_type != record_type || run.erased || run.source.is_none() || !run.state.open()
+        {
+            return Err(WriteError::NotFound);
+        }
+        Ok(())
+    }
+
     async fn saveable(
         &self,
         client: &(impl GenericClient + Sync),
@@ -1122,6 +1187,7 @@ impl BulkData {
         record_type: &str,
         name: &str,
         mapping: &Mapping,
+        lock: bool,
     ) -> std::result::Result<(String, Option<SavedMapping>), WriteError> {
         let registered = self.registered(record_type)?;
         registered.authorize_import(client, scope).await?;
@@ -1152,7 +1218,7 @@ impl BulkData {
         }
         let existing = client
             .query_opt(
-                "SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND company_id=$2 AND record_type=$3 AND lower(name)=lower($4) FOR UPDATE",
+                &format!("SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND company_id=$2 AND record_type=$3 AND lower(name)=lower($4){}", if lock { " FOR UPDATE" } else { "" }),
                 &[&scope.tenant(), &company, &record_type, &name],
             )
             .await

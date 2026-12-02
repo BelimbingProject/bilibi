@@ -343,7 +343,12 @@ pub(crate) async fn lock(client: &impl GenericClient, scope: &Scope, id: i64) ->
     row(client, scope, id, true).await
 }
 
-async fn row(client: &impl GenericClient, scope: &Scope, id: i64, lock: bool) -> Result<Run> {
+pub(crate) async fn row(
+    client: &impl GenericClient,
+    scope: &Scope,
+    id: i64,
+    lock: bool,
+) -> Result<Run> {
     let company = scope.current_company().ok_or(Error::Forbidden)?.get();
     let sql = format!(
         "SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=$2 AND started_by=$3 AND company_id=$4{}",

@@ -37,6 +37,32 @@ const EXPORT_CLEANED: &str = "UPDATE base_bulk_data_exports SET cleaned_at=clock
 const RUN_CLEANED: &str = "UPDATE base_bulk_data_runs SET file_name='[erased]',header='[]'::jsonb,mapping=NULL,cleaned_at=clock_timestamp(),source_artifact=NULL,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND cleaned_at IS NULL";
 
 impl BulkData {
+    pub(crate) async fn guard_import_copy(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        registered: &crate::record::Registered,
+    ) -> Result<()> {
+        let mut types = std::collections::BTreeSet::from([registered.key]);
+        types.extend(
+            registered
+                .import()?
+                .references
+                .iter()
+                .filter_map(|reference| reference.parent),
+        );
+        for key in types {
+            let available: bool = tx.query_one(
+                "SELECT pg_try_advisory_xact_lock_shared(hashtextextended('bulk-export-' || $1::bigint::text || '-' || $2::text, 0))",
+                &[&scope.tenant(), &key],
+            ).await?.get(0);
+            if !available {
+                return Err(Error::Conflict);
+            }
+        }
+        Ok(())
+    }
+
     /// The record types whose import runs can hold a record of this type's
     /// data: the type itself, and each type with a field naming it as the
     /// parent (its file names those records, and its messages quote them).

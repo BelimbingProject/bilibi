@@ -313,6 +313,10 @@ impl Write {
                 version: id(input, "version")?,
             },
             Self::SaveMapping => Action::SaveMapping {
+                run: input
+                    .get("run_id")
+                    .map(|_| id(input, "run_id"))
+                    .transpose()?,
                 record_type: input["record_type"]
                     .as_str()
                     .ok_or(Error::Invalid)?
@@ -475,7 +479,7 @@ fn cancel_schema() -> Value {
     json!({"type": "object", "required": ["run_id", "version"], "properties": {"run_id": id_schema(), "version": id_schema()}})
 }
 fn save_schema() -> Value {
-    json!({"type": "object", "required": ["record_type", "name", "mapping"], "properties": {"record_type": {"type": "string", "maxLength": 200}, "name": {"type": "string", "maxLength": 120}, "mapping": mapping_schema()}})
+    json!({"type": "object", "required": ["record_type", "name", "mapping"], "properties": {"record_type": {"type": "string", "maxLength": 200}, "name": {"type": "string", "maxLength": 120}, "mapping": mapping_schema(), "run_id": id_schema()}})
 }
 fn delete_schema() -> Value {
     json!({"type": "object", "required": ["mapping_id", "version"], "properties": {"mapping_id": id_schema(), "version": id_schema()}})
