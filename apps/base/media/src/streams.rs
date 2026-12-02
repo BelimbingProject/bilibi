@@ -209,16 +209,16 @@ impl Media {
         tenant: i64,
         id: i64,
     ) -> Result<Stored> {
-        let row = self.fetch(client, tenant, id).await?;
+        let snapshot = self.fetch_scan_snapshot(client, tenant, id).await?;
         if self.private_tree(client, id).await? {
             return Err(Error::PrivateAsset);
         }
-        if row.disk == EXTERNAL {
+        if snapshot.row.disk == EXTERNAL {
             return Err(Error::SourceNotStored);
         }
         // Rechecked at every read: a link issued while the file was clean
         // stops working if it is rescanned and quarantined.
-        self.readable(client, row).await
+        snapshot.readable().await
     }
     /// A signed link's bytes in memory, for an owner that needs them whole
     /// (an image in a PDF). Releases the pooled checkout while waiting for a

@@ -18,7 +18,9 @@ use bilibi_tenancy::{Authorization, PartyProofs, ProofClient, ReadClient, Scope}
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::broadcast;
-use tokio_postgres::Row;
+use tokio_postgres::{types::ToSql, Row};
+
+const GLOBAL_SCOPE: &str = "tenant_id=0 AND scope_type='global' AND scope_id=0";
 
 /// IDs here are requests, never proofs. Each operation reproves company targets
 /// through the injected provider on the same connection/transaction as storage.
@@ -54,6 +56,18 @@ fn owned_identity(owner: &str, tenant: i64, record: i64) -> Vec<u8> {
         .to_string()
         .into_bytes()
 }
+
+fn global_value(definition: &Definition, value: Option<Value>, encrypted: bool) -> Result<Value> {
+    if encrypted {
+        return Err(Error::Invalid);
+    }
+    match value {
+        Some(value) if definition.validate(&value).is_ok() => Ok(value),
+        Some(_) => Err(Error::Invalid),
+        None => Ok((definition.default)()),
+    }
+}
+
 /// Do not Debug/log the result: it may contain an explicitly requested secret.
 pub struct Resolved {
     pub value: Value,
@@ -354,22 +368,64 @@ impl Settings {
     /// runtime claims and keys that cannot hold a global value refuse: a secret
     /// needs an explicit, authorized `get`.
     pub async fn get_global(&self, client: &dyn ReadClient, key: &str) -> Result<Value> {
-        let definition = self
-            .definitions
+        let definition = self.global_definition(key)?;
+        let row = client
+            .query_opt(
+                &format!("SELECT value,is_encrypted FROM base_settings WHERE key=$1 AND {GLOBAL_SCOPE}"),
+                &[&key],
+            )
+            .await?;
+        match row {
+            Some(row) => global_value(definition, row.get("value"), row.get("is_encrypted")),
+            None => global_value(definition, None, false),
+        }
+    }
+
+    /// Read a single-row SELECT and a non-secret global setting in one snapshot.
+    /// The SELECT is caller-owned SQL. Its arguments keep their original positions.
+    /// A setting value error is returned separately for rows that do not use it.
+    pub async fn get_global_with_row(
+        &self,
+        client: &dyn ReadClient,
+        key: &str,
+        select: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Option<(Row, Result<Value>)>> {
+        let definition = self.global_definition(key)?;
+        let mut args = params.to_vec();
+        args.push(&key);
+        let index = args.len();
+        let row = client
+            .query_opt(
+                &format!(
+                    "SELECT snapshot.*, setting.setting_value, setting.setting_encrypted
+                     FROM ({select}) AS snapshot
+                     LEFT JOIN (
+                         SELECT CASE WHEN NOT is_encrypted THEN value END AS setting_value,
+                                is_encrypted AS setting_encrypted
+                         FROM base_settings WHERE key=${index} AND {GLOBAL_SCOPE}
+                     ) AS setting ON true"
+                ),
+                &args,
+            )
+            .await?;
+        Ok(row.map(|row| {
+            let value = global_value(
+                definition,
+                row.get(row.len() - 2),
+                row.get::<_, Option<bool>>(row.len() - 1).unwrap_or(false),
+            );
+            (row, value)
+        }))
+    }
+
+    fn global_definition(&self, key: &str) -> Result<&Definition> {
+        self.definitions
             .lookup(key)?
             .setting
             .definition()
             .filter(|d| !d.encrypted && d.scopes.contains(&ScopeKind::Global))
-            .ok_or(Error::Invalid)?;
-        let row = client.query_opt("SELECT value,is_encrypted FROM base_settings WHERE key=$1 AND tenant_id=0 AND scope_type='global' AND scope_id=0", &[&key]).await?;
-        let Some(row) = row else {
-            return Ok((definition.default)());
-        };
-        let value: Value = row.get("value");
-        if row.get::<_, bool>("is_encrypted") || definition.validate(&value).is_err() {
-            return Err(Error::Invalid);
-        }
-        Ok(value)
+            .ok_or(Error::Invalid)
     }
     /// Ambient read of several non-secret, global-scope values in one query.
     /// Follows the same validation rules as [`Settings::get_global`].
@@ -383,13 +439,7 @@ impl Settings {
         }
         let mut defs = Vec::with_capacity(keys.len());
         for key in keys {
-            let definition = self
-                .definitions
-                .lookup(key)?
-                .setting
-                .definition()
-                .filter(|d| !d.encrypted && d.scopes.contains(&ScopeKind::Global))
-                .ok_or(Error::Invalid)?;
+            let definition = self.global_definition(key)?;
             defs.push((*key, definition));
         }
         let rows = if keys.is_empty() {
@@ -397,7 +447,7 @@ impl Settings {
         } else {
             client
                 .query(
-                    "SELECT key,value,is_encrypted FROM base_settings WHERE key=ANY($1) AND tenant_id=0 AND scope_type='global' AND scope_id=0",
+                    &format!("SELECT key,value,is_encrypted FROM base_settings WHERE key=ANY($1) AND {GLOBAL_SCOPE}"),
                     &[&keys],
                 )
                 .await?
@@ -406,15 +456,9 @@ impl Settings {
         for (key, definition) in defs {
             let found = rows.iter().find(|row| row.get::<_, &str>("key") == key);
             let value = match found {
-                Some(row) => {
-                    let value: Value = row.get("value");
-                    if row.get::<_, bool>("is_encrypted") || definition.validate(&value).is_err() {
-                        return Err(Error::Invalid);
-                    }
-                    value
-                }
-                None => (definition.default)(),
-            };
+                Some(row) => global_value(definition, row.get("value"), row.get("is_encrypted")),
+                None => global_value(definition, None, false),
+            }?;
             out.insert(key.to_owned(), value);
         }
         Ok(out)

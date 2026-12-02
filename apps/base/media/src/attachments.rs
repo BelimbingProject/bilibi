@@ -11,8 +11,8 @@
 //! transactions and release idle connections across I/O; `submit_attachments`,
 //! `retain_drafts` and `release_drafts` compose into `MutationTransaction`.
 use crate::{
-    audit, release_if_idle, scan::ReadStatus, storage, upload, Error, FileStream, Media, NewAsset,
-    Placement, Result, Rules, ScanState, Stored, StreamFile, SubjectAction, Upload,
+    audit, release_if_idle, storage, upload, Error, FileStream, Media, NewAsset, Placement, Result,
+    Rules, ScanState, Stored, StreamFile, SubjectAction, Upload,
 };
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_personal_data::RecordHolds;
@@ -136,7 +136,7 @@ struct Bound {
     asset_id: i64,
     summary: Attachment,
 }
-const SELECT: &str = "SELECT a.id,a.media_asset_id,a.public_id,a.subject_type,a.subject_id,a.state,a.uploaded_by_id,a.uploaded_by_principal,s.original_filename,s.mime_type,s.file_size,s.scan_state,s.scan_generation,s.private,s.purge_requested_at IS NOT NULL AS purge_requested,floor(extract(epoch FROM a.submitted_at))::bigint AS submitted_at,floor(extract(epoch FROM a.retained_at))::bigint AS retained_at,floor(extract(epoch FROM a.created_at))::bigint AS created_at FROM base_media_attachments a JOIN base_media_assets s ON s.id=a.media_asset_id AND s.tenant_id=a.tenant_id";
+const SELECT: &str = "SELECT a.id,a.media_asset_id,a.public_id,a.subject_type,a.subject_id,a.state,a.uploaded_by_id,a.uploaded_by_principal,s.original_filename,s.mime_type,s.file_size,s.scan_state,s.private,s.purge_requested_at IS NOT NULL AS purge_requested,floor(extract(epoch FROM a.submitted_at))::bigint AS submitted_at,floor(extract(epoch FROM a.retained_at))::bigint AS retained_at,floor(extract(epoch FROM a.created_at))::bigint AS created_at FROM base_media_attachments a JOIN base_media_assets s ON s.id=a.media_asset_id AND s.tenant_id=a.tenant_id";
 /// The audit action of a delivered private attachment.
 const DOWNLOADED: &str = "media.attachment.downloaded";
 /// The audit action of a download its subject's owner refused.
@@ -569,26 +569,24 @@ impl Media {
         let authorized = self
             .inspect_bound_attachment(client, scope, public_id)
             .await?;
-        let read = async || {
-            let row = client
-                .query_opt(
-                    &format!("{SELECT} WHERE a.tenant_id=$1 AND a.id=$2 AND a.media_asset_id=$3"),
-                    &[&scope.tenant(), &authorized.id, &authorized.asset_id],
-                )
-                .await?
-                .ok_or(Error::NotFound)?;
-            if !row.get::<_, bool>("private") {
-                return Err(Error::InvalidAsset);
-            }
-            let summary = bound(&row)?.summary;
-            let status = ReadStatus {
-                state: summary.scan_state,
-                generation: row.get("scan_generation"),
-                purge_requested: row.get("purge_requested"),
-            };
-            Ok((summary, status))
-        };
-        self.readable_snapshot(client, read().await?, read).await
+        let (row, policy) = self
+            .scan_snapshot(
+                client,
+                &format!("{SELECT} WHERE a.tenant_id=$1 AND a.id=$2 AND a.media_asset_id=$3"),
+                &[&scope.tenant(), &authorized.id, &authorized.asset_id],
+            )
+            .await?;
+        if !row.get::<_, bool>("private") {
+            return Err(Error::InvalidAsset);
+        }
+        let summary = bound(&row)?.summary;
+        Self::check_readability(
+            summary.scan_state,
+            row.get("purge_requested"),
+            std::future::ready(policy),
+        )
+        .await?;
+        Ok(summary)
     }
 
     async fn inspect_bound_attachment(
@@ -738,12 +736,14 @@ impl Media {
             audit_download(client, scope, DOWNLOAD_REFUSED, refused).await?;
             return Err(error);
         }
-        let asset = self.fetch(client, scope.tenant(), row.asset_id).await?;
-        if !asset.private {
+        let asset = self
+            .fetch_scan_snapshot(client, scope.tenant(), row.asset_id)
+            .await?;
+        if !asset.row.private {
             return Err(Error::InvalidAsset);
         }
         // After the owner's answer, so a refused reader learns nothing more.
-        let asset = self.readable(client, asset).await?;
+        let asset = asset.readable().await?;
         Ok((asset, trail))
     }
 

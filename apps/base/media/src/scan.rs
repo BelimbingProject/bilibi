@@ -7,7 +7,9 @@
 //! file readable; it retries with Queue's backoff, then marks the file
 //! `failed` for a quarantine manager to rescan. Each job carries the file's
 //! scan generation, which a rescan raises: only the newest job may decide.
-use crate::{quarantine::MANAGE, storage, stored, Error, Media, Result, Stored, COLUMNS, EXTERNAL};
+use crate::{
+    quarantine::MANAGE, storage, stored, Error, Media, Result, Stored, ASSET_BY_ID, COLUMNS, EXTERNAL,
+};
 use bilibi_authz::SystemScope;
 use bilibi_database::Db;
 use bilibi_database::{Change, MutationTransaction};
@@ -16,7 +18,7 @@ use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
-use tokio_postgres::GenericClient;
+use tokio_postgres::{types::ToSql, GenericClient, Row};
 
 /// The system principal scans run as. Media holds [`SCAN`] for it in every
 /// tenant (`StandingGrant`); a tenant administrator may deny it, and that
@@ -113,19 +115,30 @@ pub(crate) enum Policy {
     Required,
 }
 
-pub(crate) struct ReadStatus {
-    pub state: ScanState,
-    pub generation: i64,
-    pub purge_requested: bool,
+impl Policy {
+    fn parse(value: &Value) -> Result<Self> {
+        match value.as_str() {
+            Some("required") => Ok(Self::Required),
+            Some("when_available") => Ok(Self::WhenAvailable),
+            _ => Err(Error::InvalidRules),
+        }
+    }
 }
 
-impl From<&Stored> for ReadStatus {
-    fn from(row: &Stored) -> Self {
-        Self {
-            state: row.asset.scan_state,
-            generation: row.generation,
-            purge_requested: row.purge_requested,
-        }
+pub(crate) struct AssetScanSnapshot {
+    pub row: Stored,
+    policy: bilibi_database::Result<Value>,
+}
+
+impl AssetScanSnapshot {
+    pub(crate) async fn readable(self) -> Result<Stored> {
+        Media::check_readability(
+            self.row.asset.scan_state,
+            self.row.purge_requested,
+            std::future::ready(self.policy),
+        )
+        .await?;
+        Ok(self.row)
     }
 }
 
@@ -207,11 +220,7 @@ impl Media {
     }
 
     pub(crate) async fn policy(&self, client: &(impl GenericClient + Sync)) -> Result<Policy> {
-        match self.setting(client, POLICY).await?.as_str() {
-            Some("required") => Ok(Policy::Required),
-            Some("when_available") => Ok(Policy::WhenAvailable),
-            _ => Err(Error::InvalidRules),
-        }
+        Policy::parse(&self.setting(client, POLICY).await?)
     }
     /// The state a new file starts in. Linked (`external`) files are never
     /// stored here, so there is nothing to scan.
@@ -231,49 +240,53 @@ impl Media {
             Policy::WhenAvailable => Ok(ScanState::Unscanned),
         }
     }
-    /// The one rule every read of stored bytes passes: streams, links,
-    /// derivatives and attachment downloads.
-    pub(crate) async fn readable(
+    pub(crate) async fn fetch_scan_snapshot(
         &self,
         client: &(impl GenericClient + Sync),
-        row: Stored,
-    ) -> Result<Stored> {
-        let (tenant, id) = (row.tenant, row.asset.id);
-        let status = ReadStatus::from(&row);
-        self.readable_snapshot(client, (row, status), async || {
-            let row = self.fetch(client, tenant, id).await?;
-            let status = ReadStatus::from(&row);
-            Ok((row, status))
+        tenant: i64,
+        id: i64,
+    ) -> Result<AssetScanSnapshot> {
+        let (row, policy) = self
+            .scan_snapshot(
+                client,
+                &format!("SELECT {COLUMNS} {ASSET_BY_ID}"),
+                &[&id, &tenant],
+            )
+            .await?;
+        Ok(AssetScanSnapshot {
+            row: stored(&row),
+            policy,
         })
-        .await
     }
 
-    pub(crate) async fn readable_snapshot<T>(
+    pub(crate) async fn scan_snapshot(
         &self,
         client: &(impl GenericClient + Sync),
-        (row, initial): (T, ReadStatus),
-        refresh: impl AsyncFnOnce() -> Result<(T, ReadStatus)>,
-    ) -> Result<T> {
-        let generation = initial.generation;
-        let ((checked, current), policy) =
-            if initial.state == ScanState::Unscanned && !initial.purge_requested {
-                let policy = self.policy(client).await;
-                (refresh().await?, Some(policy))
-            } else {
-                ((row, initial), None)
-            };
-        if current.purge_requested {
+        select: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<(Row, bilibi_database::Result<Value>)> {
+        self.settings
+            .get_global_with_row(client, POLICY, select, params)
+            .await?
+            .ok_or(Error::NotFound)
+    }
+
+    /// The one rule every read of stored bytes passes: streams, links,
+    /// derivatives and attachment downloads.
+    pub(crate) async fn check_readability(
+        state: ScanState,
+        purge_requested: bool,
+        policy: impl Future<Output = bilibi_database::Result<Value>>,
+    ) -> Result<()> {
+        if purge_requested {
             return Err(Error::Quarantined);
         }
-        match current.state {
-            ScanState::Clean => Ok(checked),
-            ScanState::Unscanned
-                if current.generation == generation
-                    && policy.transpose()? == Some(Policy::WhenAvailable) =>
-            {
-                Ok(checked)
-            }
-            ScanState::Unscanned => Err(Error::NotScanned),
+        match state {
+            ScanState::Clean => Ok(()),
+            ScanState::Unscanned => match Policy::parse(&policy.await?)? {
+                Policy::WhenAvailable => Ok(()),
+                Policy::Required => Err(Error::NotScanned),
+            },
             ScanState::Pending => Err(Error::ScanPending),
             ScanState::Infected => Err(Error::Quarantined),
             ScanState::Failed => Err(Error::ScanFailed),
