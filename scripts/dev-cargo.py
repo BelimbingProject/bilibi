@@ -15,7 +15,7 @@ import tempfile
 import time
 import tomllib
 
-RECIPE_VERSION = "6"
+RECIPE_VERSION = "7"
 MAX_GENERATIONS = 3
 RETENTION_SECONDS = 3 * 86400
 MAX_AGE_SECONDS = 86400
@@ -272,23 +272,36 @@ def can_reflink(target, pool):
             return result.returncode == 0
 
 
-def empty_target(target):
-    return not target.is_symlink() and (not target.exists() or not any(target.iterdir()))
-
-
-def seed(target, layer):
+def seed(target, layer, marker):
     with layer_lock(layer.parent, fcntl.LOCK_SH):
         if not layer.is_dir():
             return
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".bilibi-seed-", dir=target.parent) as work:
-            stage = Path(work) / "target"
-            stage.mkdir()
-            copy_paths(layer, stage, ["debug"])
-            # A concurrent Cargo invocation can populate the target during copy.
-            if empty_target(target):
-                stage.rename(target)
+        debug = target / "debug"
+        if debug.is_symlink():
+            return
+        debug.mkdir(parents=True, exist_ok=True)
+        with (layer_lock(debug, fcntl.LOCK_SH | fcntl.LOCK_NB, ".cargo-lock"),
+              layer_lock(debug, fcntl.LOCK_EX | fcntl.LOCK_NB, ".cargo-build-lock")):
+            if marker.exists():
+                return
+            units = json.loads((layer / "units.json").read_text())
+            missing = []
+            for fingerprint, artifacts in units.items():
+                unit = [*(Path(artifact) for artifact in artifacts), Path(fingerprint)]
+                if all(not os.path.lexists(target / path) and not (target / path.parent).is_symlink()
+                       for path in unit):
+                    missing.append(unit)
+            if missing:
+                with tempfile.TemporaryDirectory(prefix=".bilibi-seed-", dir=target.parent) as work:
+                    stage = Path(work)
+                    copy_paths(layer, stage, sorted({path for unit in missing for path in unit}))
+                    for unit in missing:
+                        for path in unit:
+                            destination = target / path
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            (stage / path).rename(destination)
                 os.utime(layer, follow_symlinks=False)
+            marker.touch()
 
 
 def artifact_paths(target, message):
@@ -298,18 +311,17 @@ def artifact_paths(target, message):
         relative = Path(file).relative_to(target)
         if relative.parts[:2] == ("debug", "build") and len(relative.parts) >= 3:
             directory = Path(*relative.parts[:3])
-            yield directory
-            yield Path("debug/.fingerprint") / directory.name
+            yield Path("debug/.fingerprint") / directory.name, {directory}
         elif relative.parts[:2] == ("debug", "deps") and len(relative.parts) == 3:
             if message.get("executable") == file:
                 continue
             match = UNIT_HASH.search(relative.name)
             if not match:
                 raise ValueError("Unsupported Cargo artifact name")
-            yield relative
+            paths = {relative}
             if relative.suffix in {".rlib", ".rmeta", ".so"}:
-                yield relative.with_name(relative.stem.removeprefix("lib") + ".d")
-            yield Path("debug/.fingerprint") / f"{name}-{match[1]}"
+                paths.add(relative.with_name(relative.stem.removeprefix("lib") + ".d"))
+            yield Path("debug/.fingerprint") / f"{name}-{match[1]}", paths
         else:
             raise ValueError("Unsupported Cargo target layout")
 
@@ -322,28 +334,27 @@ def discard_generations(layer):
 
 
 def prune(pool):
-    with layer_lock(pool, fcntl.LOCK_EX, "prune"):
-        keys = [key for key in pool.iterdir() if re.fullmatch(r"[0-9a-f]{64}", key.name)]
-        completed = {}
-        for key in keys:
-            layer = key / "current"
-            with contextlib.suppress(FileNotFoundError):
-                if layer.is_dir():
-                    completed[key] = layer.lstat().st_mtime_ns
-        retained = set(sorted(completed, key=completed.get, reverse=True)[:MAX_GENERATIONS])
-        expired_before = time.time_ns() - RETENTION_SECONDS * 10**9
-        for key in keys:
-            layer = key / "current"
-            with contextlib.suppress(OSError):
-                with layer_lock(key, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"):
-                    with layer_lock(key, fcntl.LOCK_EX | fcntl.LOCK_NB):
-                        if not layer.is_dir():
-                            layer.unlink(missing_ok=True)
-                        else:
-                            last_use = layer.lstat().st_mtime_ns
-                            if last_use <= expired_before or (key not in retained and last_use == completed.get(key)):
-                                layer.unlink()
-                    discard_generations(layer)
+    keys = [key for key in pool.iterdir() if re.fullmatch(r"[0-9a-f]{64}", key.name)]
+    for key in keys:
+        layer = key / "current"
+        with contextlib.suppress(OSError):
+            if not layer.is_dir():
+                layer.unlink(missing_ok=True)
+            discard_generations(layer)
+    expired_before = time.time_ns() - RETENTION_SECONDS * 10**9
+    while True:
+        completed = sorted((layer.lstat().st_mtime_ns, layer)
+                           for key in keys if (layer := key / "current").is_dir())
+        if not completed:
+            return
+        last_use, layer = completed[0]
+        if len(completed) <= MAX_GENERATIONS and last_use > expired_before:
+            return
+        with layer_lock(layer.parent, fcntl.LOCK_EX):
+            if layer.lstat().st_mtime_ns != last_use:
+                continue
+            layer.unlink()
+        discard_generations(layer)
 
 
 def needs_refresh(layer):
@@ -354,11 +365,13 @@ def needs_refresh(layer):
 
 
 def canonical_build(mode, target, jobs):
-    command = ["cargo", mode, "--workspace", "--all-targets", "--locked", "--offline",
+    command = ["cargo", mode, "--workspace", "--all-targets", "--locked", "--offline", "--color=never",
                "--target-dir", str(target), "--message-format=json-render-diagnostics"]
     if jobs is not None:
         command.append(f"--jobs={jobs}")
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+    with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=diagnostics,
+    ) as process:
         messages = []
         for line in process.stdout:
             try:
@@ -370,15 +383,25 @@ def canonical_build(mode, target, jobs):
                 and entry.get("package_id", "").startswith(EXTERNAL)):
                 messages.append(entry)
         if process.wait() != 0:
-            return set()
-    return {path for entry in messages for path in artifact_paths(target, entry)}
+            diagnostics.seek(0)
+            error = diagnostics.read().decode(errors="replace")
+            if (re.search(r"(?m)^\s*(?:error: )?attempting to make an HTTP request, but --offline was specified$", error)
+                    or re.search(r"(?m)^\s*(?:error: )?can't checkout from '.+': you are in the offline mode \(--offline\)$", error)
+                    or ("no matching package named" in error and "using offline mode (--offline)" in error)):
+                return None
+            return {}
+    units = {}
+    for entry in messages:
+        for fingerprint, paths in artifact_paths(target, entry):
+            units.setdefault(fingerprint, set()).update(paths)
+    return units
 
 
 def refresh(root, state, layer, mode, jobs):
     pool = layer.parent.parent
     make_private_directory(pool)
-    make_private_directory(layer.parent)
-    with layer_lock(layer.parent, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"):
+    with layer_lock(pool, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"):
+        make_private_directory(layer.parent)
         if not needs_refresh(layer):
             return
         failed = layer.parent / "failed"
@@ -394,15 +417,21 @@ def refresh(root, state, layer, mode, jobs):
             target.mkdir(mode=0o700)
             if layer.is_dir():
                 copy_paths(layer, target, ["debug"])
-            paths = canonical_build(mode, target, jobs)
-            if not paths:
+            units = canonical_build(mode, target, jobs)
+            if units is None:
+                return
+            if not units:
                 failed.touch()
                 return
             if state_inputs(root, state, environment) != state["inputs"]:
                 return
             if installed_stamp(state["sysroot"]) != state["installed"]:
                 return
+            paths = {path for fingerprint, artifacts in units.items() for path in (fingerprint, *artifacts)}
             copy_paths(target, stage, sorted(paths))
+            (stage / "units.json").write_text(json.dumps({
+                str(fingerprint): sorted(map(str, artifacts)) for fingerprint, artifacts in units.items()
+            }))
             shutil.rmtree(target)
             next_layer = stage / "next"
             next_layer.symlink_to(stage.name)
@@ -414,7 +443,7 @@ def refresh(root, state, layer, mode, jobs):
             return
         finally:
             discard_generations(layer)
-    prune(pool)
+        prune(pool)
 
 
 def background(operation):
@@ -458,12 +487,14 @@ def execute(args):
             cargo(args)
         pool = layer_directory()
         mode = "build" if args[0] == "run" else args[0]
-        layer = pool / digest([state["recipe"], mode]) / "current"
-        if empty_target(target) and layer.is_dir():
+        key = digest([state["recipe"], mode])
+        layer = pool / key / "current"
+        marker = target / "debug" / f".bilibi-seeded-{key}"
+        if not marker.exists() and layer.is_dir():
             with contextlib.suppress(OSError, subprocess.CalledProcessError):
                 make_private_directory(pool)
                 make_private_directory(layer.parent)
-                seed(target, layer)
+                seed(target, layer, marker)
         if needs_refresh(layer):
             def maintain():
                 with contextlib.suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):

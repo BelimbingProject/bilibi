@@ -48,12 +48,26 @@ function inputStamp() {
     const sources = [sourceFiles(root, 'apps'), ...mounted.map(dir => sourceFiles(dir, '.'))];
     if (sources.includes(null)) return null;
     const controls = [
-      '.gitignore', 'scripts/build-assets.sh', 'apps/base/ui/assets/build.cjs',
+      'scripts/build-assets.sh', 'apps/base/ui/assets/build.cjs',
       'apps/base/ui/assets/package.json', 'apps/base/ui/assets/package-lock.json',
       'apps/base/ui/assets/node_modules/.bilibi-package-lock.json',
     ].map(file => path.join(root, file));
+    const files = sources.flat();
+    const directories = new Set([root]);
+    for (const source of [apps, ...mounted, ...files.map(file => path.dirname(file))]) {
+      for (let dir = source; !directories.has(dir); dir = path.dirname(dir)) {
+        directories.add(dir);
+      }
+    }
+    for (const repo of [root, ...mounted]) {
+      const localExclude = execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], {
+        cwd: repo, encoding: 'utf8',
+      }).trimEnd();
+      controls.push(path.resolve(repo, localExclude));
+    }
+    for (const dir of directories) controls.push(path.join(dir, '.ignore'), path.join(dir, '.gitignore'));
     const hash = createHash('sha256').update(process.version).update(JSON.stringify(mounted));
-    for (const file of [...new Set([...sources.flat(), ...controls])].sort()) {
+    for (const file of [...new Set([...files, ...controls])].sort()) {
       if (file !== artifact) hash.update(JSON.stringify([file, fileStamp(file)]));
     }
     return hash.digest('hex');
