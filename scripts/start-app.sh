@@ -226,13 +226,9 @@ if (( ${#opener[@]} )); then
         exec "${opener[@]}" "$APP_ORIGIN/login"
     ) >/dev/null 2>&1 &
 fi
-# The optional local asset build writes ignored app.css (and npm may touch
-# node_modules, Python its __pycache__) under apps/ and scripts/;
-# watching them would make every rebuild trigger the next one, so they are
-# ignored here. .gitignore is not used: it ignores the mounted Domain and
-# Extension checkouts under apps/, whose edits must rebuild too. (cargo-watch
-# only ever read it when .git is a directory, so a git worktree already ran
-# with these ignores alone.)
+# Watch .gitignore because Tailwind uses it to decide which sources to scan.
+# Watch mounted checkouts too, even though Git ignores them. Skip generated
+# files in the watched directories so writing them cannot trigger a rebuild.
 # Keep the app owned by the launcher, outside cargo-watch's rebuild process
 # group. See dev-process.py for child ownership and shutdown handling.
 # Ignore prose, while retaining all Rust, SQL, templates, assets and include files.
