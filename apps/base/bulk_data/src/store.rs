@@ -456,11 +456,11 @@ pub(crate) async fn list(
     Ok((runs, total))
 }
 
-/// The person's completed runs of these record types in this company:
-/// the parents a child import may name. A run an erasure cleaned keeps no
-/// source keys, so it is not offered.
+/// Use one eligibility rule for parent selection, validation and row lookup.
+/// Erased runs no longer supply source keys.
 pub(crate) const ELIGIBLE_PARENT: &str = "p.tenant_id=$1 AND p.started_by=$2 AND p.company_id=$3 AND p.record_type=ANY($4) AND p.state='completed' AND cardinality(p.erased_for)=0";
 
+/// List recent eligible parents for the mapping picker.
 pub(crate) async fn completed(
     client: &impl GenericClient,
     scope: &Scope,

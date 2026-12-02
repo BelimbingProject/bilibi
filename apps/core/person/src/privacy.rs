@@ -32,6 +32,8 @@ const FIELDS: [&str; 5] = ["name", "code", "email", "phone", "custom"];
 /// The kind a kept document is listed under.
 const DOCUMENT_KIND: &str = "core.person document";
 
+/// Shares the Person row lock with writes that attach records to the subject.
+/// On contention, let the erasure job retry without holding other locks.
 pub async fn lock_erasure_subject(
     tx: &MutationTransaction<'_>,
     scope: &Scope,

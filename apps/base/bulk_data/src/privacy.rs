@@ -76,9 +76,9 @@ impl BulkData {
         Ok(())
     }
 
-    /// The record types whose import runs can hold a record of this type's
-    /// data: the type itself, and each type with a field naming it as the
-    /// parent (its file names those records, and its messages quote them).
+    /// Include discovered targets because they call the same create contract.
+    /// Child runs can also name the parent records in their files and quote
+    /// them in their row messages.
     fn erasure_types(&self, record_type: &str) -> Vec<String> {
         let mut types = vec![record_type.to_owned()];
         for registered in self.types.values() {
@@ -101,8 +101,8 @@ impl BulkData {
     /// import runs for clean-up: filters, linked columns and uploaded files
     /// can include the subject without naming their ID. Call inside the
     /// transaction that erases source data, before changing it. `Conflict`
-    /// when an export of the type is still reading: the erasure's job
-    /// retries.
+    /// when an export of the type is still reading or an import holds a run
+    /// lock the erasure needs. The erasure job retries.
     pub async fn erase_exports_in(
         &self,
         tx: &mut MutationTransaction<'_>,
