@@ -1,7 +1,5 @@
 //! Company page read models and audited writes missing from the original slice
-use crate::{
-    organisation, CompanyFieldValues, CompanyService, CreateOutcome, Edit, NewCompany, UPDATE,
-};
+use crate::{organisation, CompanyFieldValues, CompanyService, CreateOutcome, NewCompany, UPDATE};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
 use bilibi_tenancy::Scope;
@@ -44,93 +42,151 @@ impl CompanyService {
         }
         Ok(result)
     }
+}
 
-    pub async fn save_fact(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        credential: &str,
-        edit: &Edit,
-    ) -> std::result::Result<(), crate::WriteError> {
-        if !["legal_entity_type_id", "metadata", "scope_activities"].contains(&edit.field.as_str())
-        {
-            return self.save(db, credential, edit).await.map_err(Into::into);
+pub(crate) const DETAIL_FIELDS: [&str; 4] = [
+    "legal_entity_type_id",
+    "metadata",
+    "scope_activities",
+    "business_activities",
+];
+
+pub(crate) fn detail_value(
+    field: &str,
+    value: &Value,
+) -> std::result::Result<Value, crate::FieldError> {
+    let field_key = match field {
+        "legal_entity_type_id" => "legal_entity_type_id",
+        "metadata" => "metadata",
+        "scope_activities" => "scope_activities",
+        "business_activities" => "business_activities",
+        _ => "fields",
+    };
+    let valid = match field {
+        "legal_entity_type_id" => value.is_null() || value.as_i64().is_some_and(|id| id > 0),
+        "metadata" => value.is_null() || value.is_object(),
+        "scope_activities" => value.is_null() || value.is_object(),
+        "business_activities" => {
+            value.is_null()
+                || value.as_array().is_some_and(|activities| {
+                    activities.iter().all(|activity| {
+                        activity.as_str().is_some_and(|activity| {
+                            !activity.trim().is_empty() && activity.chars().count() <= 255
+                        })
+                    })
+                })
         }
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(&mut *client, scope.mutation_context("company.update"))
-            .await?;
-        organisation::authorize_target(tx.sql(), scope, edit.id, UPDATE).await?;
-        organisation::require_writable(tx.sql(), scope, edit.id, true)
-            .await
-            .map_err(|e| match e {
-                crate::WriteError::Access(e) => e,
-                _ => Error::Forbidden,
-            })?;
-        let row = tx
-            .sql()
-            .query_one(
-                "SELECT version FROM companies WHERE tenant_id=$1 AND id=$2",
-                &[&scope.tenant(), &edit.id],
-            )
-            .await?;
-        if row.get::<_, i64>(0) != edit.version {
-            return Err(Error::Conflict.into());
-        }
-        let value = if ["metadata", "scope_activities"].contains(&edit.field.as_str()) {
-            if edit.value.trim().is_empty() {
-                Value::Null
-            } else {
-                let value: Value = serde_json::from_str(&edit.value).map_err(|_| Error::Invalid)?;
-                if !(value.is_object()
-                    || (edit.field == "scope_activities"
-                        && value
-                            .as_array()
-                            .is_some_and(|a| a.iter().all(Value::is_string))))
-                {
-                    return Err(Error::Invalid.into());
+        _ => false,
+    };
+    if valid {
+        Ok(value.clone())
+    } else {
+        Err(crate::FieldError::new(
+            field_key,
+            match field {
+                "legal_entity_type_id" => "must be a positive Legal Entity Type ID or null",
+                "metadata" => "must be an object or null",
+                "scope_activities" => "must be an object or null",
+                "business_activities" => {
+                    "must be an array of activities up to 255 characters, or null"
                 }
-                value
-            }
-        } else {
-            let id: Option<i64> = if edit.value.is_empty() {
-                None
-            } else {
-                Some(edit.value.parse().map_err(|_| Error::Invalid)?)
-            };
-            if let Some(id) = id {
-                if id <= 0 {
-                    return Err(Error::Invalid.into());
-                }
-                if tx
-                    .sql()
-                    .query_opt(
-                        "SELECT id FROM company_legal_entity_types WHERE id=$1",
-                        &[&id],
-                    )
-                    .await?
-                    .is_none()
-                {
-                    return Err(Error::Invalid.into());
-                }
-            }
-            json!(id)
-        };
-        let field = edit.field.clone();
-        let tenant = scope.tenant();
-        let id = edit.id;
-        tx.mutate(move |sql| Box::pin(async move {
-            let old: Value = sql.query_one(&format!("SELECT to_jsonb({field}) FROM companies WHERE tenant_id=$1 AND id=$2"), &[&tenant,&id]).await?.get::<_,Option<Value>>(0).unwrap_or(Value::Null);
-            if field == "legal_entity_type_id" {
-                sql.execute(&format!("UPDATE companies SET {field}=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2"), &[&tenant,&id,&value.as_i64()]).await?;
-            } else {
-                sql.execute(&format!("UPDATE companies SET {field}=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2"), &[&tenant,&id,&Some(value.clone()).filter(|v| !v.is_null())]).await?;
-            }
-            Ok(((),vec![Change {kind:"company".into(),id,old:json!({&field:old}),new:json!({&field:value})}]))
-        })).await?;
-        tx.commit().await.map_err(Into::into)
+                _ => "is not a Company detail field",
+            },
+        ))
     }
+}
+
+/// The owner mutation for the Company's structured and reference details.
+pub(crate) async fn save_detail_in(
+    tx: &mut bilibi_database::MutationTransaction<'_>,
+    scope: &Scope,
+    id: i64,
+    version: i64,
+    field: &str,
+    value: Value,
+) -> std::result::Result<i64, crate::WriteError> {
+    let value =
+        detail_value(field, &value).map_err(|error| crate::WriteError::Invalid(vec![error]))?;
+    let field = if field == "business_activities" {
+        "scope_activities"
+    } else {
+        field
+    };
+    organisation::authorize_target(tx.sql(), scope, id, UPDATE).await?;
+    organisation::require_writable(tx.sql(), scope, id, true).await?;
+    let row = tx
+        .sql()
+        .query_one(
+            "SELECT version,legal_entity_type_id,metadata,scope_activities FROM companies WHERE tenant_id=$1 AND id=$2",
+            &[&scope.tenant(), &id],
+        )
+        .await?;
+    if row.get::<_, i64>(0) != version {
+        return Err(Error::Conflict.into());
+    }
+    if let Some(type_id) = value.as_i64().filter(|_| field == "legal_entity_type_id") {
+        if tx
+            .sql()
+            .query_opt(
+                "SELECT id FROM company_legal_entity_types WHERE id=$1",
+                &[&type_id],
+            )
+            .await?
+            .is_none()
+        {
+            return Err(crate::WriteError::Invalid(vec![crate::FieldError::new(
+                "legal_entity_type_id",
+                "does not name a Legal Entity Type",
+            )]));
+        }
+    }
+    let old = match field {
+        "legal_entity_type_id" => json!(row.get::<_, Option<i64>>(1)),
+        "metadata" => row.get::<_, Option<Value>>(2).unwrap_or(Value::Null),
+        "scope_activities" => row.get::<_, Option<Value>>(3).unwrap_or(Value::Null),
+        _ => return Err(Error::Invalid.into()),
+    };
+    let tenant = scope.tenant();
+    let field = field.to_owned();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            match field.as_str() {
+                "legal_entity_type_id" => {
+                    sql.execute(
+                        "UPDATE companies SET legal_entity_type_id=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+                        &[&tenant, &id, &value.as_i64()],
+                    )
+                    .await?;
+                }
+                "metadata" => {
+                    sql.execute(
+                        "UPDATE companies SET metadata=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+                        &[&tenant, &id, &Some(value.clone()).filter(|value| !value.is_null())],
+                    )
+                    .await?;
+                }
+                "scope_activities" => {
+                    sql.execute(
+                        "UPDATE companies SET scope_activities=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+                        &[&tenant, &id, &Some(value.clone()).filter(|value| !value.is_null())],
+                    )
+                    .await?;
+                }
+                _ => return Err(Error::Invalid),
+            }
+            Ok((
+                (),
+                vec![Change {
+                    kind: "company".into(),
+                    id,
+                    old: json!({&field:old}),
+                    new: json!({&field:value}),
+                }],
+            ))
+        })
+    })
+    .await?;
+    Ok(version + 1)
 }
 
 /// The one owner write for changing or clearing a company's parent.

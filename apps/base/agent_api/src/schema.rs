@@ -83,11 +83,11 @@ fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String
         .and_then(Value::as_str)
         .ok_or("schema needs type")?;
     let keywords: &[&str] = match kind {
-        "object" => &["properties", "required", "additionalProperties"],
+        "object" => &["properties", "required", "additionalProperties", "nullable"],
         "string" => &["enum", "maxLength", "format", "nullable"],
         "integer" | "number" => &["enum", "minimum", "maximum", "nullable"],
         "boolean" => &["nullable"],
-        "array" => &["items"],
+        "array" => &["items", "nullable"],
         _ => return Err(format!("unknown schema type {kind}")),
     };
     if let Some(reference) = node.get("x-bilibi-field") {
