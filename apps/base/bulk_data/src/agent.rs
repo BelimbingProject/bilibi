@@ -170,14 +170,21 @@ impl ReadHandler for Read {
                 Self::Get => {
                     let run = bulk.run(client, scope, id(input, "run_id")?).await?;
                     let mut answer = run.json(bulk.label(&run.record_type));
-                    let fitting = bulk
+                    let (fitting, parents) = match bulk
                         .mappings(client, scope, &run.record_type, Some(&run.header))
-                        .await?;
+                        .await
+                    {
+                        Ok(mappings) => (
+                            mappings,
+                            bulk.parents(client, scope, &run.record_type).await?,
+                        ),
+                        Err(Error::Forbidden | Error::NotFound) => Default::default(),
+                        Err(error) => return Err(error.into()),
+                    };
                     answer["saved_mappings"] = json!(fitting
                         .iter()
                         .map(|saved| json!({"mapping_id": saved.id, "name": saved.name}))
                         .collect::<Vec<_>>());
-                    let parents = bulk.parents(client, scope, &run.record_type).await?;
                     answer["parent_imports"] = json!(parents.iter().map(|(field, runs)| json!({"field": field, "runs": runs.iter().map(|run| json!({"run_id": run.id, "file_name": run.file_name, "finished_at": run.finished_at.map(|at| at.to_string())})).collect::<Vec<_>>()})).collect::<Vec<_>>());
                     Output::Data(Data::Json(answer))
                 }

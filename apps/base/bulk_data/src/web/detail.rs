@@ -569,15 +569,23 @@ impl Detail {
             .await?
             .contains(CREATE);
         self.saved.clear();
+        self.parents.clear();
         if info.is_some() && run.state.open() && !run.erased {
-            self.saved = pages
+            match pages
                 .bulk
                 .mappings(client, scope, &run.record_type, Some(&run.header))
-                .await?
-                .into_iter()
-                .map(|saved| (saved.name, saved.id.to_string()))
-                .collect();
-            self.parents = pages.bulk.parents(client, scope, &run.record_type).await?;
+                .await
+            {
+                Ok(mappings) => {
+                    self.saved = mappings
+                        .into_iter()
+                        .map(|saved| (saved.name, saved.id.to_string()))
+                        .collect();
+                    self.parents = pages.bulk.parents(client, scope, &run.record_type).await?;
+                }
+                Err(Error::Forbidden | Error::NotFound) => {}
+                Err(error) => return Err(error),
+            }
         }
         let display = pages.display(client, scope).await?;
         let undo = pages.bulk.undo_availability(client, scope, &run).await?;

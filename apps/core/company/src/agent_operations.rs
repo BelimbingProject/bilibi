@@ -385,7 +385,11 @@ impl WriteHandler for Create {
                 let sql = client
                     .transaction()
                     .ok_or(bilibi_database::Error::Internal)?;
-                organisation::check_create_parent(sql, scope, company.parent_id, false).await?;
+                if let Some(error) =
+                    organisation::check_create_parent(sql, scope, company.parent_id, false).await?
+                {
+                    return Err(invalid(vec![error]));
+                }
                 let errors = crate::duplicates::check_create(client, scope, &new).await?;
                 if !errors.is_empty() {
                     return Err(invalid(errors));

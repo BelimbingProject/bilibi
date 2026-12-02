@@ -53,29 +53,17 @@ pub(super) async fn walk(admin: &Person<'_>, db: &mut Db, sql: &Client) -> Resul
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'products.manage',true)",
         &[&tenant, &user],
     ).await?;
-    sql.execute(
-        "INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT tenant_id,id,'products','category' FROM roles WHERE tenant_id=$1 AND code='manager'",
-        &[&tenant],
-    ).await?;
-    let types = admin.read(db, TYPES, json!({})).await?;
-    let fields = product(&types)
-        .and_then(|entry| entry["fields"].as_array())
-        .ok_or("the permitted product import was not discovered")?;
-    if fields.iter().any(|field| field["name"] == "category") {
-        return Err("the restricted category was offered".into());
+    if product(&admin.read(db, TYPES, json!({})).await?).is_none() {
+        return Err("the permitted Product import was not discovered".into());
     }
     let id = admin.upload(db, PRODUCT, "products.csv", bytes).await?;
-    let mut mapping = json!({"fields": [
+    let mapping = json!({"fields": [
         {"field": "code", "column": "Code"},
         {"field": "name", "column": "Name"},
         {"field": "kind", "column": "Kind"},
         {"field": "base_unit", "column": "Unit"},
         {"field": "category", "column": "Category"}
     ]});
-    if admin.pass(db, PREVIEW, id, &mapping).await.is_ok() {
-        return Err("the import accepted a restricted mapping".into());
-    }
-    mapping["fields"].as_array_mut().unwrap().pop();
     check_repeated_code(admin, db, id, &mapping).await?;
     let before = sql
         .query_opt(
@@ -88,7 +76,7 @@ pub(super) async fn walk(admin: &Person<'_>, db: &mut Db, sql: &Client) -> Resul
     }
     let run = admin.pass(db, START, id, &mapping).await?;
     let observed = sql.query_one(
-        "SELECT EXISTS(SELECT 1 FROM core_products WHERE tenant_id=$1 AND code='BULK-WALK' AND name='Imported Widget' AND category IS NULL), EXISTS(SELECT 1 FROM base_audit_mutations WHERE tenant_id=$1 AND trace_id=$2 AND auditable_type='product' AND actor_id=$3)",
+        "SELECT EXISTS(SELECT 1 FROM core_products WHERE tenant_id=$1 AND code='BULK-WALK' AND name='Imported Widget' AND category='Physical'), EXISTS(SELECT 1 FROM base_audit_mutations WHERE tenant_id=$1 AND trace_id=$2 AND auditable_type='product' AND actor_id=$3)",
         &[&tenant, &run.trace_id, &user],
     ).await?;
     if run.run.create != 1
@@ -134,5 +122,87 @@ pub(super) async fn walk(admin: &Person<'_>, db: &mut Db, sql: &Client) -> Resul
         );
     }
     println!("Discovered CSV imports refused repeated codes for Products and Companies during both check and import.");
+    Ok(())
+}
+
+pub(super) async fn queue_restricted_company(
+    manager: &Person<'_>,
+    administrator: &bilibi_tenancy::Scope,
+    db: &mut Db,
+    sql: &Client,
+) -> Result<i64, Failure> {
+    let id = manager
+        .upload(
+            db,
+            COMPANY,
+            "company-restricted-after-approval.csv",
+            b"Code,Name,Tax ID\r\nBULK-RESTRICTED,Restricted Company,TAX-WALK\r\n",
+        )
+        .await?;
+    let version = manager.run(db, id).await.version;
+    manager
+        .write(
+            db,
+            START,
+            json!({"run_id": id, "version": version, "mapping": {"fields": [
+                {"field": "code", "column": "Code"},
+                {"field": "name", "column": "Name"},
+                {"field": "tax_id", "column": "Tax ID"}
+            ]}}),
+        )
+        .await?;
+    let role: i64 = sql
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND code='manager'",
+            &[&manager.scope.tenant()],
+        )
+        .await?
+        .get(0);
+    let restrictions = manager
+        .browser
+        .app
+        .services
+        .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?;
+    restrictions
+        .put(db, administrator, "companies", "tax_id", &[role])
+        .await?;
+    Ok(id)
+}
+
+pub(super) async fn check_restricted_company(
+    manager: &Person<'_>,
+    db: &mut Db,
+    sql: &Client,
+    id: i64,
+) -> Result<(), Failure> {
+    let run = manager.settle(db, id).await;
+    let rows = manager
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id": id, "pass": "run", "outcome": "error"}),
+        )
+        .await?;
+    let exists = sql
+        .query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code='BULK-RESTRICTED'",
+            &[&manager.scope.tenant()],
+        )
+        .await?
+        .is_some();
+    if run.state != bilibi_bulk_data::RunState::Completed
+        || run.run.error != 1
+        || exists
+        || !rows[0]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("tax_id:"))
+    {
+        return Err(
+            "The queued Company row should be refused after Tax ID becomes restricted.".into(),
+        );
+    }
+    println!(
+        "Company import refused a Tax ID restricted after approval without creating the company."
+    );
     Ok(())
 }

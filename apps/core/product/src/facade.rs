@@ -217,13 +217,6 @@ impl Products {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        if after.category.is_some()
-            && bilibi_authz::restrictions_for(client, scope, "products")
-                .await?
-                .contains("category")
-        {
-            return Ok(Err(invalid("category", "You cannot change this field.")));
-        }
         let mut errors = FieldErrors::new();
         for (field, value, max, required) in [
             ("code", after.code.as_str(), 64, false),
@@ -321,13 +314,6 @@ impl Products {
         let Some(fields) = patch.as_object() else {
             return Ok(Err(invalid("patch", "Use an object of product fields.")));
         };
-        if fields.contains_key("category")
-            && bilibi_authz::restrictions_for(client, scope, "products")
-                .await?
-                .contains("category")
-        {
-            return Ok(Err(invalid("category", "You cannot change this field.")));
-        }
         for (field, value) in fields {
             let text = value.as_str().unwrap_or("").trim();
             match field.as_str() {

@@ -189,6 +189,32 @@ impl Handler for Companies {
             if ids.is_empty() {
                 return Ok(erased);
             }
+            let found: Vec<i64> = tx
+                .sql()
+                .query(
+                    "SELECT id FROM companies WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id",
+                    &[&tenant, &ids],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            let held = holds.records(tx.sql(), grant, KIND, &found).await?;
+            let mut unheld = Vec::new();
+            for id in found {
+                if let Some(hold) = held.get(&id) {
+                    erased.kept.push(Kept::held(KIND, id, *hold));
+                } else {
+                    unheld.push(id);
+                }
+            }
+            if unheld.is_empty() {
+                return Ok(erased);
+            }
+            BULK.get()
+                .ok_or(Error::Internal)?
+                .erase_exports_in(tx, scope, grant, COMPANY_IMPORT)
+                .await?;
             let (emails, phones) = subject.patterns();
             let rows = tx
                 .sql()
@@ -196,29 +222,24 @@ impl Handler for Companies {
                     &format!(
                         "SELECT c.id,coalesce(t.code='sole_proprietorship',false),c.version,to_jsonb(c)-'id'-'legal_entity_type_id'-'version'-'phone_digits', \
                          {EMAIL_MATCH},{PHONE_MATCH} \
-                         FROM (SELECT id,legal_entity_type_id,version,phone_digits,{} FROM companies WHERE tenant_id=$1 AND id=ANY($4) ORDER BY id FOR UPDATE) c \
+                         FROM (SELECT id,legal_entity_type_id,version,phone_digits,{} FROM companies WHERE tenant_id=$1 AND id=ANY($4) ORDER BY id FOR UPDATE NOWAIT) c \
                          LEFT JOIN company_legal_entity_types t ON t.id=c.legal_entity_type_id ORDER BY c.id",
                         FIELDS.join(",")
                     ),
-                    &[&tenant, &emails, &phones, &ids],
+                    &[&tenant, &emails, &phones, &unheld],
                 )
-                .await?;
-            let found: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
-            let held = holds.records(tx.sql(), grant, KIND, &found).await?;
-            let person_hold = holds.person_hold(tx.sql(), grant).await?;
+                .await
+                .map_err(|error| {
+                    let error = Error::from(error);
+                    if error.is_retryable_lock_contention() {
+                        Error::Conflict
+                    } else {
+                        error
+                    }
+                })?;
             let mut count = 0;
             for row in rows {
                 let (id, sole, version): (i64, bool, i64) = (row.get(0), row.get(1), row.get(2));
-                if let Some(hold) = person_hold.or_else(|| held.get(&id).copied()) {
-                    erased.kept.push(Kept::held(KIND, id, hold));
-                    continue;
-                }
-                if count == 0 {
-                    BULK.get()
-                        .ok_or(Error::Internal)?
-                        .erase_exports_in(tx, scope, grant, COMPANY_IMPORT)
-                        .await?;
-                }
                 let stored: Value = row.get(3);
                 let (email, phone): (bool, bool) = (row.get(4), row.get(5));
                 let erased_code = format!("erased_{id}");

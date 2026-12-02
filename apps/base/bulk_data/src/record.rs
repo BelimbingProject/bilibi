@@ -203,10 +203,7 @@ impl Registered {
     ) -> bilibi_database::Result<()> {
         let import = self.import()?;
         bilibi_authz::authorize_key(client, scope, import.capability).await?;
-        if let Some(capability) = self
-            .create_capability
-            .filter(|key| *key != import.capability)
-        {
+        if let Some(capability) = self.create_capability {
             bilibi_authz::authorize_key(client, scope, capability).await?;
         }
         Ok(())
@@ -442,7 +439,8 @@ pub(crate) fn register(
         if let Some(import) = &record.import {
             let create = writable(import.create)?;
             own(create, "create contract")?;
-            create_capability = Some(create.definition.capability);
+            create_capability = (create.definition.capability != import.capability)
+                .then_some(create.definition.capability);
             let create_properties = properties(&create.input).ok_or_else(|| {
                 invalid(
                     entry,

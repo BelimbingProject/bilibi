@@ -81,7 +81,7 @@ pub(super) fn register(
                     export: None,
                     bulk_update: None,
                 },
-                create_capability: Some(contract.capability),
+                create_capability: None,
                 created_id: Some(created.id_pointer),
                 fields,
                 custom: None,

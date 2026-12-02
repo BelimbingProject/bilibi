@@ -360,7 +360,7 @@ impl BulkData {
             if import.is_some_and(|import| held.contains(import.capability))
                 && registered
                     .create_capability
-                    .is_some_and(|key| held.contains(key))
+                    .is_none_or(|key| held.contains(key))
             {
                 types.push(self.info(client, scope, registered).await?);
             }
@@ -490,6 +490,7 @@ impl BulkData {
             .await;
         let artifact = match stored {
             Ok(metadata) => metadata.id,
+            Err(bilibi_artifacts::Error::NotFound) => return Err(Error::NotFound),
             Err(bilibi_artifacts::Error::Invalid) => return Ok(Err(
                 "The file is larger than private documents may be. Split it into smaller files."
                     .into(),
@@ -518,7 +519,7 @@ impl BulkData {
             .await?;
         tx.mutate(move |sql| {
             Box::pin(async move {
-                let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET source_artifact=$3,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL RETURNING {}", store::COLUMNS), &[&tenant, &id, &artifact]).await?;
+                let row = sql.query_opt(&format!("UPDATE base_bulk_data_runs SET source_artifact=$3,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL AND cardinality(erased_for)=0 RETURNING {}", store::COLUMNS), &[&tenant, &id, &artifact]).await?.ok_or(Error::NotFound)?;
                 let run = Run::from_row(&row)?;
                 Ok(((), vec![Change { kind: "base/bulk_data.run".into(), id, old: Value::Null, new: json!({"source": "stored", "version": run.version}) }]))
             })

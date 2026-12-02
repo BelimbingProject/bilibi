@@ -241,7 +241,6 @@ async fn main() -> Result<(), Failure> {
         .ok_or("the manager has no current workplace")?
         .get();
     println!("the manager files under workplace {company}");
-    let (mut stop, mut worker) = start(&pool, &app, 30)?;
     let sql = bilibi_walkthrough_fixture::checking().await?;
     // An unseeded database names no private document folder: keep the
     // uploads under this directory, as a local checkout's seed would.
@@ -252,6 +251,19 @@ async fn main() -> Result<(), Failure> {
         .create(&root)?;
     sql.execute("INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('artifacts.storage_root',0,'global',0,$1,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO NOTHING", &[&json!(root)]).await?;
 
+    let login = app
+        .user
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let administrator = app.security.guard(db, &login.token).await?;
+    let restricted =
+        discovered_import::queue_restricted_company(&admin, &administrator, db, &sql).await?;
+    let (mut stop, mut worker) = start(&pool, &app, 30)?;
+    discovered_import::check_restricted_company(&admin, db, &sql, restricted).await?;
     discovered_import::walk(&admin, db, &sql).await?;
 
     println!("\n== record types the manager may import");

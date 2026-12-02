@@ -14,6 +14,8 @@ Products appear in **Admin › Imports** for people who can create products. The
 - The operation key identifies the discovered import in saved mappings and runs. An explicit `RecordType.import` takes precedence for the same operation and adds options such as duplicate matching, lookups and Undo.
 - The Imports page and `base.bulk_data.types` show targets using the person's current grants. Upload and start check access again. Each written row uses the existing job caller for the owner's preview, commit and audit.
 
+A CSV check catches repeated codes supplied in the file for Products and Companies. It checks rows against records already saved in Bilibi. During import, a row can also be affected by a record created earlier in the file, such as a company with the same registration number or a product that receives a code automatically.
+
 ## Opting a record type in
 
 To configure import options, export or bulk update, declare a dependency on `base/bulk_data` and contribute one `RecordType` per type. The id `<module>.<name>` is the stable key in runs and saved mappings.

@@ -149,10 +149,12 @@ impl Owner for RunFiles {
             };
             authorize_proof(client, scope, capability).await?;
             let id = id.map_err(|_| Error::NotFound)?;
+            let live = operation == Operation::Read
+                || (reference.kind == SOURCE && operation == Operation::Create);
             client
                 .query_opt(
                     &format!("SELECT 1 FROM {table} WHERE tenant_id=$1 AND id=$2 AND started_by=$3 AND company_id=$4{}",
-                        if operation == Operation::Read { " AND cardinality(erased_for)=0" } else { "" }),
+                        if live { " AND cardinality(erased_for)=0" } else { "" }),
                     &[&scope.tenant(), &id, &scope.user(), &company.get()],
                 )
                 .await?

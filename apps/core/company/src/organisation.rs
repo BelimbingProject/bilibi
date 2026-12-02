@@ -629,7 +629,9 @@ pub async fn create_with_fields(
     if trimmed(&new.code).is_none() {
         company.code = available_code(tx.sql(), tenant, &company.name).await?;
     }
-    check_create_parent(tx.sql(), scope, company.parent_id, true).await?;
+    if let Some(error) = check_create_parent(tx.sql(), scope, company.parent_id, true).await? {
+        return Ok(CreateOutcome::Refused(vec![error]));
+    }
     tx.sql().execute("SELECT pg_advisory_xact_lock(hashtextextended('company-name-' || $1::text || ':' || lower(btrim($2)), 0))", &[&tenant.to_string(), &company.name]).await?;
     lock_code(tx.sql(), tenant, &company.code).await?;
     let mut errors = check_references(tx.sql(), tenant, &company, None).await?;
@@ -671,17 +673,21 @@ pub(crate) async fn check_create_parent(
     scope: &Scope,
     parent: Option<i64>,
     lock: bool,
-) -> Result<()> {
-    if let Some(parent) = parent {
-        authorize_target(client, scope, parent, CREATE).await?;
-        require_writable(client, scope, parent, lock)
-            .await
-            .map_err(|error| match error {
-                WriteError::Access(error) => error,
-                _ => Error::Forbidden,
-            })?;
+) -> Result<Option<FieldError>> {
+    let Some(parent) = parent else {
+        return Ok(None);
+    };
+    authorize_target(client, scope, parent, CREATE).await?;
+    match require_writable(client, scope, parent, lock).await {
+        Ok(_) => Ok(None),
+        Err(WriteError::Archived) => Ok(Some(FieldError::new(
+            "parent_id",
+            "The parent company is archived.",
+        ))),
+        Err(WriteError::NotFound) => Err(Error::NotFound),
+        Err(WriteError::Access(error)) => Err(error),
+        Err(_) => Err(Error::Internal),
     }
-    Ok(())
 }
 
 /// A reviewed create's normalized company and duplicate suggestions. Preview
