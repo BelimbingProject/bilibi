@@ -55,7 +55,15 @@ try {
     fs.mkdirSync(path.dirname(artifact), { recursive: true });
     // Leave identical bytes untouched, avoiding unnecessary Rust rebuilds.
     if (!fs.existsSync(artifact) || !compiled.equals(fs.readFileSync(artifact))) {
-      fs.writeFileSync(artifact, compiled);
+      // Rust may be reading the previous stylesheet in another process.
+      const staging = fs.mkdtempSync(path.join(path.dirname(artifact), '.bilibi-css-'));
+      try {
+        const next = path.join(staging, 'app.css');
+        fs.writeFileSync(next, compiled);
+        fs.renameSync(next, artifact);
+      } finally {
+        fs.rmSync(staging, { recursive: true, force: true });
+      }
     }
   }
 } finally {

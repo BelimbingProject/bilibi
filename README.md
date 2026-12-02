@@ -207,6 +207,12 @@ Rules for manual mounting, private repositories and unmounting: [`apps/domains/A
 
 ## Checks
 
+Use `./bilibi cargo build -p bilibi-web` to build the Platform without starting it. This command prepares the same stylesheet as `./bilibi start`. Use `./bilibi cargo clippy` for checks and the walkthrough runner for runtime tests.
+
+On a local Linux filesystem that supports copy-on-write, a fresh target can start from third-party files compiled in another checkout on the same machine. Bilibi crates and executables are built in each checkout's own target. Cargo checks the files and builds any dependencies it still needs.
+
+You can find the shared files under `~/.cache/bilibi`, or under `$XDG_CACHE_HOME/bilibi` if you set that variable. The first full build or workspace check saves the files for that Cargo configuration. A matching build refreshes them after 24 hours and removes generations that are seven days old. Set `BILIBI_DEPENDENCY_LAYER=off` to compile without the shared files.
+
 The Platform's default Cargo development profile keeps file and line numbers in backtraces. When you need full debug symbols, run `CARGO_PROFILE_DEV_DEBUG=2 ./bilibi cargo build -p bilibi-web`.
 
 Bilibi has no unit tests. Run the Platform checks from the clone's root.
