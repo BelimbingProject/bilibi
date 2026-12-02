@@ -88,9 +88,9 @@ impl Vocabulary {
     }
 
     /// Staff never opens a page under Administration: no Staff capability may
-    /// be one an Administration menu item, the page it links or a page below
-    /// that page's path asks for. Each module adds its own keys to Staff, so
-    /// this is the one place that keeps the whole role out of Administration.
+    /// be one an Administration menu item, the page it links, a page below
+    /// that page's path or a setting's `manage_capability` asks for. Each
+    /// module adds its own keys to Staff, so this keeps Staff out of Administration.
     pub(crate) fn validate_staff(
         &self,
         catalog: &bilibi_module_registry::Catalog,

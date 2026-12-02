@@ -1,7 +1,7 @@
 //! Company-setting operation contracts (`base.settings_editor.company.*`).
 //!
 //! Platform operators with `base.settings.global.manage` and `base.settings.company.manage`
-//! can list, set and restore any company-scoped editable setting allowed by its
+//! can list, set and restore any non-image company-scoped editable setting allowed by its
 //! `editor.capability`. Staff without `base.settings.global.manage` can list, set
 //! and restore only settings whose owning module declared `.manage_capability(...)`
 //! and where Core Company's `authorize_work_target` (`PartyProofs::work_target`)
