@@ -96,10 +96,38 @@ pub async fn lock_work_context_and_target(
     }
     companies.sort_unstable();
     companies.dedup();
+    lock_company_rows(tx, scope, &companies).await
+}
+
+pub(super) async fn lock_company_rows(
+    tx: &Transaction<'_>,
+    scope: &Scope,
+    companies: &[i64],
+) -> Result<()> {
     tx.query(
         "SELECT id FROM companies WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id FOR NO KEY UPDATE",
         &[&scope.tenant(), &companies],
     )
     .await?;
+    Ok(())
+}
+
+pub async fn hold_company_for_dispatch(tx: &Transaction<'_>, scope: &Scope, id: i64) -> Result<()> {
+    dispatch_lock(tx, scope, id, true).await
+}
+
+pub(super) async fn dispatch_lock(
+    tx: &Transaction<'_>,
+    scope: &Scope,
+    id: i64,
+    shared: bool,
+) -> Result<()> {
+    let key = format!("company-dispatch:{}:{id}", scope.tenant());
+    let sql = if shared {
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    } else {
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+    };
+    tx.query_one(sql, &[&key]).await?;
     Ok(())
 }

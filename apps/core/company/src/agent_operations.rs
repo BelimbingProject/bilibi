@@ -15,6 +15,7 @@
 //! arrives as `{"restricted": true}`.
 use crate::{
     contributions::{CREATE, LIST, UPDATE, VIEW},
+    lifecycle,
     organisation::{self, NewCompany, SearchQuery, INITIAL_STATUSES, STATUSES},
     FieldError,
 };
@@ -381,6 +382,9 @@ impl WriteHandler for Create {
                 .await?
                 .map_err(invalid)?;
             let company = preview.company;
+            if let Some(parent) = company.parent_id {
+                reserve_writable_company(client, parent, "parent_id")?;
+            }
             if scope.channel() == Channel::Job {
                 let errors =
                     crate::duplicates::check_create(client, scope, &new, Some(&preview.matches))
@@ -468,6 +472,51 @@ impl WriteHandler for Create {
             }
         })
     }
+}
+
+const EDITED: &str = "core.company.edited";
+const TRANSITIONED: &str = "core.company.transitioned";
+const ARCHIVED: &str = "core.company.archived";
+
+fn revision_conflict() -> bilibi_agent_api::Error {
+    bilibi_agent_api::invalid(
+        "version",
+        "an earlier operation changes this company's version",
+    )
+}
+
+pub(super) fn reserve_company_row(client: &dyn OperationClient, id: i64) {
+    client.reserve_plan_row("core/company", id, |tx, scope, id| {
+        Box::pin(async move { Ok(crate::eligibility::lock_company_rows(tx, scope, &[id]).await?) })
+    });
+}
+
+pub(super) fn preview_company_archived(client: &dyn OperationClient, id: i64) -> bool {
+    client.preview_value_reserved(ARCHIVED, &id.to_string())
+}
+
+pub fn preview_writable_company(
+    client: &dyn OperationClient,
+    id: i64,
+    field: &str,
+) -> bilibi_agent_api::Result<()> {
+    if preview_company_archived(client, id) {
+        return Err(bilibi_agent_api::invalid(
+            field,
+            "an earlier operation archives this company",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn reserve_writable_company(
+    client: &dyn OperationClient,
+    id: i64,
+    field: &str,
+) -> bilibi_agent_api::Result<()> {
+    preview_writable_company(client, id, field)?;
+    reserve_company_row(client, id);
+    Ok(())
 }
 
 struct Update;
@@ -581,6 +630,19 @@ impl WriteHandler for Update {
                     "to": to,
                 })
             }));
+            let advances_version = !facts.is_empty()
+                || fields
+                    .keys()
+                    .any(|field| field != crate::field_contributions::CUSTOM)
+                || !crate::field_contributions::custom_patch(&fields).is_empty();
+            let id = company_id.to_string();
+            if client.preview_value_reserved(TRANSITIONED, &id) {
+                return Err(revision_conflict());
+            }
+            if advances_version {
+                client.reserve_preview_value(EDITED, &id);
+            }
+            reserve_writable_company(client, company_id, "company_id")?;
             Ok(json!({
                 "summary": "Update Company fields",
                 "company_id": company_id,
@@ -651,6 +713,135 @@ impl WriteHandler for Update {
             })
             .into())
         })
+    }
+}
+
+struct Lifecycle;
+impl WriteHandler for Lifecycle {
+    fn owner(&self) -> &'static str {
+        "core/company"
+    }
+    fn requires_work_company(&self) -> bool {
+        false
+    }
+    fn uses_selected_work_company(&self) -> bool {
+        true
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (company_id, version, operation, reason) = parse_lifecycle(input)?;
+            let reason = lifecycle::normalize_reason(reason).map_err(lifecycle_error)?;
+            let before = lifecycle::preview(
+                client.sql_client().await?,
+                scope,
+                company_id,
+                operation,
+                Some(version),
+            )
+            .await
+            .map_err(lifecycle_error)?;
+            let id = company_id.to_string();
+            if client.preview_value_reserved(EDITED, &id)
+                || !client.reserve_preview_value(TRANSITIONED, &id)
+            {
+                return Err(revision_conflict());
+            }
+            if operation == lifecycle::Operation::Archive {
+                client.reserve_preview_value(ARCHIVED, &id);
+            }
+            reserve_company_row(client, company_id);
+            Ok(json!({
+                "summary": "Change company status",
+                "company_id": company_id,
+                "company": before.name,
+                "changes": [{"field":"status","from":before.status,"to":operation.destination()}],
+                "reason": reason,
+            })
+            .into())
+        })
+    }
+    fn lock_before_plan<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async move {
+            let (id, _, operation, _) = parse_lifecycle(input)?;
+            lifecycle::lock_transition(tx, scope, id, operation).await?;
+            Ok(())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (company_id, version, operation, reason) = parse_lifecycle(input)?;
+            let company = lifecycle::apply(tx, scope, company_id, operation, reason, Some(version))
+                .await
+                .map_err(lifecycle_error)?;
+            Ok(json!({
+                "company_id": company.id,
+                "status": company.status,
+                "version": company.version,
+                "path": format!("/companies/{}", company.id),
+            })
+            .into())
+        })
+    }
+}
+
+fn parse_lifecycle(
+    input: &Value,
+) -> bilibi_agent_api::Result<(i64, i64, lifecycle::Operation, Option<&str>)> {
+    let company_id = input["id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| invalid(vec![FieldError::new("id", "must be a positive ID")]))?;
+    let version = input["version"]
+        .as_i64()
+        .filter(|version| *version > 0)
+        .ok_or_else(|| invalid(vec![FieldError::new("version", "must be positive")]))?;
+    let operation = serde_json::from_value(input["operation"].clone()).map_err(|_| {
+        invalid(vec![FieldError::new(
+            "operation",
+            "must be activate, reactivate, suspend or archive",
+        )])
+    })?;
+    let reason = input["reason"].as_str();
+    Ok((company_id, version, operation, reason))
+}
+
+fn lifecycle_error(error: lifecycle::LifecycleError) -> bilibi_agent_api::Error {
+    match error {
+        lifecycle::LifecycleError::InvalidTransition(_)
+        | lifecycle::LifecycleError::PrimaryCompany
+        | lifecycle::LifecycleError::OwnCompany => invalid(vec![FieldError::new_owned(
+            "operation".into(),
+            error.to_string(),
+        )]),
+        lifecycle::LifecycleError::Write(crate::WriteError::Invalid(errors)) => invalid(errors),
+        lifecycle::LifecycleError::Write(crate::WriteError::NotFound) => {
+            bilibi_agent_api::Error::NotFound
+        }
+        lifecycle::LifecycleError::Write(crate::WriteError::Archived) => {
+            bilibi_agent_api::Error::Forbidden
+        }
+        lifecycle::LifecycleError::Write(crate::WriteError::Stale) => {
+            bilibi_database::Error::Conflict.into()
+        }
+        lifecycle::LifecycleError::Write(crate::WriteError::InUse) => {
+            bilibi_database::Error::Conflict.into()
+        }
+        lifecycle::LifecycleError::Write(crate::WriteError::Access(error)) => error.into(),
     }
 }
 
@@ -927,6 +1118,19 @@ fn update_schema() -> Value {
     }})
 }
 
+fn lifecycle_schema() -> Value {
+    json!({"type":"object","required":["id","version","operation"],"properties":{
+        "id":{"type":"integer","minimum":1},
+        "version":{"type":"integer","minimum":1,"description":"The current Company version from core.company.get."},
+        "operation":{"type":"string","enum":["activate","reactivate","suspend","archive"]},
+        "reason":{"type":"string","description":"Optional. Up to 500 characters after trimming whitespace."}
+    }})
+}
+
+fn lifecycle_output() -> Value {
+    json!({"type":"object","description":"The company ID, its new status and version, and its record URL."})
+}
+
 fn update_output() -> Value {
     json!({"type":"object","description":"The updated Company ID, new version and Company URL. Use core.company.get to read back fields the actor may see."})
 }
@@ -958,9 +1162,10 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/company.agent", Proven
         Operation { key: "core.company.hierarchy", title: "Read a company hierarchy", summary: "Read a bounded parent chain and subsidiary tree.", keywords: &["parent", "subsidiary", "tree"], capability: VIEW, input: get_schema, output: hierarchy_output, handler: Handler::Read(&Lookup::Hierarchy), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.create", title: "Create a company", summary: "Create an organisation in your tenant after searching for an existing company.", keywords: &["add", "organisation", "business"], capability: CREATE, input: create_schema, output: create_output, handler: Handler::SafeWrite(&Create), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.update", title: "Update a Company's fields", summary: "Review and update the current Company's own facts (legal name, registration number, tax id, email, phone, website and the rest), its contributed fields and custom fields, or another Company's with tenant-wide administration reach.", keywords: &["edit", "update", "legal name", "registration", "tax", "email", "phone", "website", "segment", "choice"], capability: UPDATE, input: update_schema, output: update_output, handler: Handler::SafeWrite(&Update), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.company.company.change_status", title: "Change a company's status", summary: "Activate, reactivate, suspend or permanently archive a company using an allowed move from its current status.", keywords: &["status", "activate", "reactivate", "suspend", "archive"], capability: UPDATE, input: lifecycle_schema, output: lifecycle_output, handler: Handler::SafeWrite(&Lifecycle), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.list", title: "List companies", summary: "Find companies of your tenant by words of their name, code or legal name, one page at a time, with the fields you may see.", keywords: &["find", "search", "browse", "organisation", "business", "firm"], capability: LIST, input: list_schema, output: list_output, handler: Handler::Read(&List), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.get", title: "Read a company", summary: "One company of your tenant by id, with the fields you may see.", keywords: &["show", "detail", "organisation", "business", "firm"], capability: VIEW, input: get_schema, output: get_output, handler: Handler::Read(&Get), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.reachable", title: "List the companies you may work in", summary: "The workplaces assigned to you through desks; an archived one is read-only. Work access does not grant Company-record administration.", keywords: &["current", "switch", "context", "my company", "organisation"], capability: VIEW, input: empty_schema, output: reachable_output, handler: Handler::Read(&Reachable), channels: Channels::Every, step_up: &[] },
     ],
-    guides: &[Guide { key: "core.company", title: "Companies", summary: "What a company is in this tenant, and how to find, read and create one.", keywords: &["organisation", "business", "firm", "status"], capability: LIST, body:"Postal addresses are saved and linked through core.address, not a scalar field here. Search address or read guide core.address. Use core.address.company.list or core.address.person.list to find existing addresses; create_and_attach or attach links an office, billing or other address to its company or contact. Use one ordered plan for new companies, contacts, affiliations and addresses, with {\"$ref\":\"1.id\"} for the record created by step 1; review_entries accepts operations for linked steps.\n\nA company is an organisation recorded in your tenant. A company may have a parent company, and one company is the tenant's primary company.\n\nBefore creating, call core.company.duplicates with the known name, website, email, phone or registration_number. It returns scored candidates and matched facts, including archived companies. Use an existing company or supply create_anyway with candidate_ids and a reason of 1–500 characters. The create transaction rechecks these facts. core.company.hierarchy returns the parent chain and descendants up to the configured depth and 1,000 nodes; truncated means more relatives exist. Reuse the existing company rather than making a duplicate. Company roles are relationships, never legal entity types or access grants: a related company assigned vendor supplies the source company, and a company may hold customer and vendor roles at once as separate links. Discover core.company.relationship.* and core.company.relationship_role.* for list, read and reviewed writes (guide core.company.relationship). Contacts use core.affiliation.contact.create, never an HR employee record. Reuse an existing employer, or create it in an earlier step of the same plan and refer to its new ID. Use core.company.create through a dry run and explicit review before the write. Propose a code of at most 12 characters from whole name words, except truncate the first word to fit the limit. Omit company-only (M) markers and trailing legal forms such as Sdn Bhd, Berhad, Pte, Ltd, PLT, Inc, LLC and Corp; append _2, _3 and so on for collisions within 12 characters. The person may choose another, longer code. A missing code is generated and shown in the preview. Do not invent legal identifiers or a jurisdiction from a phone number; ask when the source is unclear.\n\nA company's status is one of pending, active, suspended or archived. Status changes only through the lifecycle actions on the company's page, never through an edit of its fields.\n\nTo find companies, call core.company.list with search words. To read one, call core.company.get with its id. To update a company's own facts (name, code, legal name, registration number, tax id, jurisdiction, email, phone, website, revenue), contributed fields or custom fields, first read the current version with core.company.get, then use core.company.update through a dry run and explicit review before the write. The operation changes only the supplied fields; null clears an optional field. It rechecks current-company or tenant-wide administration reach, restrictions, version and values at commit. Use core.company.get for readback. core.company.reachable lists workplaces assigned through desks; extra desks do not widen Company-record administration. A field an administrator restricted reads as {\"restricted\": true}: the company has a value there, and you may not see it." }],
+    guides: &[Guide { key: "core.company", title: "Companies", summary: "What a company is in this tenant, and how to find, read and create one.", keywords: &["organisation", "business", "firm", "status"], capability: LIST, body:"Postal addresses are saved and linked through core.address, not a scalar field here. Search address or read guide core.address. Use core.address.company.list or core.address.person.list to find existing addresses; create_and_attach or attach links an office, billing or other address to its company or contact. Use one ordered plan for new companies, contacts, affiliations and addresses, with {\"$ref\":\"1.id\"} for the record created by step 1; review_entries accepts operations for linked steps.\n\nA company is an organisation recorded in your tenant. A company may have a parent company, and one company is the tenant's primary company.\n\nBefore creating, call core.company.duplicates with the known name, website, email, phone or registration_number. It returns scored candidates and matched facts, including archived companies. Use an existing company or supply create_anyway with candidate_ids and a reason of 1–500 characters. The create transaction rechecks these facts. core.company.hierarchy returns the parent chain and descendants up to the configured depth and 1,000 nodes; truncated means more relatives exist. Reuse the existing company rather than making a duplicate. Company roles are relationships, never legal entity types or access grants: a related company assigned vendor supplies the source company, and a company may hold customer and vendor roles at once as separate links. Discover core.company.relationship.* and core.company.relationship_role.* for list, read and reviewed writes (guide core.company.relationship). Contacts use core.affiliation.contact.create, never an HR employee record. Reuse an existing employer, or create it in an earlier step of the same plan and refer to its new ID. Use core.company.create through a dry run and explicit review before the write. Propose a code of at most 12 characters from whole name words, except truncate the first word to fit the limit. Omit company-only (M) markers and trailing legal forms such as Sdn Bhd, Berhad, Pte, Ltd, PLT, Inc, LLC and Corp; append _2, _3 and so on for collisions within 12 characters. The person may choose another, longer code. A missing code is generated and shown in the preview. Do not invent legal identifiers or a jurisdiction from a phone number; ask when the source is unclear.\n\nA company's status is one of pending, active, suspended or archived. Read the current version, then use core.company.company.change_status through a dry run and explicit review to make an allowed lifecycle move. The company page calls that same operation; never change status through an edit of the company's fields.\n\nTo find companies, call core.company.list with search words. To read one, call core.company.get with its id. To update a company's own facts (name, code, legal name, registration number, tax id, jurisdiction, email, phone, website, revenue), contributed fields or custom fields, first read the current version with core.company.get, then use core.company.update through a dry run and explicit review before the write. The operation changes only the supplied fields; null clears an optional field. It rechecks current-company or tenant-wide administration reach, restrictions, version and values at commit. Use core.company.get for readback. core.company.reachable lists workplaces assigned through desks; extra desks do not widen Company-record administration. A field an administrator restricted reads as {\"restricted\": true}: the company has a value there, and you may not see it." }],
 }) }

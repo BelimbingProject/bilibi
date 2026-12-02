@@ -92,6 +92,14 @@ pub trait OperationClient: bilibi_tenancy::ReadClient {
     fn reserve_preview_value(&self, _namespace: &'static str, _value: &str) -> bool {
         true
     }
+    fn preview_value_reserved(&self, _namespace: &'static str, _value: &str) -> bool {
+        false
+    }
+    fn reserve_plan_row(&self, _kind: &'static str, _id: i64, _lock: PlanRowLock) {}
+    fn preview_links(&self, _kind: &'static str, _source: i64) -> BTreeMap<i64, bool> {
+        BTreeMap::new()
+    }
+    fn set_preview_link(&self, _kind: &'static str, _source: i64, _target: i64, _linked: bool) {}
     fn reserve_explicit_preview_code(&self, namespace: &'static str, value: &str) -> bool {
         self.reserve_preview_value(namespace, value)
     }
@@ -103,14 +111,36 @@ impl<T: GenericClient + Sync> OperationClient for T {
 }
 
 pub type ReservedValues = BTreeSet<(String, String)>;
+pub type PlanRowLock =
+    for<'a> fn(&'a tokio_postgres::Transaction<'_>, &'a Scope, i64) -> OperationFuture<'a, ()>;
+type PreviewLinks = BTreeMap<(&'static str, i64), BTreeMap<i64, bool>>;
 
 #[derive(Default)]
 pub struct PreviewReservations<'a> {
     prior: Option<&'a ReservedValues>,
     added: Mutex<BTreeMap<(String, String), bool>>,
+    rows: Mutex<BTreeMap<(&'static str, i64), PlanRowLock>>,
+    links: Mutex<PreviewLinks>,
 }
 
 impl PreviewReservations<'_> {
+    pub(crate) async fn lock_rows(
+        self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        owner: &str,
+    ) -> Result<()> {
+        for ((module, id), lock) in self
+            .rows
+            .into_inner()
+            .map_err(|_| bilibi_database::Error::Internal)?
+        {
+            if module == owner {
+                lock(tx, scope, id).await?;
+            }
+        }
+        Ok(())
+    }
     fn reserve(&self, namespace: &str, value: &str, explicit_code: bool) -> bool {
         let key = (namespace.to_owned(), value.to_owned());
         if explicit_code && self.prior.is_some_and(|prior| prior.contains(&key)) {
@@ -163,6 +193,38 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
     }
     fn reserve_preview_value(&self, namespace: &'static str, value: &str) -> bool {
         self.1.reserve(namespace, value, false)
+    }
+    fn preview_value_reserved(&self, namespace: &'static str, value: &str) -> bool {
+        self.1
+            .added
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(namespace.to_owned(), value.to_owned()))
+    }
+    fn reserve_plan_row(&self, kind: &'static str, id: i64, lock: PlanRowLock) {
+        self.1
+            .rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((kind, id), lock);
+    }
+    fn preview_links(&self, kind: &'static str, source: i64) -> BTreeMap<i64, bool> {
+        self.1
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(kind, source))
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn set_preview_link(&self, kind: &'static str, source: i64, target: i64, linked: bool) {
+        self.1
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((kind, source))
+            .or_default()
+            .insert(target, linked);
     }
     fn reserve_explicit_preview_code(&self, namespace: &'static str, value: &str) -> bool {
         self.1.reserve(namespace, value, true)
@@ -363,6 +425,10 @@ pub trait WriteHandler: Send + Sync {
         true
     }
 
+    fn uses_selected_work_company(&self) -> bool {
+        false
+    }
+
     /// Whether this operation may lower the calling connection's permission,
     /// so commit's closing re-proof accepts that deliberate restriction.
     fn reduces_agent_permission(&self) -> bool {
@@ -482,6 +548,14 @@ pub trait WriteHandler: Send + Sync {
         _input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async { Err(Error::ChannelNotAllowed) })
+    }
+    fn lock_before_plan<'a>(
+        &'a self,
+        _tx: &'a tokio_postgres::Transaction<'_>,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
     }
     fn commit<'a>(
         &'a self,

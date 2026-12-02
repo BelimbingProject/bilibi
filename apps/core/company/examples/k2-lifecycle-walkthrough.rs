@@ -1,19 +1,71 @@
 //! Manual inspection of real lifecycle services on a disposable migrated
-//! database. No assertions or unit tests. Includes deliberate audit failure and
+//! database. Includes deliberate audit failure and
 //! two concurrent connections; never run against a shared database.
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+};
 use bilibi_company::{
     account_eligibility, lifecycle_operations, lock_account_company, CompanyService, CreateOutcome,
     Edit, LifecycleOperation, NewCompany, SERVICE,
 };
+use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_person::{PersonInput, PersonKind, PersonService};
+use bilibi_tenancy::{ProofFuture, Scope};
+use serde_json::{json, Value};
 use std::time::Duration;
+use tokio_postgres::Transaction;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 type Error = Box<dyn std::error::Error>;
+const LIFECYCLE: &str = "core.company.company.change_status";
+
+struct Agent<'a> {
+    access: &'a AgentAccess,
+    claims: AgentClaims,
+}
+impl Agent<'_> {
+    const NAME: &str = "Company lifecycle walkthrough";
+
+    async fn connect<'a>(
+        access: &'a AgentAccess,
+        db: &mut Db,
+        browser: &Scope,
+    ) -> Result<(Agent<'a>, Scope), Error> {
+        let device = access.start_device(db, CLIENT_ID, Self::NAME).await?;
+        access
+            .decide(db, browser, &device.user_code, Decision::Approve)
+            .await?;
+        tokio::time::sleep(Duration::from_secs(device.interval.try_into()?)).await;
+        let tokens = access.exchange(db, CLIENT_ID, &device.device_code).await?;
+        let claims = access.authenticate(db, &tokens.access_token, None).await?;
+        let scope = access.seal(db, &claims, Self::NAME, None).await?;
+        Ok((Agent { access, claims }, scope))
+    }
+}
+impl PlanAuthority for Agent<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self
+                .access
+                .prove(tx, &self.claims, true, Self::NAME, None)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => error,
+                    _ => bilibi_database::Error::Unauthorized,
+                })?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("agent-connection:{}", self.claims.connection),
+            })
+        })
+    }
+}
+
 fn show(label: &str, value: impl std::fmt::Debug) {
     println!("{label}: {value:?}");
 }
@@ -62,6 +114,10 @@ async fn main() -> Result<(), Error> {
     let mutations = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
+    let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    let page_contracts = app
+        .services
+        .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
     let manager_login = app.user.login(db, "manager@example.test", password).await?;
     let unassigned_staff_login = app.user.login(db, "staff@example.test", password).await?;
@@ -112,6 +168,399 @@ async fn main() -> Result<(), Error> {
         .get(0);
     assert_eq!(before, after, "a company edit must not notify its editor");
     println!("company edit does not notify its editor");
+
+    println!("== AI Connect and browser lifecycle parity");
+    let ai_id = create(
+        db,
+        &companies,
+        &manager,
+        "K2 AI lifecycle parity",
+        "pending",
+    )
+    .await?;
+    let browser_id = create(
+        db,
+        &companies,
+        &manager,
+        "K2 browser lifecycle parity",
+        "pending",
+    )
+    .await?;
+    let ai_version: i64 = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&ai_id],
+        )
+        .await?
+        .get(0);
+    let browser_version: i64 = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&browser_id],
+        )
+        .await?
+        .get(0);
+    let reason = "🌱".repeat(500);
+    let padded_reason = format!("  {reason}  ");
+    let lifecycle_input = |id, version| {
+        json!({
+            "id": id,
+            "version": version,
+            "operation": "activate",
+            "reason": padded_reason,
+        })
+    };
+    app.user
+        .set_desk(
+            db,
+            &manager,
+            ai_id,
+            manager
+                .actor()
+                .person()
+                .ok_or("manager has no Person")?
+                .get(),
+            true,
+        )
+        .await?;
+    let access = app.services.get::<AgentAccess>("core/agent.grants")?;
+    let (agent, agent_scope) = Agent::connect(&access, db, &manager).await?;
+    let ai_operation = [PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: lifecycle_input(ai_id, ai_version),
+    }];
+    let review = plans.preview(db, &agent, &ai_operation).await?;
+    if review["valid"] != true || review["work_company_id"] != 1 {
+        return Err(
+            format!("lifecycle AI preview did not keep the selected workplace: {review}").into(),
+        );
+    }
+    let (denied, _) = Agent::connect(&access, db, &unassigned_staff).await?;
+    let denied_review = plans.preview(db, &denied, &ai_operation).await?;
+    if denied_review["valid"] != false {
+        return Err("unassigned staff could preview another company's lifecycle change".into());
+    }
+    plans
+        .commit(db, &agent_scope, &agent, &ai_operation)
+        .await?;
+    page_contracts
+        .submit(
+            db,
+            &Call {
+                scope: &manager,
+                credential: &manager_login.token,
+                service: "core/company.pages",
+                event: "apply_lifecycle",
+                contract: LIFECYCLE,
+            },
+            lifecycle_input(browser_id, browser_version),
+        )
+        .await?;
+    for id in [ai_id, browser_id] {
+        let audit_id = id.to_string();
+        let evidence = client
+            .query(
+                "SELECT old_values,new_values FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='company' AND auditable_id=$1 AND old_values ? 'status'",
+                &[&audit_id],
+            )
+            .await?;
+        if !matches!(evidence.as_slice(), [row]
+            if row.get::<_, Value>("old_values") == json!({"status":"pending"})
+                && row.get::<_, Value>("new_values") == json!({"status":"active"}))
+        {
+            return Err(
+                format!("company {id} did not record one pending-to-active mutation").into(),
+            );
+        }
+        let actions = client
+            .query(
+                "SELECT is_retained,payload->'context' AS context FROM base_audit_actions WHERE tenant_id=1 AND event='company.activated' AND payload->'subject'->>'id'=$1",
+                &[&audit_id],
+            )
+            .await?;
+        if !matches!(actions.as_slice(), [row]
+            if row.get::<_, bool>("is_retained")
+                && row.get::<_, Value>("context") == json!({"from_status":"pending","to_status":"active","reason":reason}))
+        {
+            return Err(format!(
+                "company {id} did not record one retained activation with the trimmed reason"
+            )
+            .into());
+        }
+    }
+    println!("AI Connect and browser lifecycle paths, history and permission refusal verified");
+
+    let suspend = |id, version| PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: json!({"id":id,"version":version,"operation":"suspend"}),
+    };
+    let website = |id, version| PlannedOperation {
+        key: "core.company.update".into(),
+        input: json!({"company_id":id,"version":version,"fields":{"website":"https://lifecycle.example.test"}}),
+    };
+    let browser_version = browser_version + 1;
+    let archive = PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: json!({"id":browser_id,"version":browser_version,"operation":"archive"}),
+    };
+    for operations in [
+        [suspend(browser_id, browser_version), archive.clone()],
+        [
+            suspend(browser_id, browser_version),
+            website(browser_id, browser_version),
+        ],
+        [
+            website(browser_id, browser_version),
+            suspend(browser_id, browser_version),
+        ],
+    ] {
+        let review = plans.preview(db, &agent, &operations).await?;
+        if review["valid"] != false
+            || review["results"][0]["valid"] != true
+            || review["results"][1]["error"]["fields"]["version"][0]
+                != "an earlier operation changes this company's version"
+            || !matches!(
+                plans.commit(db, &agent_scope, &agent, &operations).await,
+                Err(bilibi_agent_api::Error::PlanRejected(_))
+            )
+        {
+            return Err(format!(
+                "same-company writes were not refused during plan checks: {review}"
+            )
+            .into());
+        }
+    }
+    let reverse_edits = [
+        website(browser_id, browser_version),
+        website(1, version + 1),
+    ];
+    if plans.preview(db, &agent, &reverse_edits).await?["valid"] != true {
+        return Err("the manager could not preview edits in reverse company order".into());
+    }
+    plans
+        .commit(db, &agent_scope, &agent, &reverse_edits)
+        .await?;
+    let browser_version = browser_version + 1;
+    let archive = PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: json!({"id":browser_id,"version":browser_version,"operation":"archive"}),
+    };
+    let zone = PlannedOperation {
+        key: "core.company.time_zone.set".into(),
+        input: json!({"company_id":browser_id,"time_zone":"Asia/Kuala_Lumpur"}),
+    };
+    let address = PlannedOperation {
+        key: "core.address.company.create_and_attach".into(),
+        input: json!({
+            "company_id":browser_id,
+            "address":{"line1":"1 Market Street"},
+            "attachment":{"kinds":["billing"],"is_primary":false,"priority":1}
+        }),
+    };
+    for later in [&zone, &address] {
+        let operations = [archive.clone(), later.clone()];
+        let review = plans.preview(db, &agent, &operations).await?;
+        if review["results"][0]["valid"] != true
+            || review["results"][1]["error"]["fields"]["company_id"][0]
+                != "an earlier operation archives this company"
+            || !matches!(
+                plans.commit(db, &agent_scope, &agent, &operations).await,
+                Err(bilibi_agent_api::Error::PlanRejected(_))
+            )
+        {
+            return Err(format!("a write after archive was not refused: {review}").into());
+        }
+    }
+    let before_archive = [zone, address, archive];
+    let review = plans.preview(db, &agent, &before_archive).await?;
+    if review["valid"] != true {
+        return Err(format!("writes before archive were refused: {review}").into());
+    }
+    plans
+        .commit(db, &agent_scope, &agent, &before_archive)
+        .await?;
+
+    let mixed = [website(1, version + 2), suspend(ai_id, ai_version + 1)];
+    if plans.preview(db, &agent, &mixed).await?["valid"] != true {
+        return Err(
+            "the manager could not preview an edit and suspension of distinct companies".into(),
+        );
+    }
+    plans.commit(db, &agent_scope, &agent, &mixed).await?;
+    let status: String = client
+        .query_one(
+            "SELECT status FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&ai_id],
+        )
+        .await?
+        .get(0);
+    if status != "suspended" {
+        return Err("the manager could not suspend a company at their second desk".into());
+    }
+
+    let pending = create(
+        db,
+        &companies,
+        &manager,
+        "K2 no-op before activation",
+        "pending",
+    )
+    .await?;
+    let pending_version: i64 = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&pending],
+        )
+        .await?
+        .get(0);
+    let noop = PlannedOperation {
+        key: "core.company.update".into(),
+        input: json!({"company_id":pending,"version":pending_version,"fields":{"custom":[]}}),
+    };
+    let activate = PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: lifecycle_input(pending, pending_version),
+    };
+    let stale_noop = [activate.clone(), noop.clone()];
+    let review = plans.preview(db, &agent, &stale_noop).await?;
+    if review["results"][0]["valid"] != true
+        || review["results"][1]["error"]["fields"]["version"]
+            .as_array()
+            .is_none()
+        || !matches!(
+            plans.commit(db, &agent_scope, &agent, &stale_noop).await,
+            Err(bilibi_agent_api::Error::PlanRejected(_))
+        )
+    {
+        return Err(
+            format!("activation followed by a stale no-op was not refused: {review}").into(),
+        );
+    }
+    let operations = [noop, activate];
+    let review = plans.preview(db, &agent, &operations).await?;
+    if review["valid"] != true {
+        return Err(format!("a no-op edit blocked activation: {review}").into());
+    }
+    plans.commit(db, &agent_scope, &agent, &operations).await?;
+    let row = client
+        .query_one(
+            "SELECT status,version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&pending],
+        )
+        .await?;
+    if row.get::<_, String>("status") != "active"
+        || row.get::<_, i64>("version") != pending_version + 1
+    {
+        return Err("activation after a no-op edit did not advance exactly one version".into());
+    }
+
+    let target = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=2",
+            &[],
+        )
+        .await?;
+    let archive = PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: json!({"id":2,"version":target.get::<_, i64>(0),"operation":"archive"}),
+    };
+    let affiliation = client.query_one(
+        "SELECT id,version FROM person_affiliations WHERE tenant_id=1 AND organisation_id=2 LIMIT 1", &[]
+    ).await?;
+    let end = PlannedOperation {
+        key: "core.affiliation.end".into(),
+        input: json!({"affiliation_id":affiliation.get::<_, i64>(0),"version":affiliation.get::<_, i64>(1),"effective_to":"2026-12-01"}),
+    };
+    let review = plans.preview(db, &agent, &[archive.clone(), end]).await?;
+    if review["results"][0]["valid"] != true
+        || review["results"][1]["error"]["fields"]["organisation_id"]
+            .as_array()
+            .is_none()
+    {
+        return Err(
+            format!("ending an affiliation after archive was not refused: {review}").into(),
+        );
+    }
+
+    let new_address = [PlannedOperation {
+        key: "core.address.create".into(),
+        input: json!({"address":{"line1":"2 Market Street"}}),
+    }];
+    plans.commit(db, &agent_scope, &agent, &new_address).await?;
+    let row = client
+        .query_one(
+            "SELECT id,version FROM addresses WHERE tenant_id=1 AND line1='2 Market Street'",
+            &[],
+        )
+        .await?;
+    let (address, address_version): (i64, i64) = (row.get(0), row.get(1));
+    let attach = PlannedOperation {
+        key: "core.address.company.attach".into(),
+        input: json!({"company_id":2,"address_id":address,"address_version":address_version,"attachment":{"kinds":["billing"],"is_primary":false,"priority":1}}),
+    };
+    let edit = PlannedOperation {
+        key: "core.address.update".into(),
+        input: json!({"address_id":address,"version":address_version,"address":{"line1":"3 Market Street"}}),
+    };
+    let with_attach = [attach.clone(), archive.clone(), edit.clone()];
+    let review = plans.preview(db, &agent, &with_attach).await?;
+    if review["results"][0]["valid"] != true
+        || review["results"][1]["valid"] != true
+        || review["results"][2]["error"]["fields"]["address_id"]
+            .as_array()
+            .is_none()
+    {
+        return Err(format!(
+            "an address attached before archive did not become read-only: {review}"
+        )
+        .into());
+    }
+    plans.commit(db, &agent_scope, &agent, &[attach]).await?;
+    let row = client
+        .query_one(
+            "SELECT id,version FROM address_attachments WHERE tenant_id=1 AND address_id=$1",
+            &[&address],
+        )
+        .await?;
+    let detach = PlannedOperation {
+        key: "core.address.company.detach".into(),
+        input: json!({"company_id":2,"attachment_id":row.get::<_, i64>(0),"version":row.get::<_, i64>(1)}),
+    };
+    let grant = PlannedOperation {
+        key: "core.user.desk.set".into(),
+        input: json!({"company_id":2,"person_id":1,"assigned":true}),
+    };
+    let review = plans.preview(db, &agent, &[archive.clone(), grant]).await?;
+    if review["results"][0]["valid"] != true
+        || review["results"][1]["error"]["fields"]["company_id"]
+            .as_array()
+            .is_none()
+    {
+        return Err(format!("a desk grant after archive was not refused: {review}").into());
+    }
+    let remove_desk = PlannedOperation {
+        key: "core.user.desk.set".into(),
+        input: json!({"company_id":2,"person_id":2,"assigned":false}),
+    };
+    let detached = [detach, archive, edit, remove_desk];
+    let review = plans.preview(db, &agent, &detached).await?;
+    if review["valid"] != true {
+        return Err(
+            format!("an address detached before archive should remain editable: {review}").into(),
+        );
+    }
+    plans.commit(db, &agent_scope, &agent, &detached).await?;
+    let line: String = client
+        .query_one(
+            "SELECT line1 FROM addresses WHERE tenant_id=1 AND id=$1",
+            &[&address],
+        )
+        .await?
+        .get(0);
+    if line != "3 Market Street" {
+        return Err("detached address did not retain the edit after archive".into());
+    }
+
     let id = create(db, &companies, &manager, "K2 lifecycle specimen", "pending").await?;
     let org = OrganisationId::new(id)?;
     for status in ["pending", "active", "suspended", "archived"] {
@@ -196,8 +645,45 @@ async fn main() -> Result<(), Error> {
     app.user
         .set_desk(db, &manager, id, staff_person.id.get(), true)
         .await?;
+    let second_desk = create(db, &companies, &manager, "K2 clerk second desk", "pending").await?;
+    app.user
+        .set_desk(db, &manager, second_desk, staff_person.id.get(), true)
+        .await?;
     let staff_login = app.user.login(db, "staff@example.test", password).await?;
     let staff = app.security.guard(db, &staff_login.token).await?;
+    let (clerk, clerk_scope) = Agent::connect(&access, db, &staff).await?;
+    let second_version: i64 = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&second_desk],
+        )
+        .await?
+        .get(0);
+    let activation = [PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: lifecycle_input(second_desk, second_version),
+    }];
+    let review = plans.preview(db, &clerk, &activation).await?;
+    if review["work_company_id"] != id
+        || review["valid"] != false
+        || !matches!(
+            plans.commit(db, &clerk_scope, &clerk, &activation).await,
+            Err(bilibi_agent_api::Error::PlanRejected(_))
+        )
+    {
+        return Err("a clerk seated at the first desk could activate the second".into());
+    }
+    let second = client
+        .query_one(
+            "SELECT status,version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&second_desk],
+        )
+        .await?;
+    if second.get::<_, String>("status") != "pending"
+        || second.get::<_, i64>("version") != second_version
+    {
+        return Err("a refused activation changed the company at the clerk's second desk".into());
+    }
     show(
         "staff with a desk may activate without tenant-wide reach",
         companies
@@ -320,7 +806,7 @@ async fn main() -> Result<(), Error> {
         "archive waits behind customer-account lock",
         !concurrently.is_finished(),
     );
-    let waiters:i64 = client.query_one("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT % FROM companies%FOR UPDATE'",&[]).await?.get(0);
+    let waiters:i64 = client.query_one("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT % FROM companies%FOR NO KEY UPDATE'",&[]).await?.get(0);
     show("PostgreSQL company-row lock waiters", waiters);
     show(
         "owned child insert while archive waits (tenant FK remains compatible)",

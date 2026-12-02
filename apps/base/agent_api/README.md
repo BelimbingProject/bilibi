@@ -146,9 +146,11 @@ identity and session when supported. Never populate it from operation inputs or
 cache an authenticated Scope across requests. The host's `Grant` adapter
 (`apps/web/src/api.rs`) is the production OAuth authority; the walkthrough
 supplies a real session adapter. The credential is
-rechecked before owner execution and again before the transaction commits. A browser write uses the session's chosen desk. An agent dry run and write each resolve one workplace: an explicit company input when it is one of the account's desks, otherwise the workplace already proved on its scope. A company-provider credential supplies its exact provider workplace; an ordinary Bilibi connection resolves the account's remembered or first live desk. Commit resolves and re-proves the desk again and runs every owner there, so a later browser switch cannot move a write to another workplace.
+rechecked before owner execution and again before the transaction commits. A browser write uses the session's chosen desk. An agent dry run and write each resolve one workplace. An explicit `company_id` can select a desk the account holds. Otherwise the plan uses the workplace already proved on its scope. A company-provider credential supplies its exact provider workplace. An ordinary Bilibi connection resolves the account's remembered or first live desk. Commit re-proves the workplace before running owners and again before saving their writes.
 
-A read, a plan preview and commit, and a job each decide a company-scoped grant against the operation's explicit `company_id`, else the workplace on the scope. Discovery (`search`, `describe`, `guide`) has no operation input, so it decides against that workplace alone. The owner still proves the desk for the target.
+Set `WriteHandler::uses_selected_work_company` when a write must keep the connection's selected desk. The plan then refuses any step that would select a different desk. If the credential's selected desk changes after the scope was prepared, commit refuses the write. Use `id` for the target record when the operation should check its capability at the selected desk.
+
+A read, a plan preview and commit, and a job each decide a company-scoped grant against the operation's explicit `company_id`, else the workplace on the scope. Discovery (`search`, `describe`, `guide`) has no operation input, so it decides against that workplace alone. Owners still check whether the caller can reach the target.
 
 Credential and workplace reproofs use a 150 ms transaction-local lock timeout. Lock timeout or deadlock becomes `Error::Backend(Error::Conflict)`: an initial reproof refuses before an owner runs, while a final reproof rolls back the owner's work. The [host contract](../../web/README.md#agent-edge-srcapirs) owns the HTTP and MCP response.
 
@@ -214,6 +216,11 @@ review. `commit` must lock and revalidate its owner facts (including concurrent
 first inserts), enforce field policy, and use `tx.mutate`/`tx.record` for all
 writes. A prior dry run cannot replace owner concurrency checks.
 Never open a separate owner transaction or publish before the outer commit.
+
+Each preview pass shares plan-local state across the ordered steps. Owners can record an earlier step's effect, such as a company archive or a change to an address attachment, and consult it when previewing later steps. The next pass rebuilds this state, and each owner still checks the live records when it writes.
+
+An owner can use `WriteHandler::lock_before_plan` to take a prerequisite lock after validation and before the plan's first write. The hook also runs for a one-step plan. Writes that bypass the plan still take the locks their owner requires.
+For rows that several steps can lock in different orders, owners use `OperationClient::reserve_plan_row` during preview. In a multi-step plan with one owner, commit takes that owner's reserved row locks in ID order after the prerequisite locks. In plans with several owners, each step takes its own row locks.
 The non-business reference write demonstrates version fencing and audited
 mutation. There is no product UI; the HTTP endpoints are the host's `/api/v1`
 edge (`apps/web/README.md`).

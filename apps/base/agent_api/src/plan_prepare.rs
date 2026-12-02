@@ -90,7 +90,12 @@ impl Plans {
             let work_scope = self
                 .workplace_proof(
                     &tx,
-                    self.plan_scope(&tx, scope.unwrap_or(&identity.scope), operations),
+                    self.plan_scope(
+                        &tx,
+                        scope.unwrap_or(&identity.scope),
+                        &identity.scope,
+                        operations,
+                    ),
                 )
                 .await?;
             if review == Some(CommitReview::WithoutReview)
@@ -260,7 +265,10 @@ impl Plans {
             }
             self.shape(&tx, operations).await?;
             let work_scope = self
-                .workplace_proof(&tx, self.plan_scope(&tx, scope, operations))
+                .workplace_proof(
+                    &tx,
+                    self.plan_scope(&tx, scope, &identity.scope, operations),
+                )
                 .await?;
             if review == CommitReview::WithoutReview
                 && !work_scope
@@ -272,7 +280,7 @@ impl Plans {
                     settings_url: crate::settings_url(&instance),
                 });
             }
-            let (results, valid) = self
+            let (results, valid, _) = self
                 .previews(
                     PreviewTransaction::Plain(&mut tx),
                     &work_scope,

@@ -1,5 +1,5 @@
 //! Running-database proof of the dispatch check's cost and order (#587,
-//! #604): a check holds its company shared, so concurrent checks and other
+//! #604): a check holds a shared dispatch lock, so concurrent checks and other
 //! writes into the company go on while archiving still waits for it; a later
 //! any-channel withdrawal ends an earlier channel grant; `check_many` gives
 //! the answers `check` gives, logs one row per recipient, and refuses a batch
@@ -253,22 +253,62 @@ async fn main() -> Result<()> {
             "a second sender's check in company 1 is answered while the first is held ({second:?})"
         ),
     )?;
-    ensure(
-        !lockable(&pool, 1, "FOR UPDATE").await?,
-        "archiving company 1 (FOR UPDATE) still waits for the held check",
-    )?;
-    held.commit().await?;
-    ensure(
-        lockable(&pool, 1, "FOR UPDATE").await?,
-        "after the sender commits, archiving takes the company",
-    )?;
-    db.get_mut()
-        .await?
-        .execute(
-            "UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=2",
-            &[],
+    consent
+        .check(
+            &mut held,
+            &admin,
+            &question(2, person(1), Channel::Email),
+            "held-archive",
+            "walkthrough/campaigns",
         )
         .await?;
+    let attempt = {
+        let boundary = boundary.clone();
+        let admin = admin.clone();
+        let mut archive_unit = pool.open();
+        tokio::spawn(async move {
+            let mut tx = boundary
+                .begin(
+                    archive_unit.get_mut().await?,
+                    admin.mutation_context("walkthrough.company.archive"),
+                )
+                .await?;
+            tx.sql()
+                .batch_execute("SET LOCAL lock_timeout='1s'")
+                .await?;
+            let result = bilibi_company::apply_lifecycle(
+                &mut tx,
+                &admin,
+                2,
+                bilibi_company::LifecycleOperation::Archive,
+                None,
+                None,
+            )
+            .await;
+            if result.is_ok() {
+                tx.commit().await?;
+            } else {
+                tx.rollback().await?;
+            }
+            Ok::<_, bilibi_database::Error>(result)
+        })
+        .await??
+    };
+    ensure(
+        matches!(attempt, Err(bilibi_company::LifecycleError::Write(
+            bilibi_company::WriteError::Access(ref error)
+        )) if error.is_retryable_lock_contention()),
+        &format!("the real archive waits for a held consent check ({attempt:?})"),
+    )?;
+    held.commit().await?;
+    let companies = app
+        .services
+        .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
+    let archived_company = companies.archive_company(db, &admin, 2, None).await?;
+    ensure(
+        archived_company.status == "archived",
+        "archive succeeds after the sender commits",
+    )?;
     let mut tx = boundary
         .begin(
             db.get_mut().await?,

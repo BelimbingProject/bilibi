@@ -198,15 +198,18 @@ enum Action {
 }
 
 // These are facade methods: handlers never own SQL or open an inner mutation.
+const COMPANY_LINK: &str = "core.address.company";
+
 impl AddressService {
     async fn operation_preview(
         &self,
-        client: &tokio_postgres::Client,
+        plan: &dyn OperationClient,
         scope: &Scope,
         action: Action,
         input: &Value,
         references: Option<&bilibi_agent_api::PlanReferences>,
     ) -> bilibi_agent_api::Result<Value> {
+        let client = plan.sql_client().await?;
         let scope = self.fresh(client, scope).await?;
         let mut review = json!({});
         match action {
@@ -244,7 +247,7 @@ impl AddressService {
                 bilibi_authz::authorize_key(client, &scope, CREATE).await?;
             }
             Action::Update | Action::Delete => {
-                let old = store::preview_address(
+                let (old, companies) = store::preview_address(
                     client,
                     &scope,
                     address_id(input)?,
@@ -253,6 +256,24 @@ impl AddressService {
                 )
                 .await
                 .map_err(invalid)?;
+                if matches!(action, Action::Update) {
+                    let mut companies: std::collections::BTreeSet<_> =
+                        companies.into_iter().map(OrganisationId::get).collect();
+                    for (company, linked) in plan.preview_links(COMPANY_LINK, old.id.get()) {
+                        if linked {
+                            companies.insert(company);
+                        } else {
+                            companies.remove(&company);
+                        }
+                    }
+                    for company in companies {
+                        bilibi_company::require_writable(client, &scope, company, false)
+                            .await
+                            .map_err(store::company_error)
+                            .map_err(invalid)?;
+                        bilibi_company::preview_writable_company(plan, company, "address_id")?;
+                    }
+                }
                 review["before"] = record(&old);
                 if matches!(action, Action::Update) && keeps_phone(input) {
                     review["address"]["phone"] = review["before"]["address"]["phone"].clone();
@@ -283,6 +304,9 @@ impl AddressService {
                         store::preview_owner(client, &scope, party.ok_or(Error::Internal)?)
                             .await
                             .map_err(invalid)?;
+                    if let Some(PartyId::Organisation(id)) = party {
+                        bilibi_company::preview_writable_company(plan, id.get(), "company_id")?;
+                    }
                 }
                 if !matches!(action, Action::Detach(_)) {
                     let link: AttachmentInput = parse(&input["attachment"])?;
@@ -305,17 +329,21 @@ impl AddressService {
                 }
                 match action {
                     Action::Attach(_) => {
+                        let address = address_id(input)?;
                         review["existing_address"] = record(
                             &store::preview_attach(
                                 client,
                                 &scope,
-                                address_id(input)?,
+                                address,
                                 party.ok_or(Error::Internal)?,
                                 number(input, "address_version")?,
                             )
                             .await
                             .map_err(invalid)?,
                         );
+                        if let Some(PartyId::Organisation(id)) = party {
+                            plan.set_preview_link(COMPANY_LINK, address.get(), id.get(), true);
+                        }
                     }
                     Action::UpdateAttachment(_) | Action::Detach(_) => {
                         let old = store::attachment_for(
@@ -327,6 +355,16 @@ impl AddressService {
                         )
                         .await
                         .map_err(invalid)?;
+                        if matches!(action, Action::Detach(_)) {
+                            if let PartyId::Organisation(id) = old.owner {
+                                plan.set_preview_link(
+                                    COMPANY_LINK,
+                                    old.address_id.get(),
+                                    id.get(),
+                                    false,
+                                );
+                            }
+                        }
                         review["before"] = attachment(&old);
                     }
                     _ => {}
@@ -431,6 +469,19 @@ impl AddressService {
     }
 }
 impl WriteHandler for Action {
+    fn lock_before_plan<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async move {
+            if matches!(self, Self::Update) {
+                bilibi_company::lock_company_writes(tx, scope).await?;
+            }
+            Ok(())
+        })
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         match self {
             Self::Create => Some(bilibi_agent_api::CreatedRecord {
@@ -461,13 +512,7 @@ impl WriteHandler for Action {
         Box::pin(async move {
             references.require(self.accepts_references())?;
             Ok(owner()?
-                .operation_preview(
-                    client.sql_client().await?,
-                    scope,
-                    *self,
-                    input,
-                    Some(references),
-                )
+                .operation_preview(client, scope, *self, input, Some(references))
                 .await?
                 .into())
         })
@@ -483,7 +528,7 @@ impl WriteHandler for Action {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             Ok(owner()?
-                .operation_preview(client.sql_client().await?, scope, *self, input, None)
+                .operation_preview(client, scope, *self, input, None)
                 .await?
                 .into())
         })

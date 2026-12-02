@@ -180,6 +180,13 @@ enum Write {
     AddRole,
     RemoveRole,
 }
+fn preview_company(client: &dyn OperationClient, id: Option<i64>) -> bilibi_agent_api::Result<()> {
+    if let Some(id) = id {
+        bilibi_company::preview_writable_company(client, id, "company_id")?;
+    }
+    Ok(())
+}
+
 impl WriteHandler for Write {
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         matches!(self, Self::Create).then_some(bilibi_agent_api::CreatedRecord {
@@ -199,17 +206,19 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let t = teams()?;
             // The review's own read-only transaction; never another pool connection.
-            let client = client.transaction().ok_or(Error::Internal)?;
+            let review = client;
+            let client = review.transaction().ok_or(Error::Internal)?;
             let value = match self {
                 Self::Create => {
                     let after =
                         checked(t.preview_create(client, scope, &team_input(input)?).await?)?;
+                    preview_company(review, after.company_id)?;
                     json!({"summary":format!("Create team {} with {} lead{}",after.name,after.leads.len(),if after.leads.len()==1 {""} else {"s"}),
                         "after":{"name":after.name,"kind":after.kind,"parent_id":after.parent_id,"company_id":after.company_id,"leads":after.leads}})
                 }
                 Self::Update => {
-                    let after = checked(
-                        t.preview_update(
+                    let (before_company, after) = checked(
+                        t.preview_update_companies(
                             client,
                             scope,
                             id(input, "id")?,
@@ -218,6 +227,10 @@ impl WriteHandler for Write {
                         )
                         .await?,
                     )?;
+                    preview_company(review, before_company)?;
+                    if after.company_id != before_company {
+                        preview_company(review, after.company_id)?;
+                    }
                     json!({"summary":format!("Update team {}",after.name),"after":after})
                 }
                 Self::Add | Self::Remove | Self::Lead => {
@@ -231,6 +244,7 @@ impl WriteHandler for Write {
                         )
                         .await?,
                     )?;
+                    preview_company(review, plan.team.company_id)?;
                     json!({"summary":plan.summary(),"after":plan_json(&plan)})
                 }
                 Self::AddRole | Self::RemoveRole => {
@@ -245,6 +259,7 @@ impl WriteHandler for Write {
                         )
                         .await?,
                     )?;
+                    preview_company(review, plan.team.company_id)?;
                     json!({"summary":plan.summary(),"after":role_json(&plan)})
                 }
             };

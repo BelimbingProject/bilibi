@@ -181,6 +181,7 @@ impl Plans {
         &self,
         tx: &Transaction<'_>,
         scope: &Scope,
+        credential_scope: &Scope,
         operations: &[PlannedOperation],
     ) -> Result<Scope> {
         // A tenant-setup scope has no workplace in the tenant it sets up: the
@@ -188,47 +189,48 @@ impl Plans {
         if scope.agent().is_none() || scope.setup_operator().is_some() {
             return Ok(scope.clone());
         }
-        let mut explicit = None;
+        let mut workplace = None;
+        let mut needs_company = false;
         for op in operations {
-            let targets_input_company =
-                self.registry
-                    .operations
-                    .get(op.key.as_str())
-                    .is_none_or(|registered| match registered.definition.handler {
-                        Handler::SafeWrite(owner) => !owner.reduces_agent_permission(),
-                        _ => true,
-                    });
-            if !targets_input_company {
-                continue;
-            }
-            let Some(company) = op
-                .input
-                .get("company_id")
-                .and_then(Value::as_i64)
-                .and_then(|id| OrganisationId::new(id).ok())
-            else {
-                continue;
-            };
-            if reaches_work_company(tx, scope, company).await? {
-                if explicit.is_some_and(|selected| selected != company) {
-                    return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
-                        "operations".into(),
-                        vec!["must use one workplace per plan".into()],
-                    )])));
+            let owner =
+                self.registry.operations.get(op.key.as_str()).and_then(
+                    |registered| match registered.definition.handler {
+                        Handler::SafeWrite(owner) => Some(owner),
+                        _ => None,
+                    },
+                );
+            needs_company |= owner.is_none_or(|owner| owner.requires_work_company());
+            let requested = if owner.is_some_and(|owner| owner.uses_selected_work_company()) {
+                if scope.current_company() != credential_scope.current_company() {
+                    return Err(bilibi_database::Error::Conflict.into());
                 }
-                explicit = Some(company);
+                scope.current_company()
+            } else {
+                if owner.is_some_and(|owner| owner.reduces_agent_permission()) {
+                    continue;
+                }
+                let Some(company) = op
+                    .input
+                    .get("company_id")
+                    .and_then(Value::as_i64)
+                    .and_then(|id| OrganisationId::new(id).ok())
+                else {
+                    continue;
+                };
+                if !reaches_work_company(tx, scope, company).await? {
+                    continue;
+                }
+                Some(company)
+            };
+            if workplace.is_some_and(|selected| selected != requested) {
+                return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
+                    "operations".into(),
+                    vec!["must use one workplace per plan".into()],
+                )])));
             }
+            workplace = Some(requested);
         }
-        let needs_company = operations.iter().any(|op| {
-            self.registry
-                .operations
-                .get(op.key.as_str())
-                .is_none_or(|registered| match registered.definition.handler {
-                    Handler::SafeWrite(owner) => owner.requires_work_company(),
-                    _ => true,
-                })
-        });
-        let Some(company) = explicit.or_else(|| scope.current_company()) else {
+        let Some(company) = workplace.unwrap_or_else(|| scope.current_company()) else {
             return if needs_company {
                 Err(bilibi_database::Error::Forbidden.into())
             } else {
@@ -353,7 +355,7 @@ impl Plans {
         scope: &Scope,
         operations: &[PlannedOperation],
         prepared: &[Option<Value>],
-    ) -> Result<(Value, bool)> {
+    ) -> Result<(Value, bool, crate::PreviewReservations<'static>)> {
         let mut results = Vec::new();
         let mut valid = true;
         let reservations = crate::PreviewReservations::default();
@@ -408,7 +410,7 @@ impl Plans {
             }
         }
         let results = json!(results);
-        Ok((results, valid))
+        Ok((results, valid, reservations))
     }
     pub(crate) async fn preview_one(
         &self,
@@ -547,9 +549,12 @@ impl Plans {
             .await?;
         self.shape(&tx, operations).await?;
         let plan_scope = self
-            .workplace_proof(&tx, self.plan_scope(&tx, &identity.scope, operations))
+            .workplace_proof(
+                &tx,
+                self.plan_scope(&tx, &identity.scope, &identity.scope, operations),
+            )
             .await?;
-        let (results, valid) = self
+        let (results, valid, _) = self
             .previews(
                 PreviewTransaction::Plain(&mut tx),
                 &plan_scope,
@@ -662,7 +667,10 @@ impl Plans {
         let binding = binding(&identity)?;
         self.shape(&tx, operations).await?;
         let work_scope = self
-            .workplace_proof(&tx, self.plan_scope(&tx, scope, operations))
+            .workplace_proof(
+                &tx,
+                self.plan_scope(&tx, scope, &identity.scope, operations),
+            )
             .await?;
         let live_auto_save = work_scope
             .agent()
@@ -684,7 +692,7 @@ impl Plans {
         };
         let context = self.transaction_context(&work_scope, operations, "base.agent_api.write")?;
         let mut tx = self.boundary.adopt(tx, context)?;
-        let (results, valid) = self
+        let (results, valid, reservations) = self
             .previews(
                 PreviewTransaction::Mutation(&mut tx),
                 &work_scope,
@@ -694,6 +702,26 @@ impl Plans {
             .await?;
         if !valid {
             return Err(Error::PlanRejected(results));
+        }
+        let mut owners = std::collections::BTreeSet::new();
+        for op in operations {
+            if let Some(Handler::SafeWrite(owner)) = self
+                .registry
+                .operations
+                .get(op.key.as_str())
+                .map(|registered| &registered.definition.handler)
+            {
+                owners.insert(owner.owner());
+                owner
+                    .lock_before_plan(tx.sql(), &work_scope, &op.input)
+                    .await?;
+            }
+        }
+        if let Some(owner) = owners
+            .first()
+            .filter(|_| operations.len() > 1 && owners.len() == 1)
+        {
+            reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
         }
         let mut committed = Vec::new();
         for (index, op) in operations.iter().enumerate() {

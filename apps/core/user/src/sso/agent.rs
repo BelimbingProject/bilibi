@@ -47,6 +47,7 @@ impl WriteHandler for Configure {
             if target.archived {
                 return Err(Error::Forbidden.into());
             }
+            bilibi_company::preview_writable_company(client, company, "company_id")?;
             let configuration: IdentityConfiguration =
                 serde_json::from_str(input["configuration"].as_str().ok_or(Error::Invalid)?)
                     .map_err(|_| Error::Invalid)?;
@@ -117,6 +118,7 @@ impl WriteHandler for Link {
                     config::MANAGE,
                 )
                 .await?;
+            bilibi_company::preview_writable_company(client, company, "provider")?;
             Ok(json!({"provider":public,"user_id":user,"unlink":self.unlink,"signs_out":self.unlink}).into())
         })
     }

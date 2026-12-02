@@ -359,6 +359,7 @@ impl WriteHandler for Record {
                 .preview_record(client, scope, &input)
                 .await
                 .map_err(refused)?;
+            bilibi_company::preview_writable_company(client, checked.company_id, "company_id")?;
             Ok(json!({"records": draft_json(&checked)}).into())
         })
     }
@@ -392,6 +393,7 @@ impl WriteHandler for Suppress {
                 .preview_suppress(client, scope, &input)
                 .await
                 .map_err(refused)?;
+            bilibi_company::preview_writable_company(client, checked.company_id, "company_id")?;
             let mut value = contact_json(&checked.contact);
             value["channel"] = json!(checked.channel.code());
             value["reason"] = json!(checked.reason.code());
@@ -432,6 +434,11 @@ impl WriteHandler for Lift {
                 .preview_lift(client, scope, id, &reason)
                 .await
                 .map_err(refused)?;
+            bilibi_company::preview_writable_company(
+                client,
+                suppression.company_id,
+                "suppression_id",
+            )?;
             Ok(json!({"lifts": suppression_json(&suppression), "reason": reason.trim()}).into())
         })
     }

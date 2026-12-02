@@ -347,7 +347,7 @@ fn check_context(tx: &MutationTransaction<'_>, scope: &Scope) -> Result<()> {
     }
     Ok(())
 }
-fn company_error(error: bilibi_company::WriteError) -> WriteError {
+pub(super) fn company_error(error: bilibi_company::WriteError) -> WriteError {
     match error {
         bilibi_company::WriteError::NotFound => WriteError::NotFound,
         bilibi_company::WriteError::Archived => WriteError::Archived,
@@ -458,6 +458,9 @@ pub async fn update(
     restricted_input(&input, &masked)?;
     // Unlocked read only picks the companies to lock before the address.
     let companies = owner_companies(tx.sql(), scope, id).await?;
+    if companies.len() > 1 {
+        bilibi_company::lock_company_writes(tx.sql(), scope).await?;
+    }
     bilibi_company::lock_writable_companies(tx.sql(), scope, &companies)
         .await
         .map_err(company_error)?;
@@ -727,25 +730,22 @@ pub(crate) async fn preview_address(
     id: AddressId,
     version: i64,
     deleting: bool,
-) -> WriteResult<Address> {
+) -> WriteResult<(Address, Vec<OrganisationId>)> {
     authorize_key(client, scope, if deleting { DELETE } else { UPDATE }).await?;
     authorize_key(client, scope, VIEW).await?;
     let old = raw(client, scope, id, false).await.map_err(not_found)?;
     if old.version != version || version < 1 {
         return Err(WriteError::Stale);
     }
+    let mut companies = Vec::new();
     if deleting {
         if !attachments_of(client, scope, id).await?.is_empty() {
             return Err(WriteError::InUse);
         }
     } else {
-        for company in owner_companies(client, scope, id).await? {
-            bilibi_company::require_writable(client, scope, company.get(), false)
-                .await
-                .map_err(company_error)?;
-        }
+        companies = owner_companies(client, scope, id).await?;
     }
-    Ok(old.redact(&fields(client, scope).await?))
+    Ok((old.redact(&fields(client, scope).await?), companies))
 }
 
 pub(crate) async fn preview_input(
