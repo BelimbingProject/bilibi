@@ -22,6 +22,7 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 type Error = Box<dyn std::error::Error>;
+const LIFECYCLE: &str = "core.company.company.change_status";
 
 struct Agent<'a> {
     access: &'a AgentAccess,
@@ -225,7 +226,7 @@ async fn main() -> Result<(), Error> {
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let (agent, agent_scope) = Agent::connect(&access, db, &manager).await?;
     let ai_operation = [PlannedOperation {
-        key: "core.company.company.change_status".into(),
+        key: LIFECYCLE.into(),
         input: lifecycle_input(ai_id, ai_version),
     }];
     let review = plans.preview(db, &agent, &ai_operation).await?;
@@ -250,7 +251,7 @@ async fn main() -> Result<(), Error> {
                 credential: &manager_login.token,
                 service: "core/company.pages",
                 event: "apply_lifecycle",
-                contract: "core.company.company.change_status",
+                contract: LIFECYCLE,
             },
             lifecycle_input(browser_id, browser_version),
         )
@@ -288,6 +289,64 @@ async fn main() -> Result<(), Error> {
         }
     }
     println!("AI Connect and browser lifecycle paths, history and permission refusal verified");
+
+    let suspend = |id, version| PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: json!({"id":id,"version":version,"operation":"suspend"}),
+    };
+    let website = |id, version| PlannedOperation {
+        key: "core.company.update".into(),
+        input: json!({"company_id":id,"version":version,"fields":{"website":"https://lifecycle.example.test"}}),
+    };
+    let browser_version = browser_version + 1;
+    let archive = PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: json!({"id":browser_id,"version":browser_version,"operation":"archive"}),
+    };
+    for operations in [
+        [suspend(browser_id, browser_version), archive],
+        [
+            suspend(browser_id, browser_version),
+            website(browser_id, browser_version),
+        ],
+        [
+            website(browser_id, browser_version),
+            suspend(browser_id, browser_version),
+        ],
+    ] {
+        let review = plans.preview(db, &agent, &operations).await?;
+        if review["valid"] != false
+            || review["results"][0]["valid"] != true
+            || review["results"][1]["error"]["fields"]["version"][0]
+                != "only one versioned write per company is allowed in a plan"
+            || !matches!(
+                plans.commit(db, &agent_scope, &agent, &operations).await,
+                Err(bilibi_agent_api::Error::PlanRejected(_))
+            )
+        {
+            return Err(format!(
+                "same-company writes were not refused during plan checks: {review}"
+            )
+            .into());
+        }
+    }
+    let mixed = [website(1, version + 1), suspend(ai_id, ai_version + 1)];
+    if plans.preview(db, &agent, &mixed).await?["valid"] != true {
+        return Err(
+            "the manager could not preview an edit and suspension of distinct companies".into(),
+        );
+    }
+    plans.commit(db, &agent_scope, &agent, &mixed).await?;
+    let status: String = client
+        .query_one(
+            "SELECT status FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&ai_id],
+        )
+        .await?
+        .get(0);
+    if status != "suspended" {
+        return Err("the manager could not suspend a company at their second desk".into());
+    }
 
     let id = create(db, &companies, &manager, "K2 lifecycle specimen", "pending").await?;
     let org = OrganisationId::new(id)?;
@@ -373,8 +432,45 @@ async fn main() -> Result<(), Error> {
     app.user
         .set_desk(db, &manager, id, staff_person.id.get(), true)
         .await?;
+    let second_desk = create(db, &companies, &manager, "K2 clerk second desk", "pending").await?;
+    app.user
+        .set_desk(db, &manager, second_desk, staff_person.id.get(), true)
+        .await?;
     let staff_login = app.user.login(db, "staff@example.test", password).await?;
     let staff = app.security.guard(db, &staff_login.token).await?;
+    let (clerk, clerk_scope) = Agent::connect(&access, db, &staff).await?;
+    let second_version: i64 = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&second_desk],
+        )
+        .await?
+        .get(0);
+    let activation = [PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: lifecycle_input(second_desk, second_version),
+    }];
+    let review = plans.preview(db, &clerk, &activation).await?;
+    if review["work_company_id"] != id
+        || review["valid"] != false
+        || !matches!(
+            plans.commit(db, &clerk_scope, &clerk, &activation).await,
+            Err(bilibi_agent_api::Error::PlanRejected(_))
+        )
+    {
+        return Err("a clerk seated at the first desk could activate the second".into());
+    }
+    let second = client
+        .query_one(
+            "SELECT status,version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&second_desk],
+        )
+        .await?;
+    if second.get::<_, String>("status") != "pending"
+        || second.get::<_, i64>("version") != second_version
+    {
+        return Err("a refused activation changed the company at the clerk's second desk".into());
+    }
     show(
         "staff with a desk may activate without tenant-wide reach",
         companies

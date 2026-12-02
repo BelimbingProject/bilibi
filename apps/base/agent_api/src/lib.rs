@@ -487,6 +487,13 @@ pub trait WriteHandler: Send + Sync {
     ) -> OperationFuture<'a> {
         Box::pin(async { Err(Error::ChannelNotAllowed) })
     }
+    fn lock_before_plan<'a>(
+        &'a self,
+        _tx: &'a tokio_postgres::Transaction<'_>,
+        _scope: &'a Scope,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
     fn commit<'a>(
         &'a self,
         tx: &'a mut bilibi_database::MutationTransaction<'_>,

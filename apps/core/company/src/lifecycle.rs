@@ -156,6 +156,18 @@ async fn check_transition(
     Ok(before)
 }
 
+pub(super) async fn lock_tenant(
+    tx: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+) -> bilibi_database::Result<()> {
+    tx.query_one(
+        "SELECT id FROM tenants WHERE id=$1 FOR NO KEY UPDATE",
+        &[&scope.tenant()],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Applies one transition on the caller's audited transaction. Reason is
 /// optional text; serde adapters must reject non-text values before calling.
 /// The optional version fences a dialog opened before another status change.
@@ -170,13 +182,7 @@ pub async fn apply(
     expected_version: Option<i64>,
 ) -> Result<Company, LifecycleError> {
     let reason = normalize_reason(reason)?.map(str::to_owned);
-    tx.sql()
-        .query_one(
-            "SELECT id FROM tenants WHERE id=$1 FOR NO KEY UPDATE",
-            &[&scope.tenant()],
-        )
-        .await
-        .map_err(Error::from)?;
+    lock_tenant(tx.sql(), scope).await?;
     let target = bilibi_party_ids::OrganisationId::new(id).map_err(|_| Error::Invalid)?;
     crate::lock_work_context_and_target(tx.sql(), scope, target).await?;
     let before = check_transition(tx.sql(), scope, id, operation, expected_version).await?;

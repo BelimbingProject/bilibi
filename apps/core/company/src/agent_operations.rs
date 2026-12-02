@@ -471,6 +471,19 @@ impl WriteHandler for Create {
     }
 }
 
+fn reserve_company_write(
+    client: &dyn OperationClient,
+    company_id: i64,
+) -> bilibi_agent_api::Result<()> {
+    if client.reserve_preview_value("core.company.revision", &company_id.to_string()) {
+        return Ok(());
+    }
+    Err(bilibi_agent_api::invalid(
+        "version",
+        "only one versioned write per company is allowed in a plan",
+    ))
+}
+
 struct Update;
 impl WriteHandler for Update {
     fn owner(&self) -> &'static str {
@@ -582,6 +595,7 @@ impl WriteHandler for Update {
                     "to": to,
                 })
             }));
+            reserve_company_write(client, company_id)?;
             Ok(json!({
                 "summary": "Update Company fields",
                 "company_id": company_id,
@@ -684,6 +698,7 @@ impl WriteHandler for Lifecycle {
             )
             .await
             .map_err(lifecycle_error)?;
+            reserve_company_write(client, company_id)?;
             Ok(json!({
                 "summary": "Change company status",
                 "company_id": company_id,
@@ -693,6 +708,13 @@ impl WriteHandler for Lifecycle {
             })
             .into())
         })
+    }
+    fn lock_before_plan<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a Scope,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async move { Ok(lifecycle::lock_tenant(tx, scope).await?) })
     }
     fn commit<'a>(
         &'a self,

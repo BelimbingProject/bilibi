@@ -703,6 +703,16 @@ impl Plans {
         if !valid {
             return Err(Error::PlanRejected(results));
         }
+        for op in operations {
+            if let Some(Handler::SafeWrite(owner)) = self
+                .registry
+                .operations
+                .get(op.key.as_str())
+                .map(|registered| &registered.definition.handler)
+            {
+                owner.lock_before_plan(tx.sql(), &work_scope).await?;
+            }
+        }
         let mut committed = Vec::new();
         for (index, op) in operations.iter().enumerate() {
             let registered = self

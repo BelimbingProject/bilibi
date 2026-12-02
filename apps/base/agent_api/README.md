@@ -215,6 +215,7 @@ review. `commit` must lock and revalidate its owner facts (including concurrent
 first inserts), enforce field policy, and use `tx.mutate`/`tx.record` for all
 writes. A prior dry run cannot replace owner concurrency checks.
 Never open a separate owner transaction or publish before the outer commit.
+An owner can use `WriteHandler::lock_before_plan` to take a shared prerequisite lock after validation and before the plan's first write. Its commit still takes the same lock when called on its own.
 The non-business reference write demonstrates version fencing and audited
 mutation. There is no product UI; the HTTP endpoints are the host's `/api/v1`
 edge (`apps/web/README.md`).
