@@ -17,6 +17,7 @@
 //! arrives as `{"restricted": true}`.
 use crate::{
     contributions::{CREATE, LIST, UPDATE, VIEW},
+    hierarchy::ParentChanges,
     lifecycle,
     organisation::{self, NewCompany, SearchQuery, INITIAL_STATUSES, STATUSES},
     FieldError,
@@ -380,9 +381,16 @@ impl WriteHandler for Create {
                         .await?,
                 );
             }
-            let preview = crate::preview_create_with_fields(client, scope, &new, &custom_values)
-                .await?
-                .map_err(invalid)?;
+            let hierarchy = ParentChanges::preview(client);
+            let preview = organisation::preview_create_with_hierarchy(
+                client,
+                scope,
+                &new,
+                &custom_values,
+                &hierarchy,
+            )
+            .await?
+            .map_err(invalid)?;
             let company = preview.company;
             if let Some(parent) = company.parent_id {
                 reserve_writable_company(client, parent, "parent_id")?;
@@ -441,6 +449,9 @@ impl WriteHandler for Create {
                     })
                     .map(|(key, value)| json!({"field":crate::field_contributions::custom_name(key),"from":null,"to":value})),
             );
+            if let Some(parent) = company.parent_id {
+                ParentChanges::record_create(client, parent);
+            }
             Ok(json!({"summary":"Create company","changes":changes,"duplicate_candidates":matches.candidates,"duplicates_likely":matches.likely,"create_anyway":new.create_anyway}).into())
         })
     }
@@ -477,7 +488,7 @@ impl WriteHandler for Create {
 }
 
 const EDITED: &str = "core.company.edited";
-const TRANSITIONED: &str = "core.company.transitioned";
+const EXCLUSIVE_VERSION_CHANGE: &str = "core.company.exclusive-version-change";
 const ARCHIVED: &str = "core.company.archived";
 
 fn revision_conflict() -> bilibi_agent_api::Error {
@@ -638,7 +649,7 @@ impl WriteHandler for Update {
                     .any(|field| field != crate::field_contributions::CUSTOM)
                 || !crate::field_contributions::custom_patch(&fields).is_empty();
             let id = company_id.to_string();
-            if client.preview_value_reserved(TRANSITIONED, &id) {
+            if client.preview_value_reserved(EXCLUSIVE_VERSION_CHANGE, &id) {
                 return Err(revision_conflict());
             }
             if advances_version {
@@ -736,28 +747,41 @@ impl WriteHandler for Parent {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let edit = parse_parent(input)?;
-            let current_version = authorize_update_target(client, scope, edit.id).await?;
-            if current_version != edit.version {
+            crate::setup::refuse(scope)?;
+            let (company_id, version, parent) = parse_parent(input)?;
+            let current_version = authorize_update_target(client, scope, company_id).await?;
+            if current_version != version {
                 return Err(bilibi_database::Error::Conflict.into());
+            }
+            let revision_key = company_id.to_string();
+            if client.preview_value_reserved(EDITED, &revision_key)
+                || client.preview_value_reserved(EXCLUSIVE_VERSION_CHANGE, &revision_key)
+            {
+                return Err(revision_conflict());
             }
             let sql = client.sql_client().await?;
             let row = sql
                 .query_one(
                     "SELECT name,parent_id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-                    &[&scope.tenant(), &edit.id],
+                    &[&scope.tenant(), &company_id],
                 )
                 .await
                 .map_err(bilibi_database::Error::from)?;
-            let before: Option<i64> = row.get(1);
-            let parent = edit.value.parse::<i64>().ok();
+            let hierarchy = ParentChanges::preview(client);
+            let before = hierarchy.parent_of(company_id, row.get(1));
             let parent_name = if let Some(parent) = parent {
                 organisation::authorize_target(sql, scope, parent, UPDATE).await?;
                 organisation::require_writable(sql, scope, parent, false)
                     .await
                     .map_err(parent_error)?;
-                let errors =
-                    crate::hierarchy::check_parent(sql, scope, Some(edit.id), Some(parent)).await?;
+                let errors = crate::hierarchy::check_parent(
+                    sql,
+                    scope,
+                    Some(company_id),
+                    Some(parent),
+                    &hierarchy,
+                )
+                .await?;
                 if !errors.is_empty() {
                     return Err(invalid(errors));
                 }
@@ -774,10 +798,12 @@ impl WriteHandler for Parent {
             } else {
                 None
             };
-            reserve_writable_company(client, edit.id, "company_id")?;
+            reserve_writable_company(client, company_id, "company_id")?;
+            client.reserve_preview_value(EXCLUSIVE_VERSION_CHANGE, &revision_key);
+            ParentChanges::record_move(client, company_id, parent);
             Ok(json!({
                 "summary": "Change parent company",
-                "company_id": edit.id,
+                "company_id": company_id,
                 "company": row.get::<_, String>(0),
                 "changes": [{"field":"parent_id","from":before,"to":parent}],
                 "parent": parent_name,
@@ -800,22 +826,22 @@ impl WriteHandler for Parent {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let edit = parse_parent(input)?;
-            let version = crate::page_data::save_parent_in(tx, scope, &edit)
+            let (company_id, version, parent) = parse_parent(input)?;
+            let version = crate::page_data::save_parent_in(tx, scope, company_id, version, parent)
                 .await
                 .map_err(parent_error)?;
             Ok(json!({
-                "company_id": edit.id,
-                "parent_id": edit.value.parse::<i64>().ok(),
+                "company_id": company_id,
+                "parent_id": parent,
                 "version": version,
-                "path": format!("/companies/{}", edit.id),
+                "path": format!("/companies/{company_id}"),
             })
             .into())
         })
     }
 }
 
-fn parse_parent(input: &Value) -> bilibi_agent_api::Result<crate::Edit> {
+fn parse_parent(input: &Value) -> bilibi_agent_api::Result<(i64, i64, Option<i64>)> {
     let id = input["company_id"]
         .as_i64()
         .filter(|id| *id > 0)
@@ -839,12 +865,7 @@ fn parse_parent(input: &Value) -> bilibi_agent_api::Result<crate::Edit> {
             )]))
         }
     };
-    Ok(crate::Edit {
-        id,
-        field: "parent_id".into(),
-        value: parent.map(|id| id.to_string()).unwrap_or_default(),
-        version,
-    })
+    Ok((id, version, parent))
 }
 
 fn parent_error(error: crate::WriteError) -> bilibi_agent_api::Error {
@@ -890,7 +911,7 @@ impl WriteHandler for Lifecycle {
             .map_err(lifecycle_error)?;
             let id = company_id.to_string();
             if client.preview_value_reserved(EDITED, &id)
-                || !client.reserve_preview_value(TRANSITIONED, &id)
+                || !client.reserve_preview_value(EXCLUSIVE_VERSION_CHANGE, &id)
             {
                 return Err(revision_conflict());
             }

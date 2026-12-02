@@ -11,7 +11,10 @@
 //! ```
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany, SERVICE};
-use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
+use bilibi_core::{
+    agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID},
+    person::{PersonInput, PersonKind, PersonService},
+};
 use bilibi_database::Db;
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
@@ -322,12 +325,144 @@ async fn main() -> Result<(), Error> {
                     .unwrap_or_default(),
         &review,
     );
-    let (denied, _) = Agent::connect(&access, db, &staff).await?;
-    let denied_review = plans.preview(db, &denied, &set_parent).await?;
+    let versions = client
+        .query_one(
+            "SELECT child.version, parent.version FROM companies child JOIN companies parent
+             ON parent.tenant_id=child.tenant_id AND parent.id=child.parent_id
+             WHERE child.tenant_id=$1 AND child.id=$2",
+            &[&tenant, &source],
+        )
+        .await?;
+    let child_version: i64 = versions.get(0);
+    let parent_version: i64 = versions.get(1);
+    let change_parent = |company_id: i64, version: i64, parent_id: Option<i64>| PlannedOperation {
+        key: CHANGE_PARENT.into(),
+        input: json!({"company_id":company_id,"version":version,"parent_id":parent_id}),
+    };
+    let cycle = plans
+        .preview(
+            db,
+            &agent,
+            &[
+                set_parent[0].clone(),
+                change_parent(parent, parent_version, Some(ai_source)),
+            ],
+        )
+        .await?;
+    let reversed = plans
+        .preview(
+            db,
+            &agent,
+            &[
+                change_parent(source, child_version, None),
+                change_parent(parent, parent_version, Some(source)),
+            ],
+        )
+        .await?;
     checks.check(
-        "live permissions refuse an out-of-reach parent change",
-        denied_review["valid"] == false,
-        &denied_review,
+        "ordered parent preview refuses a new cycle and accepts reversing a cleared link",
+        cycle["valid"] == false && reversed["valid"] == true,
+        (&cycle, &reversed),
+    );
+    let stale = plans
+        .preview(
+            db,
+            &agent,
+            &[
+                set_parent[0].clone(),
+                PlannedOperation {
+                    key: "core.company.update".into(),
+                    input: json!({"company_id":ai_source,"version":version,"fields":{"custom":[]}}),
+                },
+            ],
+        )
+        .await?;
+    checks.check(
+        "a field no-op cannot reuse the version consumed by a parent change",
+        stale["valid"] == false,
+        &stale,
+    );
+
+    let persons = app
+        .services
+        .get::<PersonService>(bilibi_core::person::SERVICE)?;
+    let clerk_person = persons
+        .create(
+            db,
+            &manager,
+            &PersonInput {
+                name: "Picker clerk".into(),
+                kind: PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await?;
+    app.user
+        .link_person(db, &manager, staff.user(), clerk_person.id)
+        .await?;
+    app.user
+        .set_desk(db, &manager, ai_source, clerk_person.id.get(), true)
+        .await?;
+    let staff_login = app
+        .user
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let staff = app.security.guard(db, &staff_login.token).await?;
+    let (clerk, clerk_scope) = Agent::connect(&access, db, &staff).await?;
+    let clear_at_desk = [PlannedOperation {
+        key: CHANGE_PARENT.into(),
+        input: json!({"company_id":ai_source,"version":version,"parent_id":null}),
+    }];
+    let can_edit = plans.preview(db, &clerk, &clear_at_desk).await?;
+    let no_parent_reach = plans.preview(db, &clerk, &set_parent).await?;
+    checks.check(
+        "the clerk can edit the child at their desk but cannot select the other company",
+        can_edit["valid"] == true
+            && can_edit["work_company_id"] == ai_source
+            && no_parent_reach["valid"] == false,
+        (&can_edit, &no_parent_reach),
+    );
+
+    let tenant_wide = "admin.company.tenant-wide.manage";
+    client
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES($1,$2,$3,true,'all')",
+            &[&tenant, &staff.user(), &tenant_wide],
+        )
+        .await?;
+    let approved = plans.preview(db, &clerk, &set_parent).await?;
+    client
+        .execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
+            &[&tenant, &staff.user(), &tenant_wide],
+        )
+        .await?;
+    let refused = plans.commit(db, &clerk_scope, &clerk, &set_parent).await;
+    let state = client
+        .query_one(
+            "SELECT parent_id, version, EXISTS (
+                SELECT 1 FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type='company'
+                AND auditable_id=$3 AND old_values ? 'parent_id'
+            ) FROM companies WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &ai_source, &ai_source.to_string()],
+        )
+        .await?;
+    let actual = (
+        state.get::<_, Option<i64>>(0),
+        state.get::<_, i64>(1),
+        state.get::<_, bool>(2),
+    );
+    checks.check(
+        "revoking candidate reach after review refuses commit without changing the company or its history",
+        approved["valid"] == true
+            && matches!(refused, Err(bilibi_agent_api::Error::PlanRejected(_)))
+            && actual == (None, version, false),
+        (&approved, refused, actual),
     );
     plans.commit(db, &agent_scope, &agent, &set_parent).await?;
 

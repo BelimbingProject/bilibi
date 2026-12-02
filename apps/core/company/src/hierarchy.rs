@@ -40,31 +40,98 @@ pub async fn lock(client: &impl GenericClient, scope: &Scope) -> Result<()> {
         .await?;
     Ok(())
 }
-/// The caller holds the tenant lock before any company locks on a write.
-pub async fn check_parent(
+const PARENT_LINKS: &str = "core.company.parent";
+const NEW_CHILDREN: &str = "core.company.new-child";
+
+#[derive(Default)]
+pub(super) struct ParentChanges {
+    moves: std::collections::BTreeMap<i64, Option<i64>>,
+    new_child_parents: Vec<i64>,
+}
+
+impl ParentChanges {
+    pub(super) fn preview(client: &dyn bilibi_agent_api::OperationClient) -> Self {
+        Self {
+            moves: client
+                .preview_links(PARENT_LINKS, 0)
+                .into_keys()
+                .map(|id| {
+                    (
+                        id,
+                        client.preview_links(PARENT_LINKS, id).into_keys().next(),
+                    )
+                })
+                .collect(),
+            new_child_parents: client.preview_links(NEW_CHILDREN, 0).into_keys().collect(),
+        }
+    }
+
+    pub(super) fn record_move(
+        client: &dyn bilibi_agent_api::OperationClient,
+        id: i64,
+        parent: Option<i64>,
+    ) {
+        client.set_preview_link(PARENT_LINKS, 0, id, true);
+        if let Some(parent) = parent {
+            client.set_preview_link(PARENT_LINKS, id, parent, true);
+        }
+    }
+
+    pub(super) fn record_create(client: &dyn bilibi_agent_api::OperationClient, parent: i64) {
+        client.set_preview_link(NEW_CHILDREN, 0, parent, true);
+    }
+
+    pub(super) fn parent_of(&self, id: i64, stored: Option<i64>) -> Option<i64> {
+        self.moves.get(&id).copied().unwrap_or(stored)
+    }
+}
+
+pub(super) async fn check_parent(
     client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
     id: Option<i64>,
     parent: Option<i64>,
+    changes: &ParentChanges,
 ) -> Result<Vec<FieldError>> {
     let Some(parent) = parent else {
         return Ok(Vec::new());
     };
     let limit = policy::depth(client, scope).await?;
-    let chain = client.query_opt("WITH RECURSIVE chain AS (SELECT id,parent_id,ARRAY[id] AS path FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL UNION ALL SELECT c.id,c.parent_id,a.path||c.id FROM companies c JOIN chain a ON c.id=a.parent_id WHERE c.tenant_id=$1 AND c.deleted_at IS NULL AND NOT c.id=ANY(a.path)) SELECT COALESCE(bool_or(id=$3),false),COALESCE(max(cardinality(path)),0) FROM chain", &[&scope.tenant(), &parent, &id]).await?.ok_or(bilibi_database::Error::Internal)?;
-    if chain.get::<_, bool>(0) {
+    let (moved_ids, new_parents): (Vec<_>, Vec<_>) = changes
+        .moves
+        .iter()
+        .map(|(&id, &parent)| (id, parent))
+        .unzip();
+    let row = client.query_opt(
+        "WITH RECURSIVE edges AS NOT MATERIALIZED (
+            SELECT id,parent_id FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND NOT id=ANY($4)
+            UNION ALL SELECT * FROM unnest($4::bigint[], $5::bigint[])
+        ), ancestors(origin,id,parent_id,path) AS (
+            SELECT id,id,parent_id,ARRAY[id] FROM edges WHERE id IN ($2,$3)
+            UNION ALL SELECT a.origin,c.id,c.parent_id,a.path||c.id FROM edges c
+              JOIN ancestors a ON c.id=a.parent_id WHERE NOT c.id=ANY(a.path)
+        ), subtree(id,path) AS (
+            SELECT id,ARRAY[id] FROM edges WHERE id=$3
+            UNION ALL SELECT c.id,s.path||c.id FROM edges c
+              JOIN subtree s ON c.parent_id=s.id WHERE NOT c.id=ANY(s.path)
+        )
+        SELECT
+            COALESCE(bool_or(id=$3) FILTER (WHERE origin=$2),false),
+            COALESCE(max(cardinality(path)) FILTER (WHERE origin=$2),0),
+            COALESCE(max(cardinality(path)) FILTER (WHERE origin=$3),1)-1,
+            COALESCE((SELECT max(cardinality(path) + (id=ANY($6))::int) FROM subtree),1)
+        FROM ancestors",
+        &[&scope.tenant(), &parent, &id, &moved_ids, &new_parents, &changes.new_child_parents],
+    ).await?.ok_or(bilibi_database::Error::Internal)?;
+    if row.get::<_, bool>(0) {
         return Ok(vec![FieldError::new(
             "parent_id",
             "Parent company cannot be one of its own subsidiaries.",
         )]);
     }
-    let parent_depth: i32 = chain.get(1);
-    let (height, old_depth) = if let Some(id) = id {
-        let row = client.query_opt("WITH RECURSIVE subtree AS (SELECT id,ARRAY[id] AS path FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL UNION ALL SELECT c.id,s.path||c.id FROM companies c JOIN subtree s ON c.parent_id=s.id WHERE c.tenant_id=$1 AND c.deleted_at IS NULL AND NOT c.id=ANY(s.path)), ancestors AS (SELECT id,parent_id,ARRAY[id] AS path FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL UNION ALL SELECT c.id,c.parent_id,a.path||c.id FROM companies c JOIN ancestors a ON c.id=a.parent_id WHERE c.tenant_id=$1 AND c.deleted_at IS NULL AND NOT c.id=ANY(a.path)) SELECT (SELECT max(cardinality(path)) FROM subtree),(SELECT max(cardinality(path))-1 FROM ancestors)", &[&scope.tenant(), &id]).await?.ok_or(bilibi_database::Error::Internal)?;
-        (row.get::<_, i32>(0), row.get::<_, i32>(1))
-    } else {
-        (1, 0)
-    };
+    let parent_depth: i32 = row.get(1);
+    let old_depth: i32 = row.get(2);
+    let height: i32 = row.get(3);
     if parent_depth + height > limit && parent_depth > old_depth {
         return Ok(vec![FieldError::new(
             "parent_id",

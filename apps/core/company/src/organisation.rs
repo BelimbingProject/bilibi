@@ -635,7 +635,16 @@ pub async fn create_with_fields(
     tx.sql().execute("SELECT pg_advisory_xact_lock(hashtextextended('company-name-' || $1::text || ':' || lower(btrim($2)), 0))", &[&tenant.to_string(), &company.name]).await?;
     lock_code(tx.sql(), tenant, &company.code).await?;
     let mut errors = check_references(tx.sql(), tenant, &company, None).await?;
-    errors.extend(crate::hierarchy::check_parent(tx.sql(), scope, None, company.parent_id).await?);
+    errors.extend(
+        crate::hierarchy::check_parent(
+            tx.sql(),
+            scope,
+            None,
+            company.parent_id,
+            &crate::hierarchy::ParentChanges::default(),
+        )
+        .await?,
+    );
     errors.extend(crate::duplicates::check_create(tx.sql(), scope, new, None).await?);
     if !errors.is_empty() {
         return Ok(CreateOutcome::Refused(errors));
@@ -720,6 +729,23 @@ pub async fn preview_create_with_fields(
     new: &NewCompany,
     fields: &crate::CompanyFieldValues,
 ) -> Result<std::result::Result<CreatePreview, Vec<FieldError>>> {
+    preview_create_with_hierarchy(
+        client,
+        scope,
+        new,
+        fields,
+        &crate::hierarchy::ParentChanges::default(),
+    )
+    .await
+}
+
+pub(super) async fn preview_create_with_hierarchy(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    new: &NewCompany,
+    fields: &crate::CompanyFieldValues,
+    changes: &crate::hierarchy::ParentChanges,
+) -> Result<std::result::Result<CreatePreview, Vec<FieldError>>> {
     authorize_proof(client, scope, CREATE).await?;
     let restricted = crate::field_contributions::effective_restrictions_read(client, scope).await?;
     let mut field_errors = crate::field_contributions::validate_create(fields);
@@ -764,7 +790,9 @@ pub async fn preview_create_with_fields(
         }
     }
     let mut errors = check_references(client, scope.tenant(), &company, None).await?;
-    errors.extend(crate::hierarchy::check_parent(client, scope, None, company.parent_id).await?);
+    errors.extend(
+        crate::hierarchy::check_parent(client, scope, None, company.parent_id, changes).await?,
+    );
     if !errors.is_empty() {
         return Ok(Err(errors));
     }

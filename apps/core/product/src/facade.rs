@@ -411,6 +411,7 @@ impl Products {
         scope: &Scope,
         input: &PriceInput,
     ) -> Result<Checked<Price>> {
+        bilibi_company::lock_company_writes(tx.sql(), scope).await?;
         // Serialize against retirement and other price inserts for this product.
         self.load(tx.sql(), scope, input.product, true).await?;
         // Hold the selling company against a concurrent archive.

@@ -52,13 +52,7 @@ impl CompanyService {
         credential: &str,
         edit: &Edit,
     ) -> std::result::Result<(), crate::WriteError> {
-        if ![
-            "parent_id",
-            "legal_entity_type_id",
-            "metadata",
-            "scope_activities",
-        ]
-        .contains(&edit.field.as_str())
+        if !["legal_entity_type_id", "metadata", "scope_activities"].contains(&edit.field.as_str())
         {
             return self.save(db, credential, edit).await.map_err(Into::into);
         }
@@ -67,10 +61,6 @@ impl CompanyService {
             .mutations
             .begin(&mut *client, scope.mutation_context("company.update"))
             .await?;
-        if edit.field == "parent_id" {
-            save_parent_in(&mut tx, scope, edit).await?;
-            return tx.commit().await.map_err(Into::into);
-        }
         organisation::authorize_target(tx.sql(), scope, edit.id, UPDATE).await?;
         organisation::require_writable(tx.sql(), scope, edit.id, true)
             .await
@@ -151,50 +141,44 @@ impl CompanyService {
 pub(crate) async fn save_parent_in(
     tx: &mut bilibi_database::MutationTransaction<'_>,
     scope: &Scope,
-    edit: &Edit,
+    id: i64,
+    version: i64,
+    parent: Option<i64>,
 ) -> std::result::Result<i64, crate::WriteError> {
-    if edit.field != "parent_id" {
-        return Err(Error::Invalid.into());
-    }
+    crate::setup::refuse(scope)?;
     crate::hierarchy::lock(tx.sql(), scope).await?;
-    organisation::authorize_target(tx.sql(), scope, edit.id, UPDATE).await?;
-    organisation::require_writable(tx.sql(), scope, edit.id, true)
+    organisation::authorize_target(tx.sql(), scope, id, UPDATE).await?;
+    organisation::require_writable(tx.sql(), scope, id, true)
         .await
         .map_err(write_error)?;
     let row = tx
         .sql()
         .query_one(
             "SELECT version FROM companies WHERE tenant_id=$1 AND id=$2",
-            &[&scope.tenant(), &edit.id],
+            &[&scope.tenant(), &id],
         )
         .await?;
-    if row.get::<_, i64>(0) != edit.version {
+    if row.get::<_, i64>(0) != version {
         return Err(Error::Conflict.into());
     }
-    let parent = if edit.value.is_empty() {
-        None
-    } else {
-        Some(
-            edit.value
-                .parse::<i64>()
-                .ok()
-                .filter(|id| *id > 0)
-                .ok_or(Error::Invalid)?,
-        )
-    };
     if let Some(parent) = parent {
         organisation::authorize_target(tx.sql(), scope, parent, UPDATE).await?;
         organisation::require_writable(tx.sql(), scope, parent, true)
             .await
             .map_err(write_error)?;
-        let errors =
-            crate::hierarchy::check_parent(tx.sql(), scope, Some(edit.id), Some(parent)).await?;
+        let errors = crate::hierarchy::check_parent(
+            tx.sql(),
+            scope,
+            Some(id),
+            Some(parent),
+            &crate::hierarchy::ParentChanges::default(),
+        )
+        .await?;
         if !errors.is_empty() {
             return Err(crate::WriteError::Invalid(errors));
         }
     }
     let tenant = scope.tenant();
-    let id = edit.id;
     tx.mutate(move |sql| {
         Box::pin(async move {
             let old: Option<i64> = sql
@@ -221,7 +205,7 @@ pub(crate) async fn save_parent_in(
         })
     })
     .await?;
-    Ok(edit.version + 1)
+    Ok(version + 1)
 }
 
 fn write_error(error: crate::WriteError) -> Error {
