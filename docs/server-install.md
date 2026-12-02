@@ -562,7 +562,7 @@ AI apps are programs, not browsers. A browser check in front of Bilibi lets a pe
 | | |
 | --- | --- |
 | **Symptom** | The app gets its code approved and a token, then its first `/mcp` or `/api/v1` request answers with an HTML page instead of JSON. Cloudflare's reads `403`, "Error 1010: Access denied", "blocked access based on your browser's signature". |
-| **How to tell** | Every answer Bilibi gives on these paths is JSON. The blocked request never reached Bilibi, so it is missing from **Administration › System › API exchanges**. |
+| **How to tell** | Every answer Bilibi gives on these paths is JSON. The blocked request never reached Bilibi, so it is missing from **Administration › System › Integrations › API exchanges**. |
 | **Cause** | A rule that expects a browser: Cloudflare's Browser Integrity Check, Bot Fight Mode, or a managed or JavaScript challenge. |
 | **Fix** | Skip that check for the paths programs call, and only for them. |
 

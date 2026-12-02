@@ -808,7 +808,7 @@ impl Page<Scope, Error> for Pages {
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
-            "exchanges" => "API Exchanges",
+            "exchanges" => "API exchanges",
             "exchange" => "API Exchange",
             _ => return None,
         })

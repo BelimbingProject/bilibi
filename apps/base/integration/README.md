@@ -180,10 +180,12 @@ Settings releases encrypted values only to an authorized scope; unset, it
 refuses everything. Production owners resolve credentials from their own
 definitions. The host reads the `webhooks.*` limits contributed here.
 
-## API Exchanges pages
+## API exchanges
+
+Open **Administration › System › Integrations › API exchanges**.
 
 `/system/api-exchanges` and `/system/api-exchanges/{id}` (`src/web.rs`,
-`templates/`, service `base/integration.pages`, menu item under System). The list runs the shared flexible table
+`templates/`, service `base/integration.pages`). The list runs the shared flexible table
 over the built-in columns, direction tabs, outcome select, one search, page
 sizes 25/50/100/300 and the shared period filter; calendar days follow the
 actor's display mode and, in local mode, the zone the `BrowserTimeZone` hook

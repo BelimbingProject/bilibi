@@ -999,15 +999,14 @@ inventory::submit! {
         &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant, method: bilibi_module_registry::contributions::Method::Get, path: "/system/api-exchanges/{id}",
             service: "base/integration.pages", operation: "exchange", access: bilibi_module_registry::contributions::Access::Capability(LIST), framed: true })
 }
-// Menu item under System, after Software.
 bilibi_menu::contribute!(
     "base/integration",
     bilibi_menu::MenuItem::page(
         "admin.system.integration",
-        "API Exchanges",
+        "API exchanges",
         "/system/api-exchanges"
     )
-    .under("admin.system")
+    .under("admin.system.integrations")
     .requires(bilibi_menu::Requirement::Capability(LIST))
     .order(45)
 );
