@@ -255,10 +255,11 @@ async fn check_overlapping_delete_reviews(
         .ok_or("missing live query list")?;
     let first_key = format!("{}:{}", first["id"], first["version"]);
     let second_key = format!("{}:{}", second["id"], second["version"]);
-    for event in [
-        json!({"type":"request_delete","query":first_key}),
-        json!({"type":"request_delete","query":second_key}),
-        json!({"type":"delete","key":first_key}),
+    for (event, dialog_open) in [
+        (json!({"type":"request_delete","query":first_key}), true),
+        (json!({"type":"request_delete","query":second_key}), true),
+        (json!({"type":"delete","key":second_key}), true),
+        (json!({"type":"delete","key":first_key}), false),
     ] {
         let reply = list
             .update(LiveRequest {
@@ -268,22 +269,33 @@ async fn check_overlapping_delete_reviews(
                 input: LiveInput::Event(&event),
             })
             .await?;
-        if let Some(key) = event["query"].as_str() {
-            assert!(reply.html.contains(&format!("data-value-key=\"{key}\"")));
-        }
+        assert_eq!(
+            reply
+                .html
+                .contains(&format!("data-value-key=\"{first_key}\"")),
+            dialog_open,
+            "the shared confirm button must keep the first reviewed target",
+        );
+        assert!(!reply
+            .html
+            .contains(&format!("data-value-key=\"{second_key}\"")));
     }
     let client = db.get().await?;
     let ids = [
         first["id"].as_i64().ok_or("missing first query ID")?,
         second["id"].as_i64().ok_or("missing second query ID")?,
     ];
-    let remaining: i64 = client.query_one(
-        "SELECT count(*) FROM user_database_queries WHERE tenant_id=$1 AND user_id=$2 AND id=ANY($3)",
-        &[&doors.browser.tenant(), &doors.browser.user(), &&ids[..]],
-    ).await?.get(0);
+    let remaining = client
+        .query(
+            "SELECT id FROM user_database_queries WHERE tenant_id=$1 AND user_id=$2 AND id=ANY($3)",
+            &[&doors.browser.tenant(), &doors.browser.user(), &&ids[..]],
+        )
+        .await?;
+    let remaining: Vec<i64> = remaining.iter().map(|row| row.get(0)).collect();
     assert_eq!(
-        remaining, 2,
-        "confirming the first dialog cannot delete the second query"
+        remaining,
+        [ids[1]],
+        "confirmation deletes only the first reviewed query"
     );
     Ok(())
 }
@@ -413,7 +425,6 @@ async fn main() -> Result<()> {
         .get::<PageService<Scope, Error>>("core/user.query-pages")?;
     check_editor(db, &editor, &doors, &updated_browser, false).await?;
     check_editor(db, &editor, &doors, &updated_agent, true).await?;
-    check_overlapping_delete_reviews(db, &editor, &doors, &updated_browser, &updated_agent).await?;
 
     let stale = plans
         .preview(
@@ -475,10 +486,25 @@ async fn main() -> Result<()> {
     assert_eq!(browser_history[1].2["sql_query"], "SELECT 2");
     assert_eq!(browser_history[2].1["sql_query"], "SELECT 2");
 
-    let mut unicode_update = update(&agent_copy);
+    let original_sql = "SELECT 2\r\n-- AI-saved line endings\r";
+    let mut agent_update = update(&agent_copy);
+    agent_update["sql_query"] = json!(original_sql);
+    let agent_copy = doors.agent(db, UPDATE, agent_update).await?;
+
     let unicode_label = "報".repeat(70);
-    unicode_update["name"] = json!(unicode_label);
-    let renamed = doors.browser(db, "save", UPDATE, unicode_update).await?;
+    let mut textarea_update = update(&agent_copy);
+    textarea_update["name"] = json!(unicode_label);
+    textarea_update["sql_query"] = json!("SELECT 2\n-- AI-saved line endings\n");
+    let renamed = doors.browser(db, "save", UPDATE, textarea_update).await?;
+    assert_eq!(renamed["draft"]["sql_query"], original_sql);
+    assert_eq!(
+        history(db, &browser, &renamed)
+            .await?
+            .last()
+            .ok_or("missing browser save history")?
+            .2["sql_query"],
+        original_sql
+    );
     assert_eq!(
         registry
             .read(
@@ -495,9 +521,7 @@ async fn main() -> Result<()> {
         .browser(db, "duplicate", DUPLICATE, target(&renamed))
         .await?;
     check_editor(db, &editor, &doors, &inherited, true).await?;
-    doors
-        .browser(db, "delete", DELETE, target(&inherited))
-        .await?;
+    check_overlapping_delete_reviews(db, &editor, &doors, &inherited, &renamed).await?;
     let history_before_refusals = history(db, &browser, &agent_copy).await?;
     let actions = [
         ("save", CREATE, draft("SELECT 3")),

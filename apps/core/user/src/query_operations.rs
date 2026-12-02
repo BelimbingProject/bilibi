@@ -43,7 +43,6 @@ fn receipt(query: &queries::SavedQuery) -> Value {
         "id": query.id,
         "version": query.version,
         "name": query.name,
-        "slug": query.slug,
         "path": format!("{}/{}", crate::query_ui::ROOT, query.slug),
     })
 }
@@ -114,15 +113,15 @@ impl Write {
         let preview = match self {
             Self::Create => unreachable!(),
             Self::Update => {
-                let proposed = draft(input)?;
+                let mut proposed = draft(input)?;
                 proposed.validate().map_err(refusal)?;
+                let sql_query = old.sql_for_update(scope, &proposed.sql_query);
+                if sql_query != proposed.sql_query {
+                    proposed.sql_query = sql_query.into();
+                }
                 json!({"query": receipt(&old), "old": old.input(), "new": proposed})
             }
-            Self::Duplicate => {
-                let mut copy = json!(old.copy_input());
-                copy["icon"] = json!(old.icon);
-                json!({"source": receipt(&old), "new": copy})
-            }
+            Self::Duplicate => json!({"source": receipt(&old), "new": old.copy_input()}),
             Self::Delete => json!({
                 "query": receipt(&old),
                 "consequence": format!("Delete the saved query “{}”.", old.name),
@@ -139,13 +138,6 @@ impl WriteHandler for Write {
 
     fn requires_work_company(&self) -> bool {
         false
-    }
-
-    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
-        matches!(self, Self::Create | Self::Duplicate).then_some(bilibi_agent_api::CreatedRecord {
-            kind: "user_database_query",
-            id_pointer: "/id",
-        })
     }
 
     fn preview<'a>(

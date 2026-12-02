@@ -365,6 +365,7 @@ impl Detail {
                     Err(error) => self.error = write_message(error, "save")?,
                 }
             }
+            "request_delete" if self.pending.is_some() => {}
             "request_delete" | "duplicate" => {
                 let (id, version) = rendered_target(get("query"))?;
                 if !self.saved.as_ref().is_some_and(|query| query.id == id) {
@@ -402,12 +403,10 @@ impl Detail {
             }
             "cancel_delete" => self.pending = None,
             "delete" => {
-                if let Some(query) = self.pending.take() {
-                    if !query.matches_confirmation(get("key")) {
-                        self.error =
-                            "The delete confirmation changed. Review the query again.".into();
-                        return Ok(None);
-                    }
+                if let Some(query) = self
+                    .pending
+                    .take_if(|query| query.matches_confirmation(get("key")))
+                {
                     match self
                         .pages
                         .write(

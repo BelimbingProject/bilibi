@@ -13,7 +13,7 @@ use bilibi_authz::{authorize_operator, CapabilityDefinition, VocabularyContribut
 use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_security::Scope;
-use bilibi_tenancy::Authentication;
+use bilibi_tenancy::{Authentication, Channel};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::SystemTime};
@@ -115,6 +115,17 @@ impl SavedQuery {
         QueryInput {
             name: format!("{} (Copy)", self.name.chars().take(143).collect::<String>()),
             ..self.input()
+        }
+    }
+    pub(super) fn sql_for_update<'a>(&'a self, actor: &Scope, proposed: &'a str) -> &'a str {
+        if actor.channel() == Channel::Web
+            && actor.agent().is_none()
+            && self.sql_query.contains('\r')
+            && self.sql_query.replace("\r\n", "\n").replace('\r', "\n") == proposed
+        {
+            &self.sql_query
+        } else {
+            proposed
         }
     }
     pub(super) fn ai_sql(&self) -> Option<(&str, SystemTime)> {
@@ -373,17 +384,18 @@ impl QueryService {
         input.validate()?;
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, Some(version), true).await?;
+        let sql_query = old.sql_for_update(actor, &input.sql_query);
         let inherited = old
             .sql_provenance
             .as_ref()
-            .filter(|_| old.sql_query == input.sql_query)
+            .filter(|_| old.sql_query == sql_query)
             .cloned();
         let origin = SqlProvenance::for_save(actor, inherited);
         let row = tx.sql().query_one(
             "UPDATE user_database_queries SET name=$4,sql_query=$5,description=$6,version=version+1,updated_at=now(),
              sql_saved_by=$7,sql_saved_at=coalesce($8,now()),sql_saved_via_ai=$9,sql_saved_client=$10
              WHERE tenant_id=$1 AND user_id=$2 AND id=$3 RETURNING *",
-            &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &input.sql_query, &input.description,
+            &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &sql_query, &input.description,
               &origin.by, &origin.at, &origin.via_ai, &origin.client],
         ).await?;
         let updated = saved(&row);
