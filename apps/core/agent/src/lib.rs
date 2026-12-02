@@ -233,7 +233,7 @@ pub struct ConnectionSummary {
     pub permission: bilibi_tenancy::AgentPermission,
     /// Stored permission chosen by the person for this connection.
     pub stored_permission: bilibi_tenancy::AgentPermission,
-    /// Highest permission allowed by the account's live roles in the working tenant.
+    /// Highest permission allowed by the account's live roles in the working tenant and company.
     pub permission_cap: bilibi_tenancy::AgentPermission,
     pub working_available: bool,
     pub revoked_at: Option<SystemTime>,

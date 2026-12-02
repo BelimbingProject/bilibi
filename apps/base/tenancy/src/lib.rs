@@ -404,7 +404,7 @@ impl AgentFacet {
     pub fn permission(&self) -> AgentPermission {
         self.permission
     }
-    /// The highest permission allowed by the account's live roles in the working tenant.
+    /// The highest permission allowed by the account's live roles in the working tenant and company.
     pub fn permission_cap(&self) -> AgentPermission {
         self.permission_cap
     }
