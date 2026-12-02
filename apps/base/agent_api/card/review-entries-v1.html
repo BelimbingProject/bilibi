@@ -469,16 +469,26 @@ function replaceTextareaRange(raw,start,end,replacement) {
     }
     return position;
   }
-  const join=(left,right)=>left+(left.endsWith('\r')&&right.startsWith('\n')?'\r':'')+right;
-  return join(join(raw.slice(0,offset(start)),replacement),raw.slice(offset(end)));
+  return raw.slice(0,offset(start))+replacement+raw.slice(offset(end));
 }
-function textareaEdit(raw,next) {
+function textareaEdit(raw,next,range) {
   if(!raw.includes('\r'))return next;
   const previous=textareaText(raw);
-  let start=0,end=previous.length,nextEnd=next.length;
-  while(start<end&&start<nextEnd&&previous[start]===next[start])start++;
-  while(end>start&&nextEnd>start&&previous[end-1]===next[nextEnd-1]){end--;nextEnd--;}
-  return replaceTextareaRange(raw,start,end,next.slice(start,nextEnd));
+  if(range&&range.type!=='historyUndo'&&range.type!=='historyRedo') {
+    let {start,end}=range;
+    const delta=previous.length-next.length;
+    if(start===end&&delta>0) {
+      if(range.type.endsWith('Backward'))start-=delta;
+      else if(range.type.endsWith('Forward'))end+=delta;
+    }
+    const nextEnd=next.length-(previous.length-end);
+    if(start>=0&&end<=previous.length&&nextEnd>=start
+      && previous.slice(0,start)===next.slice(0,start)
+      && previous.slice(end)===next.slice(nextEnd)) {
+      return replaceTextareaRange(raw,start,end,next.slice(start,nextEnd));
+    }
+  }
+  return previous===next?raw:null;
 }
 function control(row,schema,path,required=false,position={}) {
   const key=path.join('.');
@@ -578,20 +588,41 @@ function control(row,schema,path,required=false,position={}) {
   } else if(multiline) {
     box.classList.add('field-group');
     input=el('textarea',{rows:5,maxlength:schema.maxLength});
-    let raw=value??'';
+    let raw=value??'',range;
     input.value=raw;
     function update(text) {
       raw=text;
+      if(input.value!==textareaText(raw))input.value=raw;
       change(raw);
       const message=input.validationMessage;errors.textContent=message;input.setAttribute('aria-invalid',String(!!message));
     }
-    input.addEventListener('input',()=>update(textareaEdit(raw,input.value)));
+    input.addEventListener('beforeinput',event=>{
+      range={start:input.selectionStart,end:input.selectionEnd,type:event.inputType||''};
+    });
+    input.addEventListener('input',()=>{
+      const text=textareaEdit(raw,input.value,range);
+      range=undefined;
+      if(text===null) {
+        input.value=raw;
+        errors.textContent='That edit could not be applied. Select the text to replace and try again.';
+        return;
+      }
+      update(text);
+    });
     input.addEventListener('paste',event=>{
-      const text=event.clipboardData?.getData('text/plain');
-      if(!text?.includes('\r'))return;
+      const clipboard=event.clipboardData;
+      if(!clipboard?.types.includes('text/plain'))return;
+      const text=clipboard.getData('text/plain');
+      if(!raw.includes('\r')&&!text.includes('\r'))return;
       event.preventDefault();
       const start=input.selectionStart,end=input.selectionEnd;
-      input.setRangeText(textareaText(text),start,end,'end');
+      const display=textareaText(text);
+      if(input.maxLength>=0&&input.value.length-(end-start)+display.length>input.maxLength) {
+        errors.textContent='The pasted text is too long.';
+        return;
+      }
+      input.setRangeText(display,start,end,'end');
+      range=undefined;
       update(replaceTextareaRange(raw,start,end,text));
     });
   } else {

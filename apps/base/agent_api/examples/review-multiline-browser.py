@@ -17,8 +17,12 @@ HOST = r"""<!doctype html>
 const result = document.querySelector('output');
 const frame = document.createElement('iframe');
 const key = 'core.user.database_query.create';
-const original = "\nSELECT 'first\r\n second\rthird\nfourth' AS message,\n  2 AS marker  ";
-const edited = "\nSELECT 'first\r\n second\rthird\nfourth' AS message,\n  7 AS marker  ";
+const drafts = [
+  "\nSELECT 'first\r\n\n second\rthird\nfourth\r\n\n last' AS message,\n  2 AS marker  ",
+  "\nSELECT 'first\r\n\n second\rthird\nfourth\r\n\n last' AS message,\n  7 AS marker  ",
+  "\nSELECT 'first\n second\rthird\nfourth\r\n\n last' AS message,\n  7 AS marker  ",
+  "\nSELECT 'first\n second\rthird\nfourth\n\n last' AS message,\n  7 AS marker  ",
+];
 const instance = {label:'Browser walkthrough', origin:location.origin, role:'development'};
 let plans = 0;
 
@@ -48,6 +52,20 @@ function ready(callback) {
   }
   try { callback(button); } catch (error) { result.textContent = 'FAIL: ' + error.message; }
 }
+function edit(editor, start, end, type, replacement) {
+  const view = frame.contentWindow;
+  editor.setSelectionRange(start, end);
+  editor.dispatchEvent(new view.InputEvent('beforeinput', {bubbles:true,inputType:type}));
+  editor.setRangeText(replacement, start, type === 'deleteContentForward' ? start + 1 : end, 'end');
+  editor.dispatchEvent(new view.InputEvent('input', {bubbles:true,inputType:type}));
+}
+function paste(editor, start, end, text) {
+  const view = frame.contentWindow;
+  editor.setSelectionRange(start, end);
+  const clipboardData = new view.DataTransfer();
+  clipboardData.setData('text/plain', text);
+  editor.dispatchEvent(new view.ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData}));
+}
 addEventListener('message', event => {
   if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
   const {id, method, params} = event.data;
@@ -60,11 +78,12 @@ addEventListener('message', event => {
         key, operation:{title:'Save a database query', input:{type:'object',
           required:['sql_query'], properties:{
             sql_query:{type:'string',title:'SQL Query','x-bilibi-multiline':true}
-          }}}, entries:[{sql_query:original}], instance,
+          }}}, entries:[{sql_query:drafts[0]}], instance,
         plan_max_operations:10, mcp_requests_per_minute:600, review_max_entries:100
       }}});
     } else if (method === 'tools/call' && params.name === 'plan') {
-      const expected = plans++ === 0 ? original : edited;
+      const step = plans++;
+      const expected = drafts[step];
       const [operation] = params.arguments.operations;
       expect(operation.input.sql_query === expected, 'The dry run got different SQL.');
       reply({structuredContent:{valid:true,instance,results:[
@@ -72,16 +91,21 @@ addEventListener('message', event => {
       ]}});
       ready(button => {
         const editor = previewAndControl(expected);
-        if (expected === original) {
+        if (step === 0) {
           const marker = editor.value.indexOf('2 AS marker');
-          editor.setRangeText('7', marker, marker + 1, 'end');
-          editor.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+          edit(editor, marker, marker + 1, 'insertText', '7');
+        } else if (step === 1) {
+          const firstBreak = editor.value.indexOf("first") + "first".length;
+          edit(editor, firstBreak, firstBreak, 'deleteContentForward', '');
+        } else if (step === 2) {
+          const firstBreak = editor.value.indexOf("fourth") + "fourth".length;
+          paste(editor, firstBreak, firstBreak + 1, '\n');
         } else {
           button.click();
         }
       });
     } else if (method === 'tools/call' && params.name === 'commit') {
-      expect(params.arguments.operations[0].input.sql_query === edited,
+      expect(params.arguments.operations[0].input.sql_query === drafts.at(-1),
         'Approve got SQL different from the reviewed edit.');
       reply({structuredContent:{instance,results:[{result:{id:1}}]}});
       result.textContent = 'PASS: multiline SQL review';
