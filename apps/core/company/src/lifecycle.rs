@@ -4,14 +4,14 @@
 //! transfer cannot race an archive/suspension or deadlock it. The tenant lock
 //! is NO KEY UPDATE: child inserts may already hold the company lock and need
 //! KEY SHARE on their tenant foreign key; those locks must remain compatible.
-use crate::{organisation, Company, CompanyService, FieldError, WriteError, UPDATE};
+use crate::{organisation, Company, CompanyService, FieldError, WriteError, UPDATE, VIEW};
 use bilibi_audit::{record_action, Attribution};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashSet;
+use tokio_postgres::GenericClient;
 
 pub const REASON_MAX_LENGTH: usize = 500;
 
@@ -86,6 +86,76 @@ impl From<Error> for LifecycleError {
     }
 }
 
+pub(super) struct Transition {
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+}
+
+pub(super) async fn preview(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    id: i64,
+    operation: Operation,
+    expected_version: Option<i64>,
+) -> Result<Transition, LifecycleError> {
+    bilibi_authz::authorize_key(client, scope, VIEW).await?;
+    check_transition(client, scope, id, operation, expected_version).await
+}
+
+pub(super) fn normalize_reason(reason: Option<&str>) -> Result<Option<&str>, LifecycleError> {
+    let reason = reason.map(str::trim).filter(|reason| !reason.is_empty());
+    if reason.is_some_and(|reason| reason.chars().count() > REASON_MAX_LENGTH) {
+        return Err(WriteError::Invalid(vec![FieldError::new(
+            "reason",
+            "should be at most 500 character(s)",
+        )])
+        .into());
+    }
+    Ok(reason)
+}
+
+async fn check_transition(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    id: i64,
+    operation: Operation,
+    expected_version: Option<i64>,
+) -> Result<Transition, LifecycleError> {
+    organisation::authorize_target(client, scope, id, UPDATE).await?;
+    let row = client
+        .query_opt(
+            "SELECT name,status,version FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+            &[&scope.tenant(), &id],
+        )
+        .await
+        .map_err(Error::from)?
+        .ok_or(WriteError::NotFound)?;
+    let before = Transition {
+        name: row.get("name"),
+        status: row.get("status"),
+        version: row.get("version"),
+    };
+    if expected_version.is_some_and(|version| version != before.version) {
+        return Err(WriteError::Stale.into());
+    }
+    if !operation.permits(&before.status) {
+        return Err(LifecycleError::InvalidTransition(before.status));
+    }
+    if matches!(operation, Operation::Archive | Operation::Suspend) {
+        if crate::primary::is_primary(client, scope, id).await? {
+            return Err(LifecycleError::PrimaryCompany);
+        }
+        if scope
+            .current_company()
+            .is_some_and(|company| company.get() == id)
+        {
+            return Err(LifecycleError::OwnCompany);
+        }
+    }
+    Ok(before)
+}
+
 /// Applies one transition on the caller's audited transaction. Reason is
 /// optional text; serde adapters must reject non-text values before calling.
 /// The optional version fences a dialog opened before another status change.
@@ -99,14 +169,7 @@ pub async fn apply(
     reason: Option<&str>,
     expected_version: Option<i64>,
 ) -> Result<Company, LifecycleError> {
-    let reason = reason.map(str::trim).filter(|reason| !reason.is_empty());
-    if reason.is_some_and(|reason| reason.chars().count() > REASON_MAX_LENGTH) {
-        return Err(WriteError::Invalid(vec![FieldError::new(
-            "reason",
-            "should be at most 500 character(s)",
-        )])
-        .into());
-    }
+    let reason = normalize_reason(reason)?.map(str::to_owned);
     tx.sql()
         .query_one(
             "SELECT id FROM tenants WHERE id=$1 FOR NO KEY UPDATE",
@@ -116,32 +179,9 @@ pub async fn apply(
         .map_err(Error::from)?;
     let target = bilibi_party_ids::OrganisationId::new(id).map_err(|_| Error::Invalid)?;
     crate::lock_work_context_and_target(tx.sql(), scope, target).await?;
-    organisation::authorize_target(tx.sql(), scope, id, UPDATE).await?;
-    let row = tx.sql().query_opt(
-        &format!("SELECT {} FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE", organisation::COLUMNS),
-        &[&scope.tenant(), &id],
-    ).await.map_err(Error::from)?.ok_or(WriteError::NotFound)?;
-    let before = Company::from_row(&row, &HashSet::new());
-    if expected_version.is_some_and(|version| version != before.version) {
-        return Err(WriteError::Stale.into());
-    }
-    if !operation.permits(&before.status) {
-        return Err(LifecycleError::InvalidTransition(before.status));
-    }
-    if matches!(operation, Operation::Archive | Operation::Suspend) {
-        if crate::primary::is_primary(tx.sql(), scope, id).await? {
-            return Err(LifecycleError::PrimaryCompany);
-        }
-        if scope
-            .current_company()
-            .is_some_and(|company| company.get() == id)
-        {
-            return Err(LifecycleError::OwnCompany);
-        }
-    }
+    let before = check_transition(tx.sql(), scope, id, operation, expected_version).await?;
     let masked = bilibi_authz::restrictions(tx.sql(), scope).await?;
     let tenant = scope.tenant();
-    let reason = reason.map(str::to_owned);
     let who = Attribution::from_context(tx.context())?;
     let updated = tx.mutate(move |sql| Box::pin(async move {
         let row = sql.query_one(

@@ -1529,11 +1529,12 @@ impl CompanyPage {
                     .map_err(|_| Error::Invalid)?;
                 let client = db.get().await?;
                 let id = self.id.ok_or(Error::Invalid)?;
-                crate::organisation::authorize_target(&**client, scope, id, crate::UPDATE).await?;
-                let (company, _) = crate::detail(&**client, scope, id).await?;
-                if !op.permits(&company.status) {
-                    return Err(Error::Invalid);
-                }
+                let company = crate::lifecycle::preview(&**client, scope, id, op, None)
+                    .await
+                    .map_err(|error| match error {
+                        crate::LifecycleError::Write(crate::WriteError::Access(error)) => error,
+                        other => Error::refused(other),
+                    })?;
                 self.pending = Some(Pending {
                     operation: op,
                     version: company.version,
@@ -1546,7 +1547,7 @@ impl CompanyPage {
                 let pending = self.pending.as_mut().ok_or(Error::Invalid)?;
                 pending.reason = get("reason").into();
                 let input = serde_json::json!({
-                    "company_id": self.id.ok_or(Error::Invalid)?,
+                    "id": self.id.ok_or(Error::Invalid)?,
                     "version": pending.version,
                     "operation": pending.operation,
                     "reason": pending.reason,
@@ -1556,7 +1557,7 @@ impl CompanyPage {
                     credential,
                     service: "core/company.pages",
                     event: "apply_lifecycle",
-                    contract: "core.company.lifecycle.apply",
+                    contract: "core.company.company.change_status",
                 };
                 match self.contracts.submit(db, &call, input).await {
                     Ok(_) => {

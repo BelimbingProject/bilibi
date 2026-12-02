@@ -467,7 +467,6 @@ pub(super) fn detail_modal(
         .hint("Optional. Recorded with this change in the audit trail.")
         .kind(InputKind::Textarea)
         .value(&pending.reason)
-        .attr("maxlength", "500")
         .errors(if pending.error.is_empty() {
             vec![]
         } else {

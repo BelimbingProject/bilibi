@@ -363,6 +363,10 @@ pub trait WriteHandler: Send + Sync {
         true
     }
 
+    fn uses_selected_work_company(&self) -> bool {
+        false
+    }
+
     /// Whether this operation may lower the calling connection's permission,
     /// so commit's closing re-proof accepts that deliberate restriction.
     fn reduces_agent_permission(&self) -> bool {

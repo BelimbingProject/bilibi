@@ -1,5 +1,5 @@
 //! Manual inspection of real lifecycle services on a disposable migrated
-//! database. No assertions or unit tests. Includes deliberate audit failure and
+//! database. Includes deliberate audit failure and
 //! two concurrent connections; never run against a shared database.
 use bilibi_agent_api::{
     page::{Call, PageContracts},
@@ -9,11 +9,12 @@ use bilibi_company::{
     account_eligibility, lifecycle_operations, lock_account_company, CompanyService, CreateOutcome,
     Edit, LifecycleOperation, NewCompany, SERVICE,
 };
+use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_person::{PersonInput, PersonKind, PersonService};
-use bilibi_tenancy::ProofFuture;
+use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio_postgres::Transaction;
@@ -22,17 +23,43 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 type Error = Box<dyn std::error::Error>;
 
-struct Browser<'a> {
-    app: &'a bilibi_web::App,
-    token: &'a str,
+struct Agent<'a> {
+    access: &'a AgentAccess,
+    claims: AgentClaims,
 }
-impl PlanAuthority for Browser<'_> {
+impl Agent<'_> {
+    const NAME: &str = "Company lifecycle walkthrough";
+
+    async fn connect<'a>(
+        access: &'a AgentAccess,
+        db: &mut Db,
+        browser: &Scope,
+    ) -> Result<(Agent<'a>, Scope), Error> {
+        let device = access.start_device(db, CLIENT_ID, Self::NAME).await?;
+        access
+            .decide(db, browser, &device.user_code, Decision::Approve)
+            .await?;
+        tokio::time::sleep(Duration::from_secs(device.interval.try_into()?)).await;
+        let tokens = access.exchange(db, CLIENT_ID, &device.device_code).await?;
+        let claims = access.authenticate(db, &tokens.access_token, None).await?;
+        let scope = access.seal(db, &claims, Self::NAME, None).await?;
+        Ok((Agent { access, claims }, scope))
+    }
+}
+impl PlanAuthority for Agent<'_> {
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
-            let scope = self.app.security.sessions.hold(tx, self.token).await?;
+            let scope = self
+                .access
+                .prove(tx, &self.claims, true, Self::NAME, None)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => error,
+                    _ => bilibi_database::Error::Unauthorized,
+                })?;
             Ok(PlanIdentity {
                 scope,
-                credential_binding: format!("browser:{}", self.token),
+                credential_binding: format!("agent-connection:{}", self.claims.connection),
             })
         })
     }
@@ -172,27 +199,49 @@ async fn main() -> Result<(), Error> {
         )
         .await?
         .get(0);
-    let lifecycle_input = |company_id, version| {
+    let reason = "🌱".repeat(500);
+    let padded_reason = format!("  {reason}  ");
+    let lifecycle_input = |id, version| {
         json!({
-            "company_id": company_id,
+            "id": id,
             "version": version,
             "operation": "activate",
-            "reason": "Lifecycle parity proof",
+            "reason": padded_reason,
         })
     };
-    let agent = Browser {
-        app: &app,
-        token: &manager_login.token,
-    };
+    app.user
+        .set_desk(
+            db,
+            &manager,
+            ai_id,
+            manager
+                .actor()
+                .person()
+                .ok_or("manager has no Person")?
+                .get(),
+            true,
+        )
+        .await?;
+    let access = app.services.get::<AgentAccess>("core/agent.grants")?;
+    let (agent, agent_scope) = Agent::connect(&access, db, &manager).await?;
     let ai_operation = [PlannedOperation {
-        key: "core.company.lifecycle.apply".into(),
+        key: "core.company.company.change_status".into(),
         input: lifecycle_input(ai_id, ai_version),
     }];
     let review = plans.preview(db, &agent, &ai_operation).await?;
-    if review["valid"] != true {
-        return Err(format!("lifecycle AI preview was refused: {review}").into());
+    if review["valid"] != true || review["work_company_id"] != 1 {
+        return Err(
+            format!("lifecycle AI preview did not keep the selected workplace: {review}").into(),
+        );
     }
-    plans.commit(db, &manager, &agent, &ai_operation).await?;
+    let (denied, _) = Agent::connect(&access, db, &unassigned_staff).await?;
+    let denied_review = plans.preview(db, &denied, &ai_operation).await?;
+    if denied_review["valid"] != false {
+        return Err("unassigned staff could preview another company's lifecycle change".into());
+    }
+    plans
+        .commit(db, &agent_scope, &agent, &ai_operation)
+        .await?;
     page_contracts
         .submit(
             db,
@@ -201,43 +250,42 @@ async fn main() -> Result<(), Error> {
                 credential: &manager_login.token,
                 service: "core/company.pages",
                 event: "apply_lifecycle",
-                contract: "core.company.lifecycle.apply",
+                contract: "core.company.company.change_status",
             },
             lifecycle_input(browser_id, browser_version),
         )
         .await?;
-    let denied = Browser {
-        app: &app,
-        token: &unassigned_staff_login.token,
-    };
-    let denied_review = plans.preview(db, &denied, &ai_operation).await?;
-    if denied_review["valid"] != false {
-        return Err("unassigned staff could preview another company's lifecycle change".into());
-    }
-    let evidence = client
-        .query(
-            "SELECT auditable_id,new_values FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='company' AND auditable_id=ANY($1) AND new_values->>'status'='active' ORDER BY auditable_id",
-            &[&vec![ai_id.to_string(), browser_id.to_string()]],
-        )
-        .await?;
-    if evidence.len() != 2
-        || evidence
-            .iter()
-            .any(|row| row.get::<_, Value>(1) != json!({"status":"active"}))
-    {
-        return Err("AI and browser lifecycle mutations did not produce the same history".into());
-    }
-    let actions: i64 = client
-        .query_one(
-            "SELECT count(*) FROM base_audit_actions WHERE tenant_id=1 AND event='company.activated' AND payload->'context'->>'reason'='Lifecycle parity proof' AND payload->'subject'->>'id'=ANY($1)",
-            &[&vec![ai_id.to_string(), browser_id.to_string()]],
-        )
-        .await?
-        .get(0);
-    if actions != 2 {
-        return Err(
-            "AI and browser lifecycle calls did not produce the same semantic history".into(),
-        );
+    for id in [ai_id, browser_id] {
+        let audit_id = id.to_string();
+        let evidence = client
+            .query(
+                "SELECT old_values,new_values FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='company' AND auditable_id=$1 AND old_values ? 'status'",
+                &[&audit_id],
+            )
+            .await?;
+        if !matches!(evidence.as_slice(), [row]
+            if row.get::<_, Value>("old_values") == json!({"status":"pending"})
+                && row.get::<_, Value>("new_values") == json!({"status":"active"}))
+        {
+            return Err(
+                format!("company {id} did not record one pending-to-active mutation").into(),
+            );
+        }
+        let actions = client
+            .query(
+                "SELECT is_retained,payload->'context' AS context FROM base_audit_actions WHERE tenant_id=1 AND event='company.activated' AND payload->'subject'->>'id'=$1",
+                &[&audit_id],
+            )
+            .await?;
+        if !matches!(actions.as_slice(), [row]
+            if row.get::<_, bool>("is_retained")
+                && row.get::<_, Value>("context") == json!({"from_status":"pending","to_status":"active","reason":reason}))
+        {
+            return Err(format!(
+                "company {id} did not record one retained activation with the trimmed reason"
+            )
+            .into());
+        }
     }
     println!("AI Connect and browser lifecycle paths, history and permission refusal verified");
 
@@ -449,7 +497,7 @@ async fn main() -> Result<(), Error> {
         "archive waits behind customer-account lock",
         !concurrently.is_finished(),
     );
-    let waiters:i64 = client.query_one("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT % FROM companies%FOR UPDATE'",&[]).await?.get(0);
+    let waiters:i64 = client.query_one("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT % FROM companies%FOR NO KEY UPDATE'",&[]).await?.get(0);
     show("PostgreSQL company-row lock waiters", waiters);
     show(
         "owned child insert while archive waits (tenant FK remains compatible)",
