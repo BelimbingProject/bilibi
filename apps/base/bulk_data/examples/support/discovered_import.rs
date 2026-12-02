@@ -310,6 +310,22 @@ pub(super) async fn structured(
             "The completed basic Contact import is missing from Affiliation parents.".into(),
         );
     }
+    sql.execute(
+        "INSERT INTO base_bulk_data_runs(tenant_id,company_id,record_type,started_by,file_name,header,row_count,state,pass,finished_at) \
+         SELECT tenant_id,company_id,record_type,started_by,'newer-import.csv','[]'::jsonb,0,'completed','run',now() \
+         FROM base_bulk_data_runs CROSS JOIN generate_series(1,50) WHERE tenant_id=$1 AND id=$2",
+        &[&tenant, &run],
+    ).await?;
+    let parents = manager
+        .bulk
+        .parents(sql, &manager.scope, child_type)
+        .await?;
+    if !parents
+        .get("person_id")
+        .is_some_and(|runs| runs.len() == 50 && runs.iter().all(|parent| parent.id > run))
+    {
+        return Err("The parent picker should offer only the 50 newer completed imports.".into());
+    }
     let child = manager
         .upload(
             db,
@@ -324,7 +340,8 @@ pub(super) async fn structured(
         {"field":"organisation_id","value":company.get().to_string()},
         {"field":"title","column":"Title"}
     ]});
-    if manager.pass(db, START, child, &mapping).await?.run.create != 1
+    if manager.pass(db, PREVIEW, child, &mapping).await?.preview.create != 1
+        || manager.pass(db, START, child, &mapping).await?.run.create != 1
         || !sql.query_one(
             "SELECT EXISTS(SELECT 1 FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id WHERE a.tenant_id=$1 AND a.organisation_id=$2 AND p.name='Basic Import Contact' AND a.title='Buyer')",
             &[&tenant, &company.get()],

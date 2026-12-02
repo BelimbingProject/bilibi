@@ -58,21 +58,20 @@ pub(super) fn register(
         let mandatory = required(&operation.input);
         let enrichment = explicit.remove(contract.key).unwrap_or_default();
         let mut bindings = enrichment.iter().filter_map(|key| types[key].custom);
-        let custom = bindings.next();
-        if custom.is_some_and(|first| {
-            bindings.any(|binding| {
-                binding.record_type != first.record_type
-                    || binding.create_field != first.create_field
+        let custom_fields: BTreeSet<_> = bindings
+            .clone()
+            .map(|binding| binding.create_field)
+            .collect();
+        let custom = bindings.next().filter(|first| {
+            bindings.all(|binding| {
+                binding.record_type == first.record_type
+                    && binding.create_field == first.create_field
             })
-        }) {
-            return Err(bilibi_module_registry::RegistryError::Contribution(
-                format!("conflicting custom import bindings for {}", contract.key),
-            ));
-        }
+        });
         let mut fields = Vec::new();
         let mut nested_fields = BTreeMap::new();
         for (name, schema) in properties {
-            if custom.is_some_and(|binding| binding.create_field == name) {
+            if custom_fields.contains(name.as_str()) {
                 continue;
             }
             let mandatory = mandatory.contains(&name.as_str());

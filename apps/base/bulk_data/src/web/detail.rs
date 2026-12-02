@@ -640,7 +640,14 @@ impl Detail {
                             .iter()
                             .find(|offered| offered.name == field)
                             .is_some_and(|offered| {
-                                crate::mapping::fixed_contains_restricted(
+                                let previously_offered = self.info.as_ref().and_then(|previous| {
+                                    previous.fields.iter().find(|offered| offered.name == field)
+                                });
+                                previously_offered.is_none_or(|previous| {
+                                    !offered
+                                        .blocked_properties
+                                        .is_subset(&previous.blocked_properties)
+                                }) && crate::mapping::fixed_contains_restricted(
                                     value,
                                     &offered.blocked_properties,
                                 )
@@ -912,17 +919,19 @@ impl Detail {
                             parent.id.to_string(),
                         ));
                     }
+                    let selected = entry.and_then(|entry| entry.parent_run);
+                    if let Some(parent) = selected {
+                        let key = parent.to_string();
+                        if !options.iter().any(|(_, value)| value == &key) {
+                            options.push((format!("Key of import {parent}"), key));
+                        }
+                    }
                     let mut select = bilibi_ui::Field::in_form("map", &format!("p_{}", field.name))
                         .id(format!("{id}-parent"))
                         .kind(InputKind::Select)
                         .label("Find it by")
                         .options(choices(&options))
-                        .value(
-                            entry
-                                .and_then(|entry| entry.parent_run)
-                                .map(|run| run.to_string())
-                                .unwrap_or_default(),
-                        );
+                        .value(selected.map(|run| run.to_string()).unwrap_or_default());
                     if reference.lookup.is_none() {
                         select = select.prompt("Choose the parent import");
                     }

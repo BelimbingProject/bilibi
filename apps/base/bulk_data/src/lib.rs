@@ -1187,11 +1187,14 @@ impl BulkData {
             ) else {
                 continue;
             };
-            let found =
-                store::completed(client, scope, run.company, &self.parent_types(parent_type))
-                    .await?
-                    .iter()
-                    .any(|candidate| candidate.id == parent);
+            let found = store::completed_parent(
+                client,
+                scope,
+                run.company,
+                &self.parent_types(parent_type),
+                parent,
+            )
+            .await?;
             if !found {
                 errors
                     .entry(format!("fields.{}", entry.field))
