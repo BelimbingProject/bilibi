@@ -264,6 +264,16 @@ impl BulkData {
             .get(key)
             .ok_or_else(|| refused("record_type", "is not a registered Bulk Data type"))
     }
+    fn parent_types<'a>(&self, parent: &'a str) -> Vec<&'a str> {
+        std::iter::once(parent)
+            .chain(
+                self.types
+                    .values()
+                    .filter(|registered| registered.enrichment.contains(&parent))
+                    .map(|registered| registered.key),
+            )
+            .collect()
+    }
     /// A field's label on a record type: what a bulk update sets.
     pub fn field_label<'a>(&'a self, key: &str, field: &'a str) -> &'a str {
         self.types
@@ -714,7 +724,9 @@ impl BulkData {
         };
         for reference in import.references {
             if let Some(parent) = reference.parent {
-                let mut runs = store::completed(client, scope, company.get(), &[parent]).await?;
+                let mut runs =
+                    store::completed(client, scope, company.get(), &self.parent_types(parent))
+                        .await?;
                 self.redact_run_mappings(client, scope, &mut runs).await?;
                 parents.insert(reference.field, runs);
             }
@@ -1165,20 +1177,21 @@ impl BulkData {
             .err()
             .unwrap_or_default();
         for entry in &mapping.fields {
-            let (Some(parent), Some(reference)) = (
+            let (Some(parent), Some(parent_type)) = (
                 entry.parent_run,
                 offered
                     .iter()
                     .find(|field| field.name == entry.field)
-                    .and_then(|field| field.reference),
+                    .and_then(|field| field.reference)
+                    .and_then(|reference| reference.parent),
             ) else {
                 continue;
             };
-            let kinds: Vec<&str> = reference.parent.into_iter().collect();
-            let found = store::completed(client, scope, run.company, &kinds)
-                .await?
-                .iter()
-                .any(|candidate| candidate.id == parent);
+            let found =
+                store::completed(client, scope, run.company, &self.parent_types(parent_type))
+                    .await?
+                    .iter()
+                    .any(|candidate| candidate.id == parent);
             if !found {
                 errors
                     .entry(format!("fields.{}", entry.field))
@@ -1330,8 +1343,7 @@ inventory::submit! { bilibi_module_registry::Module {
         bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             let jobs = services.get::<JobContracts>(bilibi_agent_api::job::SERVICE)?;
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
-            let mut types = record::register(&catalog, &jobs)?;
-            custom::register(&catalog, &jobs, &mut types)?;
+            let types = record::register(&catalog, &jobs)?;
             files::bind(services.get::<PartyProofs>("base/tenancy.parties")?)?;
             let bulk = Arc::new(BulkData {
                 boundary: services.get("base/database.mutations")?,

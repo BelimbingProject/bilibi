@@ -349,10 +349,15 @@ impl Work<'_> {
         if key.is_empty() {
             return Ok(Ok(None));
         }
+        let parent_type = field
+            .reference
+            .and_then(|reference| reference.parent)
+            .ok_or(Error::Internal)?;
+        let types = self.bulk.parent_types(parent_type);
         let rows = client
             .query(
-                "SELECT r.record_id FROM base_bulk_data_rows r JOIN base_bulk_data_runs p ON p.tenant_id=r.tenant_id AND p.id=r.run_id WHERE r.tenant_id=$1 AND r.run_id=$2 AND r.pass='run' AND r.source_key=$3 AND r.record_id IS NOT NULL AND p.started_by=$4 AND p.company_id=$5 AND p.state='completed' AND cardinality(p.erased_for)=0 LIMIT 2",
-                &[&self.scope.tenant(), &parent, &key, &self.scope.user(), &self.company],
+                "SELECT r.record_id FROM base_bulk_data_rows r JOIN base_bulk_data_runs p ON p.tenant_id=r.tenant_id AND p.id=r.run_id WHERE r.tenant_id=$1 AND r.run_id=$2 AND r.pass='run' AND r.source_key=$3 AND r.record_id IS NOT NULL AND p.started_by=$4 AND p.company_id=$5 AND p.state='completed' AND cardinality(p.erased_for)=0 AND p.record_type=ANY($6) LIMIT 2",
+                &[&self.scope.tenant(), &parent, &key, &self.scope.user(), &self.company, &types],
             )
             .await?;
         Ok(match rows.as_slice() {

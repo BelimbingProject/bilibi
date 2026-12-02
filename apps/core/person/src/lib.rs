@@ -37,6 +37,7 @@ pub use portal::{
     PortalChoice, PortalField, PortalPerson, PortalUpdate, PORTAL, PORTAL_EDITABLE_KEY,
     PORTAL_VISIBLE_KEY,
 };
+pub use privacy::lock_erasure_subject;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::broadcast;
 

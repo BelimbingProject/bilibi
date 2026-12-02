@@ -24,7 +24,6 @@ pub(super) fn register(
             explicit.entry(import.create).or_default().push(record.key);
         }
     }
-    let custom = catalog.entries::<crate::CustomImport>(crate::CUSTOM_IMPORTS)?;
     for operation in jobs.writes() {
         let contract = operation.definition;
         let Handler::SafeWrite(handler) = contract.handler else {
@@ -58,14 +57,22 @@ pub(super) fn register(
         };
         let mandatory = required(&operation.input);
         let enrichment = explicit.remove(contract.key).unwrap_or_default();
-        let mut custom_fields = BTreeSet::new();
-        for entry in custom.iter().filter(|entry| enrichment.contains(&entry.id)) {
-            custom_fields.insert(entry.get::<crate::CustomImport>()?.create_field);
+        let mut bindings = enrichment.iter().filter_map(|key| types[key].custom);
+        let custom = bindings.next();
+        if custom.is_some_and(|first| {
+            bindings.any(|binding| {
+                binding.record_type != first.record_type
+                    || binding.create_field != first.create_field
+            })
+        }) {
+            return Err(bilibi_module_registry::RegistryError::Contribution(
+                format!("conflicting custom import bindings for {}", contract.key),
+            ));
         }
         let mut fields = Vec::new();
         let mut nested_fields = BTreeMap::new();
         for (name, schema) in properties {
-            if custom_fields.contains(name.as_str()) {
+            if custom.is_some_and(|binding| binding.create_field == name) {
                 continue;
             }
             let mandatory = mandatory.contains(&name.as_str());
@@ -111,7 +118,7 @@ pub(super) fn register(
                 enrichment,
                 fields,
                 nested_fields,
-                custom: None,
+                custom,
                 results: None,
                 undo: None,
                 update_fields: Vec::new(),

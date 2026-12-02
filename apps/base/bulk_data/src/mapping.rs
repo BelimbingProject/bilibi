@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 /// Most field entries one mapping holds.
 pub const MAX_FIELDS: usize = 100;
+pub(crate) const MAX_FIXED_VALUE_CHARS: usize = 1000;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,6 +138,10 @@ impl Mapping {
                 (Some(column), None) if !known(column) => {
                     say(key.clone(), "names a column the file does not have")
                 }
+                (None, Some(value)) if value.chars().count() > MAX_FIXED_VALUE_CHARS => say(
+                    key.clone(),
+                    &format!("must be at most {MAX_FIXED_VALUE_CHARS} characters"),
+                ),
                 (None, Some(value)) if value.trim().is_empty() => {
                     say(key.clone(), "needs a fixed value")
                 }

@@ -17,11 +17,6 @@ use std::sync::{Arc, OnceLock};
 use tokio_postgres::Client;
 
 const KIND: &str = "address";
-const IMPORTS: [&str; 3] = [
-    "core.address.company.create_and_attach",
-    "core.address.create",
-    "core.address.person.create_and_attach",
-];
 static BULK: OnceLock<Arc<bilibi_bulk_data::BulkData>> = OnceLock::new();
 
 pub(crate) fn bind(bulk: Arc<bilibi_bulk_data::BulkData>) -> bilibi_module_registry::Result<()> {
@@ -117,6 +112,7 @@ impl Handler for Addresses {
     ) -> HandlerFuture<'a, Erased> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
+            bilibi_person::lock_erasure_subject(tx, scope, grant).await?;
             let tenant = scope.tenant();
             // Take address locks before reading sharing: an attach waiting on
             // the same lock must not be missed by an older statement snapshot.
@@ -145,7 +141,7 @@ impl Handler for Addresses {
                 !held.contains_key(&row.get::<_, i64>(0)) && !row.get::<_, bool>("shared")
             }) {
                 let bulk = BULK.get().ok_or(Error::Internal)?;
-                for record_type in IMPORTS {
+                for record_type in bulk.import_keys_for_table("addresses") {
                     bulk.erase_exports_in(tx, scope, grant, record_type).await?;
                 }
             }
@@ -220,7 +216,7 @@ impl Handler for Addresses {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let bulk = BULK.get().ok_or(Error::Internal)?;
-            for record_type in IMPORTS {
+            for record_type in bulk.import_keys_for_table("addresses") {
                 bulk.remove_erased_exports(db, scope, grant, record_type, progress)
                     .await?;
             }

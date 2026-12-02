@@ -643,6 +643,16 @@ async fn main() -> Result<()> {
         )
         .await?
         .map_err(|why| format!("address upload refused: {why}"))?;
+    let racing_address_import = bulk
+        .upload(
+            db,
+            &admin,
+            "core.address.person.create_and_attach",
+            "ada-racing-address.csv",
+            b"Address\r\n\"{\"\"line1\"\":\"\"Concurrent private street\"\"}\"\r\n",
+        )
+        .await?
+        .map_err(|why| format!("attached address upload refused: {why}"))?;
     let keyed: i64 = client
         .query_one(
             "SELECT count(*) FROM base_bulk_data_rows WHERE tenant_id=1 AND run_id=$1 AND source_key='ada@example.test'",
@@ -1181,6 +1191,44 @@ async fn main() -> Result<()> {
         )
         .await,
     );
+    client
+        .batch_execute(
+            "SELECT pg_advisory_lock(18203592); \
+        CREATE FUNCTION walkthrough_address_gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+        PERFORM pg_advisory_xact_lock(18203592); RETURN NEW; END $$; \
+        CREATE TRIGGER walkthrough_address_gate BEFORE INSERT ON addresses FOR EACH ROW \
+        WHEN (NEW.line1='Concurrent private street') EXECUTE FUNCTION walkthrough_address_gate();",
+        )
+        .await?;
+    let version = bulk
+        .run(&**client, &admin, racing_address_import)
+        .await?
+        .version;
+    write(
+        db,
+        &app,
+        &admin_login.token,
+        &admin,
+        "base.bulk_data.import.start",
+        json!({"run_id": racing_address_import, "version": version, "mapping": {"fields": [
+            {"field": "person_id", "value": ada.get().to_string()},
+            {"field": "attachment", "value": r#"{"kinds":["other"]}"#},
+            {"field": "address", "column": "Address"}
+        ]}}),
+    )
+    .await?;
+    for attempt in 0..120 {
+        let blocked: bool = client.query_one(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=18203592 AND NOT granted)", &[],
+        ).await?.get(0);
+        if blocked {
+            break;
+        }
+        if attempt == 119 {
+            return Err("address import did not reach its insert gate".into());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     erasure_approval::vote(
         db,
         &app,
@@ -1189,13 +1237,28 @@ async fn main() -> Result<()> {
         true,
     )
     .await?;
+    for attempt in 0..120 {
+        let retry: bool = client.query_one(
+            "SELECT EXISTS(SELECT 1 FROM base_privacy_request_stores WHERE tenant_id=1 AND request_id=$1 AND store='core/address.addresses' AND last_error='conflict')",
+            &[&erasure.id],
+        ).await?.get(0);
+        if retry {
+            break;
+        }
+        if attempt == 119 {
+            return Err("address erasure did not give way to the concurrent import".into());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    client.batch_execute("SELECT pg_advisory_unlock(18203592); \
+        DROP TRIGGER walkthrough_address_gate ON addresses; DROP FUNCTION walkthrough_address_gate();").await?;
     // Issue 572: the erasure asks for its guard for two seconds, then gives
     // way with `conflict` for Queue to retry. It never waits on the export
     // inside its own transaction, where Queue's row for its job is locked.
     for attempt in 0..240 {
         let gave_way: bool = client
             .query_one(
-                "SELECT EXISTS(SELECT 1 FROM base_privacy_request_stores WHERE tenant_id=1 AND request_id=$1 AND last_error='conflict')",
+                "SELECT EXISTS(SELECT 1 FROM base_privacy_request_stores WHERE tenant_id=1 AND request_id=$1 AND store='core/person.people' AND last_error='conflict')",
                 &[&erasure.id],
             )
             .await?
@@ -1346,7 +1409,12 @@ async fn main() -> Result<()> {
     }
 
     println!("== issue 571: the imports hold nothing of Ada after erasure");
-    for id in [ada_import, child_import, address_import] {
+    for id in [
+        ada_import,
+        child_import,
+        address_import,
+        racing_address_import,
+    ] {
         let row = client
             .query_one(
                 "SELECT r.state, r.erased_for::text, r.cleaned_at IS NOT NULL, r.source_artifact IS NULL, \
@@ -1389,6 +1457,22 @@ async fn main() -> Result<()> {
         {
             return Err(format!("import {id} still holds data after the erasure").into());
         }
+    }
+    let racing_address_erased: bool = client.query_one(
+        "SELECT EXISTS(SELECT 1 FROM base_bulk_data_rows r \
+         JOIN addresses a ON a.tenant_id=r.tenant_id AND a.id::text=r.record_id \
+         JOIN address_person_subjects s ON s.tenant_id=a.tenant_id AND s.address_id=a.id \
+         WHERE r.tenant_id=1 AND r.run_id=$1 AND r.pass='run' AND r.outcome='create' \
+         AND s.person_id=$2 AND a.line1 IS NULL \
+         AND NOT EXISTS(SELECT 1 FROM base_audit_mutations m WHERE m.tenant_id=a.tenant_id \
+           AND m.auditable_type='address' AND m.auditable_id=a.id::text \
+           AND (m.old_values->>'line1'='Concurrent private street' OR m.new_values->>'line1'='Concurrent private street')))",
+        &[&racing_address_import, &ada.get()],
+    ).await?.get(0);
+    if !racing_address_erased {
+        return Err(
+            "the concurrent import's private address or audit values escaped erasure".into(),
+        );
     }
     let failed_rows = bulk.failed_rows(db, &admin, ada_import, Pass::Run).await;
     let refused = failed_rows.is_err();

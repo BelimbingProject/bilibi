@@ -189,7 +189,7 @@ impl Detail {
             .iter()
             .filter_map(|(key, value)| {
                 let key = key.strip_prefix("map[")?.strip_suffix(']')?;
-                Some((key, value.as_str().filter(|value| value.len() <= 1000)?))
+                Some((key, value.as_str()?))
             })
             .collect();
         let column = |choice: &str| {
@@ -291,6 +291,17 @@ impl Detail {
                 Ok(false)
             }
             Err(ContractError::InvalidInput(fields)) => {
+                let mut mapped = FieldErrors::new();
+                for (key, messages) in fields {
+                    let field = key
+                        .strip_prefix("mapping.fields.")
+                        .and_then(|path| path.strip_suffix(".value"))
+                        .and_then(|index| index.parse::<usize>().ok())
+                        .and_then(|index| self.draft.as_ref()?.fields.get(index));
+                    let key = field.map_or(key, |entry| format!("fields.{}", entry.field));
+                    mapped.entry(key).or_default().extend(messages);
+                }
+                let fields = mapped;
                 let general: Vec<String> = fields
                     .iter()
                     .filter(|(key, _)| {

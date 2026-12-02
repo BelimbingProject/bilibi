@@ -265,6 +265,16 @@ async fn main() -> Result<(), Failure> {
     let (mut stop, mut worker) = start(&pool, &app, 30)?;
     discovered_import::check_restricted_company(&admin, db, &sql, restricted).await?;
     discovered_import::walk(&admin, db, &sql).await?;
+    let administrator = Person {
+        plans: &plans,
+        registry: &registry,
+        bulk: &bulk,
+        browser: Browser {
+            app: &app,
+            token: &login.token,
+        },
+        scope: administrator,
+    };
     discovered_import::structured(&admin, &administrator, db, &sql).await?;
 
     println!("\n== record types the manager may import");

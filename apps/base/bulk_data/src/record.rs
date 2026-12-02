@@ -751,6 +751,7 @@ pub(crate) fn register(
         }
         registered.undo = Some(undo);
     }
+    super::custom::register(catalog, jobs, &mut types)?;
     super::discovery::register(catalog, jobs, &vocabulary, &mut types)?;
     for registered in types.values() {
         for reference in registered

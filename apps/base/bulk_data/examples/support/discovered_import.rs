@@ -242,7 +242,7 @@ pub(super) async fn check_restricted_company(
 
 pub(super) async fn structured(
     manager: &Person<'_>,
-    administrator: &bilibi_tenancy::Scope,
+    administrator: &Person<'_>,
     db: &mut Db,
     sql: &Client,
 ) -> Result<(), Failure> {
@@ -261,6 +261,13 @@ pub(super) async fn structured(
     if listed(&types, "core.person.create") || !listed(&types, "core/person.contacts") {
         return Err("Contacts should offer the enriched import once.".into());
     }
+    administrator
+        .write(
+            db,
+            "base.custom_fields.define",
+            json!({"record_type":"person","key":"import_note","label":"Import note","kind":"text"}),
+        )
+        .await?;
     sql.execute(
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'admin.person.import',false)",
         &[&tenant, &user],
@@ -269,18 +276,61 @@ pub(super) async fn structured(
     if !listed(&types, "core.person.create") || listed(&types, "core/person.contacts") {
         return Err("Contacts with create permission should offer the basic import.".into());
     }
-    let mapping =
-        json!({"fields":[{"field":"name","column":"Name"},{"field":"kind","value":"human"}]});
+    let mapping = json!({"fields":[
+        {"field":"name","column":"Name"},
+        {"field":"kind","value":"human"},
+        {"field":"cf_import_note","value":"Saved with create permission"}
+    ],"source_key":"Ref"});
     let run = manager
         .upload(
             db,
             "core.person.create",
             "basic-contacts.csv",
-            b"Name\r\nBasic Import Contact\r\n",
+            b"Ref,Name\r\nC1,Basic Import Contact\r\n",
         )
         .await?;
-    if manager.pass(db, START, run, &mapping).await?.run.create != 1 {
-        return Err("The basic Contact import did not run with its create grant.".into());
+    if manager.pass(db, START, run, &mapping).await?.run.create != 1
+        || !sql.query_one(
+            "SELECT EXISTS(SELECT 1 FROM persons WHERE tenant_id=$1 AND name='Basic Import Contact' AND custom_fields->>'import_note'='Saved with create permission')",
+            &[&tenant],
+        ).await?.get::<_, bool>(0)
+    {
+        return Err("The basic Contact import did not save the custom field with its create grant.".into());
+    }
+    let child_type = "core/affiliation.affiliations";
+    let parents = manager
+        .bulk
+        .parents(sql, &manager.scope, child_type)
+        .await?;
+    if !parents
+        .get("person_id")
+        .is_some_and(|runs| runs.iter().any(|parent| parent.id == run))
+    {
+        return Err(
+            "The completed basic Contact import is missing from Affiliation parents.".into(),
+        );
+    }
+    let child = manager
+        .upload(
+            db,
+            child_type,
+            "basic-contact-affiliations.csv",
+            b"Ref,Title\r\nC1,Buyer\r\n",
+        )
+        .await?;
+    let company = manager.scope.current_company().ok_or("no workplace")?;
+    let mapping = json!({"fields":[
+        {"field":"person_id","column":"Ref","parent_run":run},
+        {"field":"organisation_id","value":company.get().to_string()},
+        {"field":"title","column":"Title"}
+    ]});
+    if manager.pass(db, START, child, &mapping).await?.run.create != 1
+        || !sql.query_one(
+            "SELECT EXISTS(SELECT 1 FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id WHERE a.tenant_id=$1 AND a.organisation_id=$2 AND p.name='Basic Import Contact' AND a.title='Buyer')",
+            &[&tenant, &company.get()],
+        ).await?.get::<_, bool>(0)
+    {
+        return Err("The Affiliation import did not link the contact from the basic parent.".into());
     }
     sql.execute(
         "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability='admin.person.import'",
@@ -298,7 +348,7 @@ pub(super) async fn structured(
         .app
         .services
         .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?
-        .put(db, administrator, "addresses", "phone", &[role])
+        .put(db, &administrator.scope, "addresses", "phone", &[role])
         .await?;
     let bytes = b"Address\r\n\"{\"\"label\"\":\"\"Bulk Structured Office\"\",\"\"line1\"\":\"\"1 Example Way\"\"}\"\r\n\"{\"\"label\"\":\"\"Blocked Office\"\",\"\"phone\"\":\"\"12345\"\"}\"\r\n[]\r\n";
     let run = manager.upload(db, ADDRESS, "addresses.csv", bytes).await?;
