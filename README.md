@@ -211,9 +211,9 @@ Use `./bilibi cargo build -p bilibi-web` to build the Platform without starting 
 
 On a local Linux filesystem that supports copy-on-write, a fresh target can start from third-party files compiled in another checkout on the same machine. Bilibi crates and executables are built in each checkout's own target. Cargo checks the files and builds any dependencies it still needs.
 
-You can find the shared files under `~/.cache/bilibi`, or under `$XDG_CACHE_HOME/bilibi` if you set that variable. The first full build or workspace check saves the files for that Cargo configuration. A matching build refreshes them after 24 hours and removes generations that are seven days old. Set `BILIBI_DEPENDENCY_LAYER=off` to compile without the shared files.
+You can find the shared files under `~/.cache/bilibi`, or under `$XDG_CACHE_HOME/bilibi` if you set that variable. Standard web and workspace builds and checks can save files for their Cargo configuration. A workspace build or check can replace the corresponding web layer with broader coverage. After 24 hours, a matching build can refresh the files in the background while fresh targets keep using the last complete copy. The cache removes superseded copies and layers no longer used by registered worktrees. Set `BILIBI_DEPENDENCY_LAYER=off` to compile without the shared files.
 
-The Platform's default Cargo development profile keeps file and line numbers in backtraces. When you need full debug symbols, run `CARGO_PROFILE_DEV_DEBUG=2 ./bilibi cargo build -p bilibi-web`.
+The Platform's default Cargo development profile keeps file and line numbers in backtraces. When you need full debug symbols, run `CARGO_PROFILE_DEV_DEBUG=2 ./bilibi cargo build -p bilibi-web`. The hosted Walkthroughs workflow keeps the approved `CARGO_PROFILE_DEV_DEBUG=0` exception until there are comparable measurements across its shards.
 
 Bilibi has no unit tests. Run the Platform checks from the clone's root.
 
