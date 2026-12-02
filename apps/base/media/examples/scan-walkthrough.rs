@@ -717,6 +717,12 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
             .scan_state,
         ScanState::Infected
     );
+    assert!(matches!(
+        media
+            .inspect_readable_attachment(client, &manager, &infected.public_id)
+            .await,
+        Err(bilibi_media::Error::Quarantined)
+    ));
     client
         .execute(
             "UPDATE walkthrough_tickets SET denied=array_append(denied,'inspect') WHERE tenant_id=1 AND id='1'",

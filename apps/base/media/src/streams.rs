@@ -218,8 +218,7 @@ impl Media {
         }
         // Rechecked at every read: a link issued while the file was clean
         // stops working if it is rescanned and quarantined.
-        self.readable(client, &row).await?;
-        Ok(row)
+        self.readable(client, row).await
     }
     /// A signed link's bytes in memory, for an owner that needs them whole
     /// (an image in a PDF). Releases the pooled checkout while waiting for a

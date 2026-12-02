@@ -460,7 +460,7 @@ impl Media {
             return Err(Error::PrivateAsset);
         }
         let parent = self.fetch(tx.sql(), scope.tenant(), parent_id).await?;
-        self.readable(tx.sql(), &parent).await?;
+        self.readable(tx.sql(), parent).await?;
         self.register(tx, scope, Some(parent_id), kind, place, new)
             .await
     }
@@ -701,7 +701,7 @@ impl Media {
         let (max_bytes, types, roots) = {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let parent = self.public(&**client, scope, of.parent_id).await?;
-            self.readable(&**client, &parent).await?;
+            self.readable(&**client, parent).await?;
             self.initial_state(&**client, place.disk).await?;
             let (max_bytes, types) = self.limits(&**client).await?;
             let roots = self.disks(&**client).await?;

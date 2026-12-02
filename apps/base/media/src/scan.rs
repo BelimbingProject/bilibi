@@ -113,6 +113,22 @@ pub(crate) enum Policy {
     Required,
 }
 
+pub(crate) struct ReadStatus {
+    pub state: ScanState,
+    pub generation: i64,
+    pub purge_requested: bool,
+}
+
+impl From<&Stored> for ReadStatus {
+    fn from(row: &Stored) -> Self {
+        Self {
+            state: row.asset.scan_state,
+            generation: row.generation,
+            purge_requested: row.purge_requested,
+        }
+    }
+}
+
 /// Scanner names and versions are evidence shown to people: printable and bounded.
 fn label(text: &str) -> Option<String> {
     let text = text.trim();
@@ -220,29 +236,44 @@ impl Media {
     pub(crate) async fn readable(
         &self,
         client: &(impl GenericClient + Sync),
-        row: &Stored,
-    ) -> Result<()> {
-        let current;
-        let checked = if row.asset.scan_state == ScanState::Unscanned && !row.purge_requested {
-            if self.policy(client).await? == Policy::Required {
-                return Err(Error::NotScanned);
-            }
-            current = self.fetch(client, row.tenant, row.asset.id).await?;
-            &current
-        } else {
-            row
-        };
-        if checked.purge_requested {
+        row: Stored,
+    ) -> Result<Stored> {
+        let (tenant, id) = (row.tenant, row.asset.id);
+        let status = ReadStatus::from(&row);
+        self.readable_snapshot(client, (row, status), async || {
+            let row = self.fetch(client, tenant, id).await?;
+            let status = ReadStatus::from(&row);
+            Ok((row, status))
+        })
+        .await
+    }
+
+    pub(crate) async fn readable_snapshot<T>(
+        &self,
+        client: &(impl GenericClient + Sync),
+        (row, initial): (T, ReadStatus),
+        refresh: impl AsyncFnOnce() -> Result<(T, ReadStatus)>,
+    ) -> Result<T> {
+        let generation = initial.generation;
+        let ((checked, current), policy) =
+            if initial.state == ScanState::Unscanned && !initial.purge_requested {
+                let policy = self.policy(client).await;
+                (refresh().await?, Some(policy))
+            } else {
+                ((row, initial), None)
+            };
+        if current.purge_requested {
             return Err(Error::Quarantined);
         }
-        match checked.asset.scan_state {
-            ScanState::Clean | ScanState::Unscanned
-                if checked.generation == row.generation
-                    && checked.asset.scan_state == row.asset.scan_state =>
+        match current.state {
+            ScanState::Clean => Ok(checked),
+            ScanState::Unscanned
+                if current.generation == generation
+                    && policy.transpose()? == Some(Policy::WhenAvailable) =>
             {
-                Ok(())
+                Ok(checked)
             }
-            ScanState::Clean | ScanState::Unscanned => Err(Error::NotScanned),
+            ScanState::Unscanned => Err(Error::NotScanned),
             ScanState::Pending => Err(Error::ScanPending),
             ScanState::Infected => Err(Error::Quarantined),
             ScanState::Failed => Err(Error::ScanFailed),

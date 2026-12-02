@@ -175,8 +175,8 @@ impl Media {
             .ok_or(Error::NotFound)?;
         let row = bound(&row)?;
         let asset = self.fetch(client, scope.tenant(), row.asset_id).await?;
-        match self.readable(client, &asset).await {
-            Ok(()) => Ok(Ok((row.asset_id, asset))),
+        match self.readable(client, asset).await {
+            Ok(asset) => Ok(Ok((row.asset_id, asset))),
             Err(
                 Error::ScanPending | Error::Quarantined | Error::ScanFailed | Error::NotScanned,
             ) => Ok(Err(Withheld::NotCleared)),
