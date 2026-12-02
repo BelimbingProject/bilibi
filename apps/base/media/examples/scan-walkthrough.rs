@@ -487,6 +487,14 @@ async fn no_scanner(
         .await
         .map_err(internal)?;
     println!("stored: {}", note.scan_state.as_str());
+    assert_eq!(
+        media
+            .inspect_readable_attachment(client, &manager, &note.public_id)
+            .await
+            .map_err(internal)?
+            .scan_state,
+        ScanState::Unscanned
+    );
     show(
         "download unscanned",
         media
@@ -496,6 +504,13 @@ async fn no_scanner(
     );
     println!("== no scanner, policy required");
     setting(&setup, client, "media.scan.policy", json!("required")).await?;
+    assert!(matches!(
+        media
+            .inspect_readable_attachment(client, &manager, &note.public_id)
+            .await,
+        Err(bilibi_media::Error::NotScanned)
+    ));
+    println!("  ok: inspection refuses an earlier unscanned attachment under required scanning");
     show(
         "upload",
         media
@@ -702,22 +717,48 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
             .scan_state,
         ScanState::Infected
     );
+    assert!(matches!(
+        media
+            .inspect_readable_attachment(client, &manager, &infected.public_id)
+            .await,
+        Err(bilibi_media::Error::Quarantined)
+    ));
     client
         .execute(
             "UPDATE walkthrough_tickets SET denied=array_append(denied,'inspect') WHERE tenant_id=1 AND id='1'",
             &[],
         )
         .await?;
-    assert!(media
-        .inspect_attachment(&*client, &manager, &infected.public_id)
-        .await
-        .is_err());
+    assert!(matches!(
+        media
+            .inspect_attachment(&*client, &manager, &infected.public_id)
+            .await,
+        Err(bilibi_media::Error::Database(
+            bilibi_database::Error::Forbidden
+        ))
+    ));
+    assert!(matches!(
+        media
+            .inspect_readable_attachment(client, &manager, &clean.public_id)
+            .await,
+        Err(bilibi_media::Error::Database(
+            bilibi_database::Error::Forbidden
+        ))
+    ));
     client
         .execute(
             "UPDATE walkthrough_tickets SET denied=array_remove(denied,'inspect') WHERE tenant_id=1 AND id='1'",
             &[],
         )
         .await?;
+    assert_eq!(
+        media
+            .inspect_readable_attachment(client, &manager, &clean.public_id)
+            .await
+            .map_err(internal)?
+            .scan_state,
+        ScanState::Clean
+    );
     println!("owner-scoped inspection follows clean/infected verdicts and live owner refusal");
     show(
         "download receipt.txt",
@@ -944,6 +985,29 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     println!("verdicts recorded from the stale scan: {stale}");
 
     println!("== the scanner's size limit reads the stored bytes");
+    let over_limit = media
+        .upload_attachment(
+            db,
+            &manager,
+            ticket("1"),
+            upload("over-scan-limit.txt", &vec![b'a'; SCAN_LIMIT + 1]),
+            Rules::default(),
+        )
+        .await
+        .map_err(internal)?;
+    let over_limit_asset = asset_of(client, &over_limit.public_id).await?;
+    assert_eq!(settled(client, over_limit_asset, 30).await?, "unscanned");
+    assert_eq!(
+        media
+            .inspect_readable_attachment(client, &manager, &over_limit.public_id)
+            .await
+            .map_err(internal)?
+            .scan_state,
+        ScanState::Unscanned
+    );
+    println!(
+        "  ok: inspection allows an attachment above the scanner limit under optional scanning"
+    );
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());

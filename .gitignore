@@ -7,6 +7,8 @@
 # Local runtime data is not source.
 /data/
 /.test-pg/
+/.media-gate/
+/apps/base/media/examples/media-gate-probe.rs
 /.oversight-review.*/
 # Python bytecode caches are generated locally.
 __pycache__/

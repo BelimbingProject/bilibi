@@ -78,9 +78,7 @@ pub async fn stream(
     }
 }
 
-/// A file malware scanning holds back: still being checked, quarantined,
-/// failed, or unscanned while scanning is required. Its own status (423), so
-/// a browser shows "File not available" rather than an access or missing page.
+/// Identifies scan errors that either media route handles with `held_response`.
 fn held(error: &Error) -> bool {
     matches!(
         error,

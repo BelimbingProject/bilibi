@@ -136,7 +136,7 @@ struct Bound {
     asset_id: i64,
     summary: Attachment,
 }
-const SELECT: &str = "SELECT a.id,a.media_asset_id,a.public_id,a.subject_type,a.subject_id,a.state,a.uploaded_by_id,a.uploaded_by_principal,s.original_filename,s.mime_type,s.file_size,s.scan_state,floor(extract(epoch FROM a.submitted_at))::bigint AS submitted_at,floor(extract(epoch FROM a.retained_at))::bigint AS retained_at,floor(extract(epoch FROM a.created_at))::bigint AS created_at FROM base_media_attachments a JOIN base_media_assets s ON s.id=a.media_asset_id AND s.tenant_id=a.tenant_id";
+const SELECT: &str = "SELECT a.id,a.media_asset_id,a.public_id,a.subject_type,a.subject_id,a.state,a.uploaded_by_id,a.uploaded_by_principal,s.original_filename,s.mime_type,s.file_size,s.scan_state,s.private,s.purge_requested_at IS NOT NULL AS purge_requested,floor(extract(epoch FROM a.submitted_at))::bigint AS submitted_at,floor(extract(epoch FROM a.retained_at))::bigint AS retained_at,floor(extract(epoch FROM a.created_at))::bigint AS created_at FROM base_media_attachments a JOIN base_media_assets s ON s.id=a.media_asset_id AND s.tenant_id=a.tenant_id";
 /// The audit action of a delivered private attachment.
 const DOWNLOADED: &str = "media.attachment.downloaded";
 /// The audit action of a download its subject's owner refused.
@@ -551,6 +551,50 @@ impl Media {
         scope: &Scope,
         public_id: &str,
     ) -> Result<Attachment> {
+        Ok(self
+            .inspect_bound_attachment(client, scope, public_id)
+            .await?
+            .summary)
+    }
+
+    /// Inspect attachment metadata under the current scan policy. Requires the
+    /// owner's `Inspect` permission. It opens no bytes and grants no download
+    /// permission.
+    pub async fn inspect_readable_attachment(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        public_id: &str,
+    ) -> Result<Attachment> {
+        let authorized = self
+            .inspect_bound_attachment(client, scope, public_id)
+            .await?;
+        let (row, policy) = self
+            .scan_snapshot(
+                client,
+                &format!("{SELECT} WHERE a.tenant_id=$1 AND a.id=$2 AND a.media_asset_id=$3"),
+                &[&scope.tenant(), &authorized.id, &authorized.asset_id],
+            )
+            .await?;
+        if !row.get::<_, bool>("private") {
+            return Err(Error::InvalidAsset);
+        }
+        let summary = bound(&row)?.summary;
+        Self::check_readability(
+            summary.scan_state,
+            row.get("purge_requested"),
+            std::future::ready(policy),
+        )
+        .await?;
+        Ok(summary)
+    }
+
+    async fn inspect_bound_attachment(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        public_id: &str,
+    ) -> Result<Bound> {
         if !valid_public_id(public_id) {
             return Err(Error::NotFound);
         }
@@ -561,7 +605,8 @@ impl Media {
             )
             .await?
             .ok_or(Error::NotFound)?;
-        let summary = bound(&row)?.summary;
+        let row = bound(&row)?;
+        let summary = &row.summary;
         self.subjects
             .authorize(
                 client,
@@ -571,7 +616,7 @@ impl Media {
                 &summary.subject_id,
             )
             .await?;
-        Ok(summary)
+        Ok(row)
     }
 
     /// Bytes for one attachment, after the subject's owner allows `Download` for
@@ -691,12 +736,14 @@ impl Media {
             audit_download(client, scope, DOWNLOAD_REFUSED, refused).await?;
             return Err(error);
         }
-        let asset = self.fetch(client, scope.tenant(), row.asset_id).await?;
-        if !asset.private {
+        let asset = self
+            .fetch_scan_snapshot(client, scope.tenant(), row.asset_id)
+            .await?;
+        if !asset.row.private {
             return Err(Error::InvalidAsset);
         }
         // After the owner's answer, so a refused reader learns nothing more.
-        self.readable(client, &asset).await?;
+        let asset = asset.readable().await?;
         Ok((asset, trail))
     }
 

@@ -214,6 +214,7 @@ struct Stored {
     generation: i64,
 }
 const COLUMNS: &str = "id,tenant_id,parent_id,disk,storage_key,original_filename,mime_type,file_size,kind,private,metadata,scan_state,scan_generation,scanner,scanner_version,scan_signature,scan_reason,purge_requested_at IS NOT NULL AS purge_requested,bytes_purged_at IS NOT NULL AS purged,created_by_id,floor(extract(epoch FROM created_at))::bigint AS created_at,floor(extract(epoch FROM updated_at))::bigint AS updated_at";
+const ASSET_BY_ID: &str = "FROM base_media_assets WHERE id=$1 AND tenant_id=$2";
 fn stored(row: &tokio_postgres::Row) -> Stored {
     Stored {
         asset: Asset {
@@ -296,10 +297,7 @@ impl Media {
         id: i64,
     ) -> Result<Stored> {
         client
-            .query_opt(
-                &format!("SELECT {COLUMNS} FROM base_media_assets WHERE id=$1 AND tenant_id=$2"),
-                &[&id, &tenant],
-            )
+            .query_opt(&format!("SELECT {COLUMNS} {ASSET_BY_ID}"), &[&id, &tenant])
             .await?
             .map(|row| stored(&row))
             .ok_or(Error::NotFound)
@@ -460,7 +458,12 @@ impl Media {
             return Err(Error::PrivateAsset);
         }
         let parent = self.fetch(tx.sql(), scope.tenant(), parent_id).await?;
-        self.readable(tx.sql(), &parent).await?;
+        Self::check_readability(
+            parent.asset.scan_state,
+            parent.purge_requested,
+            self.settings.get_global(tx.sql(), scan::POLICY),
+        )
+        .await?;
         self.register(tx, scope, Some(parent_id), kind, place, new)
             .await
     }
@@ -700,8 +703,13 @@ impl Media {
         }
         let (max_bytes, types, roots) = {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let parent = self.public(&**client, scope, of.parent_id).await?;
-            self.readable(&**client, &parent).await?;
+            let parent = self
+                .fetch_scan_snapshot(&**client, scope.tenant(), of.parent_id)
+                .await?;
+            if self.private_tree(&**client, of.parent_id).await? {
+                return Err(Error::PrivateAsset);
+            }
+            parent.readable().await?;
             self.initial_state(&**client, place.disk).await?;
             let (max_bytes, types) = self.limits(&**client).await?;
             let roots = self.disks(&**client).await?;

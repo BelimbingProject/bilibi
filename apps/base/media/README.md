@@ -95,9 +95,11 @@ Every stored file carries a scan state; only a readable one is ever served. Deci
 ### Reads and owners
 
 - `stream_url`, `display_url`, `read_signed_asset`, `open_signed_asset`, `put_derivative_bytes`, `register_derivative`, `download_attachment`, `open_attachment` and `disclosed_attachment` (as `File::Withheld`) refuse a file that is not readable: `ScanPending`, `Quarantined`, `ScanFailed` or `NotScanned`. `download_attachment` asks the owner first, so a refused reader learns nothing more.
-- The Web host answers those with `423 Locked` ("File not available").
-- `Asset.scan_state` and `Attachment.scan_state` say where a file is; show "Checking file…" while `Pending`. `inspect_attachment(client, scope, public_id)` returns the current private attachment metadata and verdict after the subject owner allows `Inspect`, without opening bytes or granting a tenant-wide quarantine view. `Media::scanning()` says whether a scanner is bound.
-- A `pending` draft may be submitted and stays unreadable until clean; an `infected` draft cannot be submitted (`Quarantined`). Discard and draft cleanup work as before.
+- When either media route refuses a file for one of these scan errors, it returns `423 Locked` with a message that explains the scan state.
+- When deciding whether an unscanned file is readable, Media checks the policy against the file state at the same point in time. A requested purge makes the file unreadable (`Quarantined`).
+- `Asset.scan_state` and `Attachment.scan_state` say where a file is; show "Checking file…" while `Pending`. Use `inspect_attachment(client, scope, public_id)` to read private attachment metadata and the verdict even while scanning holds the file. It requires the subject owner's `Inspect` permission, opens no bytes and grants no tenant-wide quarantine view. `Media::scanning()` says whether a scanner is bound.
+- When an operation needs metadata for a file that can be served, call `inspect_readable_attachment(client, scope, public_id)` on the caller's connection or transaction. After the subject owner allows `Inspect`, Media reads the metadata in the same database snapshot used to check readability. Inspection applies the same scan refusals as a download without opening the file. A later download still checks `Download` permission and readability again.
+- A `pending` draft may be submitted and stays unreadable while it waits for a verdict. An `infected` draft cannot be submitted (`Quarantined`). Discard and draft cleanup work as before.
 - Linked (`external`) assets are never stored here, so they are never scanned.
 
 ### Quarantine
@@ -161,12 +163,7 @@ A live file input declared with `UploadSpec::resumable` keeps its chunks in a st
 
 ## Signed streams
 
-`stream_url` / `display_url` return `/media/assets/{id}/stream?token=...` where
-the token is `v1.{tenant}.{expires}.{hmac}` binding asset id, tenant and expiry.
-The route has no session: the token alone authorizes that one public asset until
-it expires. Verification is constant-time, then the row, its tenant, the
-private-tree rule and the disk are rechecked. Invalid, expired or private-bound
-requests answer 403; missing or unreadable assets 404.
+`stream_url` / `display_url` return `/media/assets/{id}/stream?token=...` where the token is `v1.{tenant}.{expires}.{hmac}` binding asset id, tenant and expiry. The token alone authorizes access to that public asset until it expires. The route verifies the token in constant time, then rechecks the row, tenant, private-tree rule and disk. Invalid or expired tokens and private assets get 403. Missing assets, linked files and unavailable storage get 404. See [Reads and owners](#reads-and-owners) for files held by scanning.
 
 Only JPEG, PNG, GIF and WebP render inline, with no source filename in the response. Everything else is an
 `application/octet-stream` attachment. Every stream sends `nosniff`,
@@ -217,6 +214,8 @@ refuses raw writes, and the asset foreign key refuses removing the bytes.
 Audit records name the binding, never filename, key or bytes.
 
 `submit_attachments`, `retain_drafts` and `release_drafts` compose into the owner's business transaction, so a rollback undoes the binding. The other attachment calls above take `&mut Db`, so Media owns its transactions and releases any idle pooled connection across disk I/O.
+
+For metadata only, see the [attachment inspection calls](#reads-and-owners).
 
 The Web host serves `GET /media/attachments/{public_id}` for a signed-in
 session only (no session redirects to `/login`; not found and wrong tenant are
