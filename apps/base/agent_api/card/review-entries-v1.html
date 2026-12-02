@@ -505,14 +505,11 @@ function control(row,schema,path,required=false,position={}) {
     box.append(el('a',{href:'#entry-'+step,text:referenceName(value)||'the new '+linkedKind+' (step '+step+')'}),errors);
     return box;
   }
-  if(verbatim||(textarea&&typeof value==='string'&&value.includes('\r'))) {
+  if(verbatim) {
     const text=fieldText(value);
     box.classList.add('field-group');
-    box.append(el('pre',{id,class:'verbatim',text:verbatim?text.replace(/\r\n?/g,'\n'):text}),errors);
-    const hint=verbatim
-      ?'To change this text, cancel this review and submit it again, or edit it in the browser.'
-      :'This editor cannot change text with these line endings. Cancel this review and submit the changed text again.';
-    if(!locked)box.append(el('span',{class:'muted',text:hint}));
+    box.append(el('pre',{id,class:'verbatim',text:text.replace(/\r\n?/g,'\n')}),errors);
+    if(!locked)box.append(el('span',{class:'muted',text:'To change this text, cancel this review and submit it again, or edit it in the browser.'}));
     return box;
   }
   if(schema.type==='object'&&schema.additionalProperties===true) {
@@ -742,20 +739,17 @@ function paste(event,startRow,startCol) {
     for(let r=0;r<matrix.length;r++)for(let c=0;c<matrix[r].length;c++) {
       const row=state.rows[startRow+r], [key,schema]=state.fields[startCol+c];
       if(row&&(row.state!=='draft'||restricted(row.input[key])||row.restricted?.has(key)))throw new Error('The pasted block includes an entry or field that cannot be edited.');
-      if(verbatimField(state.data.operation.input,key)
-        ||(schema['x-bilibi-review-textarea']===true&&typeof row?.input[key]==='string'&&row.input[key].includes('\r'))) {
-        throw new Error('The pasted block includes a read-only field.');
-      }
       if(['object','array'].includes(schema.type))throw new Error('Paste into simple columns; edit grouped fields in their controls.');
     }
     const drafts=matrix.map((cells,r)=>{
-      const changes=Object.fromEntries(cells.map((value,c)=>{
+      const changes=Object.fromEntries(cells.flatMap((value,c)=>{
         const [key,schema]=state.fields[startCol+c];
+        if(verbatimField(state.data.operation.input,key))return [];
         let parsed=value;
         if(value==='')parsed=undefined;
         else if(['integer','number'].includes(schema.type)&&Number.isFinite(Number(value)))parsed=Number(value);
         else if(schema.type==='boolean')parsed=/^(true|yes|1)$/i.test(value)?true:/^(false|no|0)$/i.test(value)?false:value;
-        return [key,parsed];
+        return [[key,parsed]];
       }));
       return {changes,input:editedInput(state.data.operation.input,state.rows[startRow+r]?.input||{},changes)};
     });

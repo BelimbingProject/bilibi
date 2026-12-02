@@ -25,9 +25,6 @@ pub(super) struct SavedDraft {
     pub draft: queries::QueryInput,
 }
 
-pub(super) const METADATA_EDIT_NOTICE: &str =
-    "This editor cannot change this field without altering its line endings. Submit the changed value through AI Connect.";
-
 pub(super) struct Detail {
     pages: Pages,
     pub saved: Option<SavedDraft>,
@@ -227,20 +224,11 @@ impl Detail {
                 if value.len() > max || value.contains('\0') {
                     return Err(Error::Invalid);
                 }
+                let value = queries::canonical_line_endings(value);
                 if key == "sql_query" {
-                    let sql = queries::canonical_sql(value);
-                    sql_changed = target.as_str() != sql.as_ref();
-                    *target = sql.into_owned();
-                    continue;
+                    sql_changed = target.as_str() != value.as_ref();
                 }
-                if target.contains('\r') {
-                    if target.as_str() != value && queries::canonical_sql(target).as_ref() != value
-                    {
-                        self.error = METADATA_EDIT_NOTICE.into();
-                    }
-                    continue;
-                }
-                *target = value.into();
+                *target = value.into_owned();
             }
         }
         self.detected = queries::extract_named_parameters(&self.draft.sql_query);
@@ -270,7 +258,7 @@ impl Detail {
     ) -> Result<Option<String>> {
         let get = |key| value.get(key).and_then(Value::as_str);
         let kind = get("type").ok_or(Error::Invalid)?;
-        if ["save", "duplicate", "request_delete", "delete", "discard"].contains(&kind) && !editor {
+        if ["save", "duplicate", "request_delete", "delete"].contains(&kind) && !editor {
             self.error = "You are not authorized to modify queries.".into();
             self.pending = None;
             return Ok(None);
@@ -358,7 +346,7 @@ impl Detail {
                         let saved: SavedDraft =
                             serde_json::from_value(result).map_err(|_| Error::Internal)?;
                         if self.saved.as_ref().is_some_and(|previous| {
-                            queries::canonical_sql(&previous.draft.sql_query)
+                            queries::canonical_line_endings(&previous.draft.sql_query)
                                 != saved.draft.sql_query.as_str()
                         }) {
                             self.review_notice.clear();

@@ -72,18 +72,20 @@ pub struct QueryInput {
     #[serde(default)]
     pub description: String,
 }
-pub(super) fn canonical_sql(sql: &str) -> std::borrow::Cow<'_, str> {
-    if sql.contains('\r') {
-        sql.replace("\r\n", "\n").replace('\r', "\n").into()
+pub(super) fn canonical_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n").into()
     } else {
-        sql.into()
+        text.into()
     }
 }
 
 impl QueryInput {
     pub(super) fn canonical(mut self) -> Self {
-        if self.sql_query.contains('\r') {
-            self.sql_query = canonical_sql(&self.sql_query).into_owned();
+        for value in [&mut self.name, &mut self.description, &mut self.sql_query] {
+            if let std::borrow::Cow::Owned(canonical) = canonical_line_endings(value) {
+                *value = canonical;
+            }
         }
         self
     }
@@ -380,8 +382,8 @@ impl QueryService {
         input.validate()?;
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, Some(version), true).await?;
-        let sql_query = canonical_sql(&input.sql_query);
-        let sql_changed = canonical_sql(&old.sql_query) != sql_query;
+        let input = input.clone().canonical();
+        let sql_changed = canonical_line_endings(&old.sql_query) != input.sql_query.as_str();
         let origin = SqlProvenance::for_save(actor);
         let row = tx.sql().query_one(
             "UPDATE user_database_queries SET name=$4,sql_query=$5,description=$6,version=version+1,updated_at=now(),
@@ -390,7 +392,7 @@ impl QueryService {
              sql_saved_via_ai=CASE WHEN $7 THEN $9 ELSE sql_saved_via_ai END,
              sql_saved_client=CASE WHEN $7 THEN $10 ELSE sql_saved_client END
              WHERE tenant_id=$1 AND user_id=$2 AND id=$3 RETURNING *",
-            &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &sql_query.as_ref(), &input.description,
+            &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &input.sql_query, &input.description,
               &sql_changed, &origin.by, &origin.via_ai, &origin.client],
         ).await?;
         let updated = saved(&row);
@@ -555,6 +557,7 @@ async fn insert(
     icon: &str,
     origin: Option<&SqlProvenance>,
 ) -> Result<SavedQuery> {
+    let input = input.clone().canonical();
     let base = slug_base(&input.name);
     let mut slug = base.clone();
     let mut suffix = 2_i64;
@@ -570,7 +573,6 @@ async fn insert(
         slug = format!("{base}-{suffix}");
         suffix += 1;
     }
-    let sql_query = canonical_sql(&input.sql_query);
     let by = origin.map(|origin| origin.by);
     let at = origin.and_then(|origin| origin.at);
     let via_ai = origin.is_some_and(|origin| origin.via_ai);
@@ -579,7 +581,7 @@ async fn insert(
         "INSERT INTO user_database_queries(tenant_id,user_id,name,slug,sql_query,description,icon,
              sql_saved_by,sql_saved_at,sql_saved_via_ai,sql_saved_client)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8::bigint IS NOT NULL THEN coalesce($9,now()) END,$10,$11) RETURNING *",
-        &[&actor.tenant(), &actor.user(), &input.name.trim(), &slug, &sql_query.as_ref(), &input.description, &icon,
+        &[&actor.tenant(), &actor.user(), &input.name.trim(), &slug, &input.sql_query, &input.description, &icon,
           &by, &at, &via_ai, &client],
     ).await?;
     let result = saved(&row);

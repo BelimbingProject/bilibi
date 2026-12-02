@@ -236,12 +236,14 @@ async fn check_multiline_metadata(
     db: &mut Db,
     editor: &PageService<Scope, Error>,
     doors: &Doors<'_>,
-    description: &str,
 ) -> Result<()> {
     let mut input = draft("SELECT 1");
-    input["name"] = json!("First label\nSecond label");
-    input["description"] = json!(description);
+    input["name"] = json!("First label\r\nSecond label");
+    input["description"] = json!("First line\rSecond line");
     let mut query = doors.agent(db, CREATE, input).await?;
+    let description = "First line\nSecond line";
+    assert_eq!(query["draft"]["name"], "First label\nSecond label");
+    assert_eq!(query["draft"]["description"], description);
     let path = HashMap::from([(
         "slug".into(),
         query["path"]
@@ -293,17 +295,16 @@ async fn check_multiline_metadata(
     }
     let label = "Renamed first line\nRenamed second line";
     for (change, expected_description) in [
-        (json!({"type":"change_field","name":label}), description),
         (
-            json!({"type":"change_field","description":"Edited first line\nEdited second line"}),
-            if description.contains('\r') {
-                description
-            } else {
-                "Edited first line\nEdited second line"
-            },
+            json!({"type":"change_field","name":"Renamed first line\rRenamed second line"}),
+            description,
+        ),
+        (
+            json!({"type":"change_field","description":"Edited first line\r\nEdited second line"}),
+            "Edited first line\nEdited second line",
         ),
     ] {
-        let reply = detail
+        detail
             .update(LiveRequest {
                 db,
                 scope: doors.browser,
@@ -311,11 +312,6 @@ async fn check_multiline_metadata(
                 input: LiveInput::Event(&change),
             })
             .await?;
-        if description.contains('\r') && change["description"].is_string() {
-            assert!(reply.html.contains(
-                "This editor cannot change this field without altering its line endings."
-            ));
-        }
         let key = format!("{}:{}", query["id"], query["version"]);
         let save = json!({"type":"save","query":key});
         let reply = detail
@@ -502,7 +498,9 @@ async fn main() -> Result<()> {
         agent: &agent,
     };
 
-    let create = draft("SELECT 1, 'first\rsecond\r\nthird' AS message");
+    let mut create = draft("SELECT 1, 'first\rsecond\r\nthird' AS message");
+    create["description"] = json!("First line\r\nSecond line\rThird line");
+    let created_description = "First line\nSecond line\nThird line";
     let created_sql = "SELECT 1, 'first\nsecond\nthird' AS message";
     let browser_preview = pages
         .preview(db, &doors.page_call("save", CREATE), create.clone())
@@ -518,14 +516,16 @@ async fn main() -> Result<()> {
         )
         .await?;
     for preview in [browser_preview, agent_preview] {
-        assert_eq!(
-            preview["results"][0]["preview"]["result"]["new"]["sql_query"],
-            created_sql
-        );
+        let new = &preview["results"][0]["preview"]["result"]["new"];
+        assert_eq!(new["sql_query"], created_sql);
+        assert_eq!(new["description"], created_description);
     }
     let browser_query = doors.browser(db, "save", CREATE, create.clone()).await?;
     let agent_query = doors.agent(db, CREATE, create).await?;
     assert_eq!(agent_query["draft"]["sql_query"], created_sql);
+    for query in [&browser_query, &agent_query] {
+        assert_eq!(query["draft"]["description"], created_description);
+    }
     assert_ne!(browser_query["id"], agent_query["id"]);
     assert_eq!(browser_query["version"], 1);
     assert_eq!(
@@ -714,8 +714,8 @@ async fn main() -> Result<()> {
     check_editor(db, &editor, &doors, &renamed, true).await?;
     let id = renamed["id"].as_i64().ok_or("missing query ID")?;
     db.get().await?.execute(
-        "UPDATE user_database_queries SET sql_query=$4 WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
-        &[&browser.tenant(), &browser.user(), &id, &original_sql],
+        "UPDATE user_database_queries SET sql_query=$4,description=$5 WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
+        &[&browser.tenant(), &browser.user(), &id, &original_sql, &"Prior\r\nline"],
     ).await?;
     for (call, preview) in [
         (
@@ -746,6 +746,10 @@ async fn main() -> Result<()> {
             preview["results"][0]["preview"]["result"]["new"]["sql_query"], saved_sql,
             "{call}"
         );
+        assert_eq!(
+            preview["results"][0]["preview"]["result"]["new"]["description"], "Prior\nline",
+            "{call}"
+        );
     }
     let copied = doors
         .browser(db, "duplicate", DUPLICATE, target(&renamed))
@@ -754,19 +758,27 @@ async fn main() -> Result<()> {
         history(db, &browser, &copied).await?[0].2["sql_query"],
         saved_sql
     );
+    assert_eq!(
+        history(db, &browser, &copied).await?[0].2["description"],
+        "Prior\nline"
+    );
     check_editor(db, &editor, &doors, &copied, true).await?;
     let ai_copy = doors.agent(db, DUPLICATE, target(&renamed)).await?;
     assert_eq!(
         history(db, &browser, &ai_copy).await?[0].2["sql_query"],
         saved_sql
     );
+    assert_eq!(
+        history(db, &browser, &ai_copy).await?[0].2["description"],
+        "Prior\nline"
+    );
     check_editor(db, &editor, &doors, &ai_copy, true).await?;
     doors
         .browser(db, "delete", DELETE, target(&ai_copy))
         .await?;
     db.get().await?.execute(
-        "UPDATE user_database_queries SET sql_query=$4 WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
-        &[&browser.tenant(), &browser.user(), &id, &saved_sql],
+        "UPDATE user_database_queries SET sql_query=$4,description=$5 WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
+        &[&browser.tenant(), &browser.user(), &id, &saved_sql, &"Saved by either caller"],
     ).await?;
     check_overlapping_delete_reviews(db, &editor, &doors, &copied, &renamed).await?;
     let history_before_refusals = history(db, &browser, &agent_copy).await?;
@@ -786,6 +798,21 @@ async fn main() -> Result<()> {
             true
         );
     }
+    let empty = HashMap::new();
+    let new_path = HashMap::from([("slug".into(), "_new".into())]);
+    let mut unsaved = editor
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "detail",
+            scope: Some(&browser),
+            path: &new_path,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("missing unsaved query editor")?;
     for capability in [EDIT, LIST] {
         let client = db.get().await?;
         client.execute(
@@ -814,6 +841,20 @@ async fn main() -> Result<()> {
                 plans.commit(db, &agent, &connection, &[operation]).await,
                 Err(AgentError::PlanRejected(_))
             ));
+        }
+        if capability == EDIT {
+            let discard = unsaved
+                .update(LiveRequest {
+                    db,
+                    scope: &browser,
+                    credential: doors.credential,
+                    input: LiveInput::Event(&json!({"type":"discard"})),
+                })
+                .await?;
+            assert_eq!(
+                discard.redirect.as_deref(),
+                Some("/admin/system/database-queries")
+            );
         }
         if capability == LIST {
             assert!(matches!(
@@ -850,8 +891,7 @@ async fn main() -> Result<()> {
     let browser_copy = doors.browser(db, "save", UPDATE, browser_edit).await?;
     assert_eq!(browser_copy["draft"]["sql_query"], browser_sql);
 
-    check_multiline_metadata(db, &editor, &doors, "First line\nSecond line").await?;
-    check_multiline_metadata(db, &editor, &doors, "First line\r\nSecond line").await?;
+    check_multiline_metadata(db, &editor, &doors).await?;
     remove_fixture_query_history(db, &browser).await?;
     assert!(history(db, &browser, &browser_copy).await?.is_empty());
     assert!(history(db, &browser, &renamed).await?.is_empty());

@@ -478,7 +478,7 @@ The query list and editor call the same reviewed create, update, duplicate and d
 
 Saved records belong to `(tenant_id, user_id)` on every operation, including integer IDs; a foreign owner's record is never returned. `QueryInput` contains name (required, 150 characters), SQL (required, 100,000 characters), and optional description. Creation and duplication generate a unique readable slug under a per-owner lock. Updates preserve the slug and icon, and duplicates copy the source icon. Updates, deletes and reviewed copies require the returned `version`. A stale version returns `Error::Conflict`. All saved-query writes use the mutation boundary, so audit refusal rolls back the data. List search/sort/page are SQL operations; page sizes are bounded to 300.
 
-Create, update and duplicate store SQL with LF line breaks. A CR or CRLF becomes LF even inside a quoted SQL value. The AI Connect review shows the saved form of the SQL in a read-only block. To change it, cancel the review and submit another, or edit it in the browser.
+Create, update and duplicate store labels, descriptions and SQL with LF line breaks. A CR or CRLF becomes LF even inside a quoted SQL value. The AI Connect review shows the saved form of the SQL in a read-only block. To change it, cancel the review and submit another, or edit it in the browser.
 
 `execute` accepts `ConsoleRequest` (SQL, display name, page, per-page) and
 `ConsoleOptions` (named parameters, optional output-column sort and direction).

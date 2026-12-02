@@ -303,6 +303,16 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
         ..Default::default()
     })?;
     let mut actions = Html::EMPTY;
+    if state.saved.is_none() {
+        actions.push(&action(
+            "btn-discard-query",
+            "discard",
+            "Discard",
+            "close",
+            ButtonVariant::Secondary,
+            "",
+        )?);
+    }
     if editor {
         let target = state
             .saved
@@ -325,15 +335,6 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
                 ButtonVariant::Danger,
                 target,
             )?);
-        } else {
-            actions.push(&action(
-                "btn-discard-query",
-                "discard",
-                "Discard",
-                "close",
-                ButtonVariant::Secondary,
-                "",
-            )?);
         }
         actions.push(&action(
             "btn-save-query",
@@ -352,9 +353,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
             .attr("rows", rows)
             .value(value)
             .attr("data-debounce", "150");
-        if value.contains('\r') {
-            field.readonly().hint(detail::METADATA_EDIT_NOTICE)
-        } else if name == "name" {
+        if name == "name" {
             field.hint("Example: Active customers")
         } else {
             field

@@ -18,6 +18,7 @@ const result = document.querySelector('output');
 const raw = "SELECT 'first\r\n second\rthird' AS message";
 const canonical = "SELECT 'first\n second\nthird' AS message";
 const label = "First label\nSecond label";
+const description = "Edited first line\nSecond line";
 const instance = {label:'Browser walkthrough',origin:location.origin,role:'development'};
 const sql = {type:'string',title:'SQL Query'};
 const metadata = {type:'string','x-bilibi-review-textarea':true};
@@ -45,8 +46,9 @@ function verifyPreview(node) {
   expect(node.textContent === canonical, 'Preview must show the exact LF SQL.');
   expect(frame.contentWindow.getComputedStyle(node).whiteSpace === 'pre-wrap',
     'SQL line breaks must be visible.');
-  expect(frame.contentDocument.querySelector('.value-line:not(:has(pre))') === null ||
-    frame.contentWindow.getComputedStyle(frame.contentDocument.querySelector('.value-line:not(:has(pre))')).whiteSpace === 'normal',
+  const ordinary = [...frame.contentDocument.querySelectorAll('p.value-line')]
+    .find(line => line.textContent.includes('Ordinary  review text'));
+  expect(ordinary && frame.contentWindow.getComputedStyle(ordinary).whiteSpace === 'normal',
     'Ordinary review text must keep its spacing rules.');
 }
 addEventListener('message', event => {
@@ -61,7 +63,7 @@ addEventListener('message', event => {
       const properties = stage === 2 ? {query_id:{type:'integer'}} :
         {sql_query:sql,name:{...metadata,title:'Label'},description:{...metadata,title:'Description'}};
       const input = stage === 0 ? {sql_query:{$ref:7}} : stage === 1 ?
-        {sql_query:raw,name:{$ref:'1.id'},description:'First line\nSecond line'} : {query_id:4};
+        {sql_query:raw,name:{$ref:'1.id'},description:'First line\r\nSecond line'} : {query_id:4};
       send({method:'ui/notifications/tool-result',params:{structuredContent:{
         key, operation:{title:'Save a database query',input:{type:'object',properties,
           required:Object.keys(properties),'x-bilibi-review-verbatim':['sql_query']}},
@@ -99,9 +101,13 @@ addEventListener('message', event => {
               const sqlField = doc.querySelector('#field-0-sql_query');
               expect(sqlField.tagName === 'PRE' && sqlField.textContent === canonical,
                 'SQL must show canonical text in a read-only block.');
-              expect(doc.querySelector('#field-0-description').value === 'First line\nSecond line',
+              const descriptionField = doc.querySelector('#field-0-description');
+              expect(descriptionField.tagName === 'TEXTAREA' &&
+                descriptionField.value === 'First line\nSecond line',
                 'Metadata must display its line breaks.');
               corrected = true;
+              descriptionField.value = description;
+              descriptionField.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
               field.value = label;
               field.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
             }
@@ -110,9 +116,9 @@ addEventListener('message', event => {
         return;
       }
       if (stage === 1) expect(input.sql_query === raw && input.name === label &&
-        input.description === 'First line\nSecond line','Metadata editing rewrote another field.');
+        input.description === description,'Metadata editing rewrote another field.');
       reply({structuredContent:{valid:true,instance,results:[
-        {index:0,valid:true,preview:{new:{sql_query:canonical}}}
+        {index:0,valid:true,preview:{new:{sql_query:canonical,description:"Ordinary  review text"}}}
       ]}});
       when('#reviews pre', node => {
         verifyPreview(node);
@@ -125,7 +131,7 @@ addEventListener('message', event => {
     } else if (method === 'tools/call' && params.name === 'commit') {
       const {input} = params.arguments.operations[0];
       expect(input.sql_query === raw && input.name === label &&
-        input.description === 'First line\nSecond line',
+        input.description === description,
         'Approval changed the reviewed SQL or metadata.');
       reply({structuredContent:{instance,results:[{result:{id:1}}]}});
       next();
