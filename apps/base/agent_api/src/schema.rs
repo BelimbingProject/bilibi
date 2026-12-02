@@ -132,7 +132,8 @@ fn check_node(node: &Value, depth: usize) -> Result<(), String> {
             "x-bilibi-reference",
             "x-bilibi-picklist",
             "x-bilibi-money",
-            "x-bilibi-multiline",
+            "x-bilibi-review-verbatim",
+            "x-bilibi-review-textarea",
             "x-bilibi-boolean-labels",
             "x-bilibi-field",
             "x-bilibi-personal-data",
@@ -143,18 +144,22 @@ fn check_node(node: &Value, depth: usize) -> Result<(), String> {
             return Err(format!("unknown {kind} keyword {key}"));
         }
     }
-    if let Some(multiline) = node.get("x-bilibi-multiline") {
-        if multiline != &Value::Bool(true)
-            || kind != "string"
-            || node.get("format").is_some()
-            || node.get("enum").is_some()
-            || node["writeOnly"] == true
-            || node.get("x-bilibi-picklist").is_some()
-            || node.get("x-bilibi-reference").is_some()
-            || node.get("x-bilibi-money").is_some()
-        {
-            return Err("x-bilibi-multiline requires true on a plain string field".into());
-        }
+    if node.get("x-bilibi-review-verbatim").is_some_and(|fields| {
+        kind != "object"
+            || fields.as_array().is_none_or(|fields| {
+                fields.is_empty()
+                    || fields
+                        .iter()
+                        .any(|field| field.as_str().is_none_or(str::is_empty))
+            })
+    }) {
+        return Err("x-bilibi-review-verbatim needs a list of field names on an object".into());
+    }
+    if node
+        .get("x-bilibi-review-textarea")
+        .is_some_and(|value| kind != "string" || value != true || node["writeOnly"] == true)
+    {
+        return Err("x-bilibi-review-textarea needs true on a non-secret string".into());
     }
     if node
         .get("writeOnly")

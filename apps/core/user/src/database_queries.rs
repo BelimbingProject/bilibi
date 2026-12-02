@@ -13,7 +13,7 @@ use bilibi_authz::{authorize_operator, CapabilityDefinition, VocabularyContribut
 use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_security::Scope;
-use bilibi_tenancy::{Authentication, Channel};
+use bilibi_tenancy::Authentication;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::SystemTime};
@@ -72,7 +72,21 @@ pub struct QueryInput {
     #[serde(default)]
     pub description: String,
 }
+pub(super) fn canonical_sql(sql: &str) -> std::borrow::Cow<'_, str> {
+    if sql.contains('\r') {
+        sql.replace("\r\n", "\n").replace('\r', "\n").into()
+    } else {
+        sql.into()
+    }
+}
+
 impl QueryInput {
+    pub(super) fn canonical(mut self) -> Self {
+        if self.sql_query.contains('\r') {
+            self.sql_query = canonical_sql(&self.sql_query).into_owned();
+        }
+        self
+    }
     pub(super) fn validate(&self) -> Result<()> {
         for (field, value, max, required) in [
             ("name", self.name.as_str(), 150, true),
@@ -117,18 +131,6 @@ impl SavedQuery {
             ..self.input()
         }
     }
-    pub(super) fn sql_for_update<'a>(&'a self, actor: &Scope, proposed: &'a str) -> &'a str {
-        if actor.channel() == Channel::Web
-            && actor.agent().is_none()
-            && self.ai_sql().is_some()
-            && self.sql_query.contains('\r')
-            && self.sql_query.replace("\r\n", "\n").replace('\r', "\n") == proposed
-        {
-            &self.sql_query
-        } else {
-            proposed
-        }
-    }
     pub(super) fn ai_sql(&self) -> Option<(&str, SystemTime)> {
         self.sql_provenance
             .as_ref()
@@ -153,23 +155,16 @@ struct SqlProvenance {
 }
 
 impl SqlProvenance {
-    fn for_save(actor: &Scope, inherited: Option<Self>) -> Self {
-        if let Some(agent) = actor.agent() {
-            return Self {
-                by: actor.user(),
-                at: None,
-                via_ai: true,
-                client: agent
-                    .client_identity()
-                    .map(|client| client.as_str().to_owned()),
-            };
-        }
-        inherited.unwrap_or(Self {
+    fn for_save(actor: &Scope) -> Self {
+        let agent = actor.agent();
+        Self {
             by: actor.user(),
             at: None,
-            via_ai: false,
-            client: None,
-        })
+            via_ai: agent.is_some(),
+            client: agent
+                .and_then(|agent| agent.client_identity())
+                .map(|client| client.as_str().to_owned()),
+        }
     }
 }
 
@@ -351,7 +346,7 @@ impl QueryService {
         self.write_gate(tx.sql(), actor).await?;
         input.validate()?;
         owner_lock(tx.sql(), actor).await?;
-        insert(tx, actor, input, "", None).await
+        insert(tx, actor, input, "").await
     }
     pub async fn update(
         &self,
@@ -385,19 +380,14 @@ impl QueryService {
         input.validate()?;
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, Some(version), true).await?;
-        let sql_query = old.sql_for_update(actor, &input.sql_query);
-        let inherited = old
-            .sql_provenance
-            .as_ref()
-            .filter(|_| old.sql_query == sql_query)
-            .cloned();
-        let origin = SqlProvenance::for_save(actor, inherited);
+        let sql_query = canonical_sql(&input.sql_query);
+        let origin = SqlProvenance::for_save(actor);
         let row = tx.sql().query_one(
             "UPDATE user_database_queries SET name=$4,sql_query=$5,description=$6,version=version+1,updated_at=now(),
-             sql_saved_by=$7,sql_saved_at=coalesce($8,now()),sql_saved_via_ai=$9,sql_saved_client=$10
+             sql_saved_by=$7,sql_saved_at=now(),sql_saved_via_ai=$8,sql_saved_client=$9
              WHERE tenant_id=$1 AND user_id=$2 AND id=$3 RETURNING *",
-            &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &sql_query, &input.description,
-              &origin.by, &origin.at, &origin.via_ai, &origin.client],
+            &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &sql_query.as_ref(), &input.description,
+              &origin.by, &origin.via_ai, &origin.client],
         ).await?;
         let updated = saved(&row);
         tx.record(Change {
@@ -482,8 +472,7 @@ impl QueryService {
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, version, false).await?;
         let input = old.copy_input();
-        let inherited = old.sql_provenance.filter(|origin| origin.via_ai);
-        insert(tx, actor, &input, &old.icon, inherited).await
+        insert(tx, actor, &input, &old.icon).await
     }
     /// Runs the editor's SQL, including unsaved edits. Saved-query pagination
     /// must keep the draft instead of silently loading the stored SQL again.
@@ -560,7 +549,6 @@ async fn insert(
     actor: &Scope,
     input: &QueryInput,
     icon: &str,
-    inherited: Option<SqlProvenance>,
 ) -> Result<SavedQuery> {
     let base = slug_base(&input.name);
     let mut slug = base.clone();
@@ -577,13 +565,14 @@ async fn insert(
         slug = format!("{base}-{suffix}");
         suffix += 1;
     }
-    let origin = SqlProvenance::for_save(actor, inherited);
+    let sql_query = canonical_sql(&input.sql_query);
+    let origin = SqlProvenance::for_save(actor);
     let row = tx.sql().query_one(
         "INSERT INTO user_database_queries(tenant_id,user_id,name,slug,sql_query,description,icon,
              sql_saved_by,sql_saved_at,sql_saved_via_ai,sql_saved_client)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,coalesce($9,now()),$10,$11) RETURNING *",
-        &[&actor.tenant(), &actor.user(), &input.name.trim(), &slug, &input.sql_query, &input.description, &icon,
-          &origin.by, &origin.at, &origin.via_ai, &origin.client],
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,now(),$9,$10) RETURNING *",
+        &[&actor.tenant(), &actor.user(), &input.name.trim(), &slug, &sql_query.as_ref(), &input.description, &icon,
+          &origin.by, &origin.via_ai, &origin.client],
     ).await?;
     let result = saved(&row);
     tx.record(Change {

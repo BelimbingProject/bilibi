@@ -163,9 +163,6 @@ async fn check_editor(
             .ok_or("missing saved query path")?
             .into(),
     )]);
-    let exact_sql = query["draft"]["sql_query"]
-        .as_str()
-        .filter(|sql| sql.contains('\r'));
     let query = HashMap::from([("page".into(), "2".into())]);
     let before = executions(db, doors.browser).await?;
     let mut editor = editor
@@ -218,30 +215,6 @@ async fn check_editor(
             assert_eq!(reply.rows, 0);
         }
         assert_eq!(executions(db, doors.browser).await?, before);
-        if let Some(sql) = exact_sql {
-            let visible = sql.replace("\r\n", "\n").replace('\r', "\n");
-            let unchanged = json!({"type":"change_field","sql_query":visible});
-            editor
-                .update(LiveRequest {
-                    db,
-                    scope: doors.browser,
-                    credential: doors.credential,
-                    input: LiveInput::Event(&unchanged),
-                })
-                .await?;
-            let changed = json!({"type":"change_field","sql_query":visible.replacen("SELECT 2","SELECT 7",1)});
-            let refusal = editor
-                .update(LiveRequest {
-                    db,
-                    scope: doors.browser,
-                    credential: doors.credential,
-                    input: LiveInput::Event(&changed),
-                })
-                .await?;
-            assert!(refusal
-                .html
-                .contains("This editor cannot change SQL with these line endings."));
-        }
         let run = editor
             .update(LiveRequest {
                 db,
@@ -252,18 +225,6 @@ async fn check_editor(
             .await?;
         assert_eq!(run.rows, 1);
         assert_eq!(executions(db, doors.browser).await?, before + 1);
-        if let Some(sql) = exact_sql {
-            let client = db.get().await?;
-            let executed: String = client
-                .query_one(
-                    "SELECT payload->>'sql' FROM base_audit_actions WHERE tenant_id=$1
-                 AND actor_id=$2 AND event='database_query.executed' ORDER BY id DESC LIMIT 1",
-                    &[&doors.browser.tenant(), &doors.browser.user()],
-                )
-                .await?
-                .get(0);
-            assert_eq!(executed, sql);
-        }
     } else {
         assert_eq!(initial.rows, 1);
         assert!(executions(db, doors.browser).await? > before);
@@ -275,8 +236,8 @@ async fn check_multiline_metadata(
     db: &mut Db,
     editor: &PageService<Scope, Error>,
     doors: &Doors<'_>,
+    description: &str,
 ) -> Result<()> {
-    let description = "First line\r\nSecond line";
     let mut input = draft("SELECT 1");
     input["name"] = json!("First label\nSecond label");
     input["description"] = json!(description);
@@ -334,10 +295,14 @@ async fn check_multiline_metadata(
         (json!({"type":"change_field","name":label}), description),
         (
             json!({"type":"change_field","description":"Edited first line\nEdited second line"}),
-            "Edited first line\nEdited second line",
+            if description.contains('\r') {
+                description
+            } else {
+                "Edited first line\nEdited second line"
+            },
         ),
     ] {
-        detail
+        let reply = detail
             .update(LiveRequest {
                 db,
                 scope: doors.browser,
@@ -345,6 +310,11 @@ async fn check_multiline_metadata(
                 input: LiveInput::Event(&change),
             })
             .await?;
+        if description.contains('\r') && change["description"].is_string() {
+            assert!(reply.html.contains(
+                "This editor cannot change this field without altering its line endings."
+            ));
+        }
         let key = format!("{}:{}", query["id"], query["version"]);
         let save = json!({"type":"save","query":key});
         detail
@@ -510,8 +480,30 @@ async fn main() -> Result<()> {
         agent: &agent,
     };
 
-    let browser_query = doors.browser(db, "save", CREATE, draft("SELECT 1")).await?;
-    let agent_query = doors.agent(db, CREATE, draft("SELECT 1")).await?;
+    let create = draft("SELECT 1, 'first\rsecond\r\nthird' AS message");
+    let created_sql = "SELECT 1, 'first\nsecond\nthird' AS message";
+    let browser_preview = pages
+        .preview(db, &doors.page_call("save", CREATE), create.clone())
+        .await?;
+    let agent_preview = plans
+        .preview(
+            db,
+            &connection,
+            &[PlannedOperation {
+                key: CREATE.into(),
+                input: create.clone(),
+            }],
+        )
+        .await?;
+    for preview in [browser_preview, agent_preview] {
+        assert_eq!(
+            preview["results"][0]["preview"]["result"]["new"]["sql_query"],
+            created_sql
+        );
+    }
+    let browser_query = doors.browser(db, "save", CREATE, create.clone()).await?;
+    let agent_query = doors.agent(db, CREATE, create).await?;
+    assert_eq!(agent_query["draft"]["sql_query"], created_sql);
     assert_ne!(browser_query["id"], agent_query["id"]);
     assert_eq!(browser_query["version"], 1);
     assert_eq!(
@@ -522,7 +514,7 @@ async fn main() -> Result<()> {
         agent_query["path"],
         "/admin/system/database-queries/parity-query-2"
     );
-    assert_eq!(browser_query["draft"]["sql_query"], "SELECT 1");
+    assert_eq!(browser_query["draft"]["sql_query"], created_sql);
     assert_eq!(
         registry
             .read(
@@ -614,8 +606,8 @@ async fn main() -> Result<()> {
             .collect::<Vec<_>>(),
         ["created", "updated", "deleted"]
     );
-    assert_eq!(browser_history[0].2["sql_query"], "SELECT 1");
-    assert_eq!(browser_history[1].1["sql_query"], "SELECT 1");
+    assert_eq!(browser_history[0].2["sql_query"], created_sql);
+    assert_eq!(browser_history[1].1["sql_query"], created_sql);
     assert_eq!(browser_history[1].2["sql_query"], "SELECT 2");
     assert_eq!(browser_history[2].1["sql_query"], "SELECT 2");
 
@@ -639,24 +631,52 @@ async fn main() -> Result<()> {
     assert_eq!(preview["before"]["description"], "Saved by either caller");
     assert_eq!(preview["after"]["description"], "");
 
-    let original_sql = "SELECT 2, 'first\r\nsecond' AS message";
+    let original_sql = "SELECT 2, 'first\r\nsecond\rthird' AS message";
+    let saved_sql = "SELECT 2, 'first\nsecond\nthird' AS message";
     let mut agent_update = update(&agent_copy);
     agent_update["sql_query"] = json!(original_sql);
+    let preview = plans
+        .preview(
+            db,
+            &connection,
+            &[PlannedOperation {
+                key: UPDATE.into(),
+                input: agent_update.clone(),
+            }],
+        )
+        .await?;
+    assert_eq!(
+        preview["results"][0]["preview"]["result"]["after"]["sql_query"],
+        saved_sql
+    );
     let agent_copy = doors.agent(db, UPDATE, agent_update).await?;
+    assert_eq!(agent_copy["draft"]["sql_query"], saved_sql);
+    check_editor(db, &editor, &doors, &agent_copy, true).await?;
 
     let unicode_label = "報".repeat(70);
     let mut textarea_update = update(&agent_copy);
     textarea_update["name"] = json!(unicode_label);
-    textarea_update["sql_query"] = json!("SELECT 2, 'first\nsecond' AS message");
+    textarea_update["sql_query"] = json!(original_sql);
+    let preview = pages
+        .preview(
+            db,
+            &doors.page_call("save", UPDATE),
+            textarea_update.clone(),
+        )
+        .await?;
+    assert_eq!(
+        preview["results"][0]["preview"]["result"]["after"]["sql_query"],
+        saved_sql
+    );
     let renamed = doors.browser(db, "save", UPDATE, textarea_update).await?;
-    assert_eq!(renamed["draft"]["sql_query"], original_sql);
+    assert_eq!(renamed["draft"]["sql_query"], saved_sql);
     assert_eq!(
         history(db, &browser, &renamed)
             .await?
             .last()
             .ok_or("missing browser save history")?
             .2["sql_query"],
-        original_sql
+        saved_sql
     );
     assert_eq!(
         registry
@@ -669,12 +689,64 @@ async fn main() -> Result<()> {
             .await?["result"]["total"],
         1
     );
-    check_editor(db, &editor, &doors, &renamed, true).await?;
-    let inherited = doors
+    check_editor(db, &editor, &doors, &renamed, false).await?;
+    let id = renamed["id"].as_i64().ok_or("missing query ID")?;
+    db.get().await?.execute(
+        "UPDATE user_database_queries SET sql_query=$4 WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
+        &[&browser.tenant(), &browser.user(), &id, &original_sql],
+    ).await?;
+    for (call, preview) in [
+        (
+            "browser",
+            pages
+                .preview(
+                    db,
+                    &doors.page_call("duplicate", DUPLICATE),
+                    target(&renamed),
+                )
+                .await?,
+        ),
+        (
+            "AI Connect",
+            plans
+                .preview(
+                    db,
+                    &connection,
+                    &[PlannedOperation {
+                        key: DUPLICATE.into(),
+                        input: target(&renamed),
+                    }],
+                )
+                .await?,
+        ),
+    ] {
+        assert_eq!(
+            preview["results"][0]["preview"]["result"]["new"]["sql_query"], saved_sql,
+            "{call}"
+        );
+    }
+    let copied = doors
         .browser(db, "duplicate", DUPLICATE, target(&renamed))
         .await?;
-    check_editor(db, &editor, &doors, &inherited, true).await?;
-    check_overlapping_delete_reviews(db, &editor, &doors, &inherited, &renamed).await?;
+    assert_eq!(
+        history(db, &browser, &copied).await?[0].2["sql_query"],
+        saved_sql
+    );
+    check_editor(db, &editor, &doors, &copied, false).await?;
+    let ai_copy = doors.agent(db, DUPLICATE, target(&renamed)).await?;
+    assert_eq!(
+        history(db, &browser, &ai_copy).await?[0].2["sql_query"],
+        saved_sql
+    );
+    check_editor(db, &editor, &doors, &ai_copy, true).await?;
+    doors
+        .browser(db, "delete", DELETE, target(&ai_copy))
+        .await?;
+    db.get().await?.execute(
+        "UPDATE user_database_queries SET sql_query=$4 WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
+        &[&browser.tenant(), &browser.user(), &id, &saved_sql],
+    ).await?;
+    check_overlapping_delete_reviews(db, &editor, &doors, &copied, &renamed).await?;
     let history_before_refusals = history(db, &browser, &agent_copy).await?;
     let actions = [
         ("save", CREATE, draft("SELECT 3")),
@@ -756,12 +828,13 @@ async fn main() -> Result<()> {
     let browser_copy = doors.browser(db, "save", UPDATE, browser_edit).await?;
     assert_eq!(browser_copy["draft"]["sql_query"], browser_sql);
 
-    check_multiline_metadata(db, &editor, &doors).await?;
+    check_multiline_metadata(db, &editor, &doors, "First line\nSecond line").await?;
+    check_multiline_metadata(db, &editor, &doors, "First line\r\nSecond line").await?;
     remove_fixture_query_history(db, &browser).await?;
     assert!(history(db, &browser, &browser_copy).await?.is_empty());
     assert!(history(db, &browser, &renamed).await?.is_empty());
     check_editor(db, &editor, &doors, &browser_copy, false).await?;
-    check_editor(db, &editor, &doors, &renamed, true).await?;
+    check_editor(db, &editor, &doors, &renamed, false).await?;
     println!("PASS: both callers save, edit, duplicate and delete with matching history and refuse writes after a live permission denial");
     Ok(())
 }

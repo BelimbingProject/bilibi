@@ -104,7 +104,7 @@ impl Write {
         if matches!(self, Self::Create) {
             let draft = draft(input)?;
             draft.validate().map_err(refusal)?;
-            return Ok(json!({"new": draft}).into());
+            return Ok(json!({"new": draft.canonical()}).into());
         }
         let (key, version) = target(input)?;
         let old = queries::versioned(client, scope, key, Some(version), false)
@@ -113,15 +113,13 @@ impl Write {
         let preview = match self {
             Self::Create => unreachable!(),
             Self::Update => {
-                let mut proposed = draft(input)?;
+                let proposed = draft(input)?;
                 proposed.validate().map_err(refusal)?;
-                let sql_query = old.sql_for_update(scope, &proposed.sql_query);
-                if sql_query != proposed.sql_query {
-                    proposed.sql_query = sql_query.into();
-                }
-                json!({"query": receipt(&old), "before": old.input(), "after": proposed})
+                json!({"query": receipt(&old), "before": old.input(), "after": proposed.canonical()})
             }
-            Self::Duplicate => json!({"source": receipt(&old), "new": old.copy_input()}),
+            Self::Duplicate => {
+                json!({"source": receipt(&old), "new": old.copy_input().canonical()})
+            }
             Self::Delete => json!({
                 "query": receipt(&old),
                 "consequence": format!("Delete the saved query “{}”.", old.name),
@@ -229,10 +227,10 @@ fn list_input() -> Value {
 }
 
 fn create_input() -> Value {
-    json!({"type":"object","required":["name","sql_query"],"properties":{
-        "name":crate::query_ui::fields::NAME.input(json!({"maxLength":150})),
-        "sql_query":crate::query_ui::fields::SQL.input(json!({"maxLength":100000,"x-bilibi-multiline":true})),
-        "description":crate::query_ui::fields::DESCRIPTION.input(json!({"maxLength":100000}))
+    json!({"type":"object","required":["name","sql_query"],"x-bilibi-review-verbatim":["sql_query"],"properties":{
+        "name":crate::query_ui::fields::NAME.input(json!({"maxLength":150,"x-bilibi-review-textarea":true})),
+        "sql_query":crate::query_ui::fields::SQL.input(json!({"maxLength":100000})),
+        "description":crate::query_ui::fields::DESCRIPTION.input(json!({"maxLength":100000,"x-bilibi-review-textarea":true}))
     }})
 }
 
@@ -249,6 +247,12 @@ fn target_input() -> Value {
         "query_id":{"type":"integer","minimum":1},
         "version":{"type":"integer","minimum":1}
     }})
+}
+
+fn duplicate_input() -> Value {
+    let mut schema = target_input();
+    schema["x-bilibi-review-verbatim"] = json!(["sql_query"]);
+    schema
 }
 
 fn output() -> Value {
@@ -272,7 +276,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/user.database-query", 
         handler: Handler::SafeWrite(&Write::Update), channels: Channels::Every, step_up: &[] },
     Operation { key: DUPLICATE, title: "Duplicate a database query",
         summary: "Save a separate copy of one of your queries. Use the ID and version from core.user.database_query.list.",
-        keywords: &["saved query", "database"], capability: queries::EDIT, input: target_input, output,
+        keywords: &["saved query", "database"], capability: queries::EDIT, input: duplicate_input, output,
         handler: Handler::SafeWrite(&Write::Duplicate), channels: Channels::Every, step_up: &[] },
     Operation { key: DELETE, title: "Delete a saved database query",
         summary: "Delete one of your saved queries. Use the ID and version from core.user.database_query.list.",

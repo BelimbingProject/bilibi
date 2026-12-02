@@ -25,8 +25,8 @@ pub(super) struct SavedDraft {
     pub draft: queries::QueryInput,
 }
 
-pub(super) const SQL_EDIT_NOTICE: &str =
-    "This editor cannot change SQL with these line endings. You can still run it or save changes to the label and description.";
+pub(super) const METADATA_EDIT_NOTICE: &str =
+    "This editor cannot change this field without altering its line endings. Submit the changed value through AI Connect.";
 
 pub(super) struct Detail {
     pages: Pages,
@@ -227,18 +227,18 @@ impl Detail {
                 if value.len() > max || value.contains('\0') {
                     return Err(Error::Invalid);
                 }
-                if target.as_str() == value
-                    || (target.contains('\r')
-                        && target.replace("\r\n", "\n").replace('\r', "\n") == value)
-                {
+                if key == "sql_query" {
+                    let sql = queries::canonical_sql(value);
+                    sql_changed = target.as_str() != sql.as_ref();
+                    *target = sql.into_owned();
                     continue;
                 }
-                if key == "sql_query" {
-                    if target.contains('\r') {
-                        self.error = SQL_EDIT_NOTICE.into();
-                        continue;
+                if target.contains('\r') {
+                    if target.as_str() != value && queries::canonical_sql(target).as_ref() != value
+                    {
+                        self.error = METADATA_EDIT_NOTICE.into();
                     }
-                    sql_changed = true;
+                    continue;
                 }
                 *target = value.into();
             }
@@ -357,14 +357,8 @@ impl Detail {
                         };
                         let saved: SavedDraft =
                             serde_json::from_value(result).map_err(|_| Error::Internal)?;
-                        if self
-                            .saved
-                            .as_ref()
-                            .is_some_and(|old| old.draft.sql_query != saved.draft.sql_query)
-                        {
-                            self.review_notice.clear();
-                            self.awaiting_run = false;
-                        }
+                        self.review_notice.clear();
+                        self.awaiting_run = false;
                         self.draft = saved.draft.clone();
                         self.saved = Some(saved);
                         self.dirty = false;

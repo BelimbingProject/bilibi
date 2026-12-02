@@ -287,7 +287,8 @@ Owners may add these annotations to scalar schemas; boot validates their shape a
 | --- | --- | --- |
 | `x-bilibi-reference` | A record kind, such as `company` | Search by name through `read` of `base.records.search`; the selected ID retains the schema's string or integer type |
 | `x-bilibi-picklist` | An operator pick-list key | Choices from `read` of `base.picklists.values`; records store stable codes |
-| `x-bilibi-multiline` | `true`, on a plain string | Text area for values such as SQL that need line breaks and spaces preserved |
+| `x-bilibi-review-verbatim` | A list of field names on the input object | Read-only text with spacing and line breaks preserved in the card and preview |
+| `x-bilibi-review-textarea` | `true`, on a non-secret string | Textarea for metadata with LF line breaks. Existing text with CR line breaks is read-only |
 | `x-bilibi-money` | `true`, on a string | Decimal keyboard without conversion through a floating-point number |
 | `x-bilibi-boolean-labels` | `{"true":{"label","description"},"false":{...}}`, on a boolean (label 1–40, description up to 300 characters) | Two spelled-out answers, always shown even when the draft omits the field (the owner's default from the check is preselected). The review and the receipt name the chosen answer in words, and mark it when it differs from what the review opened with (“Changed from Private”) or from what was approved |
 

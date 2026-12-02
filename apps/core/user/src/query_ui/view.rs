@@ -344,20 +344,33 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
             target.as_deref().unwrap_or_default(),
         )?);
     }
+    let metadata_field = |name, id, label, value: &str, rows| {
+        let field = Field::named(name)
+            .id(id)
+            .label(label)
+            .kind(InputKind::Textarea)
+            .attr("rows", rows)
+            .value(value)
+            .attr("data-debounce", "150");
+        if value.contains('\r') {
+            field.readonly().hint(detail::METADATA_EDIT_NOTICE)
+        } else if name == "name" {
+            field.hint("Example: Active customers")
+        } else {
+            field
+        }
+    };
     let mut details = fragment(&Form {
         id: "query-label-form",
         event: "change_field",
         change: true,
-        body: fragment(
-            &Field::named("name")
-                .id("query-name-input")
-                .label("Label")
-                .hint("Example: Active customers")
-                .kind(InputKind::Textarea)
-                .attr("rows", "2")
-                .value(&state.draft.name)
-                .attr("data-debounce", "150"),
-        )?,
+        body: fragment(&metadata_field(
+            "name",
+            "query-name-input",
+            "Label",
+            &state.draft.name,
+            "2",
+        ))?,
         ..Default::default()
     })?;
     details.push(&fragment(&Form {
@@ -365,15 +378,13 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
         event: "change_field",
         change: true,
         class: "mt-3",
-        body: fragment(
-            &Field::named("description")
-                .id("query-description-input")
-                .label("Description")
-                .kind(InputKind::Textarea)
-                .attr("rows", "3")
-                .value(&state.draft.description)
-                .attr("data-debounce", "150"),
-        )?,
+        body: fragment(&metadata_field(
+            "description",
+            "query-description-input",
+            "Description",
+            &state.draft.description,
+            "3",
+        ))?,
         actions,
         ..Default::default()
     })?);
@@ -386,10 +397,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
     } else {
         Html::EMPTY
     };
-    let mut sql = editor_field("sql_query", "query-sql-textarea", &state.draft.sql_query, "SELECT * FROM users WHERE id = :id LIMIT 25;", "block w-full rounded-md border border-line bg-surface-sunken font-mono text-xs text-ink px-3 py-1.5 placeholder:text-ink-faint focus:border-brand-strong focus:outline-none focus:ring-1 focus:ring-brand-strong/30").kind(InputKind::Textarea).attr("rows", "5").aria_label("SQL query");
-    if state.draft.sql_query.contains('\r') {
-        sql = sql.readonly().hint(detail::SQL_EDIT_NOTICE);
-    }
+    let sql = editor_field("sql_query", "query-sql-textarea", &state.draft.sql_query, "SELECT * FROM users WHERE id = :id LIMIT 25;", "block w-full rounded-md border border-line bg-surface-sunken font-mono text-xs text-ink px-3 py-1.5 placeholder:text-ink-faint focus:border-brand-strong focus:outline-none focus:ring-1 focus:ring-brand-strong/30").kind(InputKind::Textarea).attr("rows", "5").aria_label("SQL query");
     let parameters = state
         .detected
         .iter()

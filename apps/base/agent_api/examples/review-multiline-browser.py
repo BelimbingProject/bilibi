@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the shared review card's SQL preview, editing, plan and approval in Chromium."""
+"""Exercise saved-query previews and the shared review card in Chromium."""
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,162 +11,124 @@ from threading import Thread
 CARD = Path(__file__).parent.parent / "card/review-entries-v1.html"
 HOST = r"""<!doctype html>
 <meta charset="utf-8">
-<title>Multiline review walkthrough</title>
+<title>Saved-query review walkthrough</title>
 <output id="result">Waiting for the review card</output>
 <script>
 const result = document.querySelector('output');
-const frame = document.createElement('iframe');
-const key = 'core.user.database_query.update';
-const drafts = [
-  "\nSELECT 'first\r\n\n second\rX\nthird\nfourth\r\n\n last' AS message,\n  2 AS marker  ",
-  "\nSELECT 'first\r\n\n second\rX\nthird\nfourth\r\n\n last' AS message,\n  7 AS marker  ",
-  "\nSELECT 'first\n second\rX\nthird\nfourth\r\n\n last' AS message,\n  7 AS marker  ",
-  "\nSELECT 'first\n second\rX\nthird\nfourth\n\n last' AS message,\n  7 AS marker  ",
-];
-const limit = 100000;
-const sqlPrefix = "SELECT 2\n-- ";
-drafts.push(sqlPrefix + "😀".repeat(limit - sqlPrefix.length));
-const instance = {label:'Browser walkthrough', origin:location.origin, role:'development'};
-let plans = 0, checkedInvalid = false;
+const raw = "SELECT 'first\r\n second\rthird' AS message";
+const canonical = "SELECT 'first\n second\nthird' AS message";
+const label = "First label\nSecond label";
+const instance = {label:'Browser walkthrough',origin:location.origin,role:'development'};
+const sql = {type:'string',title:'SQL Query'};
+const metadata = {type:'string','x-bilibi-review-textarea':true};
+let frame, stage = -1, corrected = false;
 
 function expect(value, message) {
   if (!value) throw new Error(message);
 }
 function send(message) {
-  frame.contentWindow.postMessage({jsonrpc:'2.0', ...message}, location.origin);
+  frame.contentWindow.postMessage({jsonrpc:'2.0',...message},location.origin);
 }
-function previewAndControl(expected) {
-  const doc = frame.contentDocument;
-  const line = [...doc.querySelectorAll('#reviews .value-line')]
-    .find(node => node.textContent.endsWith(expected));
-  expect(line, 'The preview lost or changed SQL whitespace.');
-  expect(frame.contentWindow.getComputedStyle(line).whiteSpace === 'pre-wrap',
-    'The visible preview collapses SQL whitespace.');
-  const editor = doc.querySelector('#field-0-sql_query');
-  expect(editor?.tagName === 'TEXTAREA', 'SQL needs a multiline editor.');
-  expect(editor.maxLength === -1, 'The browser must not truncate the input in UTF-16 units.');
-  expect(editor.value === expected.replace(/\r\n?/g, '\n'), 'The editor lost SQL whitespace.');
-  return editor;
+function next() {
+  frame?.remove();
+  stage++;
+  frame = document.createElement('iframe');
+  frame.src = '/card';
+  document.body.append(frame);
 }
-function ready(callback) {
-  const button = frame.contentDocument.querySelector('#approve');
-  if (button.getAttribute('aria-disabled') !== 'false') {
-    setTimeout(() => ready(callback), 20);
-    return;
-  }
-  try { callback(button); } catch (error) { result.textContent = 'FAIL: ' + error.message; }
+function when(selector, callback) {
+  const node = frame.contentDocument.querySelector(selector);
+  if (!node) return setTimeout(() => when(selector,callback),20);
+  try { callback(node); } catch (error) { result.textContent = 'FAIL: ' + error.message; }
 }
-function edit(editor, start, end, type, replacement) {
-  const view = frame.contentWindow;
-  editor.setSelectionRange(start, end);
-  editor.dispatchEvent(new view.InputEvent('beforeinput', {bubbles:true,inputType:type}));
-  editor.setRangeText(replacement, start, type === 'deleteContentForward' && start === end ? start + 1 : end, 'end');
-  editor.dispatchEvent(new view.InputEvent('input', {bubbles:true,inputType:type}));
-}
-function paste(editor, start, end, text) {
-  const view = frame.contentWindow;
-  editor.setSelectionRange(start, end);
-  const clipboardData = new view.DataTransfer();
-  clipboardData.setData('text/plain', text);
-  const event = new view.ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData});
-  if (editor.dispatchEvent(event)) edit(editor, start, end, 'insertFromPaste', text);
-}
-function expectRefusal(editor, expected, message) {
-  expect(editor.value === expected.replace(/\r\n?/g, '\n'), 'A refused edit changed the visible draft.');
-  expect(editor.ownerDocument.querySelector('#field-0-sql_query-error').textContent.includes(message),
-    'The refusal was not shown.');
-}
-function refusedHistory(editor, type, expected) {
-  const view = frame.contentWindow;
-  const before = new view.InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:type});
-  expect(!editor.dispatchEvent(before), 'History must be canceled before it changes the draft.');
-  editor.value = "SELECT 'restored\nvalue'";
-  editor.dispatchEvent(new view.InputEvent('input',{bubbles:true,inputType:type}));
-  expectRefusal(editor, expected, 'Undo and Redo are unavailable');
+function verifyPreview(node) {
+  expect(node.textContent === canonical, 'Preview must show the exact LF SQL.');
+  expect(frame.contentWindow.getComputedStyle(node).whiteSpace === 'pre-wrap',
+    'SQL line breaks must be visible.');
+  expect(frame.contentDocument.querySelector('.value-line:not(:has(pre))') === null ||
+    frame.contentWindow.getComputedStyle(frame.contentDocument.querySelector('.value-line:not(:has(pre))')).whiteSpace === 'normal',
+    'Ordinary review text must keep its spacing rules.');
 }
 addEventListener('message', event => {
   if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
-  const {id, method, params} = event.data;
-  const reply = value => send({id, result:value});
+  const {id,method,params} = event.data;
+  const reply = value => send({id,result:value});
   try {
     if (method === 'ui/initialize') {
       reply({hostContext:{}});
     } else if (method === 'ui/notifications/initialized') {
+      const key = 'core.user.database_query.' + (stage === 2 ? 'duplicate' : 'update');
+      const properties = stage === 2 ? {query_id:{type:'integer'}} :
+        {sql_query:sql,name:{...metadata,title:'Label'},description:{...metadata,title:'Description'}};
+      const input = stage === 0 ? {sql_query:{$ref:7}} : stage === 1 ?
+        {sql_query:raw,name:{$ref:'1.id'},description:'First line\nSecond line'} : {query_id:4};
       send({method:'ui/notifications/tool-result',params:{structuredContent:{
-        key, operation:{title:'Save a database query', input:{type:'object',
-          required:['sql_query'], properties:{
-            sql_query:{type:'string',title:'SQL Query',maxLength:limit,'x-bilibi-multiline':true}
-          }}}, entries:[{sql_query:123}], instance,
-        plan_max_operations:10, mcp_requests_per_minute:600, review_max_entries:100
+        key, operation:{title:'Save a database query',input:{type:'object',properties,
+          required:Object.keys(properties),'x-bilibi-review-verbatim':['sql_query']}},
+        entries:[input],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
       }}});
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
-      if (!checkedInvalid) {
-        expect(operation.input.sql_query === 123, 'The untouched invalid value was changed before validation.');
-        checkedInvalid = true;
+      const input = operation.input;
+      if (stage === 0 || (stage === 1 && !corrected)) {
+        const key = stage === 0 ? 'sql_query' : 'name';
+        const invalid = stage === 0 ? 7 : '1.id';
+        expect(input[key]?.$ref === invalid,'The card changed the invalid value before validation.');
+        const message = 'Expected a string.';
         reply({structuredContent:{valid:false,instance,results:[{
-          index:0,valid:false,error:{code:'invalid_input',fields:{sql_query:['Expected a string.']}}
+          index:0,valid:false,error:{code:'invalid_input',fields:{[key]:[message]}}
         }]}});
-        const correctInvalid = () => {
+        when('#field-0-'+key+'-error', () => {
           const doc = frame.contentDocument;
-          if (!doc.querySelector('#field-0-sql_query-error')?.textContent.includes('Expected a string.')) {
-            setTimeout(correctInvalid, 20);
-            return;
+          if (!doc.querySelector('#field-0-'+key+'-error').textContent.includes(message)) {
+            setTimeout(() => when('#reviews article',() => repair()),20);
+          } else {
+            repair();
           }
-          try {
-            const editor = doc.querySelector('#field-0-sql_query');
-            expect(editor.value === '123', 'The invalid value is unavailable for correction.');
-            paste(editor, 0, editor.value.length, drafts[0]);
-          } catch (error) { result.textContent = 'FAIL: ' + error.message; }
-        };
-        setTimeout(correctInvalid, 20);
+          function repair() {
+            const field = doc.querySelector('#field-0-'+key);
+            expect(doc.querySelector('#field-0-'+key+'-error').textContent.includes(message),
+              'The owner validation did not reach the field.');
+            if (stage === 0) {
+              expect(field.tagName === 'PRE' && field.textContent === '{"$ref":7}',
+                'Invalid SQL must render read-only without becoming a link.');
+              next();
+            } else {
+              expect(field.tagName === 'TEXTAREA' && field.value === '{"$ref":"1.id"}',
+                'An ordinary invalid reference must be editable metadata.');
+              const sqlField = doc.querySelector('#field-0-sql_query');
+              expect(sqlField.tagName === 'PRE' && sqlField.textContent === canonical,
+                'SQL must show canonical text in a read-only block.');
+              expect(doc.querySelector('#field-0-description').value === 'First line\nSecond line',
+                'Metadata must display its line breaks.');
+              corrected = true;
+              field.value = label;
+              field.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+            }
+          }
+        });
         return;
       }
-      const step = plans++;
-      const expected = drafts[step];
-      expect(operation.input.sql_query === expected, 'The dry run got different SQL.');
+      if (stage === 1) expect(input.sql_query === raw && input.name === label &&
+        input.description === 'First line\nSecond line','Metadata editing rewrote another field.');
       reply({structuredContent:{valid:true,instance,results:[
-        {index:0,valid:true,preview:{before:{description:"Previous description"},after:{...operation.input,description:""}}}
+        {index:0,valid:true,preview:{new:{sql_query:canonical}}}
       ]}});
-      ready(button => {
-        const editor = previewAndControl(expected);
-        const review = editor.ownerDocument.querySelector('#reviews');
-        expect(review.textContent.includes('Previous description → Empty'),
-          'The review does not show the description being cleared.');
-        if (step === 0) {
-          const marker = editor.value.indexOf('2 AS marker');
-          edit(editor, marker, marker + 1, 'insertText', '7');
-        } else if (step === 1) {
-          const firstBreak = editor.value.indexOf("first") + "first".length;
-          edit(editor, firstBreak, firstBreak, 'deleteContentForward', '');
-        } else if (step === 2) {
-          const firstBreak = editor.value.indexOf("fourth") + "fourth".length;
-          paste(editor, firstBreak, firstBreak + 1, '\n');
-        } else if (step === 3) {
-          const middle = editor.value.indexOf('X');
-          edit(editor, middle, middle + 1, 'deleteContentForward', '');
-          expectRefusal(editor, expected, 'would change the line breaks');
-          paste(editor, middle, middle, '\n');
-          expectRefusal(editor, expected, 'would change the line breaks');
-          paste(editor, 0, editor.value.length, drafts.at(-1));
-          refusedHistory(editor, 'historyUndo', drafts.at(-1));
-          refusedHistory(editor, 'historyRedo', drafts.at(-1));
+      when('#reviews pre', node => {
+        verifyPreview(node);
+        if (stage === 2) {
+          result.textContent = 'PASS: saved-query review';
         } else {
-          edit(editor, editor.value.length, editor.value.length, 'insertText', 'a');
-          expectRefusal(editor, expected, 'at most 100000 characters');
-          paste(editor, editor.value.length, editor.value.length, 'a');
-          expectRefusal(editor, expected, 'at most 100000 characters');
-          const newline = editor.value.indexOf('\n');
-          paste(editor, newline, newline + 1, '\r\n');
-          expectRefusal(editor, expected, 'at most 100000 characters');
-          button.click();
+          when('#approve[aria-disabled="false"]', button => button.click());
         }
       });
     } else if (method === 'tools/call' && params.name === 'commit') {
-      expect(params.arguments.operations[0].input.sql_query === drafts.at(-1),
-        'Approve got SQL different from the reviewed edit.');
+      const {input} = params.arguments.operations[0];
+      expect(input.sql_query === raw && input.name === label &&
+        input.description === 'First line\nSecond line',
+        'Approval changed the reviewed SQL or metadata.');
       reply({structuredContent:{instance,results:[{result:{id:1}}]}});
-      result.textContent = 'PASS: multiline SQL review';
+      next();
     } else if (id) {
       reply({});
     }
@@ -174,8 +136,7 @@ addEventListener('message', event => {
     result.textContent = 'FAIL: ' + error.message;
   }
 });
-frame.src = '/card';
-document.body.append(frame);
+next();
 </script>
 """
 
@@ -218,8 +179,8 @@ if __name__ == "__main__":
              f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=8000", origin],
             text=True, capture_output=True, timeout=40, check=True,
         )
-    expected = '<output id="result">PASS: multiline SQL review</output>'
+    expected = '<output id="result">PASS: saved-query review</output>'
     if expected not in run.stdout:
         raise SystemExit(run.stdout.partition('<output id="result">')[2].partition("</output>")[0]
                          or run.stderr)
-    print("PASS: multiline SQL review")
+    print("PASS: saved-query review")

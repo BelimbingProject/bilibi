@@ -84,7 +84,8 @@ main { padding:12px; display:grid; gap:12px; border-top:3px solid var(--brand); 
 .step-heading { padding:12px 12px 0; }
 .field-group { grid-column:1/-1; }
 .field-group>fieldset { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:8px; }
-.value-line { padding:3px 0; overflow-wrap:anywhere; white-space:pre-wrap; }
+.value-line { padding:3px 0; overflow-wrap:anywhere; }
+.verbatim { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
 .error { color:var(--danger); font-size:11px; overflow-wrap:anywhere; }
 .grid-scroll { overflow:auto; max-height:60vh; }
 table { border-collapse:separate; border-spacing:0; width:100%; font-variant-numeric:tabular-nums; }
@@ -160,10 +161,22 @@ function previewFor(row) {
   const preview=unwrap(row.result||row.preview);
   return preview?.owner_preview||preview||{};
 }
+function linkedStep(value) {
+  if(!state.data?.linked||typeof value?.$ref!=='string')return 0;
+  const step=Number(/^([1-9][0-9]*)\.id$/.exec(value.$ref)?.[1]||0);
+  return state.rows[step-1]?.operation?.creates?.kind?step:0;
+}
 function referenceName(value) {
-  const step=Number(/^([1-9][0-9]*)\.id$/.exec(value?.$ref)?.[1]||0);
+  const step=linkedStep(value);
   const source=state.rows[step-1];
   return source?.input.name||source?.input.code||(step?'Step '+step:null);
+}
+function verbatimField(schema,key) {
+  return schema['x-bilibi-review-verbatim']?.includes(key)===true;
+}
+function fieldText(value) {
+  if(value==null)return '';
+  return typeof value==='object'?JSON.stringify(value):String(value);
 }
 function stepTitle(row) {
   const properties=schemaFor(row).properties||{};
@@ -460,47 +473,17 @@ function effectiveChoice(row,path) {return path.length===1?findField(previewFor(
 function labelledChoices(row) {
   return Object.entries(schemaFor(row).properties||{}).filter(([,schema])=>schema.type==='boolean'&&schema['x-bilibi-boolean-labels']);
 }
-function textareaText(text) {return text.replace(/\r\n?/g,'\n');}
-function replaceTextareaRange(raw,start,end,replacement) {
-  function offset(position) {
-    for(const match of raw.matchAll(/\r\n/g)) {
-      if(match.index>=position)break;
-      position++;
-    }
-    return position;
-  }
-  return raw.slice(0,offset(start))+replacement+raw.slice(offset(end));
-}
-function textareaEdit(raw,next,range) {
-  if(!raw.includes('\r'))return next;
-  const previous=textareaText(raw);
-  if(range) {
-    let {start,end}=range;
-    const delta=previous.length-next.length;
-    if(start===end&&delta>0) {
-      if(range.type.endsWith('Backward'))start-=delta;
-      else if(range.type.endsWith('Forward'))end+=delta;
-    }
-    const nextEnd=next.length-(previous.length-end);
-    if(start>=0&&end<=previous.length&&nextEnd>=start
-      && previous.slice(0,start)===next.slice(0,start)
-      && previous.slice(end)===next.slice(nextEnd)) {
-      return replaceTextareaRange(raw,start,end,next.slice(start,nextEnd));
-    }
-  }
-  return previous===next?raw:null;
-}
-function multilineLengthError(schema,text) {
-  const limit=schema.maxLength;
-  return text.length>limit&&[...text].length>limit?'Enter at most '+limit+' characters.':'';
-}
 function control(row,schema,path,required=false,position={}) {
   const key=path.join('.');
   const root=schemaFor(row);
   if(path.length===1&&!choiceAvailable(root,row.input,key))return null;
   const stored=getValue(row.input,path);
   const value=stored===undefined&&path.length===1&&path[0]==='code'?previewFor(row).changes?.find(change=>change.field==='code')?.to:stored;
-  const linkedKind=value?.$ref?state.rows[Number(value.$ref.split('.')[0])-1]?.operation?.creates?.kind:null;
+  const step=linkedStep(value);
+  const source=step>0&&step<=state.rows.indexOf(row)?state.rows[step-1]:null;
+  const linkedKind=source?.operation?.creates?.kind;
+  const verbatim=path.length===1&&verbatimField(root,key);
+  const textarea=schema['x-bilibi-review-textarea']===true;
   const name=schema.title||(linkedKind?label(linkedKind):label(String(path.at(-1))));
   const id='field-'+state.rows.indexOf(row)+'-'+path.map(p=>encodeURIComponent(p)).join('-');
   const box=el('div',{class:'field'});
@@ -518,10 +501,18 @@ function control(row,schema,path,required=false,position={}) {
   }
   box.append(el('label',{for:id,text:name+(required?' *':'')}));
   if(locked&&row.state!=='done'&&row.state!=='excluded') {box.append(el('span',{text:'Restricted'}));return box;}
-  if(value && typeof value==='object' && Object.hasOwn(value,'$ref')) {
-    const match=/^([1-9][0-9]*)\.id$/.exec(value.$ref),step=match?Number(match[1]):0;
-    const source=state.rows[step-1],kind=source?.operation?.creates?.kind||'record';
-    box.append(el('a',{href:'#entry-'+step,text:referenceName(value)||'the new '+kind+' (step '+step+')'}),errors);
+  if(linkedKind) {
+    box.append(el('a',{href:'#entry-'+step,text:referenceName(value)||'the new '+linkedKind+' (step '+step+')'}),errors);
+    return box;
+  }
+  if(verbatim||(textarea&&typeof value==='string'&&value.includes('\r'))) {
+    const text=fieldText(value);
+    box.classList.add('field-group');
+    box.append(el('pre',{id,class:'verbatim',text:verbatim?text.replace(/\r\n?/g,'\n'):text}),errors);
+    const hint=verbatim
+      ?'To change this text, cancel this review and submit it again, or edit it in the browser.'
+      :'This editor cannot change text with these line endings. Cancel this review and submit the changed text again.';
+    if(!locked)box.append(el('span',{class:'muted',text:hint}));
     return box;
   }
   if(schema.type==='object'&&schema.additionalProperties===true) {
@@ -570,7 +561,6 @@ function control(row,schema,path,required=false,position={}) {
     box.classList.add('field-group');box.replaceChildren(group,errors);return box;
   }
   let input;
-  const multiline=schema['x-bilibi-multiline']===true;
   const picklist=schema['x-bilibi-picklist'];
   let values=schema.enum?.map(value=>({value,label:String(value)}));
   if(picklist) {
@@ -589,65 +579,14 @@ function control(row,schema,path,required=false,position={}) {
       else if(input.value==='')change(required?'':undefined);
       else if(values[Number(input.value)])change(values[Number(input.value)].value);
     });
-  } else if(multiline) {
-    box.classList.add('field-group');
-    input=el('textarea',{rows:5});
-    let raw=value==null||typeof value==='string'?value??'':JSON.stringify(value),range;
-    let mixedHistory=raw.includes('\r');
-    input.value=raw;
-    function refuseHistory(event) {
-      if(!mixedHistory||(event.inputType!=='historyUndo'&&event.inputType!=='historyRedo'))return false;
-      errors.textContent='Undo and Redo are unavailable for these line endings.';
-      return true;
-    }
-    function update(text,display) {
-      const message=text===null||textareaText(text)!==display
-        ?'That edit would change the line breaks. Select the line breaks to replace and try again.'
-        :multilineLengthError(schema,text);
-      errors.textContent=message;
-      if(message)return false;
-      raw=text;
-      mixedHistory||=raw.includes('\r');
-      change(raw);
-      input.setAttribute('aria-invalid',String(required&&display===''));
-      return true;
-    }
-    input.addEventListener('beforeinput',event=>{
-      if(refuseHistory(event)) {
-        range=undefined;
-        event.preventDefault();
-        return;
-      }
-      range={start:input.selectionStart,end:input.selectionEnd,type:event.inputType||''};
-    });
-    input.addEventListener('input',event=>{
-      if(refuseHistory(event)) {
-        range=undefined;
-        input.value=raw;
-        return;
-      }
-      const display=input.value;
-      const text=textareaEdit(raw,display,range);
-      range=undefined;
-      if(!update(text,display))input.value=raw;
-    });
-    input.addEventListener('paste',event=>{
-      const clipboard=event.clipboardData;
-      if(!clipboard?.types.includes('text/plain'))return;
-      const text=clipboard.getData('text/plain');
-      if(!raw.includes('\r')&&!text.includes('\r'))return;
-      event.preventDefault();
-      const start=input.selectionStart,end=input.selectionEnd;
-      const replacement=textareaText(text);
-      const display=input.value.slice(0,start)+replacement+input.value.slice(end);
-      range=undefined;
-      if(update(replaceTextareaRange(raw,start,end,text),display)) {
-        input.setRangeText(replacement,start,end,'end');
-      }
-    });
   } else {
     let type=schema.writeOnly?'password':schema.type==='integer'||schema.type==='number'?'number':schema.format==='date'?'date':schema.format==='email'?'email':'text';
-    input=el('input',{type,value:value===undefined||value===null?'':String(value),min:schema.minimum,max:schema.maximum,step:schema.type==='integer'?'1':'any',maxlength:schema.maxLength,inputmode:schema['x-bilibi-money']?'decimal':undefined,placeholder:schema.format==='date-time'?'YYYY-MM-DDThh:mm:ss+00:00':undefined});
+    if(textarea) {
+      input=el('textarea',{rows:2});
+      input.value=fieldText(value);
+    } else {
+      input=el('input',{type,value:value===undefined||value===null?'':Object.hasOwn(Object(value),'$ref')?fieldText(value):String(value),min:schema.minimum,max:schema.maximum,step:schema.type==='integer'?'1':'any',maxlength:schema.maxLength,inputmode:schema['x-bilibi-money']?'decimal':undefined,placeholder:schema.format==='date-time'?'YYYY-MM-DDThh:mm:ss+00:00':undefined});
+    }
     input.addEventListener('input',()=>{
       let next=input.value;
       if(next==='')next=required?'':clearableString(schema)?'':undefined;
@@ -660,7 +599,7 @@ function control(row,schema,path,required=false,position={}) {
   input.required=required;input.dataset.locked=String(!!locked);input.disabled=locked;
   input.setAttribute('aria-invalid',String(!!row.fields[key]?.length));
   input.dataset.row=position.row;input.dataset.col=position.col;input.dataset.path=JSON.stringify(path);
-  if(!multiline)input.addEventListener('paste',event=>paste(event,position.row,position.col));
+  if(!textarea)input.addEventListener('paste',event=>paste(event,position.row,position.col));
   input.addEventListener('keydown',event=>navigate(event,position));
   box.append(input,errors);
   if(schema.description&&path.at(-1)!=='code')box.append(el('span',{class:'muted',text:schema.description}));
@@ -803,15 +742,15 @@ function paste(event,startRow,startCol) {
     for(let r=0;r<matrix.length;r++)for(let c=0;c<matrix[r].length;c++) {
       const row=state.rows[startRow+r], [key,schema]=state.fields[startCol+c];
       if(row&&(row.state!=='draft'||restricted(row.input[key])||row.restricted?.has(key)))throw new Error('The pasted block includes an entry or field that cannot be edited.');
+      if(verbatimField(state.data.operation.input,key)
+        ||(schema['x-bilibi-review-textarea']===true&&typeof row?.input[key]==='string'&&row.input[key].includes('\r'))) {
+        throw new Error('The pasted block includes a read-only field.');
+      }
       if(['object','array'].includes(schema.type))throw new Error('Paste into simple columns; edit grouped fields in their controls.');
     }
     const drafts=matrix.map((cells,r)=>{
       const changes=Object.fromEntries(cells.map((value,c)=>{
         const [key,schema]=state.fields[startCol+c];
-        if(schema['x-bilibi-multiline']===true) {
-          const message=multilineLengthError(schema,value);
-          if(message)throw new Error((schema.title||label(key))+': '+message);
-        }
         let parsed=value;
         if(value==='')parsed=undefined;
         else if(['integer','number'].includes(schema.type)&&Number.isFinite(Number(value)))parsed=Number(value);
@@ -864,8 +803,8 @@ function valueText(value) {
   const name=referenceName(value);if(name)return name;
   if(Array.isArray(value))return value.map(valueText).join(', ');
   if(typeof value==='boolean')return value?'Yes':'No';
-  const linked=typeof value==='object'&&Object.values(value).find(item=>item?.$ref);
-  if(linked)return referenceName(linked)+' (new in step '+/^([1-9][0-9]*)\./.exec(linked.$ref)?.[1]+')';
+  const linked=typeof value==='object'&&Object.values(value).find(linkedStep);
+  if(linked)return referenceName(linked)+' (new in step '+linkedStep(linked)+')';
   if(typeof value==='object')return Object.entries(value).filter(([key,item])=>!previewInternals.has(key)&&hasValue(item)).map(([key,item])=>(key==='name'||key==='label'?'':label(key)+': ')+valueText(item)).join(', ');
   return String(value);
 }
@@ -876,7 +815,13 @@ function choiceText(schema,answer) {
 function facts(value,row) {
   const updating=/\.(update|edit|replace|end)$/.test(row.key||state.data.key);
   const lines=el('div'),choices=new Map(labelledChoices(row));
-  function line(name,to,from,changed=false) {
+  function line(name,to,from,changed=false,verbatim=false) {
+    if(verbatim) {
+      const block=el('div',{class:'value-line'},[el('p',{text:name}),el('pre',{class:'verbatim',text:valueText(to)})]);
+      if(changed&&hasValue(from))block.prepend(el('p',{text:'Before'}),el('pre',{class:'verbatim',text:valueText(from)}));
+      lines.append(block);
+      return;
+    }
     lines.append(el('p',{class:'value-line',text:name+': '+(changed?valueText(from)+' → ':'')+valueText(to)}));
   }
   function walk(value,path=[],before) {
@@ -912,7 +857,11 @@ function facts(value,row) {
       const name=[...path,label(key)];
       const old=before?.[key];
       if(item&&typeof item==='object'&&!Array.isArray(item)&&!restricted(item)&&!item.$ref&&!Object.values(item).some(child=>child?.$ref))walk(item,name,old||before);
-      else if(!before||JSON.stringify(old)!==JSON.stringify(item))line(name.join(' · '),item,old,!!before);
+      else {
+        const verbatim=verbatimField(schemaFor(row),key);
+        const changed=!!before&&JSON.stringify(old)!==JSON.stringify(item);
+        if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim);
+      }
     }
   }
   walk(value);
