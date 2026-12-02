@@ -322,10 +322,10 @@ impl Page<Scope, Error> for Pages {
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
-            "calendars" => "Work Calendars",
+            "calendars" => "Calendars",
             "calendar" => "Work Calendar",
             "month" => "Month",
-            "holiday_sets" => "Holiday Sets",
+            "holiday_sets" => "Holiday sets",
             _ => "Holiday Set",
         })
     }

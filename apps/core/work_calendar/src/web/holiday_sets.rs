@@ -351,7 +351,7 @@ impl Sets {
             Html::EMPTY
         };
         let header = render(Header {
-            title: Html::text("Holiday Sets"),
+            title: Html::text("Holiday sets"),
             subtitle: DESCRIPTION,
             actions,
             ..Header::default()

@@ -1181,7 +1181,7 @@ impl Record {
         let mut actions = render(BackLink {
             href: CALENDARS_PATH,
             id: "work-calendar-back",
-            title: "Back to work calendars",
+            title: "Back to calendars",
             ..BackLink::default()
         })?;
         actions.push(&render(ActionLink {
