@@ -190,6 +190,19 @@ impl JobContracts {
         key: &str,
         input: &Value,
     ) -> Result<Value> {
+        self.preview_with_reservations(client, execution, key, input, &crate::ReservedValues::new())
+            .await
+            .map(|(answer, _)| answer)
+    }
+
+    pub async fn preview_with_reservations(
+        &self,
+        client: &mut (impl GenericClient + Sync),
+        execution: &Execution,
+        key: &str,
+        input: &Value,
+        prior: &crate::ReservedValues,
+    ) -> Result<(Value, crate::ReservedValues)> {
         let scope = self.scope(execution, key)?;
         let registered = self.writable(key)?;
         self.check(client, &scope, registered, input).await?;
@@ -200,7 +213,10 @@ impl JobContracts {
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
-        let reservations = crate::PreviewReservations::default();
+        let reservations = crate::PreviewReservations {
+            prior: Some(prior),
+            ..Default::default()
+        };
         let output = if owner.simulates_preview() {
             match owner
                 .preflight_preview(&crate::TransactionRead(&tx, &reservations), &scope, input)
@@ -221,7 +237,13 @@ impl JobContracts {
                 .await
         };
         crate::finish_read_transaction(tx, &output).await?;
-        output.map(|output| output.envelope(key))
+        output.map(|output| {
+            let added = reservations
+                .added
+                .into_inner()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (output.envelope(key), added)
+        })
     }
 
     /// Preview an admitted principal's job action inside the caller's snapshot.
@@ -232,7 +254,7 @@ impl JobContracts {
         scope: &Scope,
         key: &str,
         input: &Value,
-        reservations: &crate::PreviewReservations,
+        reservations: &crate::PreviewReservations<'_>,
     ) -> Result<Value> {
         let principal = scope.principal().ok_or(bilibi_database::Error::Forbidden)?;
         let registered = self.principal_writable(key, principal)?;

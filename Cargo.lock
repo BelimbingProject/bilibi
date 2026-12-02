@@ -782,6 +782,7 @@ dependencies = [
  "bilibi-artifacts",
  "bilibi-audit",
  "bilibi-authz",
+ "bilibi-bulk-data",
  "bilibi-base",
  "bilibi-core",
  "bilibi-custom-fields",

@@ -25,7 +25,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_tenancy::{OrganisationDirectory, Scope};
+use bilibi_tenancy::{Channel, OrganisationDirectory, Scope};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -381,6 +381,16 @@ impl WriteHandler for Create {
                 .await?
                 .map_err(invalid)?;
             let company = preview.company;
+            if scope.channel() == Channel::Job {
+                let sql = client
+                    .transaction()
+                    .ok_or(bilibi_database::Error::Internal)?;
+                organisation::check_create_parent(sql, scope, company.parent_id, false).await?;
+                let errors = crate::duplicates::check_create(client, scope, &new).await?;
+                if !errors.is_empty() {
+                    return Err(invalid(errors));
+                }
+            }
             if !generated && !client.reserve_preview_value("core.company.code", &company.code) {
                 return Err(invalid(vec![FieldError::new(
                     "code",

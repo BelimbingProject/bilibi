@@ -416,7 +416,7 @@ impl Plans {
         scope: &Scope,
         op: &PlannedOperation,
         references: &crate::PlanReferences,
-        reservations: &crate::PreviewReservations,
+        reservations: &crate::PreviewReservations<'_>,
         prepared: Option<&Value>,
     ) -> Result<Value> {
         let registered = self

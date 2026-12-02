@@ -99,12 +99,21 @@ impl<T: GenericClient + Sync> OperationClient for T {
     }
 }
 
-type PreviewReservations = Mutex<BTreeSet<(&'static str, String)>>;
+pub type ReservedValues = BTreeSet<(String, String)>;
+
+#[derive(Default)]
+pub struct PreviewReservations<'a> {
+    prior: Option<&'a ReservedValues>,
+    added: Mutex<ReservedValues>,
+}
 
 // Reviewed previews retain the actual transaction behind the read adapter.
 // This is deliberately not GenericClient, so the blanket read implementation
 // cannot erase its transaction provenance.
-struct TransactionRead<'a, 'b, 'c>(&'a tokio_postgres::Transaction<'b>, &'c PreviewReservations);
+struct TransactionRead<'a, 'b, 'c>(
+    &'a tokio_postgres::Transaction<'b>,
+    &'c PreviewReservations<'c>,
+);
 impl bilibi_tenancy::ProofClient for TransactionRead<'_, '_, '_> {
     fn query_opt<'a>(
         &'a self,
@@ -131,10 +140,14 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
         Some(self.0)
     }
     fn reserve_preview_value(&self, namespace: &'static str, value: &str) -> bool {
-        self.1
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert((namespace, value.to_owned()))
+        let entry = (namespace.to_owned(), value.to_owned());
+        !self.1.prior.is_some_and(|prior| prior.contains(&entry))
+            && self
+                .1
+                .added
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(entry)
     }
 }
 /// The connection-free read facade used before a handler issues SQL.

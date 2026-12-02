@@ -629,15 +629,7 @@ pub async fn create_with_fields(
     if trimmed(&new.code).is_none() {
         company.code = available_code(tx.sql(), tenant, &company.name).await?;
     }
-    if let Some(parent) = company.parent_id {
-        authorize_target(tx.sql(), scope, parent, CREATE).await?;
-        require_writable(tx.sql(), scope, parent, true)
-            .await
-            .map_err(|e| match e {
-                crate::WriteError::Access(e) => e,
-                _ => Error::Forbidden,
-            })?;
-    }
+    check_create_parent(tx.sql(), scope, company.parent_id, true).await?;
     tx.sql().execute("SELECT pg_advisory_xact_lock(hashtextextended('company-name-' || $1::text || ':' || lower(btrim($2)), 0))", &[&tenant.to_string(), &company.name]).await?;
     lock_code(tx.sql(), tenant, &company.code).await?;
     let mut errors = check_references(tx.sql(), tenant, &company, None).await?;
@@ -672,6 +664,24 @@ pub async fn create_with_fields(
     crate::field_contributions::create(tx, scope, created.id, fields).await?;
     crate::field_contributions::custom_create(tx, scope, created.id, &custom).await?;
     Ok(CreateOutcome::Created(Box::new(created)))
+}
+
+pub(crate) async fn check_create_parent(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    parent: Option<i64>,
+    lock: bool,
+) -> Result<()> {
+    if let Some(parent) = parent {
+        authorize_target(client, scope, parent, CREATE).await?;
+        require_writable(client, scope, parent, lock)
+            .await
+            .map_err(|error| match error {
+                WriteError::Access(error) => error,
+                _ => Error::Forbidden,
+            })?;
+    }
+    Ok(())
 }
 
 /// A reviewed create's normalized company and duplicate suggestions. Preview

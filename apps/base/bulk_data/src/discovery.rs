@@ -27,7 +27,6 @@ pub(super) fn register(
             continue;
         };
         if explicit.contains(contract.key)
-            || types.contains_key(contract.key)
             || handler.prepares()
             || contract.key.len() > 200
             || !vocabulary

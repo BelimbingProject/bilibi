@@ -335,7 +335,7 @@ impl BulkData {
             let holds = client
                 .query_opt(
                     "SELECT 1 FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND row_number>$3 AND row_number<=$4 \
-                     AND (source_key IS NOT NULL OR message IS NOT NULL OR record_version IS NOT NULL OR undo_message IS NOT NULL) LIMIT 1",
+                     AND (source_key IS NOT NULL OR message IS NOT NULL OR record_version IS NOT NULL OR undo_message IS NOT NULL OR preview_reservations IS NOT NULL) LIMIT 1",
                     &[&tenant, &run, &from, &to],
                 )
                 .await?
@@ -352,9 +352,9 @@ impl BulkData {
                 Box::pin(async move {
                     let cleared = sql
                         .execute(
-                            "UPDATE base_bulk_data_rows SET source_key=NULL,message=NULL,record_version=NULL,undo_message=NULL \
+                            "UPDATE base_bulk_data_rows SET source_key=NULL,message=NULL,record_version=NULL,undo_message=NULL,preview_reservations=NULL \
                              WHERE tenant_id=$1 AND run_id=$2 AND row_number>$3 AND row_number<=$4 \
-                             AND (source_key IS NOT NULL OR message IS NOT NULL OR record_version IS NOT NULL OR undo_message IS NOT NULL)",
+                             AND (source_key IS NOT NULL OR message IS NOT NULL OR record_version IS NOT NULL OR undo_message IS NOT NULL OR preview_reservations IS NOT NULL)",
                             &[&tenant, &run, &from, &to],
                         )
                         .await?;

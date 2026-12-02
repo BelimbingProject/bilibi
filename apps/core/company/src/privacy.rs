@@ -20,15 +20,16 @@
 //!   company's audit history keeps which fields changed and when, not the
 //!   values of the declared `FIELDS` (custom values are audited under one
 //!   nested `custom_fields` key); amounts and Extension fields keep theirs.
-use bilibi_database::{Change, MutationTransaction};
+use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_personal_data::{
     Action, Candidate, Disclosure, Erased, ErasedRecord, Erasure, Exported, Handler, HandlerFuture,
-    Holds, Kept, KindCount, Located, PersonalData, RecordKind, Subject, ERASED, MAX_CANDIDATES,
-    PERSONAL_DATA, RECORD_KINDS,
+    Holds, Kept, KindCount, Located, PersonalData, Progress, RecordKind, Subject, ERASED,
+    MAX_CANDIDATES, PERSONAL_DATA, RECORD_KINDS,
 };
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use std::sync::{Arc, OnceLock};
 use tokio_postgres::Client;
 
 const KIND: &str = "company";
@@ -54,6 +55,14 @@ const PHONE_MATCH: &str = "coalesce(c.phone_digits LIKE ANY($3),false)";
 
 struct Companies;
 static COMPANIES: Companies = Companies;
+static BULK: OnceLock<Arc<bilibi_bulk_data::BulkData>> = OnceLock::new();
+const COMPANY_IMPORT: &str = "core.company.create";
+
+pub(crate) fn bind(bulk: Arc<bilibi_bulk_data::BulkData>) -> bilibi_module_registry::Result<()> {
+    BULK.set(bulk).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service("duplicate company privacy binding".into())
+    })
+}
 impl Handler for Companies {
     fn locate<'a>(
         &'a self,
@@ -204,6 +213,12 @@ impl Handler for Companies {
                     erased.kept.push(Kept::held(KIND, id, hold));
                     continue;
                 }
+                if count == 0 {
+                    BULK.get()
+                        .ok_or(Error::Internal)?
+                        .erase_exports_in(tx, scope, grant, COMPANY_IMPORT)
+                        .await?;
+                }
                 let stored: Value = row.get(3);
                 let (email, phone): (bool, bool) = (row.get(4), row.get(5));
                 let erased_code = format!("erased_{id}");
@@ -267,6 +282,27 @@ impl Handler for Companies {
             }
             erased.count(KIND, Action::Anonymised, count);
             Ok(erased)
+        })
+    }
+
+    fn after_erase<'a>(
+        &'a self,
+        db: &'a mut bilibi_database::Db,
+        scope: &'a Scope,
+        subject: &'a Subject,
+        grant: &'a Erasure,
+        _holds: &'a Holds,
+        progress: &'a dyn Progress,
+    ) -> HandlerFuture<'a, ()> {
+        Box::pin(async move {
+            grant.check_subject(scope, subject)?;
+            if !subject.confirmed_ids(KIND).is_empty() {
+                BULK.get()
+                    .ok_or(Error::Internal)?
+                    .remove_erased_exports(db, scope, grant, COMPANY_IMPORT, progress)
+                    .await?;
+            }
+            Ok(())
         })
     }
 }

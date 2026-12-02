@@ -602,14 +602,21 @@ impl BulkData {
     ) -> Result<Vec<SavedMapping>> {
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
+        registered.authorize_import(client, scope).await?;
         let Some(company) = scope.current_company() else {
             return Ok(Vec::new());
         };
         let mut saved = store::mappings(client, scope, company.get(), record_type).await?;
-        if let Some(header) = header {
-            saved.retain(|saved| saved.mapping.fits(header));
-        }
+        let restricted =
+            bilibi_authz::restrictions_for(client, scope, registered.definition.table).await?;
+        saved.retain(|saved| {
+            saved
+                .mapping
+                .fields
+                .iter()
+                .all(|entry| !restricted.contains(&entry.field))
+                && header.is_none_or(|header| saved.mapping.fits(header))
+        });
         Ok(saved)
     }
     /// The person's completed imports a field of this record type may name
@@ -1116,7 +1123,7 @@ impl BulkData {
         mapping: &Mapping,
     ) -> std::result::Result<(String, Option<SavedMapping>), WriteError> {
         let registered = self.registered(record_type)?;
-        bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
+        registered.authorize_import(client, scope).await?;
         let company = work_company(scope, "import")?.get();
         let name = name.trim().to_owned();
         if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
@@ -1174,7 +1181,7 @@ impl BulkData {
             .transpose()?
             .ok_or(WriteError::NotFound)?;
         let registered = self.registered(&saved.record_type)?;
-        bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
+        registered.authorize_import(client, scope).await?;
         if saved.version != version {
             return Err(WriteError::Stale);
         }
@@ -1221,6 +1228,7 @@ inventory::submit! { bilibi_module_registry::Module {
         ("base-bulk-data-005-import-results", include_str!("../migrations/005-import-results.sql")),
         ("base-bulk-data-006-import-erasure", include_str!("../migrations/006-import-erasure.sql")),
         ("base-bulk-data-007-import-undo", include_str!("../migrations/007-import-undo.sql")),
+        ("base-bulk-data-008-preview-reservations", include_str!("../migrations/008-preview-reservations.sql")),
     ],
     services: &[
         bilibi_module_registry::Service { id: SERVICE, factory: |services| {

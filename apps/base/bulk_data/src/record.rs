@@ -198,7 +198,7 @@ impl Registered {
 
     pub async fn authorize_import(
         &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
+        client: &impl tokio_postgres::GenericClient,
         scope: &bilibi_tenancy::Scope,
     ) -> bilibi_database::Result<()> {
         let import = self.import()?;

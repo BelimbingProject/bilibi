@@ -152,19 +152,25 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let p = &bound()?.products;
             // Use the review's own read-only transaction; never take another pool connection.
-            let client = client.transaction().ok_or(Error::Internal)?;
+            let sql = client.transaction().ok_or(Error::Internal)?;
             let value = match self {
                 Self::Create => {
-                    let after = checked(
-                        p.preview_create(client, scope, &product_input(input)?)
-                            .await?,
-                    )?;
+                    let after =
+                        checked(p.preview_create(sql, scope, &product_input(input)?).await?)?;
+                    if !after.code.is_empty()
+                        && !client.reserve_preview_value("core.product.code", &after.code)
+                    {
+                        return Err(bilibi_agent_api::invalid(
+                            "code",
+                            "This code is already in use.",
+                        ));
+                    }
                     json!({"summary":format!("Create product {}",after.name),"after":after})
                 }
                 Self::Update => {
                     let after = checked(
                         p.preview_update(
-                            client,
+                            sql,
                             scope,
                             id(input, "id")?,
                             id(input, "version")?,
@@ -175,8 +181,7 @@ impl WriteHandler for Write {
                     json!({"summary":format!("Update product {}",after.name),"after":after})
                 }
                 Self::Price => {
-                    let after =
-                        checked(p.preview_price(client, scope, &price_input(input)?).await?)?;
+                    let after = checked(p.preview_price(sql, scope, &price_input(input)?).await?)?;
                     json!({"summary":format!("Add {} {} per base unit from {}",after.currency,after.amount,after.effective_on),"after":{"product":after.product,"selling_company":after.selling_company,"currency":after.currency,"amount":after.amount.to_string(),"effective_on":after.effective_on.to_string()}})
                 }
             };

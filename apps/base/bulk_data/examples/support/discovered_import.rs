@@ -4,8 +4,10 @@ use serde_json::{json, Value};
 use tokio_postgres::Client;
 
 const PRODUCT: &str = "core.product.create";
+const COMPANY: &str = "core.company.create";
 const TYPES: &str = "base.bulk_data.types";
 const PREVIEW: &str = "base.bulk_data.import.preview";
+const START: &str = "base.bulk_data.import.start";
 
 fn product(types: &Value) -> Option<&Value> {
     types
@@ -14,11 +16,31 @@ fn product(types: &Value) -> Option<&Value> {
         .find(|entry| entry["key"] == PRODUCT)
 }
 
+async fn check_repeated_code(
+    admin: &Person<'_>,
+    db: &mut Db,
+    run: i64,
+    mapping: &Value,
+) -> Result<(), Failure> {
+    let checked = admin.pass(db, PREVIEW, run, mapping).await?;
+    let rows = admin
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id": run, "pass": "preview", "outcome": "error"}),
+        )
+        .await?;
+    if checked.preview.create != 1 || checked.preview.error != 1 || rows[0]["row"] != 2 {
+        return Err("The import check should accept the first code and refuse row 2.".into());
+    }
+    Ok(())
+}
+
 pub(super) async fn walk(admin: &Person<'_>, db: &mut Db, sql: &Client) -> Result<(), Failure> {
     let tenant = admin.scope.tenant();
     let user = admin.scope.user();
     let bytes =
-        b"Code,Name,Kind,Unit,Category\r\nBULK-WALK,Imported Widget,goods,each,Physical\r\n";
+        b"Code,Name,Kind,Unit,Category\r\nBULK-WALK,Imported Widget,goods,each,Physical\r\nBULK-WALK,Second Widget,goods,each,Physical\r\n";
     if product(&admin.read(db, TYPES, json!({})).await?).is_some()
         || admin
             .upload(db, PRODUCT, "products.csv", bytes)
@@ -54,26 +76,63 @@ pub(super) async fn walk(admin: &Person<'_>, db: &mut Db, sql: &Client) -> Resul
         return Err("the import accepted a restricted mapping".into());
     }
     mapping["fields"].as_array_mut().unwrap().pop();
-    let preview = admin.pass(db, PREVIEW, id, &mapping).await?;
+    check_repeated_code(admin, db, id, &mapping).await?;
     let before = sql
         .query_opt(
             "SELECT id FROM core_products WHERE tenant_id=$1 AND code='BULK-WALK'",
             &[&tenant],
         )
         .await?;
-    if preview.preview.create != 1 || before.is_some() {
-        return Err("the discovered import did not preview one row without changes".into());
+    if before.is_some() {
+        return Err("The Product check created a record.".into());
     }
-    let run = admin
-        .pass(db, "base.bulk_data.import.start", id, &mapping)
-        .await?;
+    let run = admin.pass(db, START, id, &mapping).await?;
     let observed = sql.query_one(
-        "SELECT EXISTS(SELECT 1 FROM core_products WHERE tenant_id=$1 AND code='BULK-WALK' AND category IS NULL), EXISTS(SELECT 1 FROM base_audit_mutations WHERE tenant_id=$1 AND trace_id=$2 AND auditable_type='product' AND actor_id=$3)",
+        "SELECT EXISTS(SELECT 1 FROM core_products WHERE tenant_id=$1 AND code='BULK-WALK' AND name='Imported Widget' AND category IS NULL), EXISTS(SELECT 1 FROM base_audit_mutations WHERE tenant_id=$1 AND trace_id=$2 AND auditable_type='product' AND actor_id=$3)",
         &[&tenant, &run.trace_id, &user],
     ).await?;
-    if run.run.create != 1 || !observed.get::<_, bool>(0) || !observed.get::<_, bool>(1) {
+    if run.run.create != 1
+        || run.run.error != 1
+        || !observed.get::<_, bool>(0)
+        || !observed.get::<_, bool>(1)
+    {
         return Err("the discovered import did not create and audit the allowed product".into());
     }
-    println!("Discovered Products import: denied without the grant, enforced the Grid restriction, previewed one row and created it with audit.");
+    let id = admin
+        .upload(
+            db,
+            COMPANY,
+            "companies.csv",
+            b"Code,Name\r\nBULK-COMPANY,First Discovered Company\r\nBULK-COMPANY,Another Discovered Company\r\n",
+        )
+        .await?;
+    let mapping = json!({"fields": [
+        {"field": "code", "column": "Code"},
+        {"field": "name", "column": "Name"}
+    ]});
+    check_repeated_code(admin, db, id, &mapping).await?;
+    let before = sql
+        .query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code='BULK-COMPANY'",
+            &[&tenant],
+        )
+        .await?;
+    if before.is_some() {
+        return Err("The Company check created a record.".into());
+    }
+    let run = admin.pass(db, START, id, &mapping).await?;
+    let saved: String = sql
+        .query_one(
+            "SELECT name FROM companies WHERE tenant_id=$1 AND code='BULK-COMPANY'",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    if run.run.create != 1 || run.run.error != 1 || saved != "First Discovered Company" {
+        return Err(
+            "Company import should create the first company and refuse its repeated code".into(),
+        );
+    }
+    println!("Discovered CSV imports refused repeated codes for Products and Companies during both check and import.");
     Ok(())
 }
