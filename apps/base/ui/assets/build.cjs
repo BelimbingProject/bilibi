@@ -1,5 +1,5 @@
-// One-shot build of the Tailwind assets. Cargo embeds output
-// from OUT_DIR; the optional local app.css is ignored by Git. Node is build-only.
+// One-shot build of the Tailwind stylesheet. The launcher and direct Cargo
+// builds choose their own output paths. Node is only needed at build time.
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');

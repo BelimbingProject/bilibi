@@ -236,6 +236,6 @@ fi
 # Keep the app owned by the launcher, outside cargo-watch's rebuild process
 # group. See dev-process.py for child ownership and shutdown handling.
 # Ignore prose, while retaining all Rust, SQL, templates, assets and include files.
-exec cargo watch --no-vcs-ignores --watch apps --watch Cargo.toml --watch Cargo.lock --watch scripts \
+exec cargo watch --no-vcs-ignores --watch apps --watch Cargo.toml --watch Cargo.lock --watch .gitignore --watch scripts \
     --ignore 'apps/base/ui/assets/app.css' --ignore 'apps/base/ui/assets/css/.mounted-*.css' \
     --ignore '**/node_modules/**' --ignore '**/__pycache__/**' --ignore '*.md' --shell './scripts/dev-run.sh'
