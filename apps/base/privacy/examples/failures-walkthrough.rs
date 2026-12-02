@@ -1302,6 +1302,7 @@ async fn main() -> Result<()> {
             column: "email".into(),
             agg,
         }],
+        min_count: None,
         timezone: "UTC".into(),
         max_groups: 100,
         bounds: Default::default(),

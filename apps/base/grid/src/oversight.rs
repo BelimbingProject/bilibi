@@ -513,6 +513,7 @@ async fn read_catalog(
                         filters: page.filters.clone(),
                         groupings: vec![],
                         measures: vec![],
+                        min_count: None,
                         timezone: page.timezone.clone(),
                         max_groups: 1,
                     },

@@ -808,6 +808,7 @@ impl Records {
                     ],
                     groupings: Vec::new(),
                     measures: Vec::new(),
+                    min_count: None,
                     timezone: "UTC".into(),
                     max_groups: 1,
                 };

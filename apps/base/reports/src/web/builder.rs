@@ -30,18 +30,20 @@ const TESTS: [(&str, &str); 7] = [
     ("is not empty", "not_empty"),
 ];
 /// Every total a measure may take, as the definition's `agg` accepts them.
-const AGGS: [(&str, &str); 5] = [
+const AGGS: [(&str, &str); 6] = [
     ("Count of values", "count"),
+    ("Distinct count", "count_distinct"),
     ("Sum", "sum"),
     ("Average", "avg"),
     ("Lowest", "min"),
     ("Highest", "max"),
 ];
-const PERIODS: [(&str, &str); 7] = [
+const PERIODS: [(&str, &str); 8] = [
     ("Today", "today"),
     ("This week", "this_week"),
     ("Last 7 days", "last_7_days"),
     ("Last 30 days", "last_30_days"),
+    ("Last 90 days", "last_90_days"),
     ("This month", "this_month"),
     ("This quarter", "this_quarter"),
     ("This year", "this_year"),
@@ -89,6 +91,8 @@ pub(crate) struct Builder {
     totals: bool,
     groupings: [(String, String); 2],
     measures: Vec<(String, String)>,
+    min_count: String,
+    min_count_column: String,
     chart: String,
     filters: Vec<FilterRow>,
     pub errors: BTreeMap<String, Vec<String>>,
@@ -205,6 +209,8 @@ impl Builder {
             totals: d.totals,
             groupings,
             measures,
+            min_count: d.min_count.map(|n| n.to_string()).unwrap_or_default(),
+            min_count_column: d.min_count_column.clone().unwrap_or_default(),
             chart: d.chart.clone().unwrap_or_default(),
             filters,
             errors: BTreeMap::new(),
@@ -280,6 +286,8 @@ impl Builder {
         for (i, slot) in self.measures.iter_mut().enumerate() {
             *slot = (get(&format!("m{i}")), get(&format!("a{i}")));
         }
+        self.min_count = get("min_count");
+        self.min_count_column = get("min_count_column");
         self.chart = get("chart");
         for (i, row) in self.filters.iter_mut().enumerate() {
             *row = FilterRow {
@@ -390,6 +398,15 @@ impl Builder {
                     .collect();
                 definition["groupings"] = json!(groupings);
                 definition["measures"] = json!(measures);
+                if kind == Kind::Summary {
+                    let min = self.min_count.trim();
+                    if !min.is_empty() {
+                        definition["min_count"] = json!(min.parse::<i64>().unwrap_or(0));
+                    }
+                    if !self.min_count_column.is_empty() {
+                        definition["min_count_column"] = json!(self.min_count_column);
+                    }
+                }
                 if !self.chart.is_empty() {
                     definition["chart"] = json!(self.chart);
                 }
@@ -572,7 +589,10 @@ impl Builder {
             for (i, (column, agg)) in self.measures.iter().enumerate().take(rows) {
                 let label = format!("Measure {}", i + 1);
                 let mut aggs = vec![("", "")];
-                aggs.push(("Count of values", "count"));
+                aggs.extend([
+                    ("Count of values", "count"),
+                    ("Distinct count", "count_distinct"),
+                ]);
                 if numeric(column) {
                     aggs.extend([("Sum", "sum"), ("Average", "avg")]);
                 }
@@ -601,6 +621,35 @@ impl Builder {
                     )?,
                 ];
                 measures.push(row);
+            }
+            if self.kind == "summary" {
+                measures.push([
+                    render(
+                        field("min_count", "Minimum per group")
+                            .kind(InputKind::Number)
+                            .value(&self.min_count)
+                            .hint("Leave blank to show every group.")
+                            .errors(
+                                self.errors
+                                    .get("definition.min_count")
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            ),
+                    )?,
+                    render(
+                        field("min_count_column", "Count distinct")
+                            .kind(InputKind::Select)
+                            .options(column_choices("All matching records", &|_| true))
+                            .value(&self.min_count_column)
+                            .hint("Count distinct values of one field instead of rows.")
+                            .errors(
+                                self.errors
+                                    .get("definition.min_count_column")
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            ),
+                    )?,
+                ]);
             }
             measures.push([
                 render(
@@ -737,6 +786,8 @@ fn target(key: &str) -> String {
         "name" => "def-name".into(),
         "description" => "def-description".into(),
         "definition.columns" => "def-columns".into(),
+        "definition.min_count" => "def-min-count".into(),
+        "definition.min_count_column" => "def-min-count-column".into(),
         _ => "report-builder".into(),
     }
 }
@@ -761,6 +812,8 @@ fn subject(key: &str, offered: &[ColumnInfo]) -> String {
         "definition.columns" => "Columns".into(),
         "definition.groupings" => "Groupings".into(),
         "definition.measures" => "Measures".into(),
+        "definition.min_count" => "Minimum per group".into(),
+        "definition.min_count_column" => "Count distinct".into(),
         "definition.chart" => "Chart".into(),
         "record_type" => "Records".into(),
         _ => "The report".into(),

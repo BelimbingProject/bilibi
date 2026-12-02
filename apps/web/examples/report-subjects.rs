@@ -901,6 +901,230 @@ async fn main() -> Result<(), Failure> {
         format!("{} data rows", file.rows),
     );
 
+    // Verify last_90_days, count_distinct, and summary min_count (+ min_count_column)
+    // under narrow record reach (Own):
+    grants
+        .set_role_capability(db, &admin, readers, ACCOUNTS, Some(Reach::Own))
+        .await?;
+    // - Account 50 (readable to viewer) gets 1 case 60 days ago and 1 case 100 days ago -> only 1 in last 90 days (excluded by min_count >= 2).
+    // - Account 51 (readable to viewer) gets 2 rows with the SAME `title` ("Shared incident") within 60 days -> rows=2, count_distinct(title)=1 (excluded when min_count_column="title", included when min_count_column=None).
+    // - Account 52 (readable) and Account 53 (merged into 52) each get 1 distinct title within 60 days -> merged survivor 52 has count_distinct(title)=2 (included!).
+    // - Account 54 (unreadable to viewer: owned by manager, viewer has mine reach) gets 2 distinct titles within 60 days -> excluded for viewer, included for manager.
+    db.get().await?.batch_execute(&format!(
+        "INSERT INTO report_subject_accounts(id,tenant_id,name,owner_user_id) VALUES \
+         (50,1,'Fifty Co',{viewer_id}),(51,1,'FiftyOne Co',{viewer_id}),(52,1,'FiftyTwo Survivor',{viewer_id}),\
+         (53,1,'FiftyThree Merged',{viewer_id}),(54,1,'FiftyFour Private',{manager_id}); \
+         INSERT INTO report_subject_cases(id,tenant_id,title,account_id,minutes,opened_on) VALUES \
+         (1501,1,'Fifty recent',50,777,(now() AT TIME ZONE 'UTC')::date - 60),\
+         (1502,1,'Fifty old',50,777,(now() AT TIME ZONE 'UTC')::date - 100),\
+         (1503,1,'Shared incident',51,777,(now() AT TIME ZONE 'UTC')::date - 45),\
+         (1504,1,'Shared incident',51,777,(now() AT TIME ZONE 'UTC')::date - 40),\
+         (1505,1,'Risk A',52,777,(now() AT TIME ZONE 'UTC')::date - 50),\
+         (1506,1,'Risk B',53,777,(now() AT TIME ZONE 'UTC')::date - 55),\
+         (1507,1,'Private A',54,777,(now() AT TIME ZONE 'UTC')::date - 50),\
+         (1508,1,'Private B',54,777,(now() AT TIME ZONE 'UTC')::date - 55);",
+        viewer_id = viewer.user(),
+        manager_id = manager.user(),
+    )).await?;
+    {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(client, manager.mutation_context("report_subjects.merge_53"))
+            .await?;
+        records
+            .redirect(&mut tx, &manager, ACCOUNT, "53", "52")
+            .await?;
+        tx.sql()
+            .execute(
+                "UPDATE report_subject_accounts SET removed=true WHERE tenant_id=1 AND id=53",
+                &[],
+            )
+            .await?;
+        tx.commit().await?;
+    }
+    let risk_draft = draft(
+        "At-risk accounts (2+ distinct titles in 90 days)",
+        Kind::Summary,
+        Definition {
+            filters: vec![
+                FilterDef {
+                    column: "opened_on".into(),
+                    test: "within".into(),
+                    value: json!("last_90_days"),
+                    ask: false,
+                },
+                FilterDef {
+                    column: "minutes".into(),
+                    test: "equals".into(),
+                    value: json!(777),
+                    ask: false,
+                },
+            ],
+            groupings: vec![GroupingDef {
+                column: "account_id".into(),
+                bucket: None,
+            }],
+            measures: vec![MeasureDef {
+                column: "title".into(),
+                agg: "count_distinct".into(),
+            }],
+            min_count: Some(2),
+            min_count_column: Some("title".into()),
+            chart: Some("bar".into()),
+            ..Definition::default()
+        },
+    );
+    let risk_report = write(&risk_draft).await?;
+    let viewer_risk = reports
+        .run(db, &viewer, risk_report, &RunInput::default())
+        .await?;
+    let risk_rows = |r: &RunResult| -> Vec<(String, i64, Value)> {
+        let RunResult::Summary { lines, .. } = r else {
+            return vec![];
+        };
+        lines
+            .iter()
+            .map(|(keys, _, rows, values)| {
+                let id = keys[0]
+                    .get("stored_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                (id, *rows, values[0].clone())
+            })
+            .collect()
+    };
+    checks.check(
+        "last_90_days + min_count_column keeps only readable merged survivor 52 (excludes 50 old, 51 same-title, 54 private)",
+        risk_rows(&viewer_risk.result) == vec![("52".into(), 2, json!(2))]
+            && matches!(
+                &viewer_risk.result,
+                RunResult::Summary { total: (2, vals), .. } if vals == &[json!(2)]
+            ),
+        format!("{:?}", viewer_risk.result),
+    );
+    let manager_risk = reports
+        .run(db, &manager, risk_report, &RunInput::default())
+        .await?;
+    checks.check(
+        "manager sees both 52 and 54 with exact totals",
+        risk_rows(&manager_risk.result)
+            == vec![("52".into(), 2, json!(2)), ("54".into(), 2, json!(2))]
+            && matches!(
+                &manager_risk.result,
+                RunResult::Summary { total: (4, vals), .. } if vals == &[json!(4)]
+            ),
+        format!("{:?}", manager_risk.result),
+    );
+    // Drilling into a surviving group succeeds; listing total rows without a group drill is refused.
+    let risk_drill = reports
+        .run(
+            db,
+            &viewer,
+            risk_report,
+            &RunInput {
+                as_rows: true,
+                drill: vec![FilterDef {
+                    column: "account_id".into(),
+                    test: "equals".into(),
+                    value: json!("52"),
+                    ask: false,
+                }],
+                ..RunInput::default()
+            },
+        )
+        .await?;
+    checks.check(
+        "drilling into surviving at-risk group 52 lists both merged cases",
+        matches!(risk_drill.result, RunResult::Rows { total: 2, .. }),
+        format!("{:?}", risk_drill.result),
+    );
+    let undrilled = reports
+        .run(
+            db,
+            &viewer,
+            risk_report,
+            &RunInput {
+                as_rows: true,
+                ..RunInput::default()
+            },
+        )
+        .await;
+    checks.check(
+        "as_rows without a complete group drill is refused on a min_count report",
+        matches!(undrilled, Err(ReportError::Invalid(_))),
+        format!("{undrilled:?}"),
+    );
+    // Row-count min_count (no min_count_column) includes 51 (2 rows) as well as 52.
+    let row_min_draft = draft(
+        "Two or more rows in 90 days",
+        Kind::Summary,
+        Definition {
+            min_count: Some(2),
+            min_count_column: None,
+            ..risk_draft.definition.clone()
+        },
+    );
+    let row_min_report = write(&row_min_draft).await?;
+    let row_min_res = reports
+        .run(db, &viewer, row_min_report, &RunInput::default())
+        .await?;
+    checks.check(
+        "row-based min_count without min_count_column keeps 51 (2 rows, 1 distinct) and 52",
+        risk_rows(&row_min_res.result)
+            == vec![("51".into(), 2, json!(1)), ("52".into(), 2, json!(2))],
+        format!("{:?}", row_min_res.result),
+    );
+    // Zero-match min_count returns empty lines and total 0.
+    let high_min = write(&draft(
+        "High threshold",
+        Kind::Summary,
+        Definition {
+            min_count: Some(99),
+            min_count_column: Some("title".into()),
+            ..risk_draft.definition.clone()
+        },
+    ))
+    .await?;
+    let high_res = reports
+        .run(db, &viewer, high_min, &RunInput::default())
+        .await?;
+    checks.check(
+        "zero-match min_count returns empty lines and zero total",
+        matches!(
+            &high_res.result,
+            RunResult::Summary { lines, total: (0, vals), .. } if lines.is_empty() && vals == &[json!(0)]
+        ),
+        format!("{:?}", high_res.result),
+    );
+    // Validation refusals: ungrouped min_count, min_count_column without min_count, min_count 0.
+    let bad_ungrouped = draft(
+        "Bad ungrouped",
+        Kind::Summary,
+        Definition {
+            min_count: Some(2),
+            ..Definition::default()
+        },
+    );
+    let bad_col_only = draft(
+        "Bad col only",
+        Kind::Summary,
+        Definition {
+            groupings: vec![GroupingDef {
+                column: "account_id".into(),
+                bucket: None,
+            }],
+            min_count_column: Some("title".into()),
+            ..Definition::default()
+        },
+    );
+    checks.check(
+        "invalid min_count shapes are refused by Definition::check",
+        bad_ungrouped.definition.check(Kind::Summary).is_err()
+            && bad_col_only.definition.check(Kind::Summary).is_err(),
+        "ungrouped and column-only refused",
+    );
+
     if checks.failed > 0 {
         return Err(format!("{} check(s) failed", checks.failed).into());
     }

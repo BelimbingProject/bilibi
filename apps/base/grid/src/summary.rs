@@ -32,6 +32,8 @@ pub const MAX_RESULT_GROUPS: usize = 1_000;
 pub const MAX_OFFSET: usize = 10_000;
 /// Values in a one-of filter.
 pub const MAX_CHOICES: usize = 100;
+/// Largest minimum-count threshold a grouped summary accepts.
+pub const MAX_MIN_COUNT: i64 = 1_000_000;
 /// Bytes of a text filter value.
 pub const MAX_TEXT: usize = 256;
 
@@ -74,16 +76,18 @@ pub enum Period {
     ThisWeek,
     Last7Days,
     Last30Days,
+    Last90Days,
     ThisMonth,
     ThisQuarter,
     ThisYear,
 }
 impl Period {
-    pub const ALL: [Period; 7] = [
+    pub const ALL: [Period; 8] = [
         Self::Today,
         Self::ThisWeek,
         Self::Last7Days,
         Self::Last30Days,
+        Self::Last90Days,
         Self::ThisMonth,
         Self::ThisQuarter,
         Self::ThisYear,
@@ -94,6 +98,7 @@ impl Period {
             Self::ThisWeek => "this_week",
             Self::Last7Days => "last_7_days",
             Self::Last30Days => "last_30_days",
+            Self::Last90Days => "last_90_days",
             Self::ThisMonth => "this_month",
             Self::ThisQuarter => "this_quarter",
             Self::ThisYear => "this_year",
@@ -114,6 +119,7 @@ impl Period {
             }
             Self::Last7Days => (today.saturating_sub(6.days()), today),
             Self::Last30Days => (today.saturating_sub(29.days()), today),
+            Self::Last90Days => (today.saturating_sub(89.days()), today),
             Self::ThisMonth => (month, month.last_of_month()),
             Self::ThisQuarter => {
                 let first = month.saturating_sub(((today.month() - 1) % 3).months());
@@ -219,11 +225,23 @@ impl Bounds {
     }
 }
 
+/// Keeps only detail groups meeting a minimum count: either row count
+/// (`column: None`, `count(*) >= at_least`) or distinct non-null values of one
+/// column (`column: Some(spec)`, `count(DISTINCT col) >= at_least`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MinCount {
+    pub at_least: i64,
+    pub column: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct SummarySpec {
     pub filters: Vec<Filter>,
     pub groupings: Vec<Grouping>,
     pub measures: Vec<Measure>,
+    /// Optional minimum-count threshold per detail group. Requires at least one
+    /// grouping; totals and subtotals sum only the surviving groups.
+    pub min_count: Option<MinCount>,
     /// The reader's IANA zone: date-time buckets and day filters use it.
     pub timezone: String,
     /// The most groups the caller will show, at most [`MAX_RESULT_GROUPS`].
@@ -348,6 +366,16 @@ pub(crate) async fn summarize_catalog(
     if spec.max_groups == 0 || spec.max_groups > MAX_RESULT_GROUPS {
         return Err(QueryError::Limit("max groups must be 1 to 1000"));
     }
+    if let Some(min) = &spec.min_count {
+        if spec.groupings.is_empty() {
+            return Err(QueryError::Limit(
+                "minimum count requires at least one grouping",
+            ));
+        }
+        if !(1..=MAX_MIN_COUNT).contains(&min.at_least) {
+            return Err(QueryError::Limit("minimum count must be 1 to 1,000,000"));
+        }
+    }
     let today = reader_today(&spec.timezone)?;
     let root = catalog.table(root).ok_or(QueryError::ForbiddenRoot)?;
     let mut binds = Binds::new(catalog, &spec.timezone);
@@ -388,11 +416,11 @@ pub(crate) async fn summarize_catalog(
             Agg::Count => resolve_any(catalog, root, &measure.column, &mut hops)?,
             _ => resolve(catalog, root, &measure.column, &mut hops)?,
         };
-        if column.reference.is_some() && measure.agg != Agg::Count {
+        if column.reference.is_some() && !matches!(measure.agg, Agg::Count | Agg::CountDistinct) {
             return Err(unsupported(&column, "record fields support count only"));
         }
         let fits = match measure.agg {
-            Agg::Count => true,
+            Agg::Count | Agg::CountDistinct => true,
             Agg::Sum | Agg::Avg => column.ty.number(),
             Agg::Min | Agg::Max => column.ty.numeric() || column.ty == FieldType::String,
             Agg::Latest | Agg::List => false,
@@ -403,13 +431,34 @@ pub(crate) async fn summarize_catalog(
                 "this aggregate does not fit the column",
             ));
         }
-        selected.push(format!("{} AS m{i}", cell(catalog, root, &column)));
-        aggregates.push(format!(
-            "COALESCE(to_jsonb({}(m{i})), 'null'::jsonb)",
-            measure.agg.key()
-        ));
+        let expr = if measure.agg == Agg::CountDistinct {
+            crate::query::column_value(catalog, root, &column, true)
+        } else {
+            cell(catalog, root, &column)
+        };
+        selected.push(format!("{expr} AS m{i}"));
+        let agg_sql = match measure.agg {
+            Agg::CountDistinct => format!("count(DISTINCT m{i})"),
+            other => format!("{}(m{i})", other.key()),
+        };
+        aggregates.push(format!("COALESCE(to_jsonb({agg_sql}), 'null'::jsonb)"));
         measures.push((column, measure.agg));
     }
+    let having = match &spec.min_count {
+        Some(min) => {
+            let count_expr = if let Some(col_spec) = &min.column {
+                let column = resolve(catalog, root, col_spec, &mut hops)?;
+                let expr = crate::query::column_value(catalog, root, &column, true);
+                selected.push(format!("{expr} AS mc"));
+                "count(DISTINCT mc)"
+            } else {
+                "count(*)"
+            };
+            let bound = binds.push(min.at_least);
+            Some(format!("{count_expr} >= {bound}::bigint"))
+        }
+        None => None,
+    };
     if hops > MAX_HOPS {
         return Err(QueryError::Limit("more than 128 total hops"));
     }
@@ -431,7 +480,11 @@ pub(crate) async fn summarize_catalog(
     columns.push("count(*)".into());
     columns.extend(aggregates);
     for (i, (_, agg)) in measures.iter().enumerate() {
-        columns.push(format!("{}(m{i})::text", agg.key()));
+        let agg_sql = match *agg {
+            Agg::CountDistinct => format!("count(DISTINCT m{i})"),
+            other => format!("{}(m{i})", other.key()),
+        };
+        columns.push(format!("{agg_sql}::text"));
         if *agg == Agg::Avg {
             columns.push(format!("sum(m{i})::text"));
             columns.push(format!("count(m{i})"));
@@ -460,16 +513,32 @@ pub(crate) async fn summarize_catalog(
             .iter()
             .map(|f| f.column.as_str())
             .chain(spec.groupings.iter().map(|g| g.column.as_str()))
-            .chain(spec.measures.iter().map(|m| m.column.as_str())),
+            .chain(spec.measures.iter().map(|m| m.column.as_str()))
+            .chain(spec.min_count.as_ref().and_then(|m| m.column.as_deref())),
         spec.bounds,
     )
     .await?;
     let subjects = binds.push(subjects);
-    let sql = format!(
-        "WITH actor AS (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company, $4::text AS zone, {subjects}::jsonb AS subjects), base AS (SELECT {inner} FROM {} r CROSS JOIN actor WHERE {predicate}) SELECT {} FROM base GROUP BY GROUPING SETS ({sets}){order} LIMIT {fetch}",
-        source(root),
-        columns.join(", ")
-    );
+    let sql = match having {
+        Some(having) => {
+            let group_list = keys.join(", ");
+            let match_kept = keys
+                .iter()
+                .map(|k| format!("k.{k} IS NOT DISTINCT FROM base.{k}"))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            format!(
+                "WITH actor AS (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company, $4::text AS zone, {subjects}::jsonb AS subjects), base AS (SELECT {inner} FROM {} r CROSS JOIN actor WHERE {predicate}), kept AS (SELECT {group_list} FROM base GROUP BY {group_list} HAVING {having}), filtered AS (SELECT base.* FROM base WHERE EXISTS (SELECT 1 FROM kept k WHERE {match_kept})) SELECT {} FROM filtered GROUP BY GROUPING SETS ({sets}){order} LIMIT {fetch}",
+                source(root),
+                columns.join(", ")
+            )
+        }
+        None => format!(
+            "WITH actor AS (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company, $4::text AS zone, {subjects}::jsonb AS subjects), base AS (SELECT {inner} FROM {} r CROSS JOIN actor WHERE {predicate}) SELECT {} FROM base GROUP BY GROUPING SETS ({sets}){order} LIMIT {fetch}",
+            source(root),
+            columns.join(", ")
+        ),
+    };
     let estimated_cost = admit(tx, &sql, &binds, spec.bounds.max_cost).await?;
     let fetched = tx.query(&sql, &binds.refs()).await?;
     let width = groupings.len();
@@ -593,6 +662,7 @@ pub async fn report_page<S: AsRef<str>>(
                 filters: spec.filters.clone(),
                 groupings: Vec::new(),
                 measures: chunk.to_vec(),
+                min_count: None,
                 timezone: spec.timezone.clone(),
                 max_groups: 1,
             },

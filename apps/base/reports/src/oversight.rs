@@ -104,10 +104,16 @@ impl Reports {
             .iter()
             .map(|g| g.column.as_str())
             .chain(definition.sort.iter().map(|s| s.column.as_str()))
+            .chain(definition.min_count_column.as_deref())
         {
-            catalog
+            let resolved = catalog
                 .resolve(root, spec)
                 .map_err(|_| ReportError::HiddenFilter(spec.into()))?;
+            if definition.min_count_column.as_deref() == Some(spec)
+                && catalog.mask(&resolved).is_some()
+            {
+                return Err(ReportError::HiddenFilter(spec.into()));
+            }
         }
         let client = db.get().await.map_err(Error::from)?;
         let timezone = self
@@ -272,6 +278,7 @@ impl Reports {
                                         agg: bilibi_grid::Agg::Sum,
                                     })
                                     .collect(),
+                                min_count: None,
                                 timezone: timezone.clone(),
                                 max_groups: 1,
                             }),
@@ -339,6 +346,7 @@ impl Reports {
                         filters,
                         groupings: groupings.clone(),
                         measures: measures.clone(),
+                        min_count: definition.min_count(),
                         timezone: timezone.clone(),
                         max_groups,
                     }),
