@@ -163,6 +163,9 @@ async fn check_editor(
             .ok_or("missing saved query path")?
             .into(),
     )]);
+    let exact_sql = query["draft"]["sql_query"]
+        .as_str()
+        .filter(|sql| sql.contains('\r'));
     let query = HashMap::from([("page".into(), "2".into())]);
     let before = executions(db, doors.browser).await?;
     let mut editor = editor
@@ -215,6 +218,30 @@ async fn check_editor(
             assert_eq!(reply.rows, 0);
         }
         assert_eq!(executions(db, doors.browser).await?, before);
+        if let Some(sql) = exact_sql {
+            let visible = sql.replace("\r\n", "\n").replace('\r', "\n");
+            let unchanged = json!({"type":"change_field","sql_query":visible});
+            editor
+                .update(LiveRequest {
+                    db,
+                    scope: doors.browser,
+                    credential: doors.credential,
+                    input: LiveInput::Event(&unchanged),
+                })
+                .await?;
+            let changed = json!({"type":"change_field","sql_query":visible.replacen("SELECT 2","SELECT 7",1)});
+            let refusal = editor
+                .update(LiveRequest {
+                    db,
+                    scope: doors.browser,
+                    credential: doors.credential,
+                    input: LiveInput::Event(&changed),
+                })
+                .await?;
+            assert!(refusal
+                .html
+                .contains("This editor cannot change SQL with these line endings."));
+        }
         let run = editor
             .update(LiveRequest {
                 db,
@@ -225,6 +252,18 @@ async fn check_editor(
             .await?;
         assert_eq!(run.rows, 1);
         assert_eq!(executions(db, doors.browser).await?, before + 1);
+        if let Some(sql) = exact_sql {
+            let client = db.get().await?;
+            let executed: String = client
+                .query_one(
+                    "SELECT payload->>'sql' FROM base_audit_actions WHERE tenant_id=$1
+                 AND actor_id=$2 AND event='database_query.executed' ORDER BY id DESC LIMIT 1",
+                    &[&doors.browser.tenant(), &doors.browser.user()],
+                )
+                .await?
+                .get(0);
+            assert_eq!(executed, sql);
+        }
     } else {
         assert_eq!(initial.rows, 1);
         assert!(executions(db, doors.browser).await? > before);
@@ -486,7 +525,27 @@ async fn main() -> Result<()> {
     assert_eq!(browser_history[1].2["sql_query"], "SELECT 2");
     assert_eq!(browser_history[2].1["sql_query"], "SELECT 2");
 
-    let original_sql = "SELECT 2\r\n-- AI-saved line endings\r";
+    let mut clear_description = update(&agent_copy);
+    clear_description
+        .as_object_mut()
+        .ok_or("missing query draft")?
+        .remove("description");
+    let review = plans
+        .preview(
+            db,
+            &connection,
+            &[PlannedOperation {
+                key: UPDATE.into(),
+                input: clear_description,
+            }],
+        )
+        .await?;
+    assert_eq!(review["valid"], true);
+    let preview = &review["results"][0]["preview"]["result"];
+    assert_eq!(preview["before"]["description"], "Saved by either caller");
+    assert_eq!(preview["after"]["description"], "");
+
+    let original_sql = "SELECT 2, 'first\r\nsecond' AS message";
     let mut agent_update = update(&agent_copy);
     agent_update["sql_query"] = json!(original_sql);
     let agent_copy = doors.agent(db, UPDATE, agent_update).await?;
@@ -494,7 +553,7 @@ async fn main() -> Result<()> {
     let unicode_label = "報".repeat(70);
     let mut textarea_update = update(&agent_copy);
     textarea_update["name"] = json!(unicode_label);
-    textarea_update["sql_query"] = json!("SELECT 2\n-- AI-saved line endings\n");
+    textarea_update["sql_query"] = json!("SELECT 2, 'first\nsecond' AS message");
     let renamed = doors.browser(db, "save", UPDATE, textarea_update).await?;
     assert_eq!(renamed["draft"]["sql_query"], original_sql);
     assert_eq!(

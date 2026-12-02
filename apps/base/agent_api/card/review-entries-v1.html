@@ -474,7 +474,7 @@ function replaceTextareaRange(raw,start,end,replacement) {
 function textareaEdit(raw,next,range) {
   if(!raw.includes('\r'))return next;
   const previous=textareaText(raw);
-  if(range&&range.type!=='historyUndo'&&range.type!=='historyRedo') {
+  if(range) {
     let {start,end}=range;
     const delta=previous.length-next.length;
     if(start===end&&delta>0) {
@@ -593,7 +593,13 @@ function control(row,schema,path,required=false,position={}) {
     box.classList.add('field-group');
     input=el('textarea',{rows:5});
     let raw=value??'',range;
+    let mixedHistory=raw.includes('\r');
     input.value=raw;
+    function refuseHistory(event) {
+      if(!mixedHistory||(event.inputType!=='historyUndo'&&event.inputType!=='historyRedo'))return false;
+      errors.textContent='Undo and Redo are unavailable for these line endings.';
+      return true;
+    }
     function update(text,display) {
       const message=text===null||textareaText(text)!==display
         ?'That edit would change the line breaks. Select the line breaks to replace and try again.'
@@ -601,14 +607,25 @@ function control(row,schema,path,required=false,position={}) {
       errors.textContent=message;
       if(message)return false;
       raw=text;
+      mixedHistory||=raw.includes('\r');
       change(raw);
       input.setAttribute('aria-invalid',String(required&&display===''));
       return true;
     }
     input.addEventListener('beforeinput',event=>{
+      if(refuseHistory(event)) {
+        range=undefined;
+        event.preventDefault();
+        return;
+      }
       range={start:input.selectionStart,end:input.selectionEnd,type:event.inputType||''};
     });
-    input.addEventListener('input',()=>{
+    input.addEventListener('input',event=>{
+      if(refuseHistory(event)) {
+        range=undefined;
+        input.value=raw;
+        return;
+      }
       const display=input.value;
       const text=textareaEdit(raw,display,range);
       range=undefined;

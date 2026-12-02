@@ -119,7 +119,7 @@ impl Write {
                 if sql_query != proposed.sql_query {
                     proposed.sql_query = sql_query.into();
                 }
-                json!({"query": receipt(&old), "old": old.input(), "new": proposed})
+                json!({"query": receipt(&old), "before": old.input(), "after": proposed})
             }
             Self::Duplicate => json!({"source": receipt(&old), "new": old.copy_input()}),
             Self::Delete => json!({

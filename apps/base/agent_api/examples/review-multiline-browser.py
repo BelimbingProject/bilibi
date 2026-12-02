@@ -16,7 +16,7 @@ HOST = r"""<!doctype html>
 <script>
 const result = document.querySelector('output');
 const frame = document.createElement('iframe');
-const key = 'core.user.database_query.create';
+const key = 'core.user.database_query.update';
 const drafts = [
   "\nSELECT 'first\r\n\n second\rX\nthird\nfourth\r\n\n last' AS message,\n  2 AS marker  ",
   "\nSELECT 'first\r\n\n second\rX\nthird\nfourth\r\n\n last' AS message,\n  7 AS marker  ",
@@ -76,6 +76,14 @@ function expectRefusal(editor, expected, message) {
   expect(editor.ownerDocument.querySelector('#field-0-sql_query-error').textContent.includes(message),
     'The refusal was not shown.');
 }
+function refusedHistory(editor, type, expected) {
+  const view = frame.contentWindow;
+  const before = new view.InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:type});
+  expect(!editor.dispatchEvent(before), 'History must be canceled before it changes the draft.');
+  editor.value = "SELECT 'restored\nvalue'";
+  editor.dispatchEvent(new view.InputEvent('input',{bubbles:true,inputType:type}));
+  expectRefusal(editor, expected, 'Undo and Redo are unavailable');
+}
 addEventListener('message', event => {
   if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
   const {id, method, params} = event.data;
@@ -97,10 +105,13 @@ addEventListener('message', event => {
       const [operation] = params.arguments.operations;
       expect(operation.input.sql_query === expected, 'The dry run got different SQL.');
       reply({structuredContent:{valid:true,instance,results:[
-        {index:0,valid:true,preview:{new:operation.input}}
+        {index:0,valid:true,preview:{before:{description:"Previous description"},after:{...operation.input,description:""}}}
       ]}});
       ready(button => {
         const editor = previewAndControl(expected);
+        const review = editor.ownerDocument.querySelector('#reviews');
+        expect(review.textContent.includes('Previous description → Empty'),
+          'The review does not show the description being cleared.');
         if (step === 0) {
           const marker = editor.value.indexOf('2 AS marker');
           edit(editor, marker, marker + 1, 'insertText', '7');
@@ -117,6 +128,8 @@ addEventListener('message', event => {
           paste(editor, middle, middle, '\n');
           expectRefusal(editor, expected, 'would change the line breaks');
           paste(editor, 0, editor.value.length, drafts.at(-1));
+          refusedHistory(editor, 'historyUndo', drafts.at(-1));
+          refusedHistory(editor, 'historyRedo', drafts.at(-1));
         } else {
           edit(editor, editor.value.length, editor.value.length, 'insertText', 'a');
           expectRefusal(editor, expected, 'at most 100000 characters');

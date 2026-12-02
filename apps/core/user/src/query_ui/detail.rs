@@ -25,6 +25,9 @@ pub(super) struct SavedDraft {
     pub draft: queries::QueryInput,
 }
 
+pub(super) const SQL_EDIT_NOTICE: &str =
+    "This editor cannot change SQL with these line endings. You can still run it or save changes to the label and description.";
+
 pub(super) struct Detail {
     pages: Pages,
     pub saved: Option<SavedDraft>,
@@ -213,10 +216,7 @@ impl Detail {
         Ok(())
     }
     fn change(&mut self, value: &Value) -> Result<()> {
-        let sql_changed = value
-            .get("sql_query")
-            .and_then(Value::as_str)
-            .is_some_and(|sql| sql != self.draft.sql_query);
+        let mut sql_changed = false;
         for (key, target, max) in [
             ("name", &mut self.draft.name, 600),
             ("description", &mut self.draft.description, 400_000),
@@ -226,6 +226,17 @@ impl Detail {
                 let value = value.as_str().ok_or(Error::Invalid)?;
                 if value.len() > max || value.contains('\0') {
                     return Err(Error::Invalid);
+                }
+                if key == "sql_query" {
+                    if target.contains('\r') {
+                        if target.as_str() != value
+                            && target.replace("\r\n", "\n").replace('\r', "\n") != value
+                        {
+                            self.error = SQL_EDIT_NOTICE.into();
+                        }
+                        continue;
+                    }
+                    sql_changed = target.as_str() != value;
                 }
                 *target = value.into();
             }
