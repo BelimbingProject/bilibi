@@ -17,7 +17,7 @@ use bilibi_tenancy::Authentication;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::SystemTime};
-use tokio_postgres::{error::SqlState, GenericClient, Row};
+use tokio_postgres::{GenericClient, Row};
 
 pub const LIST: &str = "admin.system.database-table.list";
 pub const EDIT: &str = "admin.system.database-table.edit";
@@ -50,11 +50,7 @@ pub enum QueryError {
 }
 impl From<tokio_postgres::Error> for QueryError {
     fn from(error: tokio_postgres::Error) -> Self {
-        if error.code() == Some(&SqlState::UNIQUE_VIOLATION) {
-            invalid("slug", "has already been taken")
-        } else {
-            Self::Other(error.into())
-        }
+        Self::Other(error.into())
     }
 }
 pub type Result<T> = std::result::Result<T, QueryError>;
@@ -66,14 +62,9 @@ fn invalid(field: &'static str, message: &'static str) -> QueryError {
 #[serde(deny_unknown_fields)]
 pub struct QueryInput {
     pub name: String,
-    /// None generates a unique slug at creation; None preserves it on update.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub slug: Option<String>,
     pub sql_query: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
-    pub icon: String,
 }
 impl QueryInput {
     pub(super) fn validate(&self) -> Result<()> {
@@ -81,7 +72,6 @@ impl QueryInput {
             ("name", self.name.as_str(), 150, true),
             ("sql_query", self.sql_query.as_str(), 100_000, true),
             ("description", self.description.as_str(), 100_000, false),
-            ("icon", self.icon.as_str(), 100, false),
         ] {
             if required && value.trim().is_empty() {
                 return Err(invalid(field, "can't be blank"));
@@ -90,26 +80,10 @@ impl QueryInput {
                 return Err(invalid(field, "is too long or contains invalid characters"));
             }
         }
-        if let Some(slug) = &self.slug {
-            if slug.len() > 200
-                || slug.is_empty()
-                || slug.split('-').any(|part| {
-                    part.is_empty()
-                        || !part
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-                })
-            {
-                return Err(invalid(
-                    "slug",
-                    "must contain lowercase letters, numbers and single hyphens",
-                ));
-            }
-        }
         Ok(())
     }
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedQuery {
     pub id: i64,
     pub name: String,
@@ -125,16 +99,13 @@ impl SavedQuery {
     pub fn input(&self) -> QueryInput {
         QueryInput {
             name: self.name.clone(),
-            slug: Some(self.slug.clone()),
             sql_query: self.sql_query.clone(),
             description: self.description.clone(),
-            icon: self.icon.clone(),
         }
     }
     pub(super) fn copy_input(&self) -> QueryInput {
         QueryInput {
             name: format!("{} (Copy)", self.name.chars().take(143).collect::<String>()),
-            slug: None,
             ..self.input()
         }
     }
@@ -310,7 +281,7 @@ impl QueryService {
         self.write_gate(tx.sql(), actor).await?;
         input.validate()?;
         owner_lock(tx.sql(), actor).await?;
-        insert(tx, actor, input).await
+        insert(tx, actor, input, "").await
     }
     pub async fn update(
         &self,
@@ -344,8 +315,7 @@ impl QueryService {
         input.validate()?;
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, Some(version), true).await?;
-        let slug = input.slug.as_deref().unwrap_or(&old.slug);
-        let row = tx.sql().query_one("UPDATE user_database_queries SET name=$4,slug=$5,sql_query=$6,description=$7,icon=$8,version=version+1,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND id=$3 RETURNING *", &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &slug, &input.sql_query, &input.description, &input.icon]).await?;
+        let row = tx.sql().query_one("UPDATE user_database_queries SET name=$4,sql_query=$5,description=$6,version=version+1,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND id=$3 RETURNING *", &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &input.sql_query, &input.description]).await?;
         let updated = saved(&row);
         tx.record(Change {
             kind: "user_database_query".into(),
@@ -429,7 +399,7 @@ impl QueryService {
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, version, false).await?;
         let input = old.copy_input();
-        insert(tx, actor, &input).await
+        insert(tx, actor, &input, &old.icon).await
     }
     /// Runs the editor's SQL, including unsaved edits. Saved-query pagination
     /// must keep the draft instead of silently loading the stored SQL again.
@@ -505,20 +475,24 @@ async fn insert(
     tx: &mut MutationTransaction<'_>,
     actor: &Scope,
     input: &QueryInput,
+    icon: &str,
 ) -> Result<SavedQuery> {
-    let slug = match &input.slug {
-        Some(slug) => slug.clone(),
-        None => {
-            let base = slug_base(&input.name);
-            let mut slug = base.clone();
-            let mut suffix = 2_i64;
-            while tx.sql().query_opt("SELECT id FROM user_database_queries WHERE tenant_id=$1 AND user_id=$2 AND slug=$3", &[&actor.tenant(), &actor.user(), &slug]).await?.is_some() {
-                slug = format!("{base}-{suffix}"); suffix += 1;
-            }
-            slug
-        }
-    };
-    let row = tx.sql().query_one("INSERT INTO user_database_queries(tenant_id,user_id,name,slug,sql_query,description,icon) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *", &[&actor.tenant(), &actor.user(), &input.name.trim(), &slug, &input.sql_query, &input.description, &input.icon]).await?;
+    let base = slug_base(&input.name);
+    let mut slug = base.clone();
+    let mut suffix = 2_i64;
+    while tx
+        .sql()
+        .query_opt(
+            "SELECT id FROM user_database_queries WHERE tenant_id=$1 AND user_id=$2 AND slug=$3",
+            &[&actor.tenant(), &actor.user(), &slug],
+        )
+        .await?
+        .is_some()
+    {
+        slug = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    let row = tx.sql().query_one("INSERT INTO user_database_queries(tenant_id,user_id,name,slug,sql_query,description,icon) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *", &[&actor.tenant(), &actor.user(), &input.name.trim(), &slug, &input.sql_query, &input.description, &icon]).await?;
     let result = saved(&row);
     tx.record(Change {
         kind: "user_database_query".into(),

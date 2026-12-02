@@ -77,6 +77,9 @@ impl Doors<'_> {
                 .preview(db, &self.page_call("request_delete", DELETE), input.clone())
                 .await?;
             assert_eq!(preview["valid"], true, "{preview}");
+            let reviewed = &preview["results"][0]["preview"]["result"]["query"];
+            assert_eq!(reviewed["id"], input["query_id"]);
+            assert_eq!(reviewed["version"], input["version"]);
             let result = self.pages.commit(db, &call, input).await?;
             Ok(result["results"][0]["result"]["result"].clone())
         } else {
@@ -99,8 +102,8 @@ impl Doors<'_> {
     }
 }
 
-fn draft(slug: &str, sql: &str) -> Value {
-    json!({"name":"Parity query", "slug":slug, "sql_query":sql, "description":"Saved by either caller"})
+fn draft(sql: &str) -> Value {
+    json!({"name":"Parity query", "sql_query":sql, "description":"Saved by either caller"})
 }
 
 fn target(query: &Value) -> Value {
@@ -188,14 +191,14 @@ async fn main() -> Result<()> {
         agent: &agent,
     };
 
-    let browser_query = doors
-        .browser(db, "save", CREATE, draft("parity-browser", "SELECT 1"))
-        .await?;
-    let agent_query = doors
-        .agent(db, CREATE, draft("parity-agent", "SELECT 1"))
-        .await?;
+    let browser_query = doors.browser(db, "save", CREATE, draft("SELECT 1")).await?;
+    let agent_query = doors.agent(db, CREATE, draft("SELECT 1")).await?;
     assert_ne!(browser_query["id"], agent_query["id"]);
     assert_eq!(browser_query["version"], 1);
+    assert_eq!(browser_query["slug"], "parity-query");
+    assert_eq!(agent_query["slug"], "parity-query-2");
+    assert_eq!(browser_query["saved"]["sql_query"], "SELECT 1");
+    assert_eq!(browser_query["saved"]["icon"], "");
     assert_eq!(
         registry
             .read(
@@ -209,7 +212,8 @@ async fn main() -> Result<()> {
     );
 
     let update = |query: &Value| {
-        let mut values = draft(query["slug"].as_str().expect("saved slug"), "SELECT 2");
+        let mut values = draft("SELECT 2");
+        values["name"] = json!("Renamed parity query");
         values["query_id"] = query["id"].clone();
         values["version"] = query["version"].clone();
         values
@@ -220,6 +224,11 @@ async fn main() -> Result<()> {
     let updated_agent = doors.agent(db, UPDATE, update(&agent_query)).await?;
     assert_eq!(updated_browser["version"], 2);
     assert_eq!(updated_agent["version"], 2);
+    assert_eq!(updated_browser["slug"], "parity-query");
+    assert_eq!(updated_agent["slug"], "parity-query-2");
+    assert_eq!(updated_browser["saved"]["name"], "Renamed parity query");
+    assert_eq!(updated_browser["saved"]["sql_query"], "SELECT 2");
+    assert_eq!(updated_browser["saved"]["version"], 2);
 
     let stale = plans
         .preview(
@@ -235,12 +244,22 @@ async fn main() -> Result<()> {
         stale["valid"], false,
         "duplicate must match the reviewed version"
     );
+    assert!(matches!(
+        pages
+            .submit(
+                db,
+                &doors.page_call("duplicate", DUPLICATE),
+                target(&browser_query),
+            )
+            .await,
+        Err(AgentError::Backend(Error::Conflict))
+    ));
     let browser_copy = doors
         .browser(db, "duplicate", DUPLICATE, target(&updated_browser))
         .await?;
     let agent_copy = doors.agent(db, DUPLICATE, target(&updated_agent)).await?;
-    assert_eq!(browser_copy["name"], "Parity query (Copy)");
-    assert_eq!(agent_copy["name"], "Parity query (Copy)");
+    assert_eq!(browser_copy["name"], "Renamed parity query (Copy)");
+    assert_eq!(agent_copy["name"], "Renamed parity query (Copy)");
     let copy_history = history(db, &browser, &browser_copy).await?;
     assert_eq!(copy_history, history(db, &browser, &agent_copy).await?);
     assert_eq!(copy_history.len(), 1);
@@ -272,7 +291,7 @@ async fn main() -> Result<()> {
     assert_eq!(browser_history[2].1["sql_query"], "SELECT 2");
 
     let actions = [
-        ("save", CREATE, draft("refused-write", "SELECT 3")),
+        ("save", CREATE, draft("SELECT 3")),
         ("save", UPDATE, update(&agent_copy)),
         ("duplicate", DUPLICATE, target(&agent_copy)),
         ("delete", DELETE, target(&agent_copy)),

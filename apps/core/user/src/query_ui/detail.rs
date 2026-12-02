@@ -33,7 +33,7 @@ pub(super) struct Detail {
     pub success: String,
     /// What the page a redirect lands on shows.
     landing: Option<(StatusKind, String)>,
-    pub pending: bool,
+    pub pending: Option<DeleteTarget>,
     pub dirty: bool,
 }
 impl Detail {
@@ -78,7 +78,7 @@ impl Detail {
             error: String::new(),
             success: String::new(),
             landing: None,
-            pending: false,
+            pending: None,
             dirty: false,
         };
         if !state.draft.sql_query.trim().is_empty() {
@@ -210,7 +210,7 @@ impl Detail {
         let kind = get("type").ok_or(Error::Invalid)?;
         if ["save", "duplicate", "request_delete", "delete"].contains(&kind) && !editor {
             self.error = "You are not authorized to modify queries.".into();
-            self.pending = false;
+            self.pending = None;
             return Ok(None);
         }
         match kind {
@@ -278,19 +278,15 @@ impl Detail {
                     .write(db, scope, credential, kind, operation, input)
                     .await
                 {
-                    Ok(result) => {
+                    Ok(mut result) => {
                         let redirect = if self.saved.is_none() {
                             Some(saved_path(&result)?)
                         } else {
                             None
                         };
-                        let id = result["id"].as_i64().ok_or(Error::Internal)?;
-                        let saved = self
-                            .pages
-                            .queries
-                            .get(db, scope, queries::QueryKey::Id(id))
-                            .await
-                            .map_err(database_error)?;
+                        let saved: queries::SavedQuery =
+                            serde_json::from_value(result["saved"].take())
+                                .map_err(|_| Error::Internal)?;
                         self.draft = saved.input();
                         self.saved = Some(saved);
                         self.dirty = false;
@@ -314,7 +310,7 @@ impl Detail {
                             credential,
                             kind,
                             operations::DUPLICATE,
-                            target(old),
+                            target(old.id, old.version),
                         )
                         .await
                     {
@@ -328,33 +324,41 @@ impl Detail {
             }
             "request_delete" => {
                 if let Some(old) = &self.saved {
-                    match self.pages.review_delete(db, scope, credential, old).await {
-                        Ok(()) => self.pending = true,
+                    match self
+                        .pages
+                        .review_delete(db, scope, credential, old.id, old.version)
+                        .await
+                    {
+                        Ok(query) => self.pending = Some(query),
                         Err(error) => self.error = write_message(error)?,
                     }
                 }
             }
-            "cancel_delete" => self.pending = false,
+            "cancel_delete" => self.pending = None,
             "delete" => {
-                if let Some(old) = &self.saved {
-                    if self.pending {
-                        match self
-                            .pages
-                            .write(db, scope, credential, kind, operations::DELETE, target(old))
-                            .await
-                        {
-                            Ok(_) => {
-                                self.pending = false;
-                                self.landing = Some((
-                                    StatusKind::Success,
-                                    format!("Query “{}” was deleted.", old.name),
-                                ));
-                                return Ok(Some(ROOT.into()));
-                            }
-                            Err(error) => self.error = write_message(error)?,
+                if let Some(query) = self.pending.take() {
+                    match self
+                        .pages
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            kind,
+                            operations::DELETE,
+                            target(query.id, query.version),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            self.landing = Some((
+                                StatusKind::Success,
+                                format!("Query “{}” was deleted.", query.name),
+                            ));
+                            return Ok(Some(ROOT.into()));
                         }
+                        Err(error) => self.error = write_message(error)?,
                     }
-                } else {
+                } else if self.saved.is_none() {
                     self.landing = Some((StatusKind::Info, "Query discarded.".into()));
                     return Ok(Some(ROOT.into()));
                 }
@@ -382,7 +386,7 @@ impl LiveState<Scope, Error> for Detail {
         Box::pin(async move {
             let editor = self.pages.editor(request.db, request.scope).await?;
             if !editor {
-                self.pending = false;
+                self.pending = None;
             }
             let mut redirect = None;
             match request.input {

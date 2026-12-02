@@ -105,8 +105,9 @@ impl Pages {
         db: &mut Db,
         scope: &Scope,
         credential: &str,
-        query: &queries::SavedQuery,
-    ) -> bilibi_agent_api::Result<()> {
+        id: i64,
+        version: i64,
+    ) -> bilibi_agent_api::Result<DeleteTarget> {
         let call = Call {
             scope,
             credential,
@@ -114,9 +115,13 @@ impl Pages {
             event: "request_delete",
             contract: operations::DELETE,
         };
-        let reply = self.contracts.preview(db, &call, target(query)).await?;
+        let mut reply = self
+            .contracts
+            .preview(db, &call, target(id, version))
+            .await?;
         if reply["valid"] == true {
-            Ok(())
+            serde_json::from_value(reply["results"][0]["preview"]["result"]["query"].take())
+                .map_err(|_| Error::Internal.into())
         } else {
             Err(AgentError::PlanRejected(reply["results"].clone()))
         }
@@ -225,10 +230,9 @@ fn write_message(error: AgentError) -> Result<String> {
             })
             .collect::<Vec<_>>()
             .join(". ")),
-        AgentError::Backend(Error::Conflict) => Ok(
-            "This query changed in another page. Reload before saving; your draft is still here."
-                .into(),
-        ),
+        AgentError::Backend(Error::Conflict) => {
+            Ok("This saved query changed. Reload the page before trying again.".into())
+        }
         AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => {
             Ok("You are not authorized to modify queries.".into())
         }
@@ -239,8 +243,15 @@ fn write_message(error: AgentError) -> Result<String> {
         _ => Ok("The query could not be saved. Your draft is still here; try again.".into()),
     }
 }
-fn target(query: &queries::SavedQuery) -> Value {
-    json!({"query_id":query.id,"version":query.version})
+#[derive(serde::Deserialize)]
+struct DeleteTarget {
+    id: i64,
+    version: i64,
+    name: String,
+}
+
+fn target(id: i64, version: i64) -> Value {
+    json!({"query_id":id,"version":version})
 }
 fn saved_path(result: &Value) -> Result<String> {
     result["path"]

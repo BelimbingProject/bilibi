@@ -34,7 +34,7 @@ pub(super) struct Index {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
-    pending: Option<queries::SavedQuery>,
+    pending: Option<DeleteTarget>,
     success: String,
     /// What the page a redirect lands on shows.
     landing: Option<(StatusKind, String)>,
@@ -105,20 +105,19 @@ impl Index {
                 self.success.clear();
             }
             "request_delete" | "duplicate" => {
-                let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
-                let query = self
-                    .pages
-                    .queries
-                    .get(db, scope, queries::QueryKey::Id(id))
-                    .await
-                    .map_err(database_error)?;
+                let (id, version) = get("query")
+                    .ok_or(Error::Invalid)?
+                    .split_once(':')
+                    .ok_or(Error::Invalid)?;
+                let id = params::positive_id(Some(id)).ok_or(Error::Invalid)?;
+                let version = params::positive_id(Some(version)).ok_or(Error::Invalid)?;
                 if kind == "request_delete" {
                     match self
                         .pages
-                        .review_delete(db, scope, credential, &query)
+                        .review_delete(db, scope, credential, id, version)
                         .await
                     {
-                        Ok(()) => self.pending = Some(query),
+                        Ok(query) => self.pending = Some(query),
                         Err(error) => self.error = write_message(error)?,
                     }
                 } else {
@@ -130,7 +129,7 @@ impl Index {
                             credential,
                             kind,
                             operations::DUPLICATE,
-                            target(&query),
+                            target(id, version),
                         )
                         .await
                     {
@@ -144,7 +143,7 @@ impl Index {
             }
             "cancel_delete" => self.pending = None,
             "delete" => {
-                if let Some(query) = &self.pending {
+                if let Some(query) = self.pending.take() {
                     match self
                         .pages
                         .write(
@@ -153,13 +152,12 @@ impl Index {
                             credential,
                             kind,
                             operations::DELETE,
-                            target(query),
+                            target(query.id, query.version),
                         )
                         .await
                     {
                         Ok(_) => {
                             self.success = format!("Query “{}” was deleted.", query.name);
-                            self.pending = None;
                         }
                         Err(error) => self.error = write_message(error)?,
                     }

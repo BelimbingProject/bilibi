@@ -61,13 +61,13 @@ fn flash(success: &str, error: &str) -> Result<Html> {
         },
     })
 }
-fn confirm(pending: bool, name: &str) -> Result<Html> {
-    if !pending {
+fn confirm(pending: Option<&DeleteTarget>) -> Result<Html> {
+    let Some(query) = pending else {
         return Ok(Html::EMPTY);
-    }
+    };
     fragment(&ConfirmDialog {
         id: "delete-query-confirm",
-        consequence: &format!("Query “{name}” will be deleted."),
+        consequence: &format!("Query “{}” will be deleted.", query.name),
         detail: "Its saved SQL and parameters are removed. This cannot be undone.",
         confirm: "Delete",
         working: "Deleting…",
@@ -83,7 +83,7 @@ pub(super) async fn index(
     columns: &ListColumns,
     found: queries::QueryPage,
     editor: bool,
-    pending: Option<&queries::SavedQuery>,
+    pending: Option<&DeleteTarget>,
     success: &str,
     error: &str,
 ) -> Result<String> {
@@ -150,20 +150,21 @@ pub(super) async fn index(
             );
         }
         if editor {
+            let target = format!("{}:{}", query.id, query.version);
             result.actions = fragment(&RowActions {
                 duplicate: fragment(&IconButton {
                     id: &format!("duplicate-query-{}", query.id),
                     event: "duplicate",
-                    name: "id",
-                    value: &key,
+                    name: "query",
+                    value: &target,
                     ..IconButton::new("duplicate", "Duplicate query")
                 })?,
                 delete: fragment(&IconButton {
                     id: &format!("delete-query-{}", query.id),
                     kind: IconKind::Danger,
                     event: "request_delete",
-                    name: "id",
-                    value: &key,
+                    name: "query",
+                    value: &target,
                     ..IconButton::new("delete", "Delete query")
                 })?,
             })?;
@@ -213,10 +214,7 @@ pub(super) async fn index(
             PageCounts::new(list.page, list.page_size, found.total as u64),
             &SIZES,
         ))?,
-        confirm: confirm(
-            pending.is_some(),
-            pending.map_or("", |query| query.name.as_str()),
-        )?,
+        confirm: confirm(pending)?,
     }
     .render()
     .map_err(|_| Error::Internal)
@@ -396,7 +394,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
         caution: fragment(&Alert { id: "database-query-reach-caution", kind: StatusKind::Warning, class: "mt-2", body: Html::text("Not limited to your company: SQL here can read every company's data in the database.") })?,
         error: if state.error.is_empty() { Html::EMPTY } else { fragment(&Alert { id: "query-execution-error", kind: StatusKind::Error, class: "", body: Html::text(&state.error) })? },
         results: match &state.result { Some(result) => results(state, result)?, None => Html::EMPTY },
-        confirm: confirm(state.pending, &state.draft.name)?,
+        confirm: confirm(state.pending.as_ref())?,
     }.render().map_err(|_| Error::Internal)
 }
 #[derive(Template)]

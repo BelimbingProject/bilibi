@@ -114,12 +114,15 @@ impl Write {
         let preview = match self {
             Self::Create => unreachable!(),
             Self::Update => {
-                let mut proposed = draft(input)?;
+                let proposed = draft(input)?;
                 proposed.validate().map_err(refusal)?;
-                proposed.slug.get_or_insert_with(|| old.slug.clone());
                 json!({"query": receipt(&old), "old": old.input(), "new": proposed})
             }
-            Self::Duplicate => json!({"source": receipt(&old), "new": old.copy_input()}),
+            Self::Duplicate => {
+                let mut copy = json!(old.copy_input());
+                copy["icon"] = json!(old.icon);
+                json!({"source": receipt(&old), "new": copy})
+            }
             Self::Delete => json!({
                 "query": receipt(&old),
                 "consequence": format!("Delete the saved query “{}”.", old.name),
@@ -192,7 +195,11 @@ impl WriteHandler for Write {
                 }
             }
             .map_err(refusal)?;
-            Ok(receipt(&saved).into())
+            let mut result = receipt(&saved);
+            if matches!(self, Self::Create | Self::Update) {
+                result["saved"] = json!(saved);
+            }
+            Ok(result.into())
         })
     }
 }
@@ -227,9 +234,7 @@ fn create_input() -> Value {
     json!({"type":"object","required":["name","sql_query"],"properties":{
         "name":crate::query_ui::fields::NAME.input(json!({"maxLength":150})),
         "sql_query":crate::query_ui::fields::SQL.input(json!({"maxLength":100000})),
-        "description":crate::query_ui::fields::DESCRIPTION.input(json!({"maxLength":100000})),
-        "slug":{"type":"string","maxLength":200},
-        "icon":{"type":"string","maxLength":100}
+        "description":crate::query_ui::fields::DESCRIPTION.input(json!({"maxLength":100000}))
     }})
 }
 
