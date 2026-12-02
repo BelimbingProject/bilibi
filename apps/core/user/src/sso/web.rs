@@ -508,18 +508,22 @@ impl State {
                             .value(c.protocol.to_string()),
                     )?);
                 }
-                parts.push(render(&bilibi_ui::Form {
-                    id: "sso-configuration",
-                    event: "configure",
-                    body: render(&Fragments { fields })?,
-                    actions: render(&Button {
-                        button_type: "submit",
-                        variant: ButtonVariant::Primary,
-                        body: Html::text("Save"),
+                parts.push(
+                    bilibi_ui::Form {
+                        id: "sso-configuration",
+                        event: "configure",
+                        body: render(&Fragments { fields })?,
+                        actions: render(&Button {
+                            button_type: "submit",
+                            variant: ButtonVariant::Primary,
+                            body: Html::text("Save"),
+                            ..Default::default()
+                        })?,
                         ..Default::default()
-                    })?,
-                    ..Default::default()
-                })?);
+                    }
+                    .submit_event_keeping_draft("")
+                    .map_err(|_| Error::Internal)?,
+                );
             }
             if self.id.is_some() {
                 let accounts = self.users.list_company_accounts(db, scope, company).await?;

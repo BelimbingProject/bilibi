@@ -141,7 +141,19 @@ impl ReleaseFiles {
                 )
             })
             .collect::<Vec<_>>();
-        let mut step = bilibi_ui::StepUp::new(!methods.is_empty(), "/system/software?tab=releases");
+        let enrolled = !methods.is_empty();
+        let impersonating = scope.impersonator().is_some();
+        let setup_href = if enrolled || impersonating {
+            String::new()
+        } else {
+            self.pages
+                .software
+                .step_up
+                .prompt(scope, "/system/software?tab=releases")
+                .await
+                .unwrap_or_default()
+        };
+        let mut step = bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
         step.code = render(bilibi_ui::ProofInput::new(
             "github-action-code",
             "code",
@@ -216,6 +228,12 @@ impl ReleaseFiles {
                 self.github_error = Some(message.clone());
                 self.say(StatusKind::Error, message);
             }
+            Err(AgentError::Backend(
+                error @ Error::StepUpRequired {
+                    reason: "not_enrolled",
+                    ..
+                },
+            )) => return Err(error),
             Err(AgentError::Backend(Error::StepUpRequired { reason, .. })) => {
                 self.pending_github = Some((event, input));
                 self.github_error = Some(
@@ -224,7 +242,6 @@ impl ReleaseFiles {
                         "impersonating" => {
                             "GitHub settings cannot be changed while viewing as someone else."
                         }
-                        "not_enrolled" => "Set up 2FA before changing GitHub settings.",
                         _ => "The 2FA code was refused.",
                     }
                     .into(),
@@ -381,7 +398,19 @@ impl ReleaseFiles {
             })?);
         }
         body.push(&job);
-        let mut source = self.source_section(&facts, manages, enrolled)?;
+        let impersonating = scope.impersonator().is_some();
+        let setup_href = if enrolled || impersonating {
+            String::new()
+        } else {
+            self.pages
+                .software
+                .step_up
+                .prompt(scope, "/system/software?tab=releases")
+                .await
+                .unwrap_or_default()
+        };
+        let mut source =
+            self.source_section(&facts, manages, enrolled, impersonating, &setup_href)?;
         source.push(&render(Fold {
             id: "software-security-details",
             title: "Security details",
@@ -626,7 +655,14 @@ impl ReleaseFiles {
             render(table)?,
         )
     }
-    fn source_section(&self, facts: &Value, manages: bool, enrolled: bool) -> Result<Html> {
+    fn source_section(
+        &self,
+        facts: &Value,
+        manages: bool,
+        enrolled: bool,
+        impersonating: bool,
+        setup_href: &str,
+    ) -> Result<Html> {
         let github = &facts["github"];
         let repository = github["repository"].as_str().unwrap_or("Not set");
         let minutes = github["refresh_minutes"].as_i64().unwrap_or(15);
@@ -679,7 +715,8 @@ impl ReleaseFiles {
                 body: Html::text("Save"),
                 ..Button::default()
             })?;
-            let mut step = bilibi_ui::StepUp::new(enrolled, "/system/software?tab=releases");
+            let mut step =
+                bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
             step.body = fields;
             step.actions = actions;
             body.push(&render(Form {

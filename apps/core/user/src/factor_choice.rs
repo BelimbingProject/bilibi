@@ -6,7 +6,7 @@ use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ButtonVariant, Header, Html,
+    Button, ButtonVariant, Html,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -34,19 +34,22 @@ pub async fn state(
         .get("method")
         .map(String::as_str)
         .or_else(|| match methods.as_slice() {
-            [method]
-                if !confirm || (method.enrolled && method.method.id == two_factor::METHOD.id) =>
-            {
-                Some(method.method.id)
-            }
+            [method] if method.method.id == two_factor::METHOD.id => Some(method.method.id),
             _ => None,
         });
     if selected == Some(two_factor::METHOD.id) {
-        return Ok(if confirm {
-            Box::new(two_factor_ui::ConfirmPage::new(db, choices.users, scope, query).await?)
-        } else {
-            Box::new(two_factor_ui::TwoFactorPage::new(db, choices.users, scope, query).await?)
-        });
+        let enrolled = methods
+            .iter()
+            .any(|m| m.method.id == two_factor::METHOD.id && m.enrolled);
+        return Ok(
+            if confirm && !enrolled && choices.back.is_some() && !query.contains_key("method") {
+                Box::new(two_factor_ui::SetupPrompt::new(db, choices.users, scope, query).await?)
+            } else if confirm {
+                Box::new(two_factor_ui::ConfirmPage::new(db, choices.users, scope, query).await?)
+            } else {
+                Box::new(two_factor_ui::TwoFactorPage::new(db, choices.users, scope, query).await?)
+            },
+        );
     }
     if selected.is_some_and(|id| !methods.iter().any(|m| m.method.id == id)) {
         return Err(Error::Invalid);
@@ -90,6 +93,15 @@ impl Choices {
     }
 }
 #[derive(Template)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% call ui::header(subtitle="Choose a 2FA method.", title_actions=bilibi_ui::Html::EMPTY, actions=bilibi_ui::Html::EMPTY, pin=!confirm) %}{{ title }}{% endcall %}"#,
+    ext = "html"
+)]
+struct ChoiceHeader<'a> {
+    title: &'a str,
+    confirm: bool,
+}
+#[derive(Template)]
 #[template(path = "factor_choices.html")]
 struct View {
     header: Html,
@@ -125,14 +137,14 @@ impl LiveState<Scope, Error> for Choices {
                 })?);
             }
             let html = View {
-                header: render(&Header {
-                    title: Html::text(if self.confirm {
-                        "Security check"
-                    } else {
-                        "My settings"
-                    }),
-                    subtitle: "Choose a 2FA method.",
-                    ..Header::default()
+                header: render(&ChoiceHeader {
+                    title: match (self.confirm, self.portal) {
+                        (true, true) => "Confirm it is you",
+                        (true, false) => "Security check",
+                        (false, true) => "Authenticator app",
+                        (false, false) => "My settings",
+                    },
+                    confirm: self.confirm,
                 })?,
                 confirm: self.confirm,
                 choices,

@@ -498,7 +498,18 @@ impl Feed {
             .into_iter()
             .map(|m| bilibi_ui::ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
             .collect::<Vec<_>>();
-        let mut step_up = bilibi_ui::StepUp::new(!methods.is_empty(), "/settings/calendar-feed");
+        let enrolled = !methods.is_empty();
+        let impersonating = scope.impersonator().is_some();
+        let setup_href = if enrolled || impersonating {
+            String::new()
+        } else {
+            self.pages
+                .step_up
+                .prompt(scope, "/settings/calendar-feed")
+                .await
+                .unwrap_or_default()
+        };
+        let mut step_up = bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
         step_up.body = match &self.code_error {
             Some(message) => render(bilibi_ui::Alert {
                 kind: StatusKind::Error,

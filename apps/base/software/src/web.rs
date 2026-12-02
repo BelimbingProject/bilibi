@@ -678,8 +678,27 @@ impl View {
                 .into_iter()
                 .map(|m| bilibi_ui::ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
                 .collect::<Vec<_>>();
+            let impersonating = scope.impersonator().is_some();
+            let setup_href = if !methods.is_empty() || impersonating {
+                String::new()
+            } else {
+                pages
+                    .software
+                    .step_up
+                    .prompt(scope, &params::address(PATH, &self.query))
+                    .await
+                    .unwrap_or_default()
+            };
             return Ok(self
-                .review_dialog(&instance, lost, review, &methods, &display)?
+                .review_dialog(
+                    &instance,
+                    lost,
+                    review,
+                    &methods,
+                    impersonating,
+                    &setup_href,
+                    &display,
+                )?
                 .to_string());
         }
         let status = read(db, &pages.contracts, scope, "base.software.status").await?;
@@ -1381,6 +1400,8 @@ impl View {
         lost: Option<u64>,
         review: &Review,
         methods: &[bilibi_ui::ProofMethod],
+        impersonating: bool,
+        setup_href: &str,
         display: &DisplayContext,
     ) -> Result<Html> {
         let facts = &review.facts;
@@ -1567,7 +1588,7 @@ impl View {
             ..Button::default()
         })?;
         let mut step_up =
-            bilibi_ui::StepUp::new(!methods.is_empty(), params::address(PATH, &self.query));
+            bilibi_ui::StepUp::new(!methods.is_empty(), setup_href).impersonating(impersonating);
         step_up.code = code;
         step_up.actions = confirm;
         step_up.secondary_actions = cancel;

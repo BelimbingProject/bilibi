@@ -39,7 +39,7 @@ Two lines in the owning module, nothing anywhere else.
 - An operation may also guard one setting (`.guards_setting("key")`): the settings editor then asks for it before changing, clearing or restoring that setting.
 - A module that is not mounted declares nothing, so its rows leave the policy page.
 - Never decide in code whether step-up applies. That is the tenant's policy.
-- A confirmation form that takes a code itself calls `require_code` for its `.always()` operation. A recent browser check, including enrollment, cannot replace a code on that submission. Missing codes are audited refusals; an account without 2FA receives the usual enrollment prompt.
+- A confirmation form that takes a code itself calls `require_code` for its `.always()` operation. A recent browser check, including enrollment, cannot replace a code on that submission. Missing codes are audited refusals; an account without 2FA receives the in-gate enrollment card.
 - Call `require` as often as the action needs: a presented code is spent by the first call and covers the rest of the request.
 
 ## Policy
@@ -74,7 +74,7 @@ A tenant-setup scope (the platform operator on another tenant's setup, `Scope::s
 - **Ask every time:** each action needs its own check. One browser check made within 5 minutes covers one such action. At Full access the agent can use the holding browser session’s fresh check; any agent can instead supply a fresh `step_up_code` or use a browser confirmation at `/ai/confirm/{id}` (`confirm_for_connection`), which leaves a single-use 5-minute check for that exact operation key.
 - **Codes:** a presented code is verified and used in one step, for the operation and target of the first check that meets it. It then covers the rest of that one request, for example a role change that also gives full access, or every operation in one committed plan. In any later request the same code is refused.
 - **Never:** an impersonating operator or an agent cannot satisfy step-up with anything but the account holder's own code.
-- **Protected browser content:** the host renders the shell and `StepUpGate`, not the protected page owner. After proof, the live transport mounts the requested page in place with its address and filters unchanged. A protected action replaces its source content with the same gate until proof succeeds; the person repeats the action under the owner's normal checks.
+- **Protected browser content:** the host renders the shell and `StepUpGate`, not the protected page owner. After proof, the live transport mounts the requested page in place with its address and filters unchanged. A protected action replaces its source content with the same gate (confirmed, or enrolled through the provider's compact setup card) until proof succeeds; the person repeats the action under the owner's normal checks, with `data-preserve-newer-draft` forms restored in place.
 - Signing the holder out everywhere (`Sessions::revoke`) also ends their agent windows.
 
 ## Agent flow
@@ -149,7 +149,7 @@ Declare `base/step_up` as both a Cargo and descriptor dependency. Registration o
 | `start(scope, purpose)` | Start or resend a challenge after an explicit action; return `Challenge` availability, masked destination and retry seconds |
 | `spend(scope, code, purpose)` | Atomically validate and consume proof for that holder and exact operation, target and channel; own throttling and audit |
 | `prompt(scope, back)` | Return the method's local browser prompt destination |
-| `setup(scope, back)` | Return its local enrollment/management destination |
+| `setup(scope, back)` | Return its local enrollment/management destination: a compact, gate-ready setup card that redirects to `back` when `back` is non-empty, or the full management page otherwise |
 | `portal_routes()` | List the exact portal GET paths used by the method's prompt and setup. Web verifies the paths at boot. These pages retain their normal portal authorization and must open without another step-up or onboarding. |
 | `lifecycle(sql, account, event)` | Clean up inside the supplied owner transaction and return every affected record as a `Change` |
 

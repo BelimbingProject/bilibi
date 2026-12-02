@@ -1241,8 +1241,11 @@ impl ProofInput {
 
 /// The shared 2FA part of a protected form.
 /// Callers supply the holder's live enrollment state, never a cached session
-/// flag. Without 2FA this replaces both the proof and protected submit actions
-/// with a plain setup link; unrelated actions stay outside this component.
+/// flag, plus the provider-routed fallback setup destination when unenrolled.
+/// Without 2FA this replaces both the proof and protected submit actions with
+/// a prominent in-place setup trigger (`data-step-up-setup`); under
+/// impersonation the trigger is hidden in favour of an unavailable notice.
+/// Unrelated actions stay outside this component.
 #[derive(Template, Clone, Debug)]
 #[template(
     source = r#"{% import "forms.html" as forms %}{% call forms::step_up(step=self) %}{% endcall %}"#,
@@ -1251,31 +1254,36 @@ impl ProofInput {
 pub struct StepUp {
     pub body: Html,
     pub enrolled: bool,
+    pub impersonating: bool,
     pub code: Html,
     pub actions: Html,
     pub secondary_actions: Html,
-    pub return_to: String,
+    pub setup_href: String,
     pub reason: String,
 }
 impl StepUp {
-    pub fn new(enrolled: bool, return_to: impl Into<String>) -> Self {
+    pub fn new(enrolled: bool, setup_href: impl Into<String>) -> Self {
         Self {
             body: Html::EMPTY,
             enrolled,
+            impersonating: false,
             code: Html::EMPTY,
             actions: Html::EMPTY,
             secondary_actions: Html::EMPTY,
-            return_to: return_to.into(),
+            setup_href: setup_href.into(),
             reason: "to make this change.".into(),
         }
     }
-    pub fn setup_href(&self) -> String {
-        let query = if self.return_to.is_empty() {
-            Default::default()
+    pub fn impersonating(mut self, impersonating: bool) -> Self {
+        self.impersonating = impersonating;
+        self
+    }
+    pub fn fallback_href(&self) -> &str {
+        if self.setup_href.is_empty() {
+            "#"
         } else {
-            [("return".into(), self.return_to.clone())].into()
-        };
-        crate::params::address("/settings/two-factor", &query)
+            &self.setup_href
+        }
     }
 }
 

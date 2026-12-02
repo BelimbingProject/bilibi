@@ -112,6 +112,7 @@ async fn action_gate(
     step_up: &bilibi_step_up::StepUp,
     scope: &Scope,
     title: &str,
+    return_to: &str,
     event: &str,
     notice: Option<&str>,
 ) -> Result<String> {
@@ -133,22 +134,27 @@ async fn action_gate(
             ..Default::default()
         })?);
     }
-    if methods.is_empty() {
-        body.push(&Html::text("No 2FA method is available."));
+    let enrolled = !methods.is_empty();
+    let impersonating = scope.impersonator().is_some();
+    let setup_href = if enrolled || impersonating {
+        String::new()
     } else {
-        body.push(&render(Form {
-            id: "step-up-action-form",
-            event,
-            body: render(ProofInput::new("step-up-action-code", "proof", methods))?,
-            actions: render(Button {
-                button_type: "submit",
-                variant: ButtonVariant::Primary,
-                body: Html::text("Verify and save"),
-                ..Default::default()
-            })?,
-            ..Default::default()
-        })?);
-    }
+        step_up.prompt(scope, return_to).await.unwrap_or_default()
+    };
+    let mut step = bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
+    step.code = render(ProofInput::new("step-up-action-code", "proof", methods))?;
+    step.actions = render(Button {
+        button_type: "submit",
+        variant: ButtonVariant::Primary,
+        body: Html::text("Verify and save"),
+        ..Default::default()
+    })?;
+    body.push(&render(Form {
+        id: "step-up-action-form",
+        event,
+        body: render(step)?,
+        ..Default::default()
+    })?);
     let gate = StepUpGate::action(title, "Security check", body).map_err(|_| Error::Internal)?;
     Ok(render(gate)?.to_string())
 }

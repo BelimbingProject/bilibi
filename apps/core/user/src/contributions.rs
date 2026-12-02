@@ -177,6 +177,11 @@ inventory::submit! {
     })
 }
 inventory::submit! {
+    Contribution::new(ROUTES, "core/user.settings.two_factor.setup", Provenance { module: "core/user", source: file!(), line: line!() }, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method: Method::Get, path: crate::SETUP_PATH, service: "core/user.pages", operation: "setup_two_factor", access: Access::SignedIn, framed: true,
+    })
+}
+inventory::submit! {
     Contribution::new(ROUTES, "core/user.settings.two_factor.confirm", Provenance { module: "core/user", source: file!(), line: line!() }, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
         method: Method::Get, path: crate::CONFIRM_PATH, service: "core/user.pages", operation: "confirm_access", access: Access::SignedIn, framed: true,
     })

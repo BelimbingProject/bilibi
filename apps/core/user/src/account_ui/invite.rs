@@ -14,6 +14,7 @@ use bilibi_ui::{
 #[derive(Template)]
 #[template(path = "invitation_form.html")]
 struct Form {
+    invited: bool,
     name: Html,
     email: Html,
     roles: Html,
@@ -209,6 +210,7 @@ impl Invite {
             ..Header::default()
         })?;
         body.push(&render(&Form {
+            invited: self.invited,
             name,
             email,
             roles,

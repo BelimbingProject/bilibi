@@ -578,6 +578,11 @@ impl AgentAccess {
         })
     }
 
+    /// Fallback provider destination for an unenrolled `StepUp` control.
+    pub(crate) async fn step_up_prompt(&self, scope: &Scope, back: &str) -> String {
+        self.step_up.prompt(scope, back).await.unwrap_or_default()
+    }
+
     /// Confirms a pending `/ai/confirm/{id}` request after locking its
     /// connection and confirmation rows and verifying a fresh 2FA code. A
     /// permission raise is rechecked before it is applied.

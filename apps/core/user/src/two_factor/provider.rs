@@ -18,11 +18,28 @@ pub const METHOD: Method = Method::new("core.user.authenticator", "Authenticator
 
 /// Where the holder confirms and sets up: a customer's pages are the
 /// portal's, which a staff path would only send to the staff sign-in.
-fn pages(scope: &Scope) -> (&'static str, &'static str) {
+fn pages(scope: &Scope) -> (&'static str, &'static str, &'static str) {
     if scope.actor().kind() == AccountKind::Customer {
-        (super::PORTAL_CONFIRM_PATH, super::PORTAL_SETTINGS_PATH)
+        (
+            super::PORTAL_CONFIRM_PATH,
+            super::PORTAL_SETUP_PATH,
+            super::PORTAL_SETTINGS_PATH,
+        )
     } else {
-        (super::CONFIRM_PATH, super::SETTINGS_PATH)
+        (super::CONFIRM_PATH, super::SETUP_PATH, super::SETTINGS_PATH)
+    }
+}
+
+fn setup_page(scope: &Scope, back: &str) -> &'static str {
+    let portal = scope.actor().kind() == AccountKind::Customer;
+    let has_return = super::safe_return(back)
+        .filter(|path| !portal || super::portal_return_path(path).is_some())
+        .is_some();
+    let (_, gate_setup, settings) = pages(scope);
+    if has_return {
+        gate_setup
+    } else {
+        settings
     }
 }
 
@@ -95,7 +112,7 @@ impl Provider for Authenticator {
         })
     }
     fn setup<'a>(&'a self, scope: &'a Scope, back: &'a str) -> ProofFuture<'a, String> {
-        Box::pin(async move { Ok(selected(pages(scope).1, back)) })
+        Box::pin(async move { Ok(selected(setup_page(scope, back), back)) })
     }
     fn lifecycle<'a>(
         &'a self,

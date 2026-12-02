@@ -90,37 +90,51 @@ impl Ownership {
                 ..Default::default()
             })?);
         }
-        if methods.is_empty() {
-            body.push(&render(&Alert {
-                kind: StatusKind::Warning,
-                body: Html::text("Set up 2FA before transferring installation ownership."),
-                ..Default::default()
-            })?);
+        let enrolled = !methods.is_empty();
+        let impersonating = scope.impersonator().is_some();
+        let setup_href = if enrolled || impersonating {
+            String::new()
         } else {
-            let mut fields = render(
-                &bilibi_ui::Field::named("ownership_id")
-                    .kind(bilibi_ui::InputKind::Hidden)
-                    .value(id.to_string()),
-            )?;
-            fields.push(&render(&ProofInput::new(
-                "ownership-proof",
-                "proof",
-                methods,
-            ))?);
-            body.push(&render(&Form {
-                id: "ownership-proof-form",
-                event,
-                body: fields,
-                actions: render(&Button {
-                    id: "ownership-proof-submit",
-                    button_type: "submit",
-                    variant: ButtonVariant::Primary,
-                    body: Html::text(action),
-                    ..Default::default()
-                })?,
-                ..Default::default()
-            })?);
-        }
+            self.pages
+                .users
+                .step_up
+                .prompt(scope, "/settings/ownership")
+                .await
+                .unwrap_or_default()
+        };
+        let mut fields = render(
+            &bilibi_ui::Field::named("ownership_id")
+                .kind(bilibi_ui::InputKind::Hidden)
+                .value(id.to_string()),
+        )?;
+        let mut step = bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
+        step.reason = if event == "confirm_accept_ownership" {
+            "to accept installation ownership.".into()
+        } else {
+            "to transfer installation ownership.".into()
+        };
+        step.code = render(&ProofInput::new("ownership-proof", "proof", methods))?;
+        step.secondary_actions = render(&Button {
+            id: "ownership-proof-cancel",
+            button_type: "button",
+            event: "cancel_ownership_review",
+            body: Html::text("Cancel"),
+            ..Default::default()
+        })?;
+        step.actions = render(&Button {
+            id: "ownership-proof-submit",
+            button_type: "submit",
+            variant: ButtonVariant::Primary,
+            body: Html::text(action),
+            ..Default::default()
+        })?;
+        fields.push(&render(&step)?);
+        body.push(&render(&Form {
+            id: "ownership-proof-form",
+            event,
+            body: fields,
+            ..Default::default()
+        })?);
         Ok(LiveBody {
             html: render(
                 &StepUpGate::action("Installation ownership", "Security check", body)
@@ -233,13 +247,22 @@ impl Ownership {
         }
         match error {
             OwnershipError::Access(Error::Unauthorized) => return Err(Error::Unauthorized),
+            OwnershipError::Access(
+                error @ Error::StepUpRequired {
+                    reason: "not_enrolled",
+                    ..
+                },
+            ) => return Err(error),
             OwnershipError::Access(Error::StepUpRequired { reason, .. }) => {
-                self.proof_error = Some(match reason {
-                    "invalid_code" => "That 2FA code was not accepted.",
-                    "locked" => "Too many wrong codes. Wait, then use a fresh code.",
-                    "not_enrolled" => "Set up 2FA before transferring ownership.",
-                    _ => "Enter the current code from your 2FA method.",
-                }.into());
+                self.proof_error = Some(
+                    match reason {
+                        "invalid_code" => "That 2FA code was not accepted.",
+                        "locked" => "Too many wrong codes. Wait, then use a fresh code.",
+                        "impersonating" => "2FA is unavailable while viewing as someone else.",
+                        _ => "Enter the current code from your 2FA method.",
+                    }
+                    .into(),
+                );
             }
             OwnershipError::Expired => self.flash.error("That ownership offer expired. The installation owner did not change."),
             OwnershipError::Unavailable => self.flash.error("That ownership offer is no longer waiting. The installation owner did not change."),
@@ -314,6 +337,10 @@ impl LiveState<Scope, Error> for Ownership {
                         self.query.clear();
                     }
                     "change_ownership_target" => self.selected = None,
+                    "cancel_ownership_review" => {
+                        self.pending = None;
+                        self.proof_error = None;
+                    }
                     "request_offer_ownership" => {
                         let target = self.selected.as_ref().cloned().ok_or(Error::Invalid)?;
                         self.pending = Some(Pending::Offer(target.0, target.1));

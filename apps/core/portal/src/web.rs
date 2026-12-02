@@ -949,7 +949,12 @@ impl PortalPage {
             Some((_, _, name)) => {
                 self.pages
                     .users
-                    .two_factor_reset_dialog(scope, name, self.reset_error.as_deref())
+                    .two_factor_reset_dialog(
+                        scope,
+                        name,
+                        crate::STAFF_PATH,
+                        self.reset_error.as_deref(),
+                    )
                     .await?
             }
             None => Html::EMPTY,

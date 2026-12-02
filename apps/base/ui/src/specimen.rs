@@ -127,6 +127,8 @@ sections! {
 /// sample form (`sample[...]` fields) so one reference renders both.
 pub struct FormControls {
     pub proof: crate::ProofInput,
+    pub step_up_unenrolled: crate::StepUp,
+    pub step_up_impersonating: crate::StepUp,
     pub code: CodeInput,
     pub authenticator: CodeInput,
     pub optional_authenticator: CodeInput,
@@ -235,6 +237,8 @@ impl FormControls {
                     crate::ProofMethod::new("example.device", "Security device", 8, false),
                 ],
             ),
+            step_up_unenrolled: crate::StepUp::new(false, "#specimen-step-up"),
+            step_up_impersonating: crate::StepUp::new(false, "").impersonating(true),
             code: CodeInput::new("specimen_code", "specimen[code]", "Device code", 8)
                 .value("ABCD-EF23")
                 .group_size(4),

@@ -42,12 +42,16 @@ use tokio_postgres::GenericClient;
 
 /// The account's two-factor settings page (enrollment and management).
 pub const SETTINGS_PATH: &str = "/settings/two-factor";
+/// The compact enrollment card floated inside `StepUpGate`.
+pub const SETUP_PATH: &str = "/settings/two-factor/setup";
 /// The step-up prompt a browser is sent to (Base Step-up's web proof).
 pub const CONFIRM_PATH: &str = "/settings/two-factor/confirm";
 /// A customer's authenticator page on the portal. Core Portal mounts it; the
 /// path is named here because the provider sends a customer who owes a
 /// step-up and has no authenticator to it.
 pub const PORTAL_SETTINGS_PATH: &str = "/portal/account/two-factor";
+/// A customer's compact enrollment card on the portal, mounted by Core Portal.
+pub const PORTAL_SETUP_PATH: &str = "/portal/account/two-factor/setup";
 /// A customer's step-up prompt on the portal, mounted by Core Portal.
 pub const PORTAL_CONFIRM_PATH: &str = "/portal/account/two-factor/confirm";
 /// Why checking a code takes its connection detached.

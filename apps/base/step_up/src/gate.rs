@@ -820,10 +820,11 @@ impl StepUp {
     /// Where a browser that owes a step-up goes, coming back to `back`.
     pub async fn prompt(&self, scope: &Scope, back: &str) -> Result<String> {
         let scope = acting(scope);
-        // Core owns the neutral choice page. With one method preserve its
-        // existing destination; multiple methods never select by boot order.
-        if self.providers()?.len() == 1 {
-            let choice = self.methods(scope, back).await?.remove(0);
+        // Core owns the neutral choice page. With one available method preserve
+        // its existing destination; multiple methods never select by boot order.
+        let mut methods = self.methods(scope, back).await?;
+        if methods.len() == 1 {
+            let choice = methods.remove(0);
             return Ok(if choice.enrolled {
                 choice.prompt
             } else {

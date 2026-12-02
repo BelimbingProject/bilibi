@@ -887,7 +887,7 @@ impl Index {
                 confirm_event: "revoke",
                 cancel_event: "cancel_revoke",
             })?,
-            (_, _, Some((entry, _))) => self.pages.users.two_factor_reset_dialog(scope, &entry.name, self.reset_error.as_deref()).await?,
+            (_, _, Some((entry, _))) => self.pages.users.two_factor_reset_dialog(scope, &entry.name, crate::PATH, self.reset_error.as_deref()).await?,
             (None, None, None) => Html::EMPTY,
         };
         let rows = page.entries.len();

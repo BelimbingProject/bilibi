@@ -10,6 +10,7 @@
     and pass a typed model: {% call forms::input(field=email) %}{% endcall %}.
     Only these shared fragments use the safe filter. -#}
 {%- import "components.html" as ui -%}
+{%- import "feedback.html" as fb -%}
 
 {#- The aria-invalid and aria-describedby of a control. -#}
 {% macro aria(invalid, described_by) %}
@@ -264,7 +265,7 @@
 
 {#- Shared enrollment-first proof and submit actions. -#}
 {% macro step_up(step) %}
-{% if !step.body.is_empty() %}<fieldset{% if !step.enrolled %} disabled{% endif %}>{{ step.body|safe }}</fieldset>{% endif %}{% if step.enrolled %}{{ step.code|safe }}{% else %}<p class="mb-3 text-sm text-ink-muted"><a href="{{ step.setup_href() }}" class="text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/30">Set up 2FA</a> {{ step.reason }}</p>{% endif %}{% if !step.secondary_actions.is_empty() || (step.enrolled && !step.actions.is_empty()) %}<div class="flex flex-wrap justify-end gap-2">{{ step.secondary_actions|safe }}{% if step.enrolled %}{{ step.actions|safe }}{% endif %}</div>{% endif %}
+{% if !step.body.is_empty() %}<fieldset{% if !step.enrolled || step.impersonating %} disabled{% endif %}>{{ step.body|safe }}</fieldset>{% endif %}{% if step.impersonating %}{% call fb::alert(kind=bilibi_ui::StatusKind::Warning, class="mb-3") %}2FA is unavailable while viewing as someone else.{% endcall %}{% if !step.secondary_actions.is_empty() %}<div class="flex flex-wrap justify-end gap-2">{{ step.secondary_actions|safe }}</div>{% endif %}{% elif step.enrolled %}{{ step.code|safe }}{% if !step.secondary_actions.is_empty() || !step.actions.is_empty() %}<div class="flex flex-wrap justify-end gap-2">{{ step.secondary_actions|safe }}{{ step.actions|safe }}</div>{% endif %}{% else %}{% call fb::alert(kind=bilibi_ui::StatusKind::Info, class="mb-3") %}<p class="font-medium text-ink">2FA is required {{ step.reason }}</p><p class="mt-0.5 text-ink-muted">Set up an authenticator app now; you will stay on this page.</p>{% if step.secondary_actions.is_empty() %}<div class="mt-2">{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, href=step.fallback_href(), step_up_setup=true) %}{% call ui::icon(name="shield-check", class="size-4") %}{% endcall %}Set up 2FA{% endcall %}</div>{% endif %}{% endcall %}{% if !step.secondary_actions.is_empty() %}<div class="flex flex-wrap justify-end gap-2">{{ step.secondary_actions|safe }}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, href=step.fallback_href(), step_up_setup=true) %}{% call ui::icon(name="shield-check", class="size-4") %}{% endcall %}Set up 2FA{% endcall %}</div>{% endif %}{% endif %}
 {% endmacro %}
 
 {# Method-neutral code entry. #}

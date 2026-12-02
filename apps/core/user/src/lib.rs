@@ -60,7 +60,7 @@ pub use tenant_context::{
     AgentEntryRefusal, RotatedTenantSession, TenantChoice, TenantChoiceRefusal, TenantEntry,
     TenantSessionSwitch, TenantSwitchFuture,
 };
-pub use two_factor_ui::{PortalConfirm, PortalTwoFactor};
+pub use two_factor_ui::{PortalConfirm, PortalSetupPrompt, PortalTwoFactor};
 mod verification;
 mod web;
 mod wording;
@@ -97,8 +97,8 @@ pub use two_factor::{
     customer_reset_requests, portal_return_path, recovery_customer_account, safe_return,
     Enrollment, RequestOutcome as TwoFactorResetRequest, TwoFactorEmailError, TwoFactorEmailReset,
     TwoFactorError, TwoFactorStatus, CONFIRM_PATH, PORTAL_CONFIRM_PATH,
-    PORTAL_SETTINGS_PATH as PORTAL_TWO_FACTOR_PATH, RESET_OPERATION as RESET_TWO_FACTOR_OPERATION,
-    SETTINGS_PATH as TWO_FACTOR_PATH,
+    PORTAL_SETTINGS_PATH as PORTAL_TWO_FACTOR_PATH, PORTAL_SETUP_PATH,
+    RESET_OPERATION as RESET_TWO_FACTOR_OPERATION, SETTINGS_PATH as TWO_FACTOR_PATH, SETUP_PATH,
 };
 pub use verification::{Signer, Verification};
 

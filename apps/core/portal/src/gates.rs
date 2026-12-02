@@ -12,7 +12,7 @@
 //! Host credential/sign-out routes, 2FA setup/confirmation routes
 //! and the gate's exact route stay reachable without redirect loops. Earlier
 //! gates still run before a later gate's route so a customer cannot skip ahead.
-use crate::{ACCOUNT_PATH, CONFIRM_PATH, PORTAL_ACCOUNT, TWO_FACTOR_PATH};
+use crate::{ACCOUNT_PATH, CONFIRM_PATH, PORTAL_ACCOUNT, SETUP_PATH, TWO_FACTOR_PATH};
 use bilibi_database::{Db, Result as DbResult};
 use bilibi_module_registry::{
     contributions::{Access, Method, Route, PORTAL_HOST, ROUTES},
@@ -64,7 +64,7 @@ pub struct RegisteredPortalGate {
 
 /// Returns `true` for the host's reserved paths and Core Portal's 2FA pages.
 fn is_exempt_portal_path(request_path: &str) -> bool {
-    matches!(request_path, TWO_FACTOR_PATH | CONFIRM_PATH)
+    matches!(request_path, TWO_FACTOR_PATH | SETUP_PATH | CONFIRM_PATH)
         || request_path
             .strip_prefix("/portal/")
             .and_then(|rest| rest.split('/').next())

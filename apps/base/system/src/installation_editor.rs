@@ -167,6 +167,7 @@ impl Editor {
                 &self.pages.instances.step_up,
                 scope,
                 "Installation policy",
+                "/system/installation",
                 "save_installation_mode",
                 self.flash.as_deref(),
             )
@@ -185,7 +186,19 @@ impl Editor {
                 ]),
         )?;
         let enrolled = self.pages.instances.step_up.enrolled(scope).await?;
-        let mut protected = bilibi_ui::StepUp::new(enrolled, "/system/installation");
+        let impersonating = scope.impersonator().is_some();
+        let setup_href = if enrolled || impersonating {
+            String::new()
+        } else {
+            self.pages
+                .instances
+                .step_up
+                .prompt(scope, "/system/installation")
+                .await
+                .unwrap_or_default()
+        };
+        let mut protected =
+            bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
         protected.body = field;
         protected.reason = "to change which Extension code this installation admits.".into();
         let mut body = render(protected)?;
@@ -212,7 +225,7 @@ impl Editor {
                 id: "installation-save",
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
-                disabled: !enrolled,
+                disabled: !enrolled || impersonating,
                 body: Html::text("Save installation mode"),
                 ..Default::default()
             })?,
@@ -291,8 +304,11 @@ impl LiveState<Scope, Error> for Editor {
                                     self.flash = Some("The 2FA code was refused.".into());
                                 }
                             }
-                            Err(Error::StepUpRequired { reason: "not_enrolled", .. }) => {
-                                self.flash = Some("Set up 2FA to change the installation mode.".into());
+                            Err(error @ Error::StepUpRequired { reason: "not_enrolled", .. }) => {
+                                return Err(error);
+                            }
+                            Err(Error::StepUpRequired { reason: "impersonating", .. }) => {
+                                self.flash = Some("2FA is unavailable while viewing as someone else.".into());
                             }
                             Err(Error::Invalid) if mode == InstallationMode::Shared && !self.pages.instances.composition.customer_extensions().is_empty() => self.flash = Some("Shared service was refused because customer code is still composed. Build and install a code-free release first.".into()),
                             Err(Error::Forbidden) => self.flash = Some("Only the installation owner can change this setting.".into()),
