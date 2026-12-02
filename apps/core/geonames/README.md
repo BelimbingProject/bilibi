@@ -59,11 +59,7 @@ into the compatible table, so `lookup_postcode` and `search_postcodes` keep
 working unchanged, and `page_postcodes` reports each row's `provenance`
 (`Geonames` or `Operator`) and opaque `revision`.
 
-- `Geonames::create_postcode(scope, draft)` and
-  `update_postcode(scope, id, revision, draft)` take the sealed scope and check
-  `admin.geonames.update` at the moment of the call. Use them, not SQL into
-  either table: they are the only path that keeps the sidecar, the compatible
-  row and the audit trail together.
+- Make postcode corrections through `Geonames::create_postcode`, `Geonames::update_postcode` or the [shared correction operations](#corrections-through-ai-connect). All use the same owner code to check `admin.geonames.update` and keep the sidecar, the compatible row and the audit trail together.
 - `PostcodeDraft` is a partial form (`from_params` takes the present keys): a
   `None` field is left as it is, so an inline place-name correction sends only
   `place_name`; an empty string clears an optional field. Refusals come back
@@ -72,13 +68,14 @@ working unchanged, and `page_postcodes` reports each row's `provenance`
   character(s)`, `must be less than or equal to 90`, …). The country and Admin1 must exist; `admin1_code` takes GeoNames'
   raw value (`14`) or the full identity (`MY.14`) and is stored raw, with
   `admin_name1`/`admin_code1` filled from the Admin1 table. Deliberate
-  difference: an Admin1 is resolved only when the draft names it
+  difference: an Admin1 is resolved only when the draft changes it
   or moves the record to another country, so a place-name correction of an
   upstream row whose admin code is not an Admin1 identity (GeoNames publishes
   such rows) is not refused and keeps that row's admin facts.
 - `update_postcode` needs the `revision` the index returned; a stale one is
   `Stale` and changes nothing. The first correction of an upstream row
-  snapshots it; later corrections bump the lock version.
+  snapshots it; later corrections bump the lock version. Saving unchanged
+  values leaves the row and its history intact.
 - During a country refresh, overrides are selected by both original and
   desired country and locked. An upstream row that still matches its snapshot
   exactly is replaced in place; one that changed stays visible beside the
@@ -90,14 +87,10 @@ working unchanged, and `page_postcodes` reports each row's `provenance`
 
 ## Lookups are bounded
 
-- Page queries (`page_countries`, `page_admin1`, `page_postcodes`) take an
-  untrusted `IndexQuery`: page sizes clamp to 25/50/100/300, search text to 255
-  characters with `LIKE` metacharacters literal, sort keys resolve through closed
-  enums to static SQL, and a malformed country filter matches nothing.
+- Page queries (`page_countries`, `page_admin1`, `page_postcodes`) take an untrusted `IndexQuery`. Page sizes clamp to 25/50/100/300, and search text clamps to 255 characters with `LIKE` metacharacters treated literally. The searchable indexes reject NUL in search text. Sort keys resolve through closed enums to static SQL. A malformed country filter matches nothing.
 - Lists are capped (`MAX_LIST`); form lookups are capped too (postcode prefix
   10, city names 15, exact postcode places 100).
-- Lookups are ungated global reads. Capability checks belong to the screens
-  that call them (`admin.geonames.list` for the indexes).
+- Lookups are ungated global reads. The index pages and the AI Connect index operation each require `admin.geonames.list`.
 - Callers holding a client can use `country_summary` or the `_on` variants of
   `get_admin1`, `admin1_options`, `search_postcodes`, `search_city_names` and
   `lookup_postcode` on that client.
@@ -125,35 +118,21 @@ reset without a Grid catalog). The route gate is `admin.geonames.list`;
 and every write asks for it again inside the API it calls. A refusal is a
 flash, never a page-clearing error.
 
-- **Countries**: ISO, name (inline edit → `update_country_name`), capital,
-  phone, currency, population and updated date. Update (operators) runs
-  `ReferenceImport::import_as` for the countries dataset in the background and
-  reports what it did: a fresh or confirmed-current download counts as an
-  update, a fallback to the cached file is a warning that says how old that
-  data is, and a failed download or import says the data was not changed.
-- **Admin1 Divisions**: country filter (only countries with divisions), code,
-  name (inline edit → `update_admin1_name`), alt name, updated date. Update
-  (operators; Belimbing's Admin1 `update`) runs the same
-  background import for the Admin1 dataset: GeoNames' whole
-  `admin1CodesASCII.txt`, every country's divisions, with the same report.
-- **Postcodes**: the per-country totals card with its own sort, the index
-  with a `Local` badge on operator rows, an inline place-name correction
-  that carries the row's revision in the fact's id (`{id}|{revision}`), the
-  Edit action per row and the New/Edit Postcode dialog. The dialog validates
-  as values change (`check_postcode`), lists the chosen country's divisions
-  as `Name (CC.code)`, and saves through `create_postcode`/`update_postcode`:
-  refusals land beside their fields, a stale revision or vanished row closes
-  the dialog with a flash and reloads the list. Import and Update
-  (operators; Belimbing `Postcodes\Index::{import, update}`): Import opens the country picker (search, a checkbox grid with
-  ISO codes, already-imported countries marked), and pressed again runs the
-  ticked countries' postcodes through `ReferenceImport::import_as`, one
-  country at a time in the background (`src/web/update.rs` `Run`), so the
-  page shows which country is running and the rows so far; Update runs
-  every imported country again. The finished run is one flash that names
-  what was imported, what was imported from the local download because the
-  download failed (Import) or kept its existing data (Update), and what was
-  not imported and why. A result lands on the page
-  that started the run; leaving it loses the message, not the import.
+- **Countries**: ISO, editable name, capital, phone, currency, population and updated date. Update (operators) runs `ReferenceImport::import_as` for the countries dataset in the background and reports what it did: a fresh or confirmed-current download counts as an update, a fallback to the cached file is a warning that says how old that data is, and a failed download or import says the data was not changed.
+- **Admin1 Divisions**: country filter (only countries with divisions), code, editable name, alt name, updated date. Update (operators; Belimbing's Admin1 `update`) runs the same background import for the Admin1 dataset: GeoNames' whole `admin1CodesASCII.txt`, every country's divisions, with the same report.
+- **Postcodes**: the per-country totals card with its own sort, the index with a `Local` badge on operator rows, an inline place-name correction that carries the row's revision in the fact's id (`{id}|{revision}`), the Edit action per row and the New/Edit Postcode dialog. The dialog focuses Postcode when it opens, validates as values change and lists the chosen country's divisions by name and code. Use the clear button to remove a saved division. Field errors appear beside their fields. A stale revision or vanished row closes the dialog with a message and reloads the list. Import and Update (operators; Belimbing `Postcodes\Index::{import, update}`): Import opens the country picker (search, a checkbox grid with ISO codes, already-imported countries marked), and pressed again runs the ticked countries' postcodes through `ReferenceImport::import_as`, one country at a time in the background (`src/web/update.rs` `Run`), so the page shows which country is running and the rows so far; Update runs every imported country again. The finished run is one flash that names what was imported, what was imported from the local download because the download failed (Import) or kept its existing data (Update), and what was not imported and why. A result lands on the page that started the run; leaving it loses the message, not the import.
+
+### Corrections through AI Connect
+
+Use `core.geonames.index` to find the record. Propose the correction and show the review before committing. Both the browser and AI Connect use the operations below. The contracts check `admin.geonames.list` and the platform permission `admin.geonames.update` during preview and again before writing. Starting a background import or refresh remains a browser action.
+
+- `core.geonames.country.rename` and `core.geonames.admin1.rename` require the current name you read and a different, single-line replacement. A stale current name stops the rename.
+- `core.geonames.postcode.create` adds a local postcode. Omit accuracy to use the default, or send an empty string for unknown accuracy.
+- `core.geonames.postcode.update` uses the revision from the index. Send only the fields you want to change. Use an empty string to clear the division, latitude, longitude or accuracy.
+
+When assigning a division to a postcode, send its code as `admin1_code` and its exact name from the index as `expected_admin1_name`. If the name changes before approval, check it again and show a new review. Saving a postcode in another country clears the old division unless you supply one for the new country.
+
+Run `scripts/run-walkthroughs.sh geonames-parity` to check browser and AI Connect results, postcode history, stale inputs and permission refusals in a disposable database.
 
 Name updates write the reference tables outside mutation capture, like the
 import, as the reference tables are excluded from audit; postcode corrections

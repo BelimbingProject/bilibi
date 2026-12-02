@@ -8,6 +8,7 @@ mod importer;
 mod lookup;
 mod model;
 mod names;
+mod operations;
 mod query;
 mod reference_data;
 mod web;
@@ -48,16 +49,18 @@ pub const MIGRATION_OVERRIDES: (&str, &str) = (
 inventory::submit! {
     Module {
         id: "core/geonames", layer: Layer::Core,
-        dependencies: &["base/module_registry", "base/database", "base/authz", "base/grid", "base/integration", "base/tenancy", "base/ui", "base/menu", "base/datetime", "base/locale"],
+        dependencies: &["base/module_registry", "base/agent_api", "base/database", "base/authz", "base/grid", "base/integration", "base/tenancy", "base/ui", "base/menu", "base/datetime", "base/locale"],
         migrations: &[MIGRATION, MIGRATION_OVERRIDES, (
             "core-geonames-003-countries-admin1",
             include_str!("../migrations/003-countries-admin1.sql"),
         )],
         services: &[
             Service { id: SERVICE, factory: |services| {
-                Ok(Arc::new(Geonames::new(
+                let geonames = Arc::new(Geonames::new(
                     services.get::<MutationBoundary>("base/database.mutations")?,
-                )))
+                ));
+                operations::bind(geonames.clone())?;
+                Ok(geonames)
             } },
             Service { id: IMPORT_SERVICE, factory: |services| {
                 Ok(Arc::new(ReferenceImport::new(
@@ -67,6 +70,7 @@ inventory::submit! {
             Service { id: PAGES_SERVICE, factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
                     geonames: services.get(SERVICE)?,
+                    contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     importer: services.get(IMPORT_SERVICE)?,
                     background: services.get(bilibi_database::BACKGROUND)?,
                     display: services.get("base/datetime.display")?,
@@ -77,12 +81,17 @@ inventory::submit! {
     }
 }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
+// The background import events remain temporary pending ADR 01 parity.
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/geonames.pages", bilibi_module_registry::Provenance { module: "core/geonames", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/geonames.pages",
-    contracts: &[],
+    contracts: &[
+        ("save-country-name", operations::COUNTRY),
+        ("save-admin1-name", operations::ADMIN1),
+        ("save-postcode", operations::POSTCODE_NEW),
+        ("save-postcode", operations::POSTCODE_EDIT),
+        ("save-postcode-place", operations::POSTCODE_EDIT),
+    ],
     pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["save-country-name", "save-admin1-name", "import-postcodes", "save-postcode", "save-postcode-place", "update-countries", "update-admin1", "update-postcodes"],
-        reason: "ADR 01 follow-up: Geographic reference data corrections and imports.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+        events: &["import-postcodes", "update-countries", "update-admin1", "update-postcodes"],
+        reason: "ADR 01 follow-up: Geographic reference data imports.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

@@ -124,7 +124,7 @@ legend { font-size:11px; color:var(--ink-muted); }
 <main><div class="row"><div class="grow"><h1 id="title">Review entries</h1><p class="muted" id="subtitle">Edit any value; each change is checked automatically. Approve saves exactly what was checked.</p></div><button id="fullscreen" hidden>Expand grid</button></div>
 <div id="status" class="status" role="status" aria-live="polite">Connecting to Bilibi…</div>
 <div id="editor" class="card"></div>
-<div class="row" id="row-actions"><button id="add">+ Add entry</button><span class="muted" id="paste-hint">Paste spreadsheet cells into a field. Empty pasted cells are omitted. Tab moves between cells; Alt + arrows moves across rows and columns.</span></div>
+<div class="row" id="row-actions"><button id="add">+ Add entry</button><span class="muted" id="paste-hint">Paste spreadsheet cells into a field. Blank cells can clear values in some columns. Other blank cells are skipped. Check the preview before approving. Use Tab to move between cells and Alt + arrows to move across rows and columns.</span></div>
 <section id="reviews" class="card preview" aria-label="Review of changes" hidden></section>
 <div id="stepup" class="card preview" hidden></div>
 <div id="actions" class="row"><button id="approve" class="primary" aria-disabled="true" aria-describedby="approve-reason">Approve</button><span id="approve-reason" aria-live="polite" data-tone="blocked">Connecting to Bilibi…</span><button id="update" hidden>Check again</button><button id="stop" hidden>Stop</button><button id="cancel" class="danger">Cancel</button><span id="progress-label" class="muted" aria-live="polite"></span></div>
@@ -145,7 +145,7 @@ function fields(schema) {
 const internalFields=new Set(['id','version','address_version','create_anyway','priority','source','verification_status','candidate_ids','affiliation_id','attachment_id','kinds','source_ref','parser_version','parse_confidence']);
 const hasValue=value=>value!==undefined&&value!==null&&value!==''&&(!Array.isArray(value)||value.length>0)&&(typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>0);
 function shownFields(schema,value={},row,path=[]) {
-  return fields(schema).filter(([key])=>{
+  return fields(schema).filter(([key,child])=>{
     if(!path.length&&!choiceAvailable(schema,value,key))return false;
     const childPath=[...path,key],error=row.fields[childPath.join('.')];
     if(error?.length)return true;
@@ -154,7 +154,8 @@ function shownFields(schema,value={},row,path=[]) {
     if(internalFields.has(key))return false;
     // A labelled choice (such as Private or Shared) is always shown, so its effect is explicit.
     if(!path.length&&schema.properties[key]['x-bilibi-boolean-labels'])return true;
-    return schema.required?.includes(key)||key==='code'||hasValue(value?.[key])||edited(row,childPath);
+    return schema.required?.includes(key)||key==='code'||hasValue(value?.[key])||
+      (value?.[key]===''&&child['x-bilibi-review-preserve-empty'])||edited(row,childPath);
   });
 }
 function previewFor(row) {
@@ -425,7 +426,7 @@ function plannedInput(row) {
       const optional=!required.includes(key);
       if(!choiceAvailable(schema,value,key))delete value[key];
       else if(optional&&(restricted(value[key])||row.restricted?.has(childPath.join('.'))))delete value[key];
-      else if(value[key]===''&&optional&&(!clearableString(child)||!edited(row,childPath)))delete value[key];
+      else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||!edited(row,childPath)))delete value[key];
       else prune(child,value[key],childPath);
     }
   }
@@ -452,16 +453,6 @@ function outcomeOperations(rows) {
     scrubWriteOnly(schemaFor(row),operation.input);
     return operation;
   });
-}
-function clearedFields(row) {
-  const names=[];
-  function collect(schema,value,path) {
-    if(value===''&&clearableString(schema)&&edited(row,path)) {names.push(schema.title||label(String(path.at(-1))));return;}
-    if(!schema||value===null||typeof value!=='object')return;
-    if(schema.type==='array') {if(Array.isArray(value))value.forEach((item,index)=>collect(schema.items,item,[...path,index]));return;}
-    for(const [key,child]of Object.entries(schema.properties||{}))if(Object.hasOwn(value,key))collect(child,value[key],[...path,key]);
-  }
-  collect(schemaFor(row),row.input,[]);return names;
 }
 // The value the owner's latest check reports for a field the draft leaves to its default.
 function findField(value,key,depth=0) {
@@ -747,7 +738,7 @@ function paste(event,startRow,startCol) {
         const [key,schema]=state.fields[startCol+c];
         if(verbatimField(state.data.operation.input,key))return [];
         let parsed=value;
-        if(value==='')parsed=undefined;
+        if(value==='')parsed=schema['x-bilibi-review-preserve-empty']?'':undefined;
         else if(['integer','number'].includes(schema.type)&&Number.isFinite(Number(value)))parsed=Number(value);
         else if(schema.type==='boolean')parsed=/^(true|yes|1)$/i.test(value)?true:/^(false|no|0)$/i.test(value)?false:value;
         return [[key,parsed]];

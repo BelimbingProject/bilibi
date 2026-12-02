@@ -116,10 +116,9 @@ impl Geonames {
         country_summary(&**db.get().await?, &iso).await
     }
 
-    /// A bounded, searchable, sortable page of the Countries index. Invalid
-    /// query values normalise to the defaults.
+    /// A bounded, searchable, sortable page of the Countries index.
     pub async fn page_countries(&self, db: &Db, query: &IndexQuery) -> Result<Page<CountryIndex>> {
-        let n = Normal::<CountrySort>::of(query);
+        let n = Normal::<CountrySort>::of(query)?;
         let pattern = n.search.as_deref().map(contains_pattern);
         let filter = "($1::text IS NULL OR c.country ILIKE $1 OR c.iso ILIKE $1)";
         let client = db.get().await?;
@@ -149,7 +148,7 @@ impl Geonames {
     /// A page of the Admin1 index. `country_iso` filters to one country; a
     /// malformed value matches nothing rather than widening the query.
     pub async fn page_admin1(&self, db: &Db, query: &IndexQuery) -> Result<Page<Admin1Index>> {
-        let n = Normal::<Admin1Sort>::of(query);
+        let n = Normal::<Admin1Sort>::of(query)?;
         let pattern = n.search.as_deref().map(contains_pattern);
         let (filter_iso, impossible) = match query.country_iso.as_deref().map(str::trim) {
             None | Some("") => (None, false),
@@ -289,7 +288,7 @@ impl Geonames {
     /// A page of the Postcodes index (search over code, place, ISO and
     /// country), each row with its provenance and revision.
     pub async fn page_postcodes(&self, db: &Db, query: &IndexQuery) -> Result<Page<PostcodeIndex>> {
-        let n = Normal::<PostcodeSort>::of(query);
+        let n = Normal::<PostcodeSort>::of(query)?;
         let pattern = n.search.as_deref().map(contains_pattern);
         let from = format!(
             "{} WHERE ($1::text IS NULL OR p.postcode ILIKE $1 OR p.place_name ILIKE $1 \
@@ -324,13 +323,18 @@ impl Geonames {
         db: &Db,
         query: &IndexQuery,
     ) -> Result<Vec<PostcodeCountrySummary>> {
-        let n = Normal::<SummarySort>::of(query);
+        let sort = SummarySort::resolve(query.sort_by.as_deref());
+        let dir = query
+            .sort_dir
+            .as_deref()
+            .and_then(Dir::parse)
+            .unwrap_or_else(|| sort.initial());
         let sql = format!(
             "SELECT p.country_iso, COALESCE(c.country, p.country_iso) AS country_name, count(*) AS record_count \
              FROM geonames_postcodes p LEFT JOIN geonames_countries c ON c.iso = p.country_iso \
              GROUP BY p.country_iso, c.country ORDER BY {} {}, p.country_iso ASC LIMIT {MAX_LIST}",
-            n.sort.sql(),
-            n.dir.sql()
+            sort.sql(),
+            dir.sql()
         );
         let rows = db.get().await?.query(&sql, &[]).await?;
         Ok(rows

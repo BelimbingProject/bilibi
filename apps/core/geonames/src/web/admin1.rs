@@ -4,7 +4,7 @@
 //! (Belimbing `Geonames\Livewire\Admin1\Index::update`),
 //! which refreshes the Admin1 dataset from GeoNames in the background.
 use super::{update::Update, *};
-use crate::{Admin1Index, Dataset, NameWriteError};
+use crate::{Admin1Index, Dataset};
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, Subscription},
@@ -149,9 +149,11 @@ impl Admin1 {
 
     async fn save_name(
         &mut self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
+        credential: &str,
         id: Option<&str>,
+        expected_name: &str,
         value: &str,
     ) -> Result<()> {
         let Some(id) = params::positive_id(id) else {
@@ -161,8 +163,14 @@ impl Admin1 {
         let field = format!("admin1-{id}-name");
         match self
             .pages
-            .geonames
-            .update_admin1_name(db, scope, id, value)
+            .submit::<Admin1Index>(
+                db,
+                scope,
+                credential,
+                "save-admin1-name",
+                crate::operations::ADMIN1,
+                serde_json::json!({"id": id, "expected_name": expected_name, "name": value}),
+            )
             .await
         {
             Ok(updated) => {
@@ -176,22 +184,21 @@ impl Admin1 {
                 self.statuses.put(field, CommitStatus::Saved);
                 self.flash.clear();
             }
-            Err(NameWriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(NameWriteError::Access(Error::Forbidden)) => {
+            Err(ContractError::Backend(
+                error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+            )) => return Err(error),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.statuses.clear_saved();
                 if let Some(shown) = &mut self.shown {
                     shown.reader.can_update = false;
                 }
                 self.flash.put(StatusKind::Error, DENIED);
             }
-            Err(error @ (NameWriteError::Blank | NameWriteError::TooLong(_))) => {
+            Err(ContractError::InvalidInput(errors)) => {
+                let reasons: Vec<&str> = errors.values().flatten().map(String::as_str).collect();
                 self.statuses.put(
                     field,
-                    CommitStatus::refusal(
-                        "first-level division name",
-                        value,
-                        &[&error.to_string()],
-                    ),
+                    CommitStatus::refusal("first-level division name", value, &reasons),
                 );
                 self.flash.put(StatusKind::Error, NOT_SAVED);
             }
@@ -364,8 +371,16 @@ impl LiveState<Scope, Error> for Admin1 {
                             if get("field") != Some("name") || value.len() > 4096 {
                                 return Err(Error::Invalid);
                             }
-                            self.save_name(request.db, request.scope, get("id"), value)
-                                .await?;
+                            let expected_name = get("original").ok_or(Error::Invalid)?;
+                            self.save_name(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                get("id"),
+                                expected_name,
+                                value,
+                            )
+                            .await?;
                             requery = false;
                         }
                         Some("clear-flash") => {

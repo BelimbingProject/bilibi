@@ -1,6 +1,7 @@
 //! Bounded index queries. Caller text never becomes SQL: sort keys resolve
 //! through the closed enums below to static fragments, everything else is a
 //! bind parameter, and every list is capped.
+use bilibi_database::{Error, Result};
 use std::collections::HashMap;
 
 /// Allowed page sizes; a request rounds up to the next one, past the last it
@@ -9,6 +10,7 @@ pub const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 pub const MAX_PAGE: u64 = 1_000_000;
 /// Longest search text any index or lookup honours.
 pub const MAX_SEARCH: usize = 255;
+pub(crate) const INVALID_SEARCH: &str = "Search must not contain a NUL character.";
 /// Ceiling for the reference lists that are small by nature (countries, one
 /// country's divisions, per-country postcode totals).
 pub const MAX_LIST: i64 = 1_000;
@@ -130,9 +132,16 @@ pub(crate) struct Normal<S> {
 macro_rules! normalise {
     ($sort:ident) => {
         impl Normal<$sort> {
-            pub(crate) fn of(query: &IndexQuery) -> Self {
+            pub(crate) fn of(query: &IndexQuery) -> Result<Self> {
+                if query
+                    .search
+                    .as_deref()
+                    .is_some_and(|text| text.contains('\0'))
+                {
+                    return Err(Error::refused(INVALID_SEARCH));
+                }
                 let sort = $sort::resolve(query.sort_by.as_deref());
-                Normal {
+                Ok(Normal {
                     page: query
                         .page
                         .filter(|page| *page > 0)
@@ -146,7 +155,7 @@ macro_rules! normalise {
                         .as_deref()
                         .and_then(Dir::parse)
                         .unwrap_or_else(|| sort.initial()),
-                }
+                })
             }
         }
     };
@@ -154,7 +163,6 @@ macro_rules! normalise {
 normalise!(CountrySort);
 normalise!(Admin1Sort);
 normalise!(PostcodeSort);
-normalise!(SummarySort);
 
 pub(crate) fn page_size(requested: Option<u64>) -> u64 {
     let wanted = requested.filter(|size| *size > 0).unwrap_or(PAGE_SIZES[0]);
