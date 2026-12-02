@@ -11,6 +11,8 @@
 //! checks company reach, current field restrictions, version and values
 //! again at commit, then reports the new version for a `core.company.get`
 //! readback.
+//! `core.company.company.change_parent` is the reviewed parent picker write:
+//! the Company page and AI Connect share its version-fenced owner mutation.
 //! The facade masks every field the reader may not see, so such a field
 //! arrives as `{"restricted": true}`.
 use crate::{
@@ -716,6 +718,147 @@ impl WriteHandler for Update {
     }
 }
 
+struct Parent;
+impl WriteHandler for Parent {
+    fn owner(&self) -> &'static str {
+        "core/company"
+    }
+    fn requires_work_company(&self) -> bool {
+        false
+    }
+    fn uses_selected_work_company(&self) -> bool {
+        true
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let edit = parse_parent(input)?;
+            let current_version = authorize_update_target(client, scope, edit.id).await?;
+            if current_version != edit.version {
+                return Err(bilibi_database::Error::Conflict.into());
+            }
+            let sql = client.sql_client().await?;
+            let row = sql
+                .query_one(
+                    "SELECT name,parent_id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+                    &[&scope.tenant(), &edit.id],
+                )
+                .await
+                .map_err(bilibi_database::Error::from)?;
+            let before: Option<i64> = row.get(1);
+            let parent = edit.value.parse::<i64>().ok();
+            let parent_name = if let Some(parent) = parent {
+                organisation::authorize_target(sql, scope, parent, UPDATE).await?;
+                organisation::require_writable(sql, scope, parent, false)
+                    .await
+                    .map_err(parent_error)?;
+                let errors =
+                    crate::hierarchy::check_parent(sql, scope, Some(edit.id), Some(parent)).await?;
+                if !errors.is_empty() {
+                    return Err(invalid(errors));
+                }
+                reserve_writable_company(client, parent, "parent_id")?;
+                Some(
+                    sql.query_one(
+                        "SELECT name FROM companies WHERE tenant_id=$1 AND id=$2",
+                        &[&scope.tenant(), &parent],
+                    )
+                    .await
+                    .map_err(bilibi_database::Error::from)?
+                    .get::<_, String>(0),
+                )
+            } else {
+                None
+            };
+            reserve_writable_company(client, edit.id, "company_id")?;
+            Ok(json!({
+                "summary": "Change parent company",
+                "company_id": edit.id,
+                "company": row.get::<_, String>(0),
+                "changes": [{"field":"parent_id","from":before,"to":parent}],
+                "parent": parent_name,
+            })
+            .into())
+        })
+    }
+    fn lock_before_plan<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async move { Ok(crate::hierarchy::lock(tx, scope).await?) })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let edit = parse_parent(input)?;
+            let version = crate::page_data::save_parent_in(tx, scope, &edit)
+                .await
+                .map_err(parent_error)?;
+            Ok(json!({
+                "company_id": edit.id,
+                "parent_id": edit.value.parse::<i64>().ok(),
+                "version": version,
+                "path": format!("/companies/{}", edit.id),
+            })
+            .into())
+        })
+    }
+}
+
+fn parse_parent(input: &Value) -> bilibi_agent_api::Result<crate::Edit> {
+    let id = input["company_id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| invalid(vec![FieldError::new("company_id", "must be a positive ID")]))?;
+    let version = input["version"]
+        .as_i64()
+        .filter(|version| *version > 0)
+        .ok_or_else(|| invalid(vec![FieldError::new("version", "must be positive")]))?;
+    let parent = match input.get("parent_id") {
+        Some(Value::Null) => None,
+        Some(value) => Some(value.as_i64().filter(|id| *id > 0).ok_or_else(|| {
+            invalid(vec![FieldError::new(
+                "parent_id",
+                "must be a positive Company ID or null",
+            )])
+        })?),
+        None => {
+            return Err(invalid(vec![FieldError::new(
+                "parent_id",
+                "is required; use null to remove the parent",
+            )]))
+        }
+    };
+    Ok(crate::Edit {
+        id,
+        field: "parent_id".into(),
+        value: parent.map(|id| id.to_string()).unwrap_or_default(),
+        version,
+    })
+}
+
+fn parent_error(error: crate::WriteError) -> bilibi_agent_api::Error {
+    match error {
+        crate::WriteError::Invalid(errors) => invalid(errors),
+        crate::WriteError::NotFound => bilibi_agent_api::Error::NotFound,
+        crate::WriteError::Archived | crate::WriteError::InUse => {
+            bilibi_agent_api::Error::Forbidden
+        }
+        crate::WriteError::Stale => bilibi_database::Error::Conflict.into(),
+        crate::WriteError::Access(error) => error.into(),
+    }
+}
+
 struct Lifecycle;
 impl WriteHandler for Lifecycle {
     fn owner(&self) -> &'static str {
@@ -1127,6 +1270,18 @@ fn lifecycle_schema() -> Value {
     }})
 }
 
+fn parent_schema() -> Value {
+    json!({"type":"object","required":["company_id","version","parent_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "version":{"type":"integer","minimum":1,"description":"The current Company version from core.company.get."},
+        "parent_id":{"type":"integer","nullable":true,"minimum":1,"description":"The new parent Company ID, or null to remove the parent.","x-bilibi-reference":"company"}
+    }})
+}
+
+fn parent_output() -> Value {
+    json!({"type":"object","description":"The Company ID, its new parent ID and version, and its record URL."})
+}
+
 fn lifecycle_output() -> Value {
     json!({"type":"object","description":"The company ID, its new status and version, and its record URL."})
 }
@@ -1162,6 +1317,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/company.agent", Proven
         Operation { key: "core.company.hierarchy", title: "Read a company hierarchy", summary: "Read a bounded parent chain and subsidiary tree.", keywords: &["parent", "subsidiary", "tree"], capability: VIEW, input: get_schema, output: hierarchy_output, handler: Handler::Read(&Lookup::Hierarchy), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.create", title: "Create a company", summary: "Create an organisation in your tenant after searching for an existing company.", keywords: &["add", "organisation", "business"], capability: CREATE, input: create_schema, output: create_output, handler: Handler::SafeWrite(&Create), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.update", title: "Update a Company's fields", summary: "Review and update the current Company's own facts (legal name, registration number, tax id, email, phone, website and the rest), its contributed fields and custom fields, or another Company's with tenant-wide administration reach.", keywords: &["edit", "update", "legal name", "registration", "tax", "email", "phone", "website", "segment", "choice"], capability: UPDATE, input: update_schema, output: update_output, handler: Handler::SafeWrite(&Update), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.company.company.change_parent", title: "Change a company's parent", summary: "Set or remove a company's parent after checking reach, hierarchy depth and cycles.", keywords: &["parent", "subsidiary", "hierarchy", "remove"], capability: UPDATE, input: parent_schema, output: parent_output, handler: Handler::SafeWrite(&Parent), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.company.change_status", title: "Change a company's status", summary: "Activate, reactivate, suspend or permanently archive a company using an allowed move from its current status.", keywords: &["status", "activate", "reactivate", "suspend", "archive"], capability: UPDATE, input: lifecycle_schema, output: lifecycle_output, handler: Handler::SafeWrite(&Lifecycle), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.list", title: "List companies", summary: "Find companies of your tenant by words of their name, code or legal name, one page at a time, with the fields you may see.", keywords: &["find", "search", "browse", "organisation", "business", "firm"], capability: LIST, input: list_schema, output: list_output, handler: Handler::Read(&List), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.get", title: "Read a company", summary: "One company of your tenant by id, with the fields you may see.", keywords: &["show", "detail", "organisation", "business", "firm"], capability: VIEW, input: get_schema, output: get_output, handler: Handler::Read(&Get), channels: Channels::Every, step_up: &[] },
