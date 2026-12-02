@@ -28,7 +28,33 @@ use bilibi_database::{Db, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::{Channel, OrganisationDirectory, Scope};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
+
+struct ImportUndoServices {
+    bulk: Arc<bilibi_bulk_data::BulkData>,
+    records: Arc<bilibi_records::Records>,
+}
+static IMPORT_UNDO_SERVICES: OnceLock<ImportUndoServices> = OnceLock::new();
+pub(crate) fn bind_import_undo(
+    bulk: Arc<bilibi_bulk_data::BulkData>,
+    records: Arc<bilibi_records::Records>,
+) -> bilibi_module_registry::Result<()> {
+    IMPORT_UNDO_SERVICES
+        .set(ImportUndoServices { bulk, records })
+        .map_err(|_| {
+            bilibi_module_registry::RegistryError::Service(
+                "duplicate company import undo binding".into(),
+            )
+        })
+}
+fn import_undo_services() -> bilibi_agent_api::Result<&'static ImportUndoServices> {
+    IMPORT_UNDO_SERVICES
+        .get()
+        .ok_or_else(|| bilibi_database::Error::Internal.into())
+}
 
 fn invalid(errors: Vec<FieldError>) -> bilibi_agent_api::Error {
     let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1155,12 +1181,119 @@ fn reachable_output() -> Value {
 fn create_output() -> Value {
     json!({"type":"object","description":"Created company and its Bilibi URL."})
 }
+fn positive_id(input: &Value, key: &str) -> bilibi_agent_api::Result<i64> {
+    input[key].as_i64().filter(|v| *v > 0).ok_or_else(|| {
+        invalid(vec![FieldError::new(
+            match key {
+                "run_id" => "run_id",
+                "company_id" => "company_id",
+                _ => "version",
+            },
+            "must be a positive whole number",
+        )])
+    })
+}
+struct ImportUndo;
+impl WriteHandler for ImportUndo {
+    fn owner(&self) -> &'static str {
+        "core/company"
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let run = positive_id(input, "run_id")?;
+            let company_id = positive_id(input, "company_id")?;
+            let version = positive_id(input, "version")?;
+            let ImportUndoServices { bulk, records } = import_undo_services()?;
+            let old = if let Some(tx) = client.transaction() {
+                bulk.preview_undo(
+                    tx,
+                    scope,
+                    "core.company.create",
+                    run,
+                    &company_id.to_string(),
+                    version,
+                )
+                .await?;
+                organisation::preview_import_undo(records, tx, scope, company_id, version).await?
+            } else {
+                let pooled = client.sql_client().await?;
+                bulk.preview_undo(
+                    pooled,
+                    scope,
+                    "core.company.create",
+                    run,
+                    &company_id.to_string(),
+                    version,
+                )
+                .await?;
+                organisation::preview_import_undo(records, pooled, scope, company_id, version)
+                    .await?
+            };
+            Ok(json!({
+                "summary": format!("Remove the unchanged company {} created by this import", old.name),
+                "company_id": old.id,
+                "version": old.version,
+            })
+            .into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let run = positive_id(input, "run_id")?;
+            let company_id = positive_id(input, "company_id")?;
+            let version = positive_id(input, "version")?;
+            let ImportUndoServices { bulk, records } = import_undo_services()?;
+            bulk.claim_undo(
+                tx,
+                scope,
+                "core.company.create",
+                run,
+                &company_id.to_string(),
+                version,
+            )
+            .await?;
+            organisation::undo_import(records, tx, scope, company_id, version).await?;
+            Ok(Output::Data(
+                json!({"company_id": company_id, "removed": true}).into(),
+            ))
+        })
+    }
+}
+fn import_undo_schema() -> Value {
+    json!({"type":"object","required":["run_id","company_id","version"],"properties":{
+        "run_id":{"type":"integer","minimum":1},
+        "company_id":{"type":"integer","minimum":1},
+        "version":{"type":"integer","minimum":1}
+    }})
+}
+fn import_undo_output() -> Value {
+    json!({"type":"object","description":"The removed company id and removed=true."})
+}
+
+inventory::submit! { Contribution::new(bilibi_bulk_data::CUSTOM_IMPORTS, "core.company.create", Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_bulk_data::CustomImport {
+    record_type: "company", create_field: "custom", update_field: "custom",
+}) }
+
+inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_UNDO, "core.company.create", Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_bulk_data::ImportUndo {
+    delete: "core.company.import.undo", delete_id: "company_id", delete_version: "version", created_version: "/record/version",
+}) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/company.agent", Provenance { module: "core/company", source: file!(), line: line!() }, &Definitions {
     operations: &[
         Operation { key: "core.company.duplicates", title: "Find duplicate companies", summary: "Find scored candidates from company names, registration numbers, websites, email domains and phone numbers.", keywords: &["reuse", "match", "organisation"], capability: LIST, input: duplicates_schema, output: duplicates_output, handler: Handler::Read(&Lookup::Duplicates), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.hierarchy", title: "Read a company hierarchy", summary: "Read a bounded parent chain and subsidiary tree.", keywords: &["parent", "subsidiary", "tree"], capability: VIEW, input: get_schema, output: hierarchy_output, handler: Handler::Read(&Lookup::Hierarchy), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.create", title: "Create a company", summary: "Create an organisation in your tenant after searching for an existing company.", keywords: &["add", "organisation", "business"], capability: CREATE, input: create_schema, output: create_output, handler: Handler::SafeWrite(&Create), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.company.import.undo", title: "Remove an imported company", summary: "Remove an unchanged company created by an import that is currently being undone. Referenced or primary companies are left in place.", keywords: &["organisation", "import", "undo"], capability: CREATE, input: import_undo_schema, output: import_undo_output, handler: Handler::SafeWrite(&ImportUndo), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.update", title: "Update a Company's fields", summary: "Review and update the current Company's own facts (legal name, registration number, tax id, email, phone, website and the rest), its contributed fields and custom fields, or another Company's with tenant-wide administration reach.", keywords: &["edit", "update", "legal name", "registration", "tax", "email", "phone", "website", "segment", "choice"], capability: UPDATE, input: update_schema, output: update_output, handler: Handler::SafeWrite(&Update), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.company.change_status", title: "Change a company's status", summary: "Activate, reactivate, suspend or permanently archive a company using an allowed move from its current status.", keywords: &["status", "activate", "reactivate", "suspend", "archive"], capability: UPDATE, input: lifecycle_schema, output: lifecycle_output, handler: Handler::SafeWrite(&Lifecycle), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.list", title: "List companies", summary: "Find companies of your tenant by words of their name, code or legal name, one page at a time, with the fields you may see.", keywords: &["find", "search", "browse", "organisation", "business", "firm"], capability: LIST, input: list_schema, output: list_output, handler: Handler::Read(&List), channels: Channels::Every, step_up: &[] },

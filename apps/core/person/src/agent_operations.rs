@@ -217,6 +217,25 @@ enum Write {
     ImportUndo,
 }
 impl WriteHandler for Write {
+    fn validate_supplied_fields<'a>(
+        &'a self,
+        client: &'a dyn bilibi_tenancy::ReadClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if !matches!(self, Self::Create) {
+                return Err(Error::Invalid.into());
+            }
+            let (identity, code, custom) = create_input(input)?;
+            identity::validate_create_fields(client, scope, &identity, code.as_deref(), &custom)
+                .await
+                .map_err(invalid)?;
+            Ok(())
+        })
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         matches!(self, Self::Create).then_some(bilibi_agent_api::CreatedRecord {
             kind: "person",

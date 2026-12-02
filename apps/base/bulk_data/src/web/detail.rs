@@ -6,8 +6,8 @@
 //! it, and sent with the contract that starts a pass.
 use super::{banner, dismiss, render, status, view, when, Confirmation, Pages, INDEX};
 use crate::{
-    mapping::FieldErrors, FieldMap, Kind, Mapping, Outcome, Pass, Policy, Run, RunState, TypeInfo,
-    CREATE,
+    mapping::FieldErrors, FieldMap, Format, Kind, Mapping, Outcome, Pass, Policy, RowQuery, Run,
+    RunState, SampleRows, TypeInfo, CREATE,
 };
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::effective_capabilities;
@@ -19,9 +19,9 @@ use bilibi_ui::{
     list_state::{Filter, ListState, PageCounts, FILTERS_FORM},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, ActionLink, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
-    Card, ColumnType, ColumnsOutcome, Fact, Facts, FilterToolbar, FlexRow, FlexTable, Form, Header,
-    Html, InputKind, ListColumns, ListSpec, Pagination, RadioGroup, RowMode, SectionHeading,
-    StatusKind, TableEmpty, ToolbarControl,
+    Card, Cluster, ColumnType, ColumnsOutcome, Fact, Facts, FilterToolbar, FlexColumn, FlexRow,
+    FlexTable, Form, Header, Html, InputKind, ListColumns, ListSpec, Pagination, ProgressBar,
+    RadioGroup, RowMode, SectionHeading, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -32,6 +32,8 @@ use std::{
 const SERVICE: &str = super::PAGES;
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const FIXED: &str = "fixed";
+const MAX_DATA_COLUMNS: usize = 6;
+const SAMPLE_ROWS_LIMIT: usize = 5;
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -62,21 +64,130 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("import row list spec")
 });
 
-fn builtins() -> Vec<BuiltinColumn> {
+fn row_builtins(
+    data_cols: &[(String, String)],
+    show_key: bool,
+    show_undo: bool,
+) -> Vec<BuiltinColumn> {
     let mut row = BuiltinColumn::new("row", "Row");
     row.kind = ColumnType::Integer;
-    vec![
-        row,
-        BuiltinColumn::new("key", "Key"),
-        BuiltinColumn::new("outcome", "Result"),
-        BuiltinColumn::new("record", "Record"),
-        BuiltinColumn::new("undo", "Undo result"),
-        BuiltinColumn::new("message", "Why"),
-    ]
+    let mut columns = vec![row];
+    for (index, (_, label)) in data_cols.iter().enumerate() {
+        columns.push(BuiltinColumn::new(&format!("d_{index}"), label));
+    }
+    columns.push(BuiltinColumn::new("outcome", "Result"));
+    columns.push(BuiltinColumn::new("record", "Record"));
+    if show_key {
+        columns.push(BuiltinColumn::new("key", "Key"));
+    }
+    if show_undo {
+        columns.push(BuiltinColumn::new("undo", "Undo result"));
+    }
+    columns.push(BuiltinColumn::new("message", "Why"));
+    columns
+}
+
+fn field_label(name: &str) -> String {
+    let words = name.replace('_', " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => words,
+    }
+}
+
+fn choose_data_columns<'a>(
+    info: Option<&TypeInfo>,
+    rows: impl Iterator<Item = &'a serde_json::Map<String, Value>> + Clone,
+) -> Vec<(String, String)> {
+    let mut present = std::collections::BTreeSet::new();
+    for map in rows {
+        for (key, value) in map {
+            if !value.is_null() && !matches!(value, Value::String(s) if s.trim().is_empty()) {
+                present.insert(key.clone());
+            }
+        }
+    }
+    if present.is_empty() {
+        return Vec::new();
+    }
+    let mut chosen = Vec::new();
+    if let Some(info) = info {
+        for field in &info.fields {
+            if present.remove(&field.name) {
+                chosen.push((field.name.clone(), field.label.clone()));
+                if chosen.len() >= MAX_DATA_COLUMNS {
+                    return chosen;
+                }
+            }
+        }
+    }
+    for key in present {
+        let label = field_label(&key);
+        chosen.push((key, label));
+        if chosen.len() >= MAX_DATA_COLUMNS {
+            break;
+        }
+    }
+    chosen
+}
+
+fn cell_text(value: Option<&Value>, compact: bool) -> String {
+    let Some(value) = value else {
+        return "—".into();
+    };
+    let text = match value {
+        Value::Null => return "—".into(),
+        Value::Bool(true) => "Yes".into(),
+        Value::Bool(false) => "No".into(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return "—".into();
+            }
+            trimmed.to_owned()
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                return "—".into();
+            }
+            let flat: Vec<String> = items
+                .iter()
+                .take(3)
+                .filter_map(|item| match item {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    Value::Bool(b) => Some(if *b { "Yes" } else { "No" }.into()),
+                    _ => None,
+                })
+                .collect();
+            if flat.len() == items.len().min(3) {
+                let mut joined = flat.join(", ");
+                if items.len() > 3 {
+                    joined.push_str(&format!(" (+{})", items.len() - 3));
+                }
+                joined
+            } else {
+                format!("{} items", items.len())
+            }
+        }
+        Value::Object(map) => {
+            if map.is_empty() {
+                return "—".into();
+            }
+            format!("{} fields", map.len())
+        }
+    };
+    let limit = if compact { 44 } else { 72 };
+    if text.chars().count() > limit {
+        format!("{}…", text.chars().take(limit - 1).collect::<String>())
+    } else {
+        text
+    }
 }
 
 enum Confirm {
-    Start,
     Cancel,
     Undo,
 }
@@ -86,9 +197,13 @@ pub(super) struct Detail {
     id: i64,
     state: ListState,
     columns: ListColumns,
+    data_cols: Vec<(String, String)>,
+    show_key: bool,
+    show_undo: bool,
     rows_changed: bool,
     run: Option<Run>,
     info: Option<TypeInfo>,
+    sample: Option<SampleRows>,
     saved: Vec<(String, String)>,
     parents: BTreeMap<&'static str, Vec<Run>>,
     /// The mapping as the person is editing it.
@@ -125,10 +240,15 @@ fn guess(info: &TypeInfo, header: &[String]) -> Mapping {
                 .is_none_or(|reference| reference.lookup.is_some())
         })
         .filter_map(|field| {
-            let column = header.iter().find(|column| {
-                let column = normal(column);
-                column == normal(&field.name) || column == normal(&field.label)
-            })?;
+            let column = header
+                .iter()
+                .find(|column| *column == &field.name)
+                .or_else(|| {
+                    header.iter().find(|column| {
+                        let column = normal(column);
+                        column == normal(&field.name) || column == normal(&field.label)
+                    })
+                })?;
             Some(FieldMap {
                 field: field.name.clone(),
                 column: Some(column.clone()),
@@ -180,10 +300,15 @@ impl Detail {
             pages,
             id,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount("import-rows", builtins()).map_err(|_| Error::Internal)?,
+            columns: ListColumns::mount("import-rows", row_builtins(&[], false, false))
+                .map_err(|_| Error::Internal)?,
+            data_cols: Vec::new(),
+            show_key: false,
+            show_undo: false,
             rows_changed: true,
             run: None,
             info: None,
+            sample: None,
             saved: Vec::new(),
             parents: BTreeMap::new(),
             draft: None,
@@ -274,7 +399,13 @@ impl Detail {
         }
         self.draft = Some(Mapping {
             fields,
-            source_key: form.get("source_key").copied().and_then(column),
+            source_key: if run.format == Format::Jsonl {
+                self.draft
+                    .as_ref()
+                    .and_then(|mapping| mapping.source_key.clone())
+            } else {
+                form.get("source_key").copied().and_then(column)
+            },
             duplicates: match form.get("duplicates").copied() {
                 Some("update") => Policy::Update,
                 Some("create") => Policy::Create,
@@ -407,13 +538,12 @@ impl Detail {
                     );
                 }
             }
-            "request_start" if self.run.as_ref().is_some_and(|run| run.state.open()) => {
-                self.flash = None;
-                self.confirm = Some(Confirm::Start);
-            }
             "request_cancel"
                 if self.run.as_ref().is_some_and(|run| {
-                    matches!(run.state, RunState::Previewing | RunState::Running)
+                    matches!(
+                        run.state,
+                        RunState::Previewing | RunState::Running | RunState::Paused
+                    )
                 }) =>
             {
                 self.flash = None;
@@ -421,15 +551,51 @@ impl Detail {
             }
             "request_undo"
                 if self.run.as_ref().is_some_and(|run| {
-                    run.state == RunState::Completed
+                    matches!(run.state, RunState::Completed | RunState::Cancelled)
                         || (run.state == RunState::Undoing && run.stopped)
                 }) =>
             {
                 self.flash = None;
                 self.confirm = Some(Confirm::Undo);
             }
-            "request_start" | "request_cancel" | "request_undo" => {}
+            "request_cancel" | "request_undo" => {}
             "dismiss_confirm" => self.confirm = None,
+            "pause" => {
+                self.confirm = None;
+                let Some(run) = &self.run else { return Ok(()) };
+                let input = json!({"run_id": run.id, "version": run.version});
+                if self
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "pause",
+                        "base.bulk_data.import.pause",
+                        input,
+                    )
+                    .await?
+                {
+                    self.say(StatusKind::Info, "Import paused.");
+                }
+            }
+            "resume" => {
+                self.confirm = None;
+                let Some(run) = &self.run else { return Ok(()) };
+                let input = json!({"run_id": run.id, "version": run.version});
+                if self
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "resume",
+                        "base.bulk_data.import.resume",
+                        input,
+                    )
+                    .await?
+                {
+                    self.say(StatusKind::Success, "Import resumed.");
+                }
+            }
             "cancel" => {
                 self.confirm = None;
                 let Some(run) = &self.run else { return Ok(()) };
@@ -445,10 +611,7 @@ impl Detail {
                     )
                     .await?
                 {
-                    self.say(
-                        StatusKind::Success,
-                        "Stopped. Rows already written stay, and are listed below.",
-                    );
+                    self.say(StatusKind::Success, "Import stopped.");
                 }
             }
             "undo" => {
@@ -469,7 +632,7 @@ impl Detail {
                     self.state.filters.insert("pass".into(), "run".into());
                     self.state.filters.insert("undo".into(), "left".into());
                     self.state.put_page(None);
-                    self.say(StatusKind::Success, "Undo started. Records changed since the import are left alone and listed here.");
+                    self.say(StatusKind::Success, "Undo started.");
                 }
             }
             "apply_mapping" => {
@@ -601,9 +764,9 @@ impl Detail {
         Ok(())
     }
 
-    pub(super) async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let object = db.get().await?;
+        let object = db.get_mut().await?;
         let client: &tokio_postgres::Client = object;
         let mut run = pages.bulk.run(client, scope, self.id).await?;
         let info = match pages
@@ -650,21 +813,38 @@ impl Detail {
             "all" => None,
             value => Some(value),
         };
+        let live_stream = run.state.working() || run.state == RunState::Paused;
         let (results, total) = pages
             .bulk
-            .rows(
+            .rows_query(
                 client,
                 scope,
                 run.id,
-                pass,
-                outcome,
-                undo_filter,
-                self.state.offset() as i64,
-                self.state.page_size as i64,
+                RowQuery {
+                    pass,
+                    outcome,
+                    undo: undo_filter,
+                    offset: self.state.offset() as i64,
+                    limit: self.state.page_size as i64,
+                    newest_first: live_stream,
+                },
             )
             .await?;
+        self.sample = None;
+        if info.is_some() && run.state.open() && run.source.is_some() {
+            let sample = pages
+                .bulk
+                .sample_rows(db, scope, &run, SAMPLE_ROWS_LIMIT)
+                .await?;
+            if matches!(sample, SampleRows::None) {
+                run.source = None;
+            } else {
+                self.sample = Some(sample);
+            }
+        }
+        db.release();
         let stored_mapping = run.mapping.take();
-        if run.erased {
+        if run.source.is_none() {
             self.draft = None;
         } else if let Some(info) = &info {
             if let Some(draft) = &mut self.draft {
@@ -680,17 +860,34 @@ impl Detail {
             }
         }
         let label = pages.bulk.label(&run.record_type).to_owned();
+        let back = render(BackLink {
+            href: INDEX,
+            id: "import-back",
+            title: "Back to imports",
+            class: "",
+        })?;
+        let header_actions = match pages.bulk.record_list(&run.record_type) {
+            Some((href, list_label)) => render(Cluster {
+                parts: vec![
+                    render(ActionLink {
+                        id: "import-open-list",
+                        icon: "",
+                        title: &format!("Open {}", list_label.to_lowercase()),
+                        href,
+                        method: "",
+                        body: Html::text(&format!("Open {}", list_label.to_lowercase())),
+                    })?,
+                    back,
+                ],
+            })?,
+            None => back,
+        };
         let mut parts = Vec::new();
         parts.push(render(Header {
             title: Html::text(&run.file_name),
             subtitle: "",
             title_actions: status(&run)?,
-            actions: render(BackLink {
-                href: INDEX,
-                id: "import-back",
-                title: "Back to imports",
-                class: "",
-            })?,
+            actions: header_actions,
         })?);
         parts.push(self.facts(&run, &label, &display)?);
         if run.erased {
@@ -699,32 +896,45 @@ impl Detail {
                 id: "import-erased",
                 class: "",
                 body: Html::text(
-                    "The uploaded file and each row's key and message were removed because a person's data was erased. The results below stay. To import the file, upload it again.",
+                    "The uploaded file and row data were removed because a person's data was erased. Upload the file again to re-import.",
                 ),
             })?);
         }
         if run.state.open() && may_create && !run.erased {
             match &info {
+                _ if run.source.is_none() => parts.push(render(Alert {
+                    kind: StatusKind::Info,
+                    id: "import-source-unavailable",
+                    class: "",
+                    body: Html::text("The uploaded file is unavailable. Upload it again to check or import its rows."),
+                })?),
+                Some(info) if run.format == Format::Jsonl => {
+                    parts.push(self.structured_ready_section(&run, info)?)
+                }
                 Some(info) => parts.push(self.mapping_section(&run, info)?),
                 None => parts.push(render(Alert {
                     kind: StatusKind::Info,
                     id: "import-no-access",
                     class: "",
                     body: Html::text(&format!(
-                        "You can no longer import {}, so this file cannot be checked or imported.",
+                        "You no longer have permission to import {}.",
                         label.to_lowercase()
                     )),
                 })?),
             }
         }
-        if (run.state.working() || run.stopped) && run.state != RunState::Undoing {
+        if (run.state.working() || run.state == RunState::Paused || run.stopped)
+            && run.state != RunState::Undoing
+        {
             parts.push(self.working(&run, may_create)?);
         }
         if undo.supported
-            && matches!(
+            && (matches!(
                 run.state,
                 RunState::Completed | RunState::Undoing | RunState::Undone
-            )
+            ) || (run.state == RunState::Cancelled
+                && run.pass == Some(Pass::Run)
+                && run.run.create > 0))
         {
             parts.push(self.undo_section(&run, undo, may_create, &display)?);
         }
@@ -733,12 +943,12 @@ impl Detail {
         } else {
             run.preview
         };
-        if counts.done() > 0 || run.state.working() {
+        if counts.done() > 0 || live_stream {
             parts.push(self.results(&run, info.as_ref(), pass, &results, total, counts)?);
         }
         if self.confirm.is_some() {
             let banner = banner(db, &pages, "import-confirm-instance").await?;
-            if let Some(dialog) = self.dialog(&run, &label, banner)? {
+            if let Some(dialog) = self.dialog(banner)? {
                 parts.push(dialog);
             }
         }
@@ -774,6 +984,14 @@ impl Detail {
                 },
                 id: "import-rows-count",
                 value: Html::text(&progress),
+            },
+            Fact {
+                title: "Format",
+                id: "import-format",
+                value: Html::text(match run.format {
+                    Format::Csv => "CSV",
+                    Format::Jsonl => "JSONL",
+                }),
             },
             Fact {
                 title: "Columns",
@@ -1045,27 +1263,32 @@ impl Detail {
             })?,
             actions: Html::EMPTY,
         })?;
-        let mut actions = render(Button {
-            id: "import-check",
-            button_type: "button",
-            event: "preview",
-            working: "Starting…",
-            body: Html::text("Check file"),
-            ..Button::default()
+        let actions = render(Cluster {
+            parts: vec![
+                render(Button {
+                    id: "import-check",
+                    button_type: "button",
+                    event: "preview",
+                    working: "Starting…",
+                    body: Html::text("Check file"),
+                    ..Button::default()
+                })?,
+                render(Button {
+                    variant: ButtonVariant::Primary,
+                    id: "import-start",
+                    button_type: "button",
+                    event: "start",
+                    working: "Starting…",
+                    body: Html::text(&format!("Import {}", row_count_text(run.row_count))),
+                    ..Button::default()
+                })?,
+            ],
         })?;
-        actions.push(&render(Button {
-            variant: ButtonVariant::Primary,
-            id: "import-start",
-            button_type: "button",
-            event: "request_start",
-            body: Html::text(&format!("Import {}", row_count_text(run.row_count))),
-            ..Button::default()
-        })?);
         body.push(&actions);
         let mut section = render(SectionHeading {
             title: "Columns",
             id: "import-mapping-heading",
-            description: "Choose the column, or a fixed value, that fills each field. Check the file to see what every row would do; nothing is written until you import.",
+            description: "Map each field to a column or fixed value.",
             ..SectionHeading::default()
         })?;
         section.push(&render(Card {
@@ -1073,6 +1296,9 @@ impl Detail {
             body,
             ..Card::default()
         })?);
+        if let Some(preview) = self.sample_preview(run, info)? {
+            section.push(&preview);
+        }
         section.push(&self.saved_mappings()?);
         Ok(section)
     }
@@ -1124,47 +1350,273 @@ impl Detail {
         })
     }
 
+    fn sample_preview(&self, run: &Run, info: &TypeInfo) -> Result<Option<Html>> {
+        let Some(sample) = &self.sample else {
+            return Ok(None);
+        };
+        let mut row_col = FlexColumn::new("row", "row", "Row").typed(ColumnType::Integer);
+        row_col.sortable = false;
+        row_col.removable = false;
+        let mut columns = vec![row_col];
+        let mut rows = Vec::new();
+        match sample {
+            SampleRows::None => return Ok(None),
+            SampleRows::Csv(csv_rows) => {
+                if csv_rows.is_empty() {
+                    return Ok(None);
+                }
+                let Some(draft) = &self.draft else {
+                    return Ok(None);
+                };
+                let mut mapped = Vec::new();
+                for field in &info.fields {
+                    if let Some(entry) = draft.fields.iter().find(|e| e.field == field.name) {
+                        let col_idx = entry
+                            .column
+                            .as_ref()
+                            .and_then(|c| run.header.iter().position(|h| h == c));
+                        if col_idx.is_some() || entry.value.is_some() {
+                            mapped.push((field, col_idx, entry.value.as_deref()));
+                        }
+                    }
+                    if mapped.len() >= MAX_DATA_COLUMNS {
+                        break;
+                    }
+                }
+                if mapped.is_empty() {
+                    return Ok(None);
+                }
+                for (index, (field, _, _)) in mapped.iter().enumerate() {
+                    let id = format!("s_{index}");
+                    let mut col = FlexColumn::new(&id, &id, &field.label);
+                    col.sortable = false;
+                    col.removable = false;
+                    columns.push(col);
+                }
+                for (row_idx, raw) in csv_rows.iter().enumerate() {
+                    let row_num = (row_idx + 1).to_string();
+                    let mut row = FlexRow::new(row_num.clone()).slot("row", Html::text(&row_num));
+                    for (col_pos, (field, header_idx, fixed)) in mapped.iter().enumerate() {
+                        let value = if let Some(fixed) = fixed {
+                            fixed
+                        } else if let Some(idx) = header_idx {
+                            raw.get(*idx).map(String::as_str).unwrap_or("")
+                        } else {
+                            ""
+                        };
+                        let shown = if value.trim().is_empty()
+                            || crate::mapping::fixed_contains_restricted(
+                                value,
+                                &field.blocked_properties,
+                            )
+                            || header_idx.is_some_and(|idx| {
+                                draft.fields.iter().any(|entry| {
+                                    entry.column.as_ref() == run.header.get(idx)
+                                        && info.restricted.contains(&entry.field)
+                                })
+                            }) {
+                            "—"
+                        } else {
+                            value.trim()
+                        };
+                        row = row.slot(&format!("s_{col_pos}"), Html::text(shown));
+                    }
+                    rows.push(row);
+                }
+            }
+            SampleRows::Jsonl(json_rows) => {
+                if json_rows.is_empty() {
+                    return Ok(None);
+                }
+                let data_cols = choose_data_columns(Some(info), json_rows.iter());
+                for (index, (_, label)) in data_cols.iter().enumerate() {
+                    let id = format!("s_{index}");
+                    let mut col = FlexColumn::new(&id, &id, label);
+                    col.sortable = false;
+                    col.removable = false;
+                    columns.push(col);
+                }
+                for (row_idx, map) in json_rows.iter().enumerate() {
+                    let row_num = (row_idx + 1).to_string();
+                    let mut row = FlexRow::new(row_num.clone()).slot("row", Html::text(&row_num));
+                    for (col_pos, (key, _)) in data_cols.iter().enumerate() {
+                        row = row.slot(
+                            &format!("s_{col_pos}"),
+                            Html::text(&cell_text(map.get(key), true)),
+                        );
+                    }
+                    rows.push(row);
+                }
+            }
+        }
+        let mut table = FlexTable::new("import-sample", columns, rows);
+        table.caption = "Sample rows";
+        table.framed = false;
+        let title = if (run.row_count as usize) <= SAMPLE_ROWS_LIMIT {
+            format!("Sample rows ({})", run.row_count)
+        } else {
+            format!(
+                "Sample rows (first {} of {})",
+                SAMPLE_ROWS_LIMIT, run.row_count
+            )
+        };
+        Ok(Some(render(Card {
+            id: "import-sample-card",
+            title: &title,
+            inner_class: "p-0",
+            body: render(table)?,
+            ..Card::default()
+        })?))
+    }
+
+    fn structured_ready_section(&self, run: &Run, info: &TypeInfo) -> Result<Html> {
+        let draft = self.draft.clone().unwrap_or_default();
+        let mut body = Html::text(
+            "JSONL rows map directly to record fields. Preview the sample below, check the file, or start the import.",
+        );
+        if !info.matches.is_empty() {
+            body.push(&render(Form {
+                id: "import-map-form",
+                event: "map",
+                change: true,
+                class: "",
+                body: render(
+                    RadioGroup::in_form(
+                        "map",
+                        "duplicates",
+                        choices(&[
+                            ("Leave the existing record alone", "skip"),
+                            ("Update the existing record", "update"),
+                            ("Create a new record anyway", "create"),
+                        ]),
+                    )
+                    .id("import-map-duplicates")
+                    .label("When a row matches one existing record")
+                    .value(draft.duplicates.as_str()),
+                )?,
+                actions: Html::EMPTY,
+            })?);
+        }
+        body.push(&render(Cluster {
+            parts: vec![
+                render(Button {
+                    id: "import-check",
+                    button_type: "button",
+                    event: "preview",
+                    working: "Starting…",
+                    body: Html::text("Check file"),
+                    ..Button::default()
+                })?,
+                render(Button {
+                    variant: ButtonVariant::Primary,
+                    id: "import-start",
+                    button_type: "button",
+                    event: "start",
+                    working: "Starting…",
+                    body: Html::text(&format!("Import {}", row_count_text(run.row_count))),
+                    ..Button::default()
+                })?,
+            ],
+        })?);
+        let mut section = render(Card {
+            id: "import-mapping",
+            title: "Ready to import",
+            body,
+            ..Card::default()
+        })?;
+        if let Some(preview) = self.sample_preview(run, info)? {
+            section.push(&preview);
+        }
+        Ok(section)
+    }
+
     fn working(&self, run: &Run, may_create: bool) -> Result<Html> {
-        let what = if run.state == RunState::Running {
-            "import"
+        let is_run = run.pass == Some(Pass::Run) || run.state == RunState::Running;
+        let counts = if is_run { run.run } else { run.preview };
+        let progress_label = if run.stopped {
+            format!("Stopped at {} of {} rows", run.progress(), run.row_count)
+        } else if run.state == RunState::Paused {
+            format!("Paused at {} of {} rows", run.progress(), run.row_count)
+        } else if is_run {
+            format!("Importing {} of {} rows", run.progress(), run.row_count)
         } else {
-            "check"
+            format!("Checking {} of {} rows", run.progress(), run.row_count)
         };
-        let text = if run.stopped {
+        let caption = format!(
+            "{} created · {} updated · {} skipped · {} errors",
+            counts.create, counts.update, counts.skip, counts.error
+        );
+        let bar_kind = if run.stopped || run.state == RunState::Paused {
+            StatusKind::Warning
+        } else {
+            StatusKind::Info
+        };
+        let mut body = render(ProgressBar {
+            id: "import-progress-bar",
+            label: &progress_label,
+            value: i64::from(run.progress()),
+            max: i64::from(run.row_count),
+            caption: &caption,
+            kind: bar_kind,
+        })?;
+        let text = if run.source.is_none() && (run.state == RunState::Paused || run.stopped) {
+            "The uploaded file is unavailable. Upload it again to import the remaining rows."
+                .to_owned()
+        } else if run.stopped {
             format!(
-                "The {what} stopped after {} of {}. Your access changed, or the job failed every attempt. Cancel it to map and start again.",
+                "Stopped at row {}. Click Continue to resume from row {}, or cancel.",
                 run.progress(),
-                row_count_text(run.row_count)
+                run.progress() + 1
+            )
+        } else if run.state == RunState::Paused {
+            format!(
+                "Paused at row {}. Already written rows stay in place.",
+                run.progress()
             )
         } else {
-            format!(
-                "{} of {} done. You can leave this page while the job runs.",
-                run.progress(),
-                row_count_text(run.row_count)
-            )
+            "Rows appear below as they are processed, newest first.".to_owned()
         };
-        let mut body = render(Alert {
-            kind: if run.stopped {
-                StatusKind::Warning
-            } else {
-                StatusKind::Info
-            },
+        body.push(&render(Alert {
+            kind: bar_kind,
             id: "import-progress",
             class: "",
             body: Html::text(&text),
-        })?;
+        })?);
         if may_create {
-            body.push(&render(Button {
+            let mut buttons = Vec::new();
+            if (run.state == RunState::Paused || run.stopped) && run.source.is_some() {
+                buttons.push(render(Button {
+                    variant: ButtonVariant::Primary,
+                    id: "import-resume",
+                    button_type: "button",
+                    event: "resume",
+                    working: "Continuing…",
+                    body: Html::text("Continue"),
+                    ..Button::default()
+                })?);
+            } else if run.state.pausable() && !run.stopped {
+                buttons.push(render(Button {
+                    id: "import-pause",
+                    button_type: "button",
+                    event: "pause",
+                    working: "Pausing…",
+                    body: Html::text("Pause"),
+                    ..Button::default()
+                })?);
+            }
+            buttons.push(render(Button {
+                variant: ButtonVariant::Danger,
                 id: "import-cancel",
                 button_type: "button",
                 event: "request_cancel",
-                body: Html::text(if run.state == RunState::Running {
+                body: Html::text(if is_run {
                     "Cancel import"
                 } else {
                     "Cancel check"
                 }),
                 ..Button::default()
             })?);
+            body.push(&render(Cluster { parts: buttons })?);
         }
         render(Card {
             id: "import-working",
@@ -1181,20 +1633,42 @@ impl Detail {
         display: &bilibi_datetime::DisplayContext,
     ) -> Result<Html> {
         let mut body = match run.state {
-            RunState::Undoing => render(Alert {
-                kind: if run.stopped {
-                    StatusKind::Warning
-                } else {
-                    StatusKind::Info
-                },
-                id: "import-undo-progress",
-                class: "",
-                body: Html::text(if run.stopped {
-                    "Undo stopped before it finished. Records already removed stay removed."
-                } else {
-                    "Untouched records created by this import are being removed. Changed records stay."
-                }),
-            })?,
+            RunState::Undoing => {
+                let mut html = render(ProgressBar {
+                    id: "import-undo-progress-bar",
+                    label: &format!(
+                        "Undoing {} of {} created records",
+                        run.undo.done(),
+                        run.run.create
+                    ),
+                    value: run.undo.done(),
+                    max: run.run.create,
+                    caption: &format!(
+                        "{} removed · {} changed · {} errors",
+                        run.undo.removed, run.undo.edited, run.undo.error
+                    ),
+                    kind: if run.stopped {
+                        StatusKind::Warning
+                    } else {
+                        StatusKind::Info
+                    },
+                })?;
+                html.push(&render(Alert {
+                    kind: if run.stopped {
+                        StatusKind::Warning
+                    } else {
+                        StatusKind::Info
+                    },
+                    id: "import-undo-progress",
+                    class: "",
+                    body: Html::text(if run.stopped {
+                        "Undo stopped before it finished. Records already removed stay removed."
+                    } else {
+                        "Untouched records created by this import are being removed. Changed records stay."
+                    }),
+                })?);
+                html
+            }
             RunState::Undone => render(Alert {
                 kind: if run.undo.left() > 0 {
                     StatusKind::Warning
@@ -1208,7 +1682,7 @@ impl Detail {
                     run.undo.removed, run.undo.edited, run.undo.error
                 )),
             })?,
-            RunState::Completed if run.erased => render(Alert {
+            RunState::Completed | RunState::Cancelled if run.erased => render(Alert {
                 kind: StatusKind::Info,
                 id: "import-undo-erased",
                 class: "",
@@ -1216,7 +1690,7 @@ impl Detail {
                     "This import cannot be undone because its import details were erased.",
                 ),
             })?,
-            RunState::Completed if !availability.available => {
+            RunState::Completed | RunState::Cancelled if !availability.available => {
                 let mut message = Html::text(if availability.deadline.is_some() {
                     "The undo period ended "
                 } else {
@@ -1233,7 +1707,7 @@ impl Detail {
                     body: message,
                 })?
             }
-            RunState::Completed => {
+            RunState::Completed | RunState::Cancelled => {
                 let deadline = availability.deadline.ok_or(Error::Internal)?;
                 let mut message = Html::text("Available until ");
                 message.push(&when(display, "import-undo-until", deadline)?);
@@ -1249,7 +1723,8 @@ impl Detail {
             }
             _ => Html::EMPTY,
         };
-        if ((run.state == RunState::Completed) || (run.state == RunState::Undoing && run.stopped))
+        if (matches!(run.state, RunState::Completed | RunState::Cancelled)
+            || (run.state == RunState::Undoing && run.stopped))
             && availability.available
             && may_create
         {
@@ -1283,12 +1758,27 @@ impl Detail {
         total: i64,
         counts: crate::Counts,
     ) -> Result<Html> {
+        let data_cols = choose_data_columns(info, results.iter().filter_map(|r| r.data.as_ref()));
+        let show_key = run.mapping.as_ref().is_some_and(|m| m.source_key.is_some())
+            || results.iter().any(|r| r.source_key.is_some());
+        let show_undo =
+            run.undo_started_at.is_some() || results.iter().any(|r| r.undo_outcome.is_some());
+        if data_cols != self.data_cols || show_key != self.show_key || show_undo != self.show_undo {
+            self.columns =
+                ListColumns::mount("import-rows", row_builtins(&data_cols, show_key, show_undo))
+                    .map_err(|_| Error::Internal)?;
+            self.data_cols = data_cols;
+            self.show_key = show_key;
+            self.show_undo = show_undo;
+            self.rows_changed = true;
+        }
         if self.rows_changed {
             self.columns
                 .load(results, |row: &crate::RowResult| row.row.to_string());
         }
         let preview = pass == Pass::Preview;
-        let download = if counts.error > 0 && !run.erased {
+        let live_stream = run.state.working() || run.state == RunState::Paused;
+        let download = if counts.error > 0 && run.source.is_some() {
             let href = format!(
                 "/imports/{}/failed-rows{}",
                 run.id,
@@ -1297,7 +1787,7 @@ impl Detail {
             render(ActionLink {
                 id: "import-failed-rows",
                 icon: "arrow-down-tray",
-                title: "Download the rows that were not imported, with the reason, to fix and upload again",
+                title: "Download failed rows",
                 href: &href,
                 method: "",
                 body: Html::text("Download failed rows"),
@@ -1312,10 +1802,11 @@ impl Detail {
                 "Import results"
             },
             id: "import-results-heading",
-            description: if preview {
-                "What each row would do. Nothing was written."
-            } else {
-                "What each row did."
+            description: match (preview, live_stream) {
+                (true, true) => "Dry-run rows, newest first. Nothing is written.",
+                (true, false) => "Dry-run results. Nothing was written.",
+                (false, true) => "Newest rows first while running.",
+                (false, false) => "Processed rows in file order.",
             },
             actions: download,
             ..SectionHeading::default()
@@ -1488,16 +1979,27 @@ impl Detail {
             } else {
                 message
             };
-            let mut row = FlexRow::new(key.clone())
-                .slot("row", Html::text(&key))
-                .slot(
-                    "key",
-                    Html::text(result.source_key.as_deref().unwrap_or("—")),
-                )
+            let mut row = FlexRow::new(key.clone()).slot("row", Html::text(&key));
+            for (index, (field_key, _)) in self.data_cols.iter().enumerate() {
+                let value = result.data.as_ref().and_then(|map| map.get(field_key));
+                row = row.slot(
+                    &format!("d_{index}"),
+                    Html::text(&cell_text(value, compact)),
+                );
+            }
+            row = row
                 .slot("outcome", render(badge)?)
                 .slot("record", record)
-                .slot("undo", undo)
                 .slot("message", Html::text(&message));
+            if self.show_key {
+                row = row.slot(
+                    "key",
+                    Html::text(result.source_key.as_deref().unwrap_or("—")),
+                );
+            }
+            if self.show_undo {
+                row = row.slot("undo", undo);
+            }
             row.dom_id = Some(format!("import-row-{key}"));
             rows.push(row);
         }
@@ -1529,33 +2031,15 @@ impl Detail {
         Ok(html)
     }
 
-    fn dialog(&self, run: &Run, label: &str, banner: Html) -> Result<Option<Html>> {
+    fn dialog(&self, banner: Html) -> Result<Option<Html>> {
         let Some(confirm) = &self.confirm else {
             return Ok(None);
         };
         Ok(Some(match confirm {
-            Confirm::Start => {
-                let consequence = format!(
-                    "Import {} from {} as {}?",
-                    row_count_text(run.row_count),
-                    run.file_name,
-                    label.to_lowercase()
-                );
-                render(Confirmation {
-                    id: "import-start-confirm",
-                    consequence: &consequence,
-                    detail: "Each row is written through the same rules as a single edit, as you, in the background. Rows that fail are listed and can be downloaded to fix. Written rows are not undone by cancelling.",
-                    confirm: "Import",
-                    working: "Starting…",
-                    confirm_event: "start",
-                    cancel_event: "dismiss_confirm",
-                    banner,
-                })?
-            }
             Confirm::Cancel => render(Confirmation {
                 id: "import-cancel-confirm",
-                consequence: "Stop this run?",
-                detail: "Rows already written stay and are listed. The rest are left out.",
+                consequence: "Stop this import?",
+                detail: "Rows already written stay in place. Remaining rows will not be imported.",
                 confirm: "Stop",
                 working: "Stopping…",
                 confirm_event: "cancel",
@@ -1565,7 +2049,7 @@ impl Detail {
             Confirm::Undo => render(Confirmation {
                 id: "import-undo-confirm",
                 consequence: "Undo this import?",
-                detail: "Records this import created are removed only when nobody changed them. Changed or referenced records stay and are listed when the undo finishes.",
+                detail: "Removes untouched records created by this import. Edited or referenced records stay in place.",
                 confirm: "Undo import",
                 working: "Starting…",
                 confirm_event: "undo",

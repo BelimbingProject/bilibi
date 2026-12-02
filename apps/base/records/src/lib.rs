@@ -12,8 +12,8 @@ mod records;
 mod visibility;
 
 pub use declaration::{
-    Access, Holder, PortalProtection, PortalStepUp, RecordKind, RecordOwner, HOLDERS, KINDS,
-    PORTAL_STEP_UP,
+    Access, DeletionGuard, Holder, PortalProtection, PortalStepUp, RecordKind, RecordOwner,
+    DELETION_GUARDS, HOLDERS, KINDS, PORTAL_STEP_UP,
 };
 pub use drops::{AddTo, DropRefusal, DropTarget, DROP_EVENT, DROP_PARAM, DROP_TARGETS, MAX_DROP};
 pub use matching::ReferenceMatch;
@@ -219,6 +219,11 @@ fn build(services: &bilibi_module_registry::Services) -> bilibi_module_registry:
         settings: services.get("base/settings.store")?,
         kinds,
         holders,
+        deletion_guards: catalog
+            .entries::<DeletionGuard>(DELETION_GUARDS)?
+            .iter()
+            .map(|entry| entry.get::<DeletionGuard>())
+            .collect::<bilibi_module_registry::Result<_>>()?,
         drop_targets,
         portal_step_up,
         step_up: services.get(bilibi_step_up::SERVICE)?,

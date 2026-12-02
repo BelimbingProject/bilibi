@@ -16,10 +16,14 @@ use std::{
 };
 struct Bound {
     products: Arc<Products>,
+    bulk: Arc<bilibi_bulk_data::BulkData>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
-pub(crate) fn bind(products: Arc<Products>) -> bilibi_module_registry::Result<()> {
-    BOUND.set(Bound { products }).map_err(|_| {
+pub(crate) fn bind(
+    products: Arc<Products>,
+    bulk: Arc<bilibi_bulk_data::BulkData>,
+) -> bilibi_module_registry::Result<()> {
+    BOUND.set(Bound { products, bulk }).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate product binding".into())
     })
 }
@@ -131,6 +135,7 @@ enum Write {
     Create,
     Update,
     Price,
+    ImportUndo,
 }
 impl WriteHandler for Write {
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
@@ -150,7 +155,8 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let p = &bound()?.products;
+            let b = bound()?;
+            let p = &b.products;
             // Use the review's own read-only transaction; never take another pool connection.
             let sql = client.transaction().ok_or(Error::Internal)?;
             let value = match self {
@@ -189,6 +195,25 @@ impl WriteHandler for Write {
                     )?;
                     json!({"summary":format!("Add {} {} per base unit from {}",after.currency,after.amount,after.effective_on),"after":{"product":after.product,"selling_company":after.selling_company,"currency":after.currency,"amount":after.amount.to_string(),"effective_on":after.effective_on.to_string()}})
                 }
+                Self::ImportUndo => {
+                    let run = id(input, "run_id")?;
+                    let product_id = id(input, "product_id")?;
+                    let version = id(input, "version")?;
+                    b.bulk
+                        .preview_undo(
+                            sql,
+                            scope,
+                            "core.product.create",
+                            run,
+                            &product_id.to_string(),
+                            version,
+                        )
+                        .await?;
+                    let old = p
+                        .preview_import_undo(sql, scope, product_id, version)
+                        .await?;
+                    json!({"summary":format!("Remove the unchanged product {} created by this import", old.name),"product_id":old.id,"version":old.version})
+                }
             };
             Ok(value.into())
         })
@@ -200,7 +225,8 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let p = &bound()?.products;
+            let b = bound()?;
+            let p = &b.products;
             let value = match self {
                 Self::Create => {
                     checked(p.create(tx, scope, &product_input(input)?).await?)?.to_json()
@@ -218,6 +244,23 @@ impl WriteHandler for Write {
                 .to_json(),
                 Self::Price => {
                     checked(p.add_price(tx, scope, &price_input(input)?).await?)?.to_json()
+                }
+                Self::ImportUndo => {
+                    let run = id(input, "run_id")?;
+                    let product_id = id(input, "product_id")?;
+                    let version = id(input, "version")?;
+                    b.bulk
+                        .claim_undo(
+                            tx,
+                            scope,
+                            "core.product.create",
+                            run,
+                            &product_id.to_string(),
+                            version,
+                        )
+                        .await?;
+                    p.undo_import(tx, scope, product_id, version).await?;
+                    json!({"product_id": product_id, "removed": true})
                 }
             };
             Ok(output(value))
@@ -241,6 +284,9 @@ fn price_schema() -> Value {
 }
 fn lookup_schema() -> Value {
     json!({"type":"object","required":["product","company_id","currency","on"],"properties":{"product":{"type":"integer","minimum":1},"company_id":{"type":"integer","minimum":1},"currency":{"type":"string","maxLength":3},"on":{"type":"string","format":"date"}}})
+}
+fn import_undo_schema() -> Value {
+    json!({"type":"object","required":["run_id","product_id","version"],"properties":{"run_id":{"type":"integer","minimum":1},"product_id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1}}})
 }
 fn result_schema() -> Value {
     json!({"type":"object","description":"The product, dated selling price, or bounded list. A missing price is null with missing true; amounts are decimal strings."})
@@ -269,5 +315,6 @@ inventory::submit! {Contribution::new(DEFINITIONS,"core/product.agent",Provenanc
         op!("core.product.create","Create a product","Create shared product identity. Leave code empty to generate one.",MANAGE,create_schema,Handler::SafeWrite(&Write::Create)),
         op!("core.product.update","Update a product","Change shared facts or retire a product using the version read. Earlier transaction snapshots stay unchanged.",MANAGE,update_schema,Handler::SafeWrite(&Write::Update)),
         op!("core.product.price.add","Add a selling price","Add an amount per base unit from a date for an authorized selling company. Duplicate dates are refused.",PRICES_MANAGE,price_schema,Handler::SafeWrite(&Write::Price)),
+        op!("core.product.import.undo","Remove an imported product","Remove an unchanged product created by an import that is currently being undone. Referenced products are left in place.",MANAGE,import_undo_schema,Handler::SafeWrite(&Write::ImportUndo)),
     ],guides:&[],
 })}

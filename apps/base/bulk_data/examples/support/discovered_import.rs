@@ -356,6 +356,41 @@ pub(super) async fn structured(
         "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability='admin.person.import'",
         &[&tenant, &user],
     ).await?;
+    sql.execute(
+        "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'admin.affiliation.import',false)",
+        &[&tenant, &user],
+    ).await?;
+    let types = manager.read(db, TYPES, json!({})).await?;
+    if !listed(&types, "core.affiliation.create")
+        || !listed(&types, "core.affiliation.contact.create")
+        || listed(&types, child_type)
+    {
+        return Err("The Affiliation create grant should expose the two basic targets.".into());
+    }
+    let namecard_run = manager
+        .upload(
+            db,
+            "core.affiliation.contact.create",
+            "namecards.csv",
+            b"Name\r\nNamecard Import Contact\r\n",
+        )
+        .await?;
+    let namecard_mapping = json!({"fields":[
+        {"field":"name","column":"Name"},
+        {"field":"organisation_id","value":company.get().to_string()}
+    ]});
+    if manager.pass(db, START, namecard_run, &namecard_mapping).await?.run.create != 1
+        || !sql.query_one(
+            "SELECT EXISTS(SELECT 1 FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id WHERE a.tenant_id=$1 AND a.organisation_id=$2 AND p.name='Namecard Import Contact')",
+            &[&tenant, &company.get()],
+        ).await?.get::<_, bool>(0)
+    {
+        return Err("Importing a namecard should create a person and their work affiliation.".into());
+    }
+    sql.execute(
+        "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability='admin.affiliation.import'",
+        &[&tenant, &user],
+    ).await?;
     let role: i64 = sql
         .query_one(
             "SELECT id FROM roles WHERE tenant_id=$1 AND code='manager'",
@@ -371,6 +406,18 @@ pub(super) async fn structured(
         .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?
         .put(db, &administrator.scope, "addresses", "phone", &[role])
         .await?;
+    let schema = manager
+        .read(db, "base.bulk_data.schema", json!({"record_type": ADDRESS}))
+        .await?;
+    let address_fields = schema["input_schema"]["properties"]["address"]["properties"]
+        .as_object()
+        .ok_or("missing structured address schema")?;
+    if address_fields.contains_key("phone")
+        || !address_fields.contains_key("line1")
+        || schema.get("restricted").is_some()
+    {
+        return Err("The live Address schema should omit the restricted property.".into());
+    }
     let bytes = b"Address\r\n\"{\"\"label\"\":\"\"Bulk Structured Office\"\",\"\"line1\"\":\"\"1 Example Way\"\"}\"\r\n\"{\"\"label\"\":\"\"Blocked Office\"\",\"\"phone\"\":\"\"12345\"\"}\"\r\n[]\r\n";
     let run = manager.upload(db, ADDRESS, "addresses.csv", bytes).await?;
     let mapping = json!({"fields":[{"field":"address","column":"Address"}]});

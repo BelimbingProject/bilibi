@@ -363,6 +363,7 @@ function newRow(input={},operation=state.data.operation) {
 }
 function banner(instance) {
   state.data.instance=clone(instance);
+  $('banner').hidden=instance.environment==='development';
   const prod=instance.production||instance.environment==='production';
   $('role').hidden=prod;$('notice').hidden=prod;
   $('instance').textContent=prod&&instance.label!==instance.role?instance.label+' ('+instance.role+')':instance.label;

@@ -290,3 +290,9 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 {% macro stat_strip_content(id, title, items, linked) %}
 <div class="flex items-center justify-between gap-3"><p class="text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-ink">{{ title }}</p>{% if linked %}{% call icon(name="forward", class="size-4 shrink-0 text-brand-strong transition group-hover:translate-x-0.5") %}{% endcall %}{% endif %}</div><div class="mt-2.5 grid divide-x divide-line {{ bilibi_ui::stat_strip_columns(items.len()) }}">{% for item in items %}<div id="{{ id }}-item-{{ loop.index0 }}" class="min-w-0 {% if items.len() == 1 %}px-0{% elif loop.first %}pr-3{% elif loop.last %}pl-3{% else %}px-3{% endif %}"><p class="text-xs font-medium uppercase tracking-[0.12em] text-ink-muted">{{ item.label }}</p><p class="mt-1 font-semibold text-ink-strong {{ item.kind.class() }}">{{ item.value }}</p></div>{% endfor %}</div>
 {% endmacro %}
+
+{#- Value-driven progress bar over native `<progress value max>` (no inline styles). -#}
+{% macro progress_bar(id, label, value, max, caption="", kind=bilibi_ui::StatusKind::Info) %}
+{% let pct = bilibi_ui::progress_percent(value, max) %}
+<div id="{{ id }}" class="flex flex-col gap-1.5" data-progress="{{ kind.name() }}"><div class="flex flex-wrap items-baseline justify-between gap-2 text-sm"><span id="{{ id }}-label" class="font-medium text-ink">{{ label }}</span><span id="{{ id }}-pct" class="tabular-nums text-xs text-ink-muted">{{ pct }}%</span></div><progress id="{{ id }}-bar" class="ui-progress" value="{{ value }}" max="{{ bilibi_ui::progress_max(max) }}" aria-label="{{ label }}">{{ pct }}%</progress>{% if !caption.is_empty() %}<p id="{{ id }}-caption" class="text-xs text-ink-muted">{{ caption }}</p>{% endif %}</div>
+{% endmacro %}

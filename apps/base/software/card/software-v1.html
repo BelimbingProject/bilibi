@@ -231,12 +231,12 @@ function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many || one + 
 // ---------------------------------------------------------------------------
 const ROLE_WORD = { development: 'Dev', staging: 'Staging', production: 'Production' };
 const ROLE_MESSAGE = {
-  development: 'Development server. Test updates on your computer before installing them here.',
-  staging: 'Test copy. Changes here do not affect production.',
+  development: '',
+  staging: '',
 };
 function banner(instance) {
   const box = document.getElementById('banner');
-  if (instance.role === 'production') {
+  if (instance.role === 'production' || instance.role === 'development') {
     box.replaceChildren();
     return;
   }

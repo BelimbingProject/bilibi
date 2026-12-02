@@ -8,8 +8,8 @@
 //! Queue's attempt timeout, and a retried attempt never records a row twice.
 use crate::stats::Written;
 use crate::{
-    csv, files::FILES, mapping::convert, record::Registered, store, BulkData, Field, Mapping,
-    Outcome, Pass, Policy, Run, RunState, WORKER,
+    csv, files::FILES, mapping::convert, record::Registered, store, structured, BulkData, Field,
+    Format, Mapping, Outcome, Pass, Policy, Run, RunState, WORKER,
 };
 use bilibi_agent_api::{Error as ContractError, ReservedValues};
 use bilibi_database::Db;
@@ -20,7 +20,7 @@ use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome as JobOutcome};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Map, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -30,6 +30,9 @@ pub(crate) const SERVICE: &str = "base/bulk_data.import-job";
 const SLICE: Duration = Duration::from_secs(120);
 /// Dry-run results recorded per transaction.
 const BATCH: usize = 50;
+/// Live UI wake throttle during real runs: fast progress without flooding sockets.
+const WAKE_EVERY: usize = 5;
+const WAKE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct ImportJob(pub Arc<BulkData>);
 
@@ -106,7 +109,61 @@ struct Recorded {
     key: Option<String>,
     message: Option<String>,
     links: Vec<crate::ResultLink>,
+    data: Option<Value>,
     reservations: ReservedValues,
+}
+
+const UNSUPPORTED_TEXT: &str = "The row contains text with an unsupported NUL character.";
+
+const MAX_PREVIEW_FIELDS: usize = 8;
+const MAX_PREVIEW_VALUE_CHARS: usize = 120;
+
+/// Compact non-restricted field snapshot saved beside each row result so
+/// people can inspect live imported values directly on `/imports/{id}`.
+fn row_snapshot(input: &Map<String, Value>) -> Option<Value> {
+    let mut out = Map::new();
+    for (key, value) in input {
+        if out.len() >= MAX_PREVIEW_FIELDS {
+            break;
+        }
+        let display = match value {
+            Value::Null => continue,
+            Value::String(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.chars().count() > MAX_PREVIEW_VALUE_CHARS {
+                    let mut truncated: String =
+                        trimmed.chars().take(MAX_PREVIEW_VALUE_CHARS - 1).collect();
+                    truncated.push('…');
+                    Value::String(truncated)
+                } else {
+                    Value::String(trimmed.to_owned())
+                }
+            }
+            Value::Bool(b) => Value::String(if *b { "Yes" } else { "No" }.into()),
+            Value::Number(n) => Value::String(n.to_string()),
+            Value::Array(items) => {
+                if items.is_empty() {
+                    continue;
+                }
+                Value::String(format!(
+                    "{} {}",
+                    items.len(),
+                    if items.len() == 1 { "item" } else { "items" }
+                ))
+            }
+            Value::Object(obj) => {
+                if obj.is_empty() {
+                    continue;
+                }
+                Value::String(format!("{} fields", obj.len()))
+            }
+        };
+        out.insert(key.clone(), display);
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
 /// One pass's working state.
@@ -118,12 +175,28 @@ struct Work<'a> {
     mapping: Mapping,
     header: Vec<String>,
     offered: Vec<Field>,
+    restricted: HashSet<String>,
     run: i64,
     pass: Pass,
     company: i64,
     found: HashMap<(String, String), std::result::Result<String, String>>,
     /// Rows the real pass has written in this slice, per table.
     written: Written,
+    last_wake: Option<Instant>,
+    since_wake: usize,
+}
+
+enum SourceRows {
+    Csv(Vec<Vec<String>>),
+    Jsonl(Vec<Map<String, Value>>),
+}
+impl SourceRows {
+    fn len(&self) -> usize {
+        match self {
+            Self::Csv(rows) => rows.len(),
+            Self::Jsonl(rows) => rows.len(),
+        }
+    }
 }
 
 /// A refusal one row can carry, in words; `None` when the cause is the
@@ -187,12 +260,13 @@ impl Work<'_> {
         csv::unguard(text)
     }
 
-    /// The row as the create contract's input, or why it cannot be.
+    /// The row as the create contract's input, or why it cannot be, along with a
+    /// non-restricted display snapshot of its mapped fields.
     async fn plan(
         &mut self,
         client: &mut tokio_postgres::Client,
         cells: &[String],
-    ) -> Result<Planned> {
+    ) -> Result<(Planned, Option<Value>)> {
         let mut input = Map::new();
         let mut problems = Vec::new();
         for entry in self.mapping.fields.clone() {
@@ -213,6 +287,9 @@ impl Work<'_> {
                 (None, Some(value)) => value.clone(),
                 (None, None) => continue,
             };
+            if text.contains('\0') {
+                return Ok((Planned::Refused(UNSUPPORTED_TEXT.into()), None));
+            }
             let value = match (field.reference, entry.parent_run, &entry.column) {
                 (Some(_), Some(parent), Some(_)) => {
                     self.parent(client, &field, parent, &text).await?
@@ -230,27 +307,107 @@ impl Work<'_> {
                 Err(message) => problems.push(format!("{}: {message}", field.label)),
             }
         }
-        if !problems.is_empty() {
-            return Ok(Planned::Refused(problems.join("; ")));
+        if !structured::postgres_safe(&Value::Object(input.clone())) {
+            return Ok((Planned::Refused(UNSUPPORTED_TEXT.into()), None));
         }
+        let snapshot = row_snapshot(&input);
+        if !problems.is_empty() {
+            return Ok((Planned::Refused(problems.join("; ")), snapshot));
+        }
+        Ok((self.plan_input(client, input, false).await?, snapshot))
+    }
+
+    /// Plans one structured JSON row directly against the create contract's
+    /// schema, enforcing restricted fields and optional duplicate matching.
+    async fn plan_json(
+        &mut self,
+        client: &mut tokio_postgres::Client,
+        row: &Map<String, Value>,
+    ) -> Result<(Planned, Option<Value>)> {
+        if row
+            .iter()
+            .any(|(field, value)| field.contains('\0') || !structured::postgres_safe(value))
+        {
+            return Ok((Planned::Refused(UNSUPPORTED_TEXT.into()), None));
+        }
+        let mut input = row.clone();
+        if let Some(key_col) = self.mapping.source_key.as_deref() {
+            let in_schema = self
+                .registered
+                .input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|props| props.contains_key(key_col));
+            if !in_schema
+                && !key_col.starts_with("cf_")
+                && !self
+                    .registered
+                    .field_restricted(key_col, None, &self.restricted)
+            {
+                input.remove(key_col);
+            }
+        }
+        let mut problems = Vec::new();
+        let mut visible = Map::new();
+        for (key, value) in &input {
+            if self
+                .registered
+                .value_restricted(key, value, &self.restricted)
+            {
+                problems.push("The row includes a field you cannot import.".to_owned());
+            } else if self.offered.iter().any(|field| field.name == *key) {
+                visible.insert(key.clone(), value.clone());
+            } else if !self.registered.input_schema["properties"]
+                .as_object()
+                .is_some_and(|properties| properties.contains_key(key))
+            {
+                problems.push("The row includes an unknown import field.".to_owned());
+            }
+        }
+        let snapshot = row_snapshot(&visible);
+        if !problems.is_empty() {
+            return Ok((Planned::Refused(problems.join("; ")), snapshot));
+        }
+        Ok((self.plan_input(client, input, true).await?, snapshot))
+    }
+
+    /// Finalizes a prepared create input (custom fields + optional duplicate policy).
+    async fn plan_input(
+        &mut self,
+        client: &mut tokio_postgres::Client,
+        mut input: Map<String, Value>,
+        structured: bool,
+    ) -> Result<Planned> {
         let import = self.registered.import()?;
         let custom = self
             .registered
             .custom
             .map(|_| crate::custom::take(&mut input));
-        let create = |mut input: Map<String, Value>| {
+        let create_input = |mut input: Map<String, Value>| {
             if let (Some(binding), Some(custom)) = (self.registered.custom, &custom) {
                 if !custom.is_empty() {
                     input.insert(binding.create_field.into(), json!(custom));
                 }
             }
-            Planned::Write {
-                contract: import.create,
-                input: Value::Object(input),
-                outcome: Outcome::Create,
-            }
+            Value::Object(input)
         };
-        let Some(duplicates) = &import.duplicates else {
+        let create = |input| Planned::Write {
+            contract: import.create,
+            input: create_input(input),
+            outcome: Outcome::Create,
+        };
+        if structured && import.duplicates.is_some() && self.mapping.duplicates != Policy::Create {
+            if let Err(error) = self
+                .bulk
+                .jobs
+                .validate(import.create, &create_input(input.clone()))
+            {
+                return Ok(Planned::Refused(
+                    refusal(&error, &self.offered).ok_or(Error::Internal)?,
+                ));
+            }
+        }
+        let Some(duplicates) = import.duplicates else {
             return Ok(create(input));
         };
         if self.mapping.duplicates == Policy::Create {
@@ -289,10 +446,20 @@ impl Work<'_> {
             }
         };
         let candidates = answer["result"].as_array().cloned().unwrap_or_default();
-        let id_key = self.registered.definition.id;
+        let id_key = self.registered.id_property();
         match candidates.as_slice() {
             [] => Ok(create(input)),
             [candidate] => {
+                if structured {
+                    if let Err(error) = self.bulk.jobs.validate_supplied_fields(
+                        client, self.execution, import.create, &create_input(input.clone()),
+                    ).await {
+                        return match refusal(&error, &self.offered) {
+                            Some(message) => Ok(Planned::Refused(message)),
+                            None => Err(error_of(error)),
+                        };
+                    }
+                }
                 let id = text_id(&candidate[id_key]).ok_or(Error::Internal)?;
                 if self.mapping.duplicates == Policy::Skip {
                     return Ok(Planned::Skip(id));
@@ -422,7 +589,45 @@ impl Work<'_> {
     fn source_key(&self, cells: &[String]) -> Option<String> {
         let column = self.mapping.source_key.as_deref()?;
         let key: String = self.cell(cells, column).trim().chars().take(255).collect();
-        (!key.is_empty()).then_some(key)
+        (!key.is_empty()
+            && !key.contains('\0')
+            && !self
+                .registered
+                .source_key_restricted(&self.mapping, &key, &self.restricted))
+        .then_some(key)
+    }
+
+    fn json_source_key(&self, row: &Map<String, Value>) -> Option<String> {
+        let column = self.mapping.source_key.as_deref()?;
+        let value = row.get(column)?;
+        if self
+            .registered
+            .value_restricted(column, value, &self.restricted)
+        {
+            return None;
+        }
+        let raw = match value {
+            Value::String(text) => text.trim().to_owned(),
+            Value::Number(number) => number.to_string(),
+            _ => return None,
+        };
+        let key: String = raw.chars().take(255).collect();
+        (!key.is_empty() && !key.contains('\0')).then_some(key)
+    }
+
+    fn maybe_wake(&mut self, tenant: i64, user: i64, force: bool) {
+        self.since_wake += 1;
+        let due = force
+            || self.last_wake.is_none()
+            || self.since_wake >= WAKE_EVERY
+            || self
+                .last_wake
+                .is_some_and(|at| at.elapsed() >= WAKE_INTERVAL);
+        if due {
+            self.bulk.wake(tenant, user);
+            self.last_wake = Some(Instant::now());
+            self.since_wake = 0;
+        }
     }
 }
 
@@ -454,6 +659,7 @@ fn id_value(field: &Field, id: String) -> std::result::Result<Option<Value>, Str
 /// new job, and the old one may still hold rows planned with the mapping it
 /// began with.
 async fn current(
+    bulk: &BulkData,
     tx: &MutationTransaction<'_>,
     scope: &Scope,
     run: i64,
@@ -461,12 +667,16 @@ async fn current(
     job: i64,
 ) -> Result<Option<Run>> {
     let run = store::lock(tx.sql(), scope, run).await?;
-    Ok(
-        (matches!(run.state, RunState::Previewing | RunState::Running)
-            && run.pass == Some(pass)
-            && run.job_id == Some(job))
-        .then_some(run),
-    )
+    if !matches!(run.state, RunState::Previewing | RunState::Running)
+        || run.pass != Some(pass)
+        || run.job_id != Some(job)
+    {
+        return Ok(None);
+    }
+    if !bulk.source_available(tx.sql(), scope, &run).await? {
+        return Err(Error::NotFound);
+    }
+    Ok(Some(run))
 }
 
 async fn record(
@@ -479,12 +689,38 @@ async fn record(
 ) -> Result<()> {
     tx.mutate(move |sql| {
         Box::pin(async move {
-            let mut changes = Vec::with_capacity(results.len());
-            for result in results {
-                let reservations = (!result.reservations.is_empty()).then(|| json!(result.reservations));
-                let id: i64 = sql.query_one("INSERT INTO base_bulk_data_rows(tenant_id,run_id,pass,row_number,outcome,record_id,record_version,source_key,message,links,preview_reservations) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id", &[&tenant, &run, &pass.as_str(), &result.row, &result.outcome.as_str(), &result.record, &result.version, &result.key, &result.message, &json!(result.links), &reservations]).await?.get(0);
-                changes.push(Change { kind: "base/bulk_data.row".into(), id, old: Value::Null, new: json!({"run": run, "pass": pass.as_str(), "row": result.row, "outcome": result.outcome.as_str(), "record_id": result.record}) });
-            }
+            let values: Vec<Value> = results.iter().map(|result| {
+                let value = json!({
+                "row_number": result.row,
+                "outcome": result.outcome.as_str(),
+                "record_id": result.record,
+                "record_version": result.version,
+                "source_key": result.key,
+                "message": result.message,
+                "links": result.links,
+                "row_data": result.data,
+                "preview_reservations": (!result.reservations.is_empty()).then_some(&result.reservations),
+                });
+                if structured::postgres_safe(&value) {
+                    value
+                } else {
+                    json!({"row_number":result.row,"outcome":"error","message":UNSUPPORTED_TEXT,"links":[]})
+                }
+            }).collect();
+            let inserted = sql.query(
+                "INSERT INTO base_bulk_data_rows(tenant_id,run_id,pass,row_number,outcome,record_id,record_version,source_key,message,links,row_data,preview_reservations) \
+                 SELECT $1,$2,$3,row_number,outcome,record_id,record_version,source_key,message,links, \
+                 CASE WHEN EXISTS (SELECT 1 FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NOT NULL) THEN row_data END,preview_reservations \
+                 FROM jsonb_to_recordset($4::jsonb) AS input(row_number integer,outcome text,record_id text,record_version bigint,source_key text,message text,links jsonb,row_data jsonb,preview_reservations jsonb) \
+                 RETURNING id,row_number,outcome,record_id",
+                &[&tenant, &run, &pass.as_str(), &json!(values)],
+            ).await?;
+            let changes = inserted.into_iter().map(|row| Change {
+                kind: "base/bulk_data.row".into(),
+                id: row.get(0),
+                old: Value::Null,
+                new: json!({"run":run,"pass":pass.as_str(),"row":row.get::<_,i32>(1),"outcome":row.get::<_,String>(2),"record_id":row.get::<_,Option<String>>(3)}),
+            }).collect();
             sql.execute("UPDATE base_bulk_data_runs SET next_row=$3,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2", &[&tenant, &run, &next]).await?;
             Ok(((), changes))
         })
@@ -515,7 +751,7 @@ impl BulkData {
             .types
             .get(run.record_type.as_str())
             .ok_or(Error::NotFound)?;
-        let mapping = run.mapping.clone().ok_or(Error::Internal)?;
+        let mapping = run.mapping.clone().unwrap_or_default();
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
         let source = run.source.clone().ok_or(Error::NotFound)?;
         let document = self
@@ -524,9 +760,22 @@ impl BulkData {
             .read(db, &source)
             .await
             .map_err(crate::artifact)?;
-        let parsed = csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
+        let (header, rows) = match run.format {
+            Format::Csv => {
+                let parsed =
+                    csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
+                (parsed.header, SourceRows::Csv(parsed.rows))
+            }
+            Format::Jsonl => {
+                let parsed = structured::parse_jsonl(&document.bytes, usize::MAX)
+                    .map_err(|_| Error::Internal)?;
+                (parsed.header, SourceRows::Jsonl(parsed.rows))
+            }
+        };
         let client = db.get().await?;
+        registered.authorize_import(&**client, &scope).await?;
         let (offered, _) = self.offered(&**client, &scope, registered).await?;
+        let restricted = registered.restrictions_for(&**client, &scope).await?;
         let mut reservations = ReservedValues::new();
         if pass == Pass::Preview && run.next_row > 0 {
             for row in client.query(
@@ -538,33 +787,46 @@ impl BulkData {
                 reservations.extend(stored);
             }
         }
-        db.release();
         let mut work = Work {
             bulk: self,
             execution,
             scope: scope.clone(),
             registered,
             mapping,
-            header: parsed.header.clone(),
+            header,
             offered,
+            restricted,
             run: id,
             pass,
             company: run.company,
             found: HashMap::new(),
             written: Written::default(),
+            last_wake: None,
+            since_wake: 0,
         };
         let started = Instant::now();
         let mut next = usize::try_from(run.next_row).map_err(|_| Error::Internal)?;
         let mut batch = Vec::new();
-        while next < parsed.rows.len() && started.elapsed() < SLICE {
+        while next < rows.len() && started.elapsed() < SLICE {
             let client: &mut tokio_postgres::Client = db.get_mut().await?;
-            let cells = &parsed.rows[next];
             let row = next as i32 + 1;
-            let planned = work.plan(client, cells).await?;
-            let key = work.source_key(cells);
+            let (planned, data, key) = match &rows {
+                SourceRows::Csv(csv_rows) => {
+                    let cells = &csv_rows[next];
+                    let (planned, data) = work.plan(client, cells).await?;
+                    (planned, data, work.source_key(cells))
+                }
+                SourceRows::Jsonl(json_rows) => {
+                    let object = &json_rows[next];
+                    let (planned, data) = work.plan_json(client, object).await?;
+                    (planned, data, work.json_source_key(object))
+                }
+            };
             match pass {
                 Pass::Preview => {
-                    let checked = work.check(client, planned, row, key, &reservations).await?;
+                    let checked = work
+                        .check(client, planned, row, key, data, &reservations)
+                        .await?;
                     reservations.extend(checked.reservations.iter().cloned());
                     batch.push(checked);
                     next += 1;
@@ -584,14 +846,14 @@ impl BulkData {
                     }
                 }
                 Pass::Run => {
-                    if !work.write(client, planned, row, key).await? {
+                    if !work.write(client, planned, row, key, data).await? {
                         work.written.analyze(client).await;
+                        self.wake(scope.tenant(), scope.user());
                         return Ok(());
                     }
                     next += 1;
                 }
             }
-            db.release();
         }
         let client: &mut tokio_postgres::Client = db.get_mut().await?;
         std::mem::take(&mut work.written).analyze(client).await;
@@ -602,7 +864,8 @@ impl BulkData {
         {
             return Ok(());
         }
-        if next < parsed.rows.len() {
+        if next < rows.len() {
+            self.wake(scope.tenant(), scope.user());
             self.later(execution, client, &scope, id, pass).await
         } else {
             self.finish(execution, client, &scope, id, pass).await
@@ -622,7 +885,8 @@ impl BulkData {
         let mut tx = execution
             .begin(client, "base.bulk_data.import.check")
             .await?;
-        let Some(run) = current(&tx, scope, work.run, work.pass, execution.job_id).await? else {
+        let Some(run) = current(self, &tx, scope, work.run, work.pass, execution.job_id).await?
+        else {
             return Ok(false);
         };
         let first = results.first().map_or(0, |result| result.row - 1);
@@ -656,7 +920,7 @@ impl BulkData {
         let mut tx = execution
             .begin(client, "base.bulk_data.import.continue")
             .await?;
-        if current(&tx, scope, id, pass, execution.job_id)
+        if current(self, &tx, scope, id, pass, execution.job_id)
             .await?
             .is_none()
         {
@@ -694,7 +958,7 @@ impl BulkData {
         let mut tx = execution
             .begin(client, "base.bulk_data.import.finish")
             .await?;
-        let Some(old) = current(&tx, scope, id, pass, execution.job_id).await? else {
+        let Some(old) = current(self, &tx, scope, id, pass, execution.job_id).await? else {
             return Ok(());
         };
         let state = match pass {
@@ -754,8 +1018,13 @@ impl Work<'_> {
             let Some(undo) = self.registered.undo else {
                 return Ok(None);
             };
-            answer["result"][undo.created_version]
-                .as_i64()
+            let version_value = if undo.created_version.starts_with('/') {
+                answer["result"].pointer(undo.created_version)
+            } else {
+                answer["result"].get(undo.created_version)
+            };
+            version_value
+                .and_then(Value::as_i64)
                 .filter(|version| *version > 0)
                 .map(Some)
                 .ok_or(Error::Internal)
@@ -782,15 +1051,32 @@ impl Work<'_> {
             outcome,
             if preview {
                 None
-            } else if let Some(pointer) = self.registered.created_id {
-                answer["result"].pointer(pointer).and_then(text_id)
             } else {
-                text_id(&answer["result"][self.registered.definition.id])
+                answer["result"]
+                    .pointer(&self.registered.id_pointer)
+                    .and_then(text_id)
             },
             created_version(outcome)?,
             None,
             Vec::new(),
         ))
+    }
+
+    fn checked_answer(
+        &self,
+        contract: &str,
+        outcome: Outcome,
+        answer: &Value,
+        preview: bool,
+    ) -> std::result::Result<Answer, ContractError> {
+        if !structured::postgres_safe(answer) {
+            return Err(bilibi_agent_api::invalid("row", UNSUPPORTED_TEXT));
+        }
+        let result = self.answer(contract, outcome, answer, preview)?;
+        if !structured::postgres_safe(&json!([result.1, result.3, result.4])) {
+            return Err(bilibi_agent_api::invalid("row", UNSUPPORTED_TEXT));
+        }
+        Ok(result)
     }
 
     /// A dry-run row: the owner's preview of the write, nothing written.
@@ -800,6 +1086,7 @@ impl Work<'_> {
         planned: Planned,
         row: i32,
         key: Option<String>,
+        data: Option<Value>,
         prior: &ReservedValues,
     ) -> Result<Recorded> {
         let mut reservations = ReservedValues::new();
@@ -822,10 +1109,21 @@ impl Work<'_> {
                     .jobs
                     .preview_with_reservations(client, self.execution, contract, &input, prior)
                     .await
-                {
+                    .and_then(|(answer, added)| {
+                        if added
+                            .iter()
+                            .any(|(key, value)| key.contains('\0') || value.contains('\0'))
+                        {
+                            return Err(bilibi_agent_api::invalid("row", UNSUPPORTED_TEXT));
+                        }
+                        Ok((
+                            self.checked_answer(contract, outcome, &answer, true)?,
+                            added,
+                        ))
+                    }) {
                     Ok((answer, added)) => {
                         reservations = added;
-                        self.answer(contract, outcome, &answer, true)?
+                        answer
                     }
                     Err(error) => match refusal(&error, &self.offered) {
                         Some(message) => (Outcome::Error, None, None, Some(message), Vec::new()),
@@ -842,6 +1140,7 @@ impl Work<'_> {
             key,
             message: message.map(bounded),
             links,
+            data,
             reservations,
         })
     }
@@ -854,6 +1153,7 @@ impl Work<'_> {
         planned: Planned,
         row: i32,
         key: Option<String>,
+        data: Option<Value>,
     ) -> Result<bool> {
         let tenant = self.scope.tenant();
         let action = match &planned {
@@ -861,20 +1161,25 @@ impl Work<'_> {
             _ => "base.bulk_data.import.row",
         };
         let mut tx = self.execution.begin(client, action).await?;
-        let Some(run) =
-            current(&tx, &self.scope, self.run, self.pass, self.execution.job_id).await?
+        let Some(run) = current(
+            self.bulk,
+            &tx,
+            &self.scope,
+            self.run,
+            self.pass,
+            self.execution.job_id,
+        )
+        .await?
         else {
             return Ok(false);
         };
         if run.next_row >= row {
             return Ok(true);
         }
-        let permitted = match bilibi_authz::authorize_key(
-            tx.sql(),
-            &self.scope,
-            self.registered.import()?.capability,
-        )
-        .await
+        let permitted = match self
+            .registered
+            .authorize_import(tx.sql(), &self.scope)
+            .await
         {
             Ok(()) => true,
             Err(Error::Forbidden) => false,
@@ -891,8 +1196,9 @@ impl Work<'_> {
                 key,
                 message: Some(format!(
                     "You no longer have permission to import {}.",
-                    self.registered.definition.label.to_lowercase()
+                    self.registered.label.to_lowercase()
                 )),
+                data,
             }
         } else {
             match planned {
@@ -905,6 +1211,7 @@ impl Work<'_> {
                     reservations: ReservedValues::new(),
                     key,
                     message: Some(bounded(message)),
+                    data,
                 },
                 Planned::Skip(id) => Recorded {
                     row,
@@ -915,6 +1222,7 @@ impl Work<'_> {
                     reservations: ReservedValues::new(),
                     key,
                     message: Some("Matched an existing record, which was left alone.".into()),
+                    data,
                 },
                 Planned::Write {
                     contract,
@@ -926,21 +1234,19 @@ impl Work<'_> {
                         .jobs
                         .commit(&mut tx, self.execution, contract, &input)
                         .await
+                        .and_then(|answer| self.checked_answer(contract, outcome, &answer, false))
                     {
-                        Ok(answer) => {
-                            let (outcome, record, version, message, links) =
-                                self.answer(contract, outcome, &answer, false)?;
-                            Recorded {
-                                row,
-                                outcome,
-                                record,
-                                version,
-                                key,
-                                message,
-                                links,
-                                reservations: ReservedValues::new(),
-                            }
-                        }
+                        Ok((outcome, record, version, message, links)) => Recorded {
+                            row,
+                            outcome,
+                            record,
+                            version,
+                            key,
+                            message,
+                            links,
+                            data,
+                            reservations: ReservedValues::new(),
+                        },
                         Err(error) => {
                             let Some(message) = refusal(&error, &self.offered) else {
                                 return Err(error_of(error));
@@ -953,6 +1259,7 @@ impl Work<'_> {
                                 .begin(client, "base.bulk_data.import.row")
                                 .await?;
                             let Some(run) = current(
+                                self.bulk,
                                 &tx,
                                 &self.scope,
                                 self.run,
@@ -975,6 +1282,7 @@ impl Work<'_> {
                                 reservations: ReservedValues::new(),
                                 key,
                                 message: Some(bounded(message)),
+                                data,
                             }
                         }
                     }
@@ -984,7 +1292,7 @@ impl Work<'_> {
         record(&mut tx, tenant, self.run, self.pass, vec![result], row).await?;
         self.written.add(tx.sql()).await?;
         tx.commit().await?;
-        self.bulk.wake(tenant, self.scope.user());
+        self.maybe_wake(tenant, self.scope.user(), row == 1);
         Ok(true)
     }
 }

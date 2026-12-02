@@ -289,6 +289,8 @@ impl Write {
                         .map_err(found)?,
                 )?;
                 json!({"summary": format!("{} 1 {} = {} {} from {}", if before.is_some() { "Change" } else { "Add" }, after.from, after.rate, after.to, after.effective_on),
+                    "outcome": rate_outcome(before.is_some()),
+                    "id": before.as_ref().map(|rate| rate.id),
                     "before": before.map(|rate| rate.to_json()),
                     "after": {"from": after.from, "to": after.to, "effective_on": after.effective_on.to_string(), "rate": after.rate.to_string(), "source_note": after.source_note}})
             }
@@ -310,6 +312,31 @@ impl Write {
         Ok(value.into())
     }
 }
+fn rate_outcome(updating: bool) -> &'static str {
+    if updating {
+        "update"
+    } else {
+        "create"
+    }
+}
+
+inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_RESULTS, "core.currency.rates.set",
+    Provenance { module: "core/currency", source: file!(), line: line!() },
+    &bilibi_bulk_data::ImportResults {
+        interpret: |value| {
+            let outcome = match value["outcome"].as_str() {
+                Some("create") => bilibi_bulk_data::ImportOutcome::Create,
+                Some("update") => bilibi_bulk_data::ImportOutcome::Update,
+                _ => return Err(Error::Internal),
+            };
+            Ok(bilibi_bulk_data::ImportResult {
+                outcome, record_id: value["id"].as_i64().map(|id| id.to_string()),
+                message: None, links: Vec::new(),
+            })
+        },
+    }
+) }
+
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/currency"
@@ -376,13 +403,18 @@ impl WriteHandler for Write {
                         "version": display_version(scope, code),
                     })
                 }
-                Self::SetRate => checked(
-                    currencies
-                        .set_rate(tx, scope, &rate_input(input)?)
-                        .await
-                        .map_err(found)?,
-                )?
-                .to_json(),
+                Self::SetRate => {
+                    let input = rate_input(input)?;
+                    let rate = checked(
+                        currencies
+                            .set_rate(tx, scope, &input)
+                            .await
+                            .map_err(found)?,
+                    )?;
+                    let mut value = rate.to_json();
+                    value["outcome"] = json!(rate_outcome(input.version.is_some()));
+                    value
+                }
                 Self::DeleteRate => checked(
                     currencies
                         .delete_rate(

@@ -1,7 +1,7 @@
 //! `/updates/{id}`: one bulk update as its person reads it (issue 133): what
 //! it sets, on which records, its state and progress, Stop while it works,
 //! and each record's result. Live, so it follows the job. It reads like an import run.
-use super::{banner, dismiss, render, view, when, Confirmation, Pages, INDEX};
+use super::{banner, dismiss, render, view, when, Confirmation, Pages, UPDATES};
 use crate::{Outcome, UpdateRun, UpdateState};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
@@ -132,9 +132,9 @@ impl UpdatePage {
             subtitle: "",
             title_actions: status(&run)?,
             actions: render(BackLink {
-                href: INDEX,
+                href: UPDATES,
                 id: "bulk-update-back",
-                title: "Back to imports",
+                title: "Back to bulk updates",
                 class: "",
             })?,
         })?];

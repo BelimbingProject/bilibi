@@ -44,7 +44,7 @@ impl BulkData {
         self.types
             .values()
             .filter(move |registered| {
-                registered.definition.table == table && registered.definition.import.is_some()
+                registered.table == Some(table) && registered.import.is_some()
             })
             .map(|registered| registered.key)
     }
@@ -57,6 +57,20 @@ impl BulkData {
     ) -> Result<()> {
         let mut types = std::collections::BTreeSet::from([registered.key]);
         types.extend(registered.enrichment.iter().copied());
+        types.extend(
+            self.types
+                .values()
+                .filter(|candidate| {
+                    candidate.import.is_some()
+                        && (registered
+                            .record_kind
+                            .is_some_and(|kind| candidate.record_kind == Some(kind))
+                            || registered
+                                .table
+                                .is_some_and(|table| candidate.table == Some(table)))
+                })
+                .map(|candidate| candidate.key),
+        );
         types.extend(
             registered
                 .import()?
@@ -81,16 +95,26 @@ impl BulkData {
     /// them in their row messages.
     fn erasure_types(&self, record_type: &str) -> Vec<String> {
         let mut types = vec![record_type.to_owned()];
+        let target_kind = self
+            .types
+            .get(record_type)
+            .and_then(|registered| registered.record_kind);
+        let target_table = self
+            .types
+            .get(record_type)
+            .and_then(|registered| registered.table);
         for registered in self.types.values() {
-            if registered.key != record_type
-                && (registered.enrichment.contains(&record_type)
-                    || registered
-                        .definition
-                        .import
-                        .iter()
-                        .flat_map(|import| import.references)
-                        .any(|reference| reference.parent == Some(record_type)))
-            {
+            if registered.key == record_type {
+                continue;
+            }
+            let same_record = target_kind.is_some_and(|kind| registered.record_kind == Some(kind))
+                || target_table.is_some_and(|table| registered.table == Some(table));
+            let child = registered
+                .import
+                .iter()
+                .flat_map(|import| import.references)
+                .any(|reference| reference.parent == Some(record_type));
+            if same_record || child || registered.enrichment.contains(&record_type) {
                 types.push(registered.key.to_owned());
             }
         }
@@ -170,9 +194,9 @@ impl BulkData {
                      ORDER BY id FOR UPDATE NOWAIT) \
                      UPDATE base_bulk_data_runs SET erased_for=array_append(erased_for,$3), \
                      file_name=$4,header='[]'::jsonb,mapping=NULL, \
-                     finished_at=CASE WHEN state IN ('previewing','running') THEN clock_timestamp() ELSE finished_at END, \
+                     finished_at=CASE WHEN state IN ('previewing','running','paused') THEN clock_timestamp() ELSE finished_at END, \
                      undo_finished_at=CASE WHEN state='undoing' THEN clock_timestamp() ELSE undo_finished_at END, \
-                     state=CASE WHEN state IN ('previewing','running','undoing') THEN 'cancelled' ELSE state END, \
+                     state=CASE WHEN state IN ('previewing','running','paused','undoing') THEN 'cancelled' ELSE state END, \
                      version=version+1,updated_at=clock_timestamp() \
                      WHERE tenant_id=$1 AND id IN (SELECT id FROM locked) RETURNING id,state",
                     &[&tenant, &run_types, &person, &ERASED_FILE_NAME],
@@ -384,7 +408,7 @@ impl BulkData {
             let holds = client
                 .query_opt(
                     "SELECT 1 FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND row_number>$3 AND row_number<=$4 \
-                     AND (source_key IS NOT NULL OR message IS NOT NULL OR record_version IS NOT NULL OR undo_message IS NOT NULL OR preview_reservations IS NOT NULL) LIMIT 1",
+                     AND (source_key IS NOT NULL OR message IS NOT NULL OR record_version IS NOT NULL OR undo_message IS NOT NULL OR row_data IS NOT NULL OR preview_reservations IS NOT NULL) LIMIT 1",
                     &[&tenant, &run, &from, &to],
                 )
                 .await?
@@ -401,9 +425,9 @@ impl BulkData {
                 Box::pin(async move {
                     let cleared = sql
                         .execute(
-                            "UPDATE base_bulk_data_rows SET source_key=NULL,message=NULL,record_version=NULL,undo_message=NULL,preview_reservations=NULL \
+                            "UPDATE base_bulk_data_rows SET source_key=NULL,message=NULL,record_version=NULL,undo_message=NULL,row_data=NULL,preview_reservations=NULL \
                              WHERE tenant_id=$1 AND run_id=$2 AND row_number>$3 AND row_number<=$4 \
-                             AND (source_key IS NOT NULL OR message IS NOT NULL OR record_version IS NOT NULL OR undo_message IS NOT NULL OR preview_reservations IS NOT NULL)",
+                             AND (source_key IS NOT NULL OR message IS NOT NULL OR record_version IS NOT NULL OR undo_message IS NOT NULL OR row_data IS NOT NULL OR preview_reservations IS NOT NULL)",
                             &[&tenant, &run, &from, &to],
                         )
                         .await?;

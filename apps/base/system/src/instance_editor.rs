@@ -298,11 +298,6 @@ impl Editor {
             subtitle: DESCRIPTION,
             ..Default::default()
         })?;
-        content.push(
-            &instance
-                .banner("instance-settings-banner", "mb-4")
-                .map_err(|_| Error::Internal)?,
-        );
         content.push(&render(FlashGroup {
             flash: FlashMap {
                 error: self.flash.as_deref().unwrap_or(""),

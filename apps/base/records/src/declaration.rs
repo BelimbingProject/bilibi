@@ -175,6 +175,14 @@ pub struct Holder {
     pub id_field: &'static str,
 }
 
+pub const DELETION_GUARDS: &str = "base/records.deletion_guards";
+
+pub struct DeletionGuard {
+    pub is_used:
+        for<'a> fn(&'a dyn ReadClient, &'a Scope, &'a str, &'a [String]) -> ProofFuture<'a, bool>,
+}
+inventory::submit! { bilibi_module_registry::Consumer::new::<DeletionGuard>(DELETION_GUARDS, "base/records", |_| Ok(())) }
+
 /// Declares one record kind from module `$module`:
 /// `bilibi_records::declare!("core/person", RecordKind::new("person", "persons", &OWNER).page("/contacts/{id}"));`
 #[macro_export]

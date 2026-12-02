@@ -11,7 +11,7 @@
 //! (Artifacts' bounded batch, as Reports' prepared exports do), and an hourly
 //! scheduled sweep purges the rest in every tenant, so expired bytes go even
 //! from a company where nobody uploads or exports again.
-use crate::{BulkData, Pass, CREATE, EXPORTED, VIEW};
+use crate::{BulkData, Pass, CREATE, EXPORTED, EXPORT_VIEW, VIEW};
 use bilibi_artifacts::{Operation, Owner, Reference};
 use bilibi_authz::authorize_proof;
 use bilibi_database::Db;
@@ -116,12 +116,16 @@ impl Owner for RunFiles {
                         .ok_or(Error::NotFound)?;
                 }
             }
-            let Some(reference) = reference else {
-                // Purge of expired or deleted run files: the person who may
-                // use the Imports pages in this tenant, as an export's own
-                // person may hold no import capability.
-                return authorize_proof(client, scope, VIEW).await;
-            };
+            if operation == Operation::Purge {
+                let capability = match reference.map(|reference| reference.kind.as_str()) {
+                    Some(EXPORTED) => EXPORT_VIEW,
+                    Some(SOURCE) => CREATE,
+                    None => VIEW,
+                    _ => return Err(Error::NotFound),
+                };
+                return authorize_proof(client, scope, capability).await;
+            }
+            let reference = reference.ok_or(Error::NotFound)?;
             let (table, id, capability) = match reference.kind.as_str() {
                 SOURCE => (
                     "base_bulk_data_runs",
@@ -132,10 +136,6 @@ impl Owner for RunFiles {
                         CREATE
                     },
                 ),
-                // An export's file is made by its job as the person, who
-                // reads the list: the Imports pages are its only capability
-                // here, and the type's own export capability is checked by
-                // the export before the file is made.
                 EXPORTED => (
                     "base_bulk_data_exports",
                     reference
@@ -143,7 +143,7 @@ impl Owner for RunFiles {
                         .strip_prefix("export:")
                         .ok_or(Error::NotFound)?
                         .parse::<i64>(),
-                    VIEW,
+                    EXPORT_VIEW,
                 ),
                 _ => return Err(Error::NotFound),
             };
@@ -160,6 +160,42 @@ impl Owner for RunFiles {
                 .await?
                 .ok_or(Error::NotFound)?;
             Ok(())
+        })
+    }
+    fn expire<'a>(
+        &'a self,
+        tx: &'a mut bilibi_database::MutationTransaction<'_>,
+        company: OrganisationId,
+        metadata: &'a bilibi_artifacts::Metadata,
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async move {
+            if metadata.reference.kind != SOURCE {
+                return Ok(());
+            }
+            let run: i64 = metadata
+                .reference
+                .subject
+                .parse()
+                .map_err(|_| Error::Internal)?;
+            let tenant = tx.context().tenant;
+            let artifact = metadata.id.clone();
+            tx.mutate(move |sql| Box::pin(async move {
+                if sql.execute(
+                    "UPDATE base_bulk_data_runs SET source_artifact=NULL WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND source_artifact=$4",
+                    &[&tenant, &company.get(), &run, &artifact],
+                ).await? == 0 {
+                    return Ok(((), Vec::new()));
+                }
+                let cleared = sql.execute(
+                    "UPDATE base_bulk_data_rows SET row_data=NULL WHERE tenant_id=$1 AND run_id=$2 AND row_data IS NOT NULL",
+                    &[&tenant, &run],
+                ).await?;
+                Ok(((), vec![bilibi_database::Change {
+                    kind: "base/bulk_data.run".into(), id: run,
+                    old: serde_json::json!({"has_source": true}),
+                    new: serde_json::json!({"has_source": false, "expired_row_snapshots": cleared}),
+                }]))
+            })).await
         })
     }
     fn erasure_subject<'a>(
@@ -208,9 +244,33 @@ impl Download<Scope, Error> for FailedRows {
                 None | Some("run") => Pass::Run,
                 Some(_) => return Err(Error::NotFound),
             };
-            let (name, bytes) = self
+            let (name, bytes, media_type) = self
                 .0
                 .failed_rows(request.db, request.scope, id, pass)
+                .await?;
+            Ok(FileBody::attachment(bytes, media_type, &name))
+        })
+    }
+}
+
+/// `/imports/template?record_type=...`: downloadable CSV header template for
+/// any flat-compatible importable record type.
+pub(crate) struct TemplateFile(pub Arc<BulkData>);
+
+impl Download<Scope, Error> for TemplateFile {
+    fn serve<'a>(&'a self, request: DownloadRequest<'a, Scope>) -> DownloadFuture<'a, Error> {
+        Box::pin(async move {
+            let record_type = request
+                .query
+                .get("record_type")
+                .map(String::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or(Error::NotFound)?;
+            let object = request.db.get().await?;
+            let client: &tokio_postgres::Client = object;
+            let (name, bytes) = self
+                .0
+                .csv_template(client, request.scope, record_type)
                 .await?;
             Ok(FileBody::attachment(bytes, "text/csv", &name))
         })
@@ -240,11 +300,17 @@ impl BulkData {
     /// a backlog drains over the next uploads and exports. A file that
     /// cannot be purged is logged by its content-free code, and Artifacts
     /// records the attempt and holds it for an operator after its limit.
-    pub(crate) async fn purge(&self, db: &mut Db, scope: &Scope, company: OrganisationId) {
+    pub(crate) async fn purge(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: OrganisationId,
+        kind: &str,
+    ) {
         match self
             .artifacts
             .for_owner(scope, company, &FILES)
-            .purge_expired(db)
+            .purge_expired_kind(db, kind)
             .await
         {
             Ok(report) => {

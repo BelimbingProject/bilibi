@@ -752,7 +752,7 @@ async fn main() -> Result<(), Failure> {
         let (sql, user) = (&sql, manager.scope.user());
         async move {
             sql.query_one(
-                "SELECT count(*) FROM authz_decision_log WHERE tenant_id=1 AND user_id=$1 AND capability='admin.import.view' AND NOT allowed AND reason='denied_missing_capability'",
+                "SELECT count(*) FROM authz_decision_log WHERE tenant_id=1 AND user_id=$1 AND capability='admin.export.view' AND NOT allowed AND reason='denied_missing_capability'",
                 &[&user],
             )
             .await
@@ -760,7 +760,7 @@ async fn main() -> Result<(), Failure> {
         }
     };
     sql.execute(
-        "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability='admin.import.view'",
+        "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability='admin.export.view'",
         &[],
     )
     .await?;
@@ -781,7 +781,7 @@ async fn main() -> Result<(), Failure> {
         download - list
     );
     sql.execute(
-        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'admin.import.view')",
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'admin.export.view')",
         &[],
     )
     .await?;
@@ -813,6 +813,13 @@ async fn main() -> Result<(), Failure> {
         &[&made],
     )
     .await?;
+    let removed = sql.execute(
+        "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability='admin.import.view'",
+        &[],
+    ).await?;
+    if removed != 1 {
+        return Err("the export fixture must start with the Imports grant".into());
+    }
     manager
         .exports(
             db,
@@ -832,6 +839,13 @@ async fn main() -> Result<(), Failure> {
         "expired file purged: {purged}; still on disk: {}",
         path.exists()
     );
+    sql.execute(
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'admin.import.view')",
+        &[],
+    ).await?;
+    if !purged || path.exists() {
+        return Err("the Exports grant alone did not purge the expired CSV".into());
+    }
     check(db, "export of the expired file").await;
     let mut client = bilibi_walkthrough_fixture::checking().await?;
     let listed = bulk
@@ -1000,7 +1014,7 @@ async fn main() -> Result<(), Failure> {
         .as_i64()
         .unwrap_or_default();
     sql.execute(
-        "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability='admin.import.view'",
+        "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability='admin.export.view'",
         &[],
     )
     .await?;
@@ -1040,10 +1054,10 @@ async fn main() -> Result<(), Failure> {
             );
         }
     };
-    println!("job of export {stranded} after admin.import.view was revoked: {job}");
+    println!("job of export {stranded} after admin.export.view was revoked: {job}");
     shown("left by its job").await;
     sql.execute(
-        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'admin.import.view')",
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'admin.export.view')",
         &[],
     )
     .await?;

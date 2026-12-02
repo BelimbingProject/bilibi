@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub const CUSTOM_IMPORTS: &str = "base/bulk_data.custom_imports";
 
 /// Opt an import type into the tenant's custom fields. Contribute under the
-/// same id as its `RecordType`, from the same owner. Both operations take a
+/// same id as its `RecordType` or discovered create operation, from the same owner. Both operations take a
 /// top-level array of `{key, value, values}` pairs (`values` for several
 /// choices); updates receive only mapped keys.
 #[derive(Debug)]
@@ -40,7 +40,6 @@ pub(crate) fn register(
     jobs: &bilibi_agent_api::job::JobContracts,
     types: &mut BTreeMap<&'static str, Registered>,
 ) -> bilibi_module_registry::Result<()> {
-    let owners = catalog.entries::<crate::RecordType>(crate::RECORD_TYPES)?;
     let custom_types =
         catalog.entries::<bilibi_custom_fields::RecordType>(bilibi_custom_fields::RECORD_TYPES)?;
     for entry in catalog.entries::<CustomImport>(CUSTOM_IMPORTS)? {
@@ -48,9 +47,7 @@ pub(crate) fn register(
         let Some(registered) = types.get_mut(entry.id) else {
             return Err(invalid(entry));
         };
-        if !owners
-            .iter()
-            .any(|owner| owner.id == entry.id && owner.provenance.module == entry.provenance.module)
+        if registered.owner_module != entry.provenance.module
             || !custom_types.iter().any(|owner| {
                 owner.id == binding.record_type
                     && owner.provenance.module == entry.provenance.module
@@ -67,7 +64,7 @@ pub(crate) fn register(
                 .ok()
                 .is_some_and(|operation| patch_schema(&operation.input["properties"][field]))
         };
-        let Some(import) = &registered.definition.import else {
+        let Some(import) = &registered.import else {
             return Err(invalid(entry));
         };
         if !accepts(import.create, binding.create_field)
@@ -82,6 +79,24 @@ pub(crate) fn register(
         registered
             .withheld_fields
             .insert(binding.create_field.into());
+    }
+    let inherited: Vec<_> = types
+        .values()
+        .filter(|record| record.custom.is_none())
+        .filter_map(|record| {
+            let mut bindings = record.enrichment.iter().filter_map(|key| types[key].custom);
+            let first = bindings.next()?;
+            bindings
+                .all(|binding| {
+                    binding.record_type == first.record_type
+                        && binding.create_field == first.create_field
+                })
+                .then_some((record.key, first))
+        })
+        .collect();
+    for (key, binding) in inherited {
+        let registered = types.get_mut(key).expect("registered import");
+        registered.custom = Some(binding);
     }
     Ok(())
 }

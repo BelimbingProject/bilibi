@@ -1,7 +1,7 @@
-//! `/imports`: the person's import runs, newest first, then their newest
-//! exports and bulk updates, each linked to its own page.
-use super::{dismiss, render, status, view, when, Pages, NEW};
-use crate::{ExportRun, Run, UpdateRun, CREATE};
+//! The person's import, export and bulk update histories.
+use super::{banner, dismiss, render, status, view, when, Confirmation, Pages, NEW};
+use crate::{ExportRun, Run, RunState, UpdateRun, CREATE};
+use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::effective_capabilities;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -10,20 +10,66 @@ use bilibi_ui::{
     list_state::{ListState, PageCounts},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, BuiltinColumn, Card, ColumnType, ColumnsOutcome, CreateButton, FlexRow, FlexTable,
-    Header, Html, ListColumns, ListSpec, Pagination, RecordLink, SectionHeading, StatusKind,
+    Header, Html, IconButton, IconKind, ListColumns, ListSpec, Pagination, RecordLink, StatusKind,
     TableEmpty,
 };
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock},
 };
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-pub(super) const DESCRIPTION: &str =
-    "Records you brought in from CSV files, and how each row went.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-/// The newest exports and bulk updates shown.
-const RECENT: i64 = 25;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum History {
+    Imports,
+    Exports,
+    Updates,
+}
+
+impl History {
+    pub(super) fn operation(operation: &str) -> Option<Self> {
+        match operation {
+            "index" => Some(Self::Imports),
+            "exports" => Some(Self::Exports),
+            "updates" => Some(Self::Updates),
+            _ => None,
+        }
+    }
+
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Imports => "Imports",
+            Self::Exports => "Exports",
+            Self::Updates => "Bulk updates",
+        }
+    }
+
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            Self::Imports => "Upload a file or check the results of a previous import.",
+            Self::Exports => "Download CSV files you exported from record lists.",
+            Self::Updates => "See which records changed when you updated them together.",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Imports => "imports",
+            Self::Exports => "exports",
+            Self::Updates => "bulk-updates",
+        }
+    }
+
+    fn columns(self, reports_actions: bool) -> Vec<BuiltinColumn> {
+        match self {
+            Self::Imports => builtins(reports_actions),
+            Self::Exports => export_builtins(),
+            Self::Updates => update_builtins(),
+        }
+    }
+}
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -96,39 +142,179 @@ fn update_builtins() -> Vec<BuiltinColumn> {
     ]
 }
 
+#[derive(Clone, Copy)]
+enum RowConfirm {
+    Cancel,
+    Undo,
+}
+
 pub(super) struct Index {
     pages: Pages,
     state: ListState,
     columns: ListColumns,
-    export_columns: ListColumns,
-    update_columns: ListColumns,
+    history: History,
     framed: bool,
     rows_changed: bool,
+    runs: Vec<Run>,
+    confirm: Option<(RowConfirm, i64)>,
     flash: Option<(StatusKind, String)>,
 }
 
 impl Index {
-    pub(super) fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
+    pub(super) fn new(
+        pages: Pages,
+        history: History,
+        query: &HashMap<String, String>,
+        framed: bool,
+    ) -> Result<Self> {
         let actions = pages.bulk.any_reports_actions();
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount("imports", builtins(actions))
+            columns: ListColumns::mount(history.id(), history.columns(actions))
                 .map_err(|_| Error::Internal)?,
-            export_columns: ListColumns::mount("exports", export_builtins())
-                .map_err(|_| Error::Internal)?,
-            update_columns: ListColumns::mount("bulk-updates", update_builtins())
-                .map_err(|_| Error::Internal)?,
+            history,
             framed,
             rows_changed: true,
+            runs: Vec::new(),
+            confirm: None,
             flash: None,
         })
+    }
+
+    fn say(&mut self, kind: StatusKind, message: impl Into<String>) {
+        self.flash = Some((kind, message.into()));
+    }
+
+    fn run(&self, id: i64) -> Option<&Run> {
+        self.runs.iter().find(|run| run.id == id)
+    }
+
+    fn row_actions(&self, run: &Run, may_create: bool, can_undo: bool) -> Result<Html> {
+        if !may_create {
+            return Ok(Html::EMPTY);
+        }
+        let key = run.id.to_string();
+        let mut actions = Html::EMPTY;
+        if run.state.pausable() && !run.stopped {
+            actions.push(&render(IconButton {
+                id: &format!("imports-pause-{key}"),
+                kind: IconKind::Neutral,
+                event: "pause",
+                name: "run",
+                value: &key,
+                ..IconButton::new("pause", "Pause import")
+            })?);
+            actions.push(&render(IconButton {
+                id: &format!("imports-cancel-{key}"),
+                kind: IconKind::Danger,
+                event: "request_cancel",
+                name: "run",
+                value: &key,
+                ..IconButton::new("stop", "Cancel import")
+            })?);
+        } else if run.state == RunState::Paused {
+            if run.source.is_some() {
+                actions.push(&render(IconButton {
+                    id: &format!("imports-resume-{key}"),
+                    kind: IconKind::Neutral,
+                    event: "resume",
+                    name: "run",
+                    value: &key,
+                    ..IconButton::new("play", "Continue import")
+                })?);
+            }
+            actions.push(&render(IconButton {
+                id: &format!("imports-cancel-{key}"),
+                kind: IconKind::Danger,
+                event: "request_cancel",
+                name: "run",
+                value: &key,
+                ..IconButton::new("stop", "Cancel import")
+            })?);
+        } else if can_undo {
+            actions.push(&render(IconButton {
+                id: &format!("imports-undo-{key}"),
+                kind: IconKind::Danger,
+                event: "request_undo",
+                name: "run",
+                value: &key,
+                ..IconButton::new("arrow-uturn-left", "Undo import")
+            })?);
+        }
+        Ok(actions)
+    }
+
+    async fn submit(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &'static str,
+        contract: &'static str,
+        input: Value,
+    ) -> Result<bool> {
+        let call = Call {
+            scope,
+            credential,
+            service: super::PAGES,
+            event,
+            contract,
+        };
+        match self.pages.contracts.submit(db, &call, input).await {
+            Ok(_) => Ok(true),
+            Err(ContractError::Backend(
+                error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
+            )) => Err(error),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                self.say(StatusKind::Error, "You do not have permission to do that.");
+                Ok(false)
+            }
+            Err(ContractError::InvalidInput(fields)) => {
+                let message = fields
+                    .values()
+                    .flat_map(|messages| messages.iter())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.say(
+                    StatusKind::Error,
+                    if message.is_empty() {
+                        "That action is not available for this import."
+                    } else {
+                        &message
+                    },
+                );
+                Ok(false)
+            }
+            Err(ContractError::Backend(Error::Conflict)) => {
+                self.say(
+                    StatusKind::Error,
+                    "This import changed since the list loaded. Its current state is shown; try again.",
+                );
+                Ok(false)
+            }
+            Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
+                self.say(StatusKind::Error, "This import no longer exists.");
+                Ok(false)
+            }
+            Err(_) => {
+                self.say(
+                    StatusKind::Error,
+                    "Imports are unavailable right now; nothing was changed.",
+                );
+                Ok(false)
+            }
+        }
     }
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
         let object = db.get_mut().await?;
         let client: &tokio_postgres::Client = object;
+        if self.history != History::Imports {
+            return self.render_history(object, scope).await;
+        }
         let display = pages.display(client, scope).await?;
         let may_create = effective_capabilities(client, scope)
             .await?
@@ -138,19 +324,27 @@ impl Index {
             .bulk
             .runs(client, scope, self.state.offset() as i64, size)
             .await?;
-        let updates = pages.bulk.updates(client, scope, RECENT).await?;
-        let exports = pages.bulk.exports(object, scope, RECENT).await?;
+        let mut undoable = std::collections::HashSet::new();
+        if may_create {
+            for run in &runs {
+                if pages
+                    .bulk
+                    .undo_availability(client, scope, run)
+                    .await?
+                    .available
+                {
+                    undoable.insert(run.id);
+                }
+            }
+        }
         db.release();
+        self.runs = runs.clone();
         if self.rows_changed {
             self.columns.load(&runs, |run: &Run| run.id.to_string());
-            self.export_columns
-                .load(&exports, |run: &ExportRun| run.id.to_string());
-            self.update_columns
-                .load(&updates, |run: &UpdateRun| run.id.to_string());
         }
         let header = render(Header {
             title: Html::text("Imports"),
-            subtitle: DESCRIPTION,
+            subtitle: self.history.description(),
             actions: if may_create {
                 render(CreateButton {
                     noun: "Import",
@@ -206,6 +400,7 @@ impl Index {
                 .slot("skipped", count(counts.skip))
                 .slot("errors", count(counts.error))
                 .slot("started", when(&display, &started_id, run.created_at)?);
+            row.actions = self.row_actions(run, may_create, undoable.contains(&run.id))?;
             row.dom_id = Some(format!("imports-{key}"));
             rows.push(row);
         }
@@ -215,10 +410,9 @@ impl Index {
         table.add_query = &self.columns.add_query;
         table.caption = "Imports";
         table.framed = false;
+        table.actions = may_create;
         if total == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No imports yet. Start one with New Import.",
-            )));
+            table.empty = Some(TableEmpty::Content(Html::text("No imports yet.")));
         }
         let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
         let mut body = render(table)?;
@@ -234,16 +428,130 @@ impl Index {
             ..Card::default()
         })?;
         let mut parts = vec![header, card];
-        parts.push(self.exports(&exports, &display)?);
-        parts.push(self.updates(&updates, &display)?);
+        if let Some((confirm, id)) = self.confirm {
+            if let Some(run) = runs.iter().find(|run| {
+                run.id == id && (!matches!(confirm, RowConfirm::Undo) || undoable.contains(&id))
+            }) {
+                let banner = banner(db, &pages, "imports-confirm-instance").await?;
+                let (consequence, detail, confirm_label, working, event) = match confirm {
+                    RowConfirm::Cancel => (
+                        format!("Stop importing {}?", run.file_name),
+                        "Rows already written stay in place; any untouched created records can still be undone afterwards."
+                            .to_owned(),
+                        "Stop import",
+                        "Stopping…",
+                        "cancel",
+                    ),
+                    RowConfirm::Undo => {
+                        let created = run.run.create;
+                        let noun = if created == 1 { "record" } else { "records" };
+                        (
+                            format!("Undo {}?", run.file_name),
+                            format!(
+                                "Removes up to {created} untouched {noun} created by this import. Records edited or referenced since the import are left alone. This cannot be undone."
+                            ),
+                            "Undo import",
+                            "Starting undo…",
+                            "undo",
+                        )
+                    }
+                };
+                parts.push(render(Confirmation {
+                    id: "imports-confirm",
+                    consequence: &consequence,
+                    detail: &detail,
+                    confirm: confirm_label,
+                    working,
+                    confirm_event: event,
+                    cancel_event: "dismiss_confirm",
+                    banner,
+                })?);
+            } else {
+                self.confirm = None;
+            }
+        }
         view("imports-index", &self.flash, parts)
+    }
+
+    async fn render_history(
+        &mut self,
+        client: &mut tokio_postgres::Client,
+        scope: &Scope,
+    ) -> Result<String> {
+        let display = self.pages.display(client, scope).await?;
+        let offset = self.state.offset() as i64;
+        let limit = self.state.page_size as i64;
+        let (rows, total, empty) = match self.history {
+            History::Exports => {
+                let (runs, total) = self
+                    .pages
+                    .bulk
+                    .export_history(client, scope, offset, limit)
+                    .await?;
+                if self.rows_changed {
+                    self.columns
+                        .load(&runs, |run: &ExportRun| run.id.to_string());
+                }
+                (
+                    self.exports(&runs, &display)?,
+                    total,
+                    "No exports yet. Use Export CSV on a record list.",
+                )
+            }
+            History::Updates => {
+                let (runs, total) = self
+                    .pages
+                    .bulk
+                    .update_history(client, scope, offset, limit)
+                    .await?;
+                if self.rows_changed {
+                    self.columns
+                        .load(&runs, |run: &UpdateRun| run.id.to_string());
+                }
+                (
+                    self.updates(&runs, &display)?,
+                    total,
+                    "No bulk updates yet. Select records on a list and choose a bulk action.",
+                )
+            }
+            History::Imports => return Err(Error::Internal),
+        };
+        let id = self.history.id();
+        let mut table = FlexTable::new(id, self.columns.flex_columns(), rows);
+        table.zoom = self.columns.zoom;
+        table.suggestions = self.columns.flex_suggestions();
+        table.add_query = &self.columns.add_query;
+        table.caption = self.history.title();
+        table.framed = false;
+        if total == 0 {
+            table.empty = Some(TableEmpty::Content(Html::text(empty)));
+        }
+        let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
+        let mut body = render(table)?;
+        body.push(&render(Pagination::new(
+            &format!("{id}-pagination"),
+            counts,
+            &PAGE_SIZES,
+        ))?);
+        let header = render(Header {
+            title: Html::text(self.history.title()),
+            subtitle: self.history.description(),
+            ..Header::default()
+        })?;
+        let card = render(Card {
+            id: &format!("{id}-card"),
+            inner_class: "p-0",
+            body,
+            ..Card::default()
+        })?;
+        view(&format!("{id}-index"), &self.flash, vec![header, card])
     }
 
     fn exports(
         &self,
         exports: &[ExportRun],
         display: &bilibi_datetime::DisplayContext,
-    ) -> Result<Html> {
+    ) -> Result<Vec<FlexRow>> {
         let mut rows = Vec::with_capacity(exports.len());
         for run in exports {
             let key = run.id.to_string();
@@ -274,38 +582,14 @@ impl Index {
             row.dom_id = Some(format!("exports-{key}"));
             rows.push(row);
         }
-        let mut table = FlexTable::new("exports", self.export_columns.flex_columns(), rows);
-        table.event = "exports-grid";
-        table.zoom = self.export_columns.zoom;
-        table.suggestions = self.export_columns.flex_suggestions();
-        table.add_query = &self.export_columns.add_query;
-        table.caption = "Exports";
-        table.framed = false;
-        if exports.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No exports yet. Export a list from its page.",
-            )));
-        }
-        let mut html = render(SectionHeading {
-            title: "Exports",
-            id: "exports-heading",
-            description: "Your newest CSV exports; each file is kept for a limited time.",
-            ..SectionHeading::default()
-        })?;
-        html.push(&render(Card {
-            id: "exports-card",
-            inner_class: "p-0",
-            body: render(table)?,
-            ..Card::default()
-        })?);
-        Ok(html)
+        Ok(rows)
     }
 
     fn updates(
         &self,
         updates: &[UpdateRun],
         display: &bilibi_datetime::DisplayContext,
-    ) -> Result<Html> {
+    ) -> Result<Vec<FlexRow>> {
         let mut rows = Vec::with_capacity(updates.len());
         for run in updates {
             let key = run.id.to_string();
@@ -342,31 +626,7 @@ impl Index {
             row.dom_id = Some(format!("bulk-updates-{key}"));
             rows.push(row);
         }
-        let mut table = FlexTable::new("bulk-updates", self.update_columns.flex_columns(), rows);
-        table.event = "updates-grid";
-        table.zoom = self.update_columns.zoom;
-        table.suggestions = self.update_columns.flex_suggestions();
-        table.add_query = &self.update_columns.add_query;
-        table.caption = "Bulk updates";
-        table.framed = false;
-        if updates.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No bulk updates yet. Tick records on a list to change them together.",
-            )));
-        }
-        let mut html = render(SectionHeading {
-            title: "Bulk updates",
-            id: "bulk-updates-heading",
-            description: "Your newest bulk updates and how each record went.",
-            ..SectionHeading::default()
-        })?;
-        html.push(&render(Card {
-            id: "bulk-updates-card",
-            inner_class: "p-0",
-            body: render(table)?,
-            ..Card::default()
-        })?);
-        Ok(html)
+        Ok(rows)
     }
 }
 
@@ -393,29 +653,157 @@ impl LiveState<Scope, Error> for Index {
                                 self.rows_changed = false
                             }
                         },
-                        "exports-grid" => {
-                            match self.export_columns.handle(
-                                &params::string_values_checked(value, params::FIELD_LIMIT)
-                                    .map_err(Error::refused)?,
-                            ) {
-                                ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
-                                ColumnsOutcome::Update | ColumnsOutcome::Noop => {
-                                    self.rows_changed = false
-                                }
-                            }
-                        }
-                        "updates-grid" => {
-                            match self.update_columns.handle(
-                                &params::string_values_checked(value, params::FIELD_LIMIT)
-                                    .map_err(Error::refused)?,
-                            ) {
-                                ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
-                                ColumnsOutcome::Update | ColumnsOutcome::Noop => {
-                                    self.rows_changed = false
-                                }
-                            }
-                        }
                         "clear-flash" => dismiss(&mut self.flash, get("key")),
+                        "dismiss_confirm" => {
+                            self.confirm = None;
+                            self.rows_changed = false;
+                        }
+                        "request_cancel" => {
+                            let target = get("run")
+                                .and_then(|v| v.parse::<i64>().ok())
+                                .and_then(|id| self.run(id))
+                                .filter(|run| {
+                                    matches!(
+                                        run.state,
+                                        RunState::Previewing | RunState::Running | RunState::Paused
+                                    )
+                                })
+                                .map(|run| run.id);
+                            if let Some(run_id) = target {
+                                self.flash = None;
+                                self.confirm = Some((RowConfirm::Cancel, run_id));
+                            }
+                            self.rows_changed = false;
+                        }
+                        "request_undo" => {
+                            let target = get("run")
+                                .and_then(|v| v.parse::<i64>().ok())
+                                .and_then(|id| self.run(id))
+                                .map(|run| run.id);
+                            if let Some(run_id) = target {
+                                let client = &**request.db.get().await?;
+                                if effective_capabilities(client, request.scope)
+                                    .await?
+                                    .contains(CREATE)
+                                {
+                                    let bulk = &self.pages.bulk;
+                                    let run = bulk.run(client, request.scope, run_id).await?;
+                                    if bulk
+                                        .undo_availability(client, request.scope, &run)
+                                        .await?
+                                        .available
+                                    {
+                                        self.flash = None;
+                                        self.confirm = Some((RowConfirm::Undo, run_id));
+                                    }
+                                }
+                            }
+                            self.rows_changed = false;
+                        }
+                        "pause" => {
+                            self.confirm = None;
+                            if let Some(run) = get("run")
+                                .and_then(|v| v.parse::<i64>().ok())
+                                .and_then(|id| self.run(id))
+                                .cloned()
+                            {
+                                let input = json!({"run_id": run.id, "version": run.version});
+                                if self
+                                    .submit(
+                                        request.db,
+                                        request.scope,
+                                        request.credential,
+                                        "pause",
+                                        "base.bulk_data.import.pause",
+                                        input,
+                                    )
+                                    .await?
+                                {
+                                    self.say(
+                                        StatusKind::Info,
+                                        format!("Paused {}.", run.file_name),
+                                    );
+                                }
+                            }
+                        }
+                        "resume" => {
+                            self.confirm = None;
+                            if let Some(run) = get("run")
+                                .and_then(|v| v.parse::<i64>().ok())
+                                .and_then(|id| self.run(id))
+                                .cloned()
+                            {
+                                let input = json!({"run_id": run.id, "version": run.version});
+                                if self
+                                    .submit(
+                                        request.db,
+                                        request.scope,
+                                        request.credential,
+                                        "resume",
+                                        "base.bulk_data.import.resume",
+                                        input,
+                                    )
+                                    .await?
+                                {
+                                    self.say(
+                                        StatusKind::Success,
+                                        format!("Continuing {}.", run.file_name),
+                                    );
+                                }
+                            }
+                        }
+                        "cancel" => {
+                            let target = self.confirm.take().and_then(|(kind, id)| {
+                                matches!(kind, RowConfirm::Cancel)
+                                    .then(|| self.run(id).cloned())
+                                    .flatten()
+                            });
+                            if let Some(run) = target {
+                                let input = json!({"run_id": run.id, "version": run.version});
+                                if self
+                                    .submit(
+                                        request.db,
+                                        request.scope,
+                                        request.credential,
+                                        "cancel",
+                                        "base.bulk_data.import.cancel",
+                                        input,
+                                    )
+                                    .await?
+                                {
+                                    self.say(
+                                        StatusKind::Success,
+                                        format!("Stopped {}.", run.file_name),
+                                    );
+                                }
+                            }
+                        }
+                        "undo" => {
+                            let target = self.confirm.take().and_then(|(kind, id)| {
+                                matches!(kind, RowConfirm::Undo)
+                                    .then(|| self.run(id).cloned())
+                                    .flatten()
+                            });
+                            if let Some(run) = target {
+                                let input = json!({"run_id": run.id, "version": run.version});
+                                if self
+                                    .submit(
+                                        request.db,
+                                        request.scope,
+                                        request.credential,
+                                        "undo",
+                                        "base.bulk_data.import.undo",
+                                        input,
+                                    )
+                                    .await?
+                                {
+                                    self.say(
+                                        StatusKind::Success,
+                                        format!("Undo started for {}.", run.file_name),
+                                    );
+                                }
+                            }
+                        }
                         _ => return Err(Error::Invalid),
                     }
                 }

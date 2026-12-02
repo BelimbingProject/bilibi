@@ -2,7 +2,8 @@
 //! retention-driven purge. The facade refuses first with typed errors;
 //! `migrations/002-retention.sql` refuses the same changes from any other client.
 use crate::{
-    bounded, evidence, stored, Error, Operation, Owned, Owner, Recovery, Result, Stored, COLUMNS,
+    bounded, evidence, stored, Error, Operation, Owned, Owner, Recovery, Reference, Result, Stored,
+    COLUMNS,
 };
 use bilibi_database::{Change, MutationTransaction};
 use serde_json::json;
@@ -391,9 +392,30 @@ impl<O: Owner> Owned<'_, O> {
     /// passes; after the maximum attempts an operator must `retry_purge` or
     /// `resolve_purge` it. Callers own scheduling and alerting.
     pub async fn purge_expired(&self, db: &mut bilibi_database::Db) -> Result<Recovery> {
+        self.purge_expired_matching(db, None).await
+    }
+
+    pub async fn purge_expired_kind(
+        &self,
+        db: &mut bilibi_database::Db,
+        kind: &str,
+    ) -> Result<Recovery> {
+        self.purge_expired_matching(db, Some(kind)).await
+    }
+
+    async fn purge_expired_matching(
+        &self,
+        db: &mut bilibi_database::Db,
+        kind: Option<&str>,
+    ) -> Result<Recovery> {
+        let selection = kind.map(|kind| Reference {
+            subject: String::new(),
+            kind: kind.to_owned(),
+        });
         let (max, ids): (i64, Vec<String>) = {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            self.authorize(&**client, Operation::Purge, None).await?;
+            self.authorize(&**client, Operation::Purge, selection.as_ref())
+                .await?;
             let batch = self.number(&**client, "artifacts.purge_batch_size").await?;
             let retry = self
                 .number(&**client, "artifacts.purge_retry_minutes")
@@ -401,26 +423,33 @@ impl<O: Owner> Owned<'_, O> {
             let max = self
                 .number(&**client, "artifacts.purge_max_attempts")
                 .await?;
-            let rows = client.query("SELECT public_id FROM base_artifacts WHERE tenant_id=$1 AND company_id=$2 AND owner_id=$3 AND owner_adapter=$4 AND purged_at IS NULL AND purge_held_at IS NULL AND (expires_at <= clock_timestamp() OR deleted_at IS NOT NULL) AND (purge_attempted_at IS NULL OR purge_attempted_at <= clock_timestamp() - $5::bigint * interval '1 minute') ORDER BY expires_at,id LIMIT $6",
-                &[&self.scope.tenant(),&self.company.get(),&self.owner.owner_id(),&std::any::type_name::<O>(),&retry,&batch]).await?;
+            let rows = client.query("SELECT public_id FROM base_artifacts WHERE tenant_id=$1 AND company_id=$2 AND owner_id=$3 AND owner_adapter=$4 AND purged_at IS NULL AND purge_held_at IS NULL AND (expires_at <= clock_timestamp() OR deleted_at IS NOT NULL) AND (purge_attempted_at IS NULL OR purge_attempted_at <= clock_timestamp() - $5::bigint * interval '1 minute') AND ($7::text IS NULL OR kind=$7) ORDER BY expires_at,id LIMIT $6",
+                &[&self.scope.tenant(),&self.company.get(),&self.owner.owner_id(),&std::any::type_name::<O>(),&retry,&batch,&kind]).await?;
             (max, rows.into_iter().map(|row| row.get(0)).collect())
         };
         let mut report = Recovery::default();
         for id in ids {
-            match self.purge_one(db, &id, max).await {
+            match self.purge_one(db, &id, max, selection.as_ref()).await {
                 Ok(()) => report.purged.push(id),
                 Err(error) => report.failed.push((id, error)),
             }
         }
         Ok(report)
     }
-    async fn purge_one(&self, db: &mut bilibi_database::Db, id: &str, max: i64) -> Result<()> {
+    async fn purge_one(
+        &self,
+        db: &mut bilibi_database::Db,
+        id: &str,
+        max: i64,
+        selection: Option<&Reference>,
+    ) -> Result<()> {
         let error = match self.delete(db, id).await {
             Ok(()) => return Ok(()),
             Err(error) => error,
         };
         // Unrecorded attempts would never reach the hold: surface that instead.
-        self.record_purge_failure(db, id, &error, max).await?;
+        self.record_purge_failure(db, id, &error, max, selection)
+            .await?;
         Err(error)
     }
     async fn record_purge_failure(
@@ -429,11 +458,15 @@ impl<O: Owner> Owned<'_, O> {
         id: &str,
         error: &Error,
         max: i64,
+        selection: Option<&Reference>,
     ) -> Result<()> {
         let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self.begin(client, "artifacts.purge_failed").await?;
         let row = self.fetch(&tx, id).await?;
-        self.authorize(tx.sql(), Operation::Purge, None).await?;
+        self.authorize(tx.sql(), Operation::Purge, selection)
+            .await?;
+        self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
+            .await?;
         if row.purged {
             tx.rollback().await?;
             return Ok(());
@@ -494,6 +527,8 @@ impl<O: Owner> Owned<'_, O> {
                 .await?;
             let mut tx = self.begin(client, "artifacts.purge_released").await?;
             let row = self.held(&tx, id).await?;
+            self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
+                .await?;
             tx.sql().execute("UPDATE base_artifacts SET purge_attempts=0,purge_last_error=NULL,purge_attempted_at=NULL,purge_held_at=NULL WHERE id=$1", &[&row.key]).await?;
             let next = self.fetch(&tx, id).await?;
             tx.record(Change {
@@ -513,7 +548,7 @@ impl<O: Owner> Owned<'_, O> {
             tx.commit().await?;
             max
         };
-        self.purge_one(db, id, max).await
+        self.purge_one(db, id, max, None).await
     }
     /// Records bytes an operator removed out of band. Refused while the private
     /// file exists, and while a hold or retain-until still protects the document.
@@ -524,6 +559,8 @@ impl<O: Owner> Owned<'_, O> {
             let tx = self.begin(client, "artifacts.purge_resolved").await?;
             self.authorize(tx.sql(), Operation::Purge, None).await?;
             let row = self.held(&tx, id).await?;
+            self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
+                .await?;
             if let Some(refusal) = row.refusal() {
                 tx.rollback().await?;
                 return Err(refusal);
@@ -542,6 +579,8 @@ impl<O: Owner> Owned<'_, O> {
             let mut tx = self.begin(client, "artifacts.purge_resolved").await?;
             self.authorize(tx.sql(), Operation::Purge, None).await?;
             let row = self.held(&tx, id).await?;
+            self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
+                .await?;
             if let Some(refusal) = row.refusal() {
                 tx.rollback().await?;
                 return Err(refusal);

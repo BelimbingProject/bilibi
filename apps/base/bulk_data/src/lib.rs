@@ -18,12 +18,15 @@ mod discovery;
 mod export;
 mod files;
 mod import;
+mod load;
 mod mapping;
 mod privacy;
 mod record;
 mod result;
+mod schema;
 mod stats;
 mod store;
+mod structured;
 mod undo;
 mod update;
 mod web;
@@ -31,6 +34,7 @@ mod web;
 pub use custom::{CustomImport, CUSTOM_IMPORTS};
 pub use export::{ExportRun, ExportState, EXPORTED};
 pub use files::{RunFiles, ARTIFACT_OWNER, FILES};
+pub use load::{LoadRequest, LoadSource, UploadOptions};
 pub use mapping::{FieldMap, Mapping, Policy};
 pub use record::{
     BulkUpdate, Duplicates, Export, Field, Import, Kind, Lookup, RecordType, Reference, Structure,
@@ -40,6 +44,7 @@ pub use result::{ImportOutcome, ImportResult, ImportResults, ResultLink, IMPORT_
 pub use store::{
     Counts, Outcome, Pass, RowResult, Run, RunState, SavedMapping, UndoCounts, UndoOutcome,
 };
+pub use structured::Format;
 pub use undo::{ImportUndo, IMPORT_UNDO};
 pub use update::{Offers, UpdateRow, UpdateRun, UpdateState};
 
@@ -61,6 +66,10 @@ use tokio_postgres::GenericClient;
 pub const SERVICE: &str = "base/bulk_data.imports";
 /// Reach the Imports pages and read one's own runs and the saved mappings.
 pub const VIEW: &str = "admin.import.view";
+/// Opens Export history and the CSV export operations.
+pub const EXPORT_VIEW: &str = "admin.export.view";
+/// Opens Bulk update history and the bulk update operations.
+pub const UPDATE_VIEW: &str = "admin.bulk-update.view";
 /// Start, check and cancel one's own imports and save mappings. Each record
 /// type's own import capability, and each contract's, still apply.
 pub const CREATE: &str = "admin.import.create";
@@ -82,7 +91,11 @@ pub(crate) const WORKER: &str = "base/bulk_data-import";
 #[derive(Clone, Debug)]
 pub struct TypeInfo {
     pub key: &'static str,
-    pub label: &'static str,
+    pub label: String,
+    pub operation: &'static str,
+    pub company_scoped: bool,
+    pub supports_csv: bool,
+    pub formats: Vec<&'static str>,
     pub path: Option<&'static str>,
     /// Fields a column or fixed value may fill.
     pub fields: Vec<Field>,
@@ -91,6 +104,24 @@ pub struct TypeInfo {
     /// The fields a row is matched on, when the type finds duplicates.
     pub matches: Vec<&'static str>,
     pub undo: bool,
+}
+
+/// Query options for reading a run's row results.
+pub(crate) struct RowQuery<'a> {
+    pub pass: Pass,
+    pub outcome: Option<Outcome>,
+    pub undo: Option<&'a str>,
+    pub offset: i64,
+    pub limit: i64,
+    pub newest_first: bool,
+}
+
+/// Sample rows read from a run's uploaded source file before importing.
+#[derive(Clone, Debug)]
+pub(crate) enum SampleRows {
+    None,
+    Csv(Vec<Vec<String>>),
+    Jsonl(Vec<serde_json::Map<String, Value>>),
 }
 
 /// A refused write, typed for the contracts and pages.
@@ -160,7 +191,17 @@ pub enum Action {
         version: i64,
         mapping: Mapping,
     },
-    /// Stop a run that is working; rows already written stay.
+    /// Pause a run that is working; rows already written stay and Continue picks up from `next_row`.
+    Pause {
+        run: i64,
+        version: i64,
+    },
+    /// Continue a paused (or stopped) run from its next unrecorded row.
+    Resume {
+        run: i64,
+        version: i64,
+    },
+    /// Stop a run that is working or paused; rows already written stay.
     Cancel {
         run: i64,
         version: i64,
@@ -235,9 +276,11 @@ pub struct BulkData {
     boundary: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     custom_fields: Arc<bilibi_custom_fields::CustomFields>,
+    picklists: Arc<bilibi_picklists::PickLists>,
     artifacts: Arc<Artifacts>,
     queue: Arc<Queue>,
     jobs: Arc<JobContracts>,
+    authentication: Arc<bilibi_tenancy::Authentication>,
     notifications: Arc<NotificationBoundary>,
     types: BTreeMap<&'static str, Registered>,
     changes: broadcast::Sender<bilibi_ui::page::Change>,
@@ -288,9 +331,16 @@ impl BulkData {
     }
     /// A record type's record page, with `{id}`, when it has one.
     pub fn record_path(&self, key: &str) -> Option<&'static str> {
-        self.types
-            .get(key)
-            .and_then(|registered| registered.definition.path)
+        self.types.get(key).and_then(|registered| registered.path)
+    }
+    /// The list declared by the record's Grid owner.
+    pub(crate) fn record_list(&self, key: &str) -> Option<(&'static str, &'static str)> {
+        let registered = self.types.get(key)?;
+        let table = bilibi_grid::installed().ok()?.table(registered.table?)?;
+        let path = table
+            .list_address()
+            .or_else(|| registered.path?.strip_suffix("/{id}"))?;
+        Some((path, table.label()))
     }
     /// Whether a record type's owner reports business actions.
     pub(crate) fn reports_actions(&self, key: &str) -> bool {
@@ -308,7 +358,7 @@ impl BulkData {
     pub fn label<'a>(&'a self, key: &'a str) -> &'a str {
         self.types
             .get(key)
-            .map_or(key, |registered| registered.definition.label)
+            .map_or(key, |registered| registered.label.as_str())
     }
 
     /// The fields this person may fill, and those restricted for them.
@@ -318,8 +368,7 @@ impl BulkData {
         scope: &Scope,
         registered: &Registered,
     ) -> Result<(Vec<Field>, Vec<Field>)> {
-        let restricted =
-            bilibi_authz::restrictions_for(client, scope, registered.definition.table).await?;
+        let restricted = registered.restrictions_for(client, scope).await?;
         let mut fields = registered.fields.clone();
         for field in &mut fields {
             if let Some(properties) = registered.nested_fields.get(&field.name) {
@@ -350,23 +399,31 @@ impl BulkData {
         scope: &Scope,
         registered: &Registered,
     ) -> Result<TypeInfo> {
+        let import = registered.import()?;
         let (fields, restricted) = self.offered(client, scope, registered).await?;
+        let restricted: Vec<String> = restricted
+            .into_iter()
+            .map(|field| field.name)
+            .chain(registered.withheld_fields.iter().cloned())
+            .collect();
+        let matches = import
+            .duplicates
+            .iter()
+            .flat_map(|duplicates| duplicates.fields)
+            .filter(|name| !restricted.iter().any(|blocked| blocked == **name))
+            .copied()
+            .collect();
         Ok(TypeInfo {
             key: registered.key,
-            label: registered.definition.label,
-            path: registered.definition.path,
+            label: registered.label.clone(),
+            operation: import.create,
+            company_scoped: registered.company_scoped,
+            supports_csv: registered.supports_csv,
+            formats: schema::formats_for(registered),
+            path: registered.path,
             fields,
-            restricted: restricted
-                .into_iter()
-                .map(|field| field.name)
-                .chain(registered.withheld_fields.iter().cloned())
-                .collect(),
-            matches: registered
-                .import()?
-                .duplicates
-                .as_ref()
-                .map(|duplicates| duplicates.fields.to_vec())
-                .unwrap_or_default(),
+            restricted,
+            matches,
             undo: registered.undo.is_some(),
         })
     }
@@ -410,7 +467,7 @@ impl BulkData {
                 types.push(info);
             }
         }
-        types.sort_by(|a, b| a.label.cmp(b.label));
+        types.sort_by(|a, b| a.label.cmp(&b.label).then(a.key.cmp(b.key)));
         Ok(types)
     }
     /// One record type the person may import.
@@ -438,141 +495,27 @@ impl BulkData {
         file_name: &str,
         bytes: &[u8],
     ) -> Result<std::result::Result<i64, String>> {
-        let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
-        let object = db.get_mut().await?;
-        let client: &mut tokio_postgres::Client = object;
-        bilibi_authz::authorize_key(&*client, scope, CREATE).await?;
-        registered.authorize_import(&*client, scope).await?;
-        let company = match work_company(scope, "import") {
-            Ok(company) => company,
-            Err(WriteError::Invalid(fields)) => {
-                return Ok(Err(fields
-                    .into_values()
-                    .flatten()
-                    .next()
-                    .unwrap_or_default()))
-            }
-            Err(_) => return Err(Error::Internal),
-        };
-        let max_bytes = self
-            .settings
-            .get_global(&*client, MAX_BYTES)
-            .await?
-            .as_u64()
-            .ok_or(Error::Internal)?;
-        if bytes.len() as u64 > max_bytes {
-            return Ok(Err(format!(
-                "The file is larger than {}, the most an import accepts.",
-                size(max_bytes)
-            )));
-        }
-        let max_rows = self
-            .settings
-            .get_global(&*client, MAX_ROWS)
-            .await?
-            .as_u64()
-            .ok_or(Error::Internal)?;
-        let parsed = match csv::parse(bytes, max_rows as usize) {
-            Ok(parsed) => parsed,
-            Err(why) => return Ok(Err(why.message())),
-        };
-        if parsed.rows.is_empty() {
-            return Ok(Err("The file has a header but no rows.".into()));
-        }
-        let name: String = file_name
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(255)
-            .collect();
-        let name = if name.trim().is_empty() {
-            "import.csv".to_owned()
-        } else {
-            name
-        };
-        let rows = parsed.rows.len() as i32;
-        let header = json!(parsed.header);
-        let mut tx = self
-            .boundary
-            .begin(
-                client,
-                scope.mutation_context("base.bulk_data.import.upload"),
-            )
-            .await?;
-        self.guard_import_copy(tx.sql(), scope, registered).await?;
-        let (tenant, user, kind) = (scope.tenant(), scope.user(), registered.key);
-        let id = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let row = sql.query_one(&format!("INSERT INTO base_bulk_data_runs(tenant_id,company_id,record_type,started_by,file_name,header,row_count) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING {}", store::COLUMNS), &[&tenant, &company.get(), &kind, &user, &name, &header, &rows]).await?;
-                    let run = Run::from_row(&row)?;
-                    Ok((run.id, vec![Change { kind: "base/bulk_data.run".into(), id: run.id, old: Value::Null, new: evidence(&run) }]))
-                })
-            })
-            .await?;
-        tx.commit().await?;
-        self.purge(db, scope, company).await;
-        let days = self
-            .settings
-            .get_global(&**db.get().await?, FILE_DAYS)
-            .await?
-            .as_i64()
-            .ok_or(Error::Internal)?;
-        let stored = self
-            .artifacts
-            .for_owner(scope, company, &FILES)
-            .put_expiring(
+        match self
+            .upload_raw(
                 db,
-                bilibi_artifacts::Reference {
-                    subject: id.to_string(),
-                    kind: files::SOURCE.into(),
+                scope,
+                UploadOptions {
+                    record_type,
+                    format: Format::Csv,
+                    file_name,
+                    start_immediately: false,
+                    dry_run: false,
+                    duplicates: None,
+                    source_key: None,
                 },
                 bytes,
-                "text/csv",
-                days,
+                None,
             )
-            .await;
-        let artifact = match stored {
-            Ok(metadata) => metadata.id,
-            Err(bilibi_artifacts::Error::NotFound) => return Err(Error::NotFound),
-            Err(bilibi_artifacts::Error::Invalid) => return Ok(Err(
-                "The file is larger than private documents may be. Split it into smaller files."
-                    .into(),
-            )),
-            Err(bilibi_artifacts::Error::Database(error)) => return Err(error),
-            Err(error) => {
-                // A content-free code: the folder is missing or unsafe, or the
-                // disk refused the write.
-                bilibi_module_registry::server_log!(
-                    Error,
-                    "error: an import file could not be stored as a private document: {}",
-                    error.code()
-                );
-                return Ok(Err(
-                    "The file could not be stored: private documents are not available on this server. Ask your administrator."
-                        .into(),
-                ));
-            }
-        };
-        let mut tx = self
-            .boundary
-            .begin(
-                db.get_mut().await?,
-                scope.mutation_context("base.bulk_data.import.upload"),
-            )
-            .await?;
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let row = sql.query_opt(&format!("UPDATE base_bulk_data_runs SET source_artifact=$3,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL AND cardinality(erased_for)=0 RETURNING {}", store::COLUMNS), &[&tenant, &id, &artifact]).await?.ok_or(Error::NotFound)?;
-                let run = Run::from_row(&row)?;
-                Ok(((), vec![Change { kind: "base/bulk_data.run".into(), id, old: Value::Null, new: json!({"source": "stored", "version": run.version}) }]))
-            })
-        })
-        .await?;
-        tx.commit().await?;
-        Ok(Ok(id))
+            .await?
+        {
+            Ok(run) => Ok(Ok(run.id)),
+            Err(why) => Ok(Err(why)),
+        }
     }
 
     /// The largest file and the most rows one import accepts.
@@ -584,13 +527,70 @@ impl BulkData {
                 .as_u64()
                 .ok_or(Error::Internal)
         };
-        Ok((get(MAX_BYTES).await?, get(MAX_ROWS).await?))
+        let artifact_max = self.artifacts.max_bytes(client).await.map_err(artifact)?;
+        Ok((
+            get(MAX_BYTES).await?.min(artifact_max),
+            get(MAX_ROWS).await?,
+        ))
+    }
+
+    async fn keep_live_sources(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        runs: &mut [Run],
+    ) -> Result<()> {
+        let Some(company) = scope.current_company() else {
+            return Ok(());
+        };
+        let ids: Vec<String> = runs.iter().filter_map(|run| run.source.clone()).collect();
+        let live = self
+            .artifacts
+            .for_owner(scope, company, &files::FILES)
+            .readable_ids(client, &ids)
+            .await
+            .map_err(artifact)?;
+        for run in runs {
+            if run
+                .source
+                .as_ref()
+                .is_some_and(|source| !live.contains(source))
+            {
+                run.source = None;
+            }
+        }
+        Ok(())
+    }
+
+    async fn source_available(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run: &Run,
+    ) -> Result<bool> {
+        let Some(source) = &run.source else {
+            return Ok(false);
+        };
+        let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
+        self.artifacts
+            .for_owner(scope, company, &files::FILES)
+            .readable_ids(client, std::slice::from_ref(source))
+            .await
+            .map(|ids| !ids.is_empty())
+            .map_err(artifact)
     }
 
     /// The person's own run.
-    pub async fn run(&self, client: &impl GenericClient, scope: &Scope, id: i64) -> Result<Run> {
+    pub async fn run(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Run> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         let mut run = store::load(client, scope, id, false).await?;
+        self.keep_live_sources(client, scope, std::slice::from_mut(&mut run))
+            .await?;
         self.redact_run_mappings(client, scope, std::slice::from_mut(&mut run))
             .await?;
         Ok(run)
@@ -598,13 +598,14 @@ impl BulkData {
     /// The person's runs, newest first.
     pub async fn runs(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<Run>, i64)> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         let (mut runs, total) = store::list(client, scope, offset, limit.clamp(1, 100)).await?;
+        self.keep_live_sources(client, scope, &mut runs).await?;
         self.redact_run_mappings(client, scope, &mut runs).await?;
         Ok((runs, total))
     }
@@ -629,8 +630,7 @@ impl BulkData {
             };
             let record_type = &run.record_type;
             if let Some(registered) = self.types.get(record_type.as_str()) {
-                let fields =
-                    bilibi_authz::fields::for_table(registered.definition.table, &restricted)?;
+                let fields = registered.restrictions(&restricted)?;
                 mapping.redact_fixed_values(|field, fixed| {
                     registered.field_restricted(field, Some(fixed), &fields)
                 });
@@ -655,7 +655,7 @@ impl BulkData {
     /// One pass's row results of the person's run.
     pub async fn rows(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         run: i64,
         pass: Pass,
@@ -664,15 +664,39 @@ impl BulkData {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<RowResult>, i64)> {
+        self.rows_query(
+            client,
+            scope,
+            run,
+            RowQuery {
+                pass,
+                outcome,
+                undo,
+                offset,
+                limit,
+                newest_first: false,
+            },
+        )
+        .await
+    }
+    /// One pass's row results, optionally newest-first for live progress streaming.
+    pub(crate) async fn rows_query(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run: i64,
+        query: RowQuery<'_>,
+    ) -> Result<(Vec<RowResult>, i64)> {
         let run = self.run(client, scope, run).await?;
         let (mut rows, total) = store::rows(
             client,
             scope.tenant(),
             run.id,
-            pass,
-            outcome,
-            undo,
-            (offset.max(0), limit.clamp(1, 100)),
+            query.pass,
+            query.outcome,
+            query.undo,
+            (query.offset.max(0), query.limit.clamp(1, 100)),
+            query.newest_first,
         )
         .await?;
         if run.erased {
@@ -683,9 +707,118 @@ impl BulkData {
                 row.message = None;
                 row.record_version = None;
                 row.undo_message = None;
+                row.data = None;
+            }
+        }
+        if !run.erased
+            && rows
+                .iter()
+                .any(|row| row.data.is_some() || row.source_key.is_some())
+        {
+            let registered = self.types.get(run.record_type.as_str());
+            let restrictions = if let Some(registered) = registered {
+                match registered.authorize_import(client, scope).await {
+                    Ok(()) => Some(registered.restrictions_for(client, scope).await?),
+                    Err(Error::Forbidden | Error::NotFound) => None,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
+            for row in &mut rows {
+                if let (Some(registered), Some(restricted)) = (registered, restrictions.as_ref()) {
+                    if row.source_key.as_deref().is_some_and(|value| {
+                        run.mapping.as_ref().is_some_and(|mapping| {
+                            registered.source_key_restricted(mapping, value, restricted)
+                        })
+                    }) {
+                        row.source_key = None;
+                    }
+                    if let Some(data) = row.data.as_mut() {
+                        data.retain(|field, value| {
+                            !registered.value_restricted(field, value, restricted)
+                        });
+                    }
+                } else {
+                    row.data = None;
+                    row.source_key = None;
+                }
+            }
+        }
+        if run.source.is_none() || !self.source_available(client, scope, &run).await? {
+            for row in &mut rows {
+                row.data = None;
+                row.source_key = None;
+                row.message = None;
             }
         }
         Ok((rows, total))
+    }
+    /// First `limit` parsed rows of the run's uploaded source file for pre-import preview.
+    pub(crate) async fn sample_rows(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        run: &Run,
+        limit: usize,
+    ) -> Result<SampleRows> {
+        if run.erased {
+            return Ok(SampleRows::None);
+        }
+        let Some(source) = run.source.as_deref() else {
+            return Ok(SampleRows::None);
+        };
+        let registered = self
+            .types
+            .get(run.record_type.as_str())
+            .ok_or(Error::NotFound)?;
+        let client = db.get().await?;
+        registered.authorize_import(&**client, scope).await?;
+        let restricted = registered.restrictions_for(&**client, scope).await?;
+        let offered = if run.format == Format::Jsonl {
+            self.offered(&**client, scope, registered).await?.0
+        } else {
+            Vec::new()
+        };
+        let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
+        let document = match self
+            .artifacts
+            .for_owner(scope, company, &files::FILES)
+            .read(db, source)
+            .await
+        {
+            Ok(doc) => doc,
+            Err(_) => return Ok(SampleRows::None),
+        };
+        match run.format {
+            Format::Csv => match csv::sample(&document.bytes, limit) {
+                Ok(parsed) => {
+                    let mut rows = parsed.rows;
+                    for row in &mut rows {
+                        for (key, value) in parsed.header.iter().zip(row) {
+                            if registered.field_restricted(key, Some(value), &restricted) {
+                                value.clear();
+                            }
+                        }
+                    }
+                    Ok(SampleRows::Csv(rows))
+                }
+                Err(_) => Ok(SampleRows::None),
+            },
+            Format::Jsonl => match structured::sample_jsonl(&document.bytes, limit) {
+                Ok(parsed) => {
+                    let mut rows = parsed.rows;
+                    for row in &mut rows {
+                        row.retain(|key, value| {
+                            offered.iter().any(|field| field.name == *key)
+                                && !registered.value_restricted(key, value, &restricted)
+                        });
+                    }
+                    Ok(SampleRows::Jsonl(rows))
+                }
+                Err(_) => Ok(SampleRows::None),
+            },
+        }
     }
     /// Mappings saved for a record type in the current workplace; with a
     /// header, only those whose columns the file has.
@@ -703,8 +836,7 @@ impl BulkData {
             return Ok(Vec::new());
         };
         let mut saved = store::mappings(client, scope, company.get(), record_type).await?;
-        let restricted =
-            bilibi_authz::restrictions_for(client, scope, registered.definition.table).await?;
+        let restricted = registered.restrictions_for(client, scope).await?;
         saved.retain(|saved| {
             saved.mapping.fields.iter().all(|entry| {
                 !registered.field_restricted(&entry.field, entry.value.as_deref(), &restricted)
@@ -738,14 +870,15 @@ impl BulkData {
         Ok(parents)
     }
 
-    /// The file of a pass's failed rows: the file's own columns, then why.
+    /// The file of a pass's failed rows: the file's own columns (or JSONL
+    /// objects) plus why each failed.
     pub async fn failed_rows(
         &self,
         db: &mut Db,
         scope: &Scope,
         id: i64,
         pass: Pass,
-    ) -> Result<(String, Vec<u8>)> {
+    ) -> Result<(String, Vec<u8>, &'static str)> {
         let run = self.run(&**db.get().await?, scope, id).await?;
         let source = run.source.clone().ok_or(Error::NotFound)?;
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
@@ -755,7 +888,6 @@ impl BulkData {
             .read(db, &source)
             .await
             .map_err(artifact)?;
-        let parsed = csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
         let failed = db
             .get()
             .await?
@@ -764,35 +896,63 @@ impl BulkData {
                 &[&scope.tenant(), &run.id, &pass.as_str()],
             )
             .await?;
-        let rows = failed.iter().filter_map(|row| {
-            let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
-            let mut cells = parsed.rows.get(index)?.clone();
-            cells.push(row.get::<_, Option<String>>(1).unwrap_or_default());
-            Some(cells)
-        });
-        let column = if parsed.header.iter().any(|name| name == "Error") {
-            "Import error"
-        } else {
-            "Error"
-        };
-        let bytes = csv::write(
-            parsed
-                .header
-                .iter()
-                .map(String::as_str)
-                .chain(std::iter::once(column)),
-            rows,
-        );
-        let stem = run
-            .file_name
-            .strip_suffix(".csv")
-            .or_else(|| run.file_name.strip_suffix(".CSV"))
-            .unwrap_or(&run.file_name);
         let suffix = match pass {
             Pass::Preview => "dry-run-errors",
             Pass::Run => "failed-rows",
         };
-        Ok((format!("{stem}-{suffix}.csv"), bytes))
+        match run.format {
+            Format::Csv => {
+                let parsed =
+                    csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
+                let rows = failed.iter().filter_map(|row| {
+                    let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
+                    let mut cells = parsed.rows.get(index)?.clone();
+                    cells.push(row.get::<_, Option<String>>(1).unwrap_or_default());
+                    Some(cells)
+                });
+                let column = if parsed.header.iter().any(|name| name == "Error") {
+                    "Import error"
+                } else {
+                    "Error"
+                };
+                let bytes = csv::write(
+                    parsed
+                        .header
+                        .iter()
+                        .map(String::as_str)
+                        .chain(std::iter::once(column)),
+                    rows,
+                );
+                let stem = run
+                    .file_name
+                    .strip_suffix(".csv")
+                    .or_else(|| run.file_name.strip_suffix(".CSV"))
+                    .unwrap_or(&run.file_name);
+                Ok((format!("{stem}-{suffix}.csv"), bytes, "text/csv"))
+            }
+            Format::Jsonl => {
+                let parsed = structured::parse_jsonl(&document.bytes, usize::MAX)
+                    .map_err(|_| Error::Internal)?;
+                let rows = failed.iter().filter_map(|row| {
+                    let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
+                    let object = parsed.rows.get(index)?;
+                    let error = row.get::<_, Option<String>>(1).unwrap_or_default();
+                    Some((object, error))
+                });
+                let bytes = structured::write_failed_jsonl(rows);
+                let stem = run
+                    .file_name
+                    .strip_suffix(".jsonl")
+                    .or_else(|| run.file_name.strip_suffix(".JSONL"))
+                    .or_else(|| run.file_name.strip_suffix(".json"))
+                    .unwrap_or(&run.file_name);
+                Ok((
+                    format!("{stem}-{suffix}.jsonl"),
+                    bytes,
+                    "application/x-ndjson",
+                ))
+            }
+        }
     }
 
     /// The review of a write: what it will do, writing nothing.
@@ -905,14 +1065,50 @@ impl BulkData {
                     json!({"summary": summary, "run_id": run.id, "version": run.version, "rows": run.row_count, "pass": pass.as_str(), "mapping": mapping}),
                 )
             }
+            Action::Pause { run, version } => {
+                bilibi_authz::authorize_key(client, scope, VIEW).await?;
+                let run = store::load(client, scope, *run, false).await?;
+                Self::pausable(&run, *version)?;
+                Ok(json!({
+                    "summary": format!(
+                        "Pause {} of {}; rows already written stay and you can continue from row {}",
+                        if run.state == RunState::Running { "the import" } else { "the check" },
+                        run.file_name,
+                        run.next_row + 1
+                    ),
+                    "run_id": run.id,
+                    "version": run.version,
+                    "done": run.next_row,
+                    "rows": run.row_count,
+                }))
+            }
+            Action::Resume { run, version } => {
+                let run = store::load(client, scope, *run, false).await?;
+                self.resumable(client, scope, &run, *version).await?;
+                Ok(json!({
+                    "summary": format!(
+                        "Continue {} of {} from row {} of {}",
+                        if run.pass == Some(Pass::Preview) { "the check" } else { "the import" },
+                        run.file_name,
+                        run.next_row + 1,
+                        run.row_count
+                    ),
+                    "run_id": run.id,
+                    "version": run.version,
+                    "done": run.next_row,
+                    "rows": run.row_count,
+                }))
+            }
             Action::Cancel { run, version } => {
+                bilibi_authz::authorize_key(client, scope, VIEW).await?;
                 let run = store::load(client, scope, *run, false).await?;
                 Self::cancellable(&run, *version)?;
                 Ok(
-                    json!({"summary": format!("Stop {} of {}; rows already written stay", if run.state == RunState::Running { "the import" } else { "the check" }, run.file_name), "run_id": run.id, "version": run.version, "done": run.next_row, "rows": run.row_count}),
+                    json!({"summary": format!("Stop {} of {}; rows already written stay", if run.pass == Some(Pass::Run) { "the import" } else { "the check" }, run.file_name), "run_id": run.id, "version": run.version, "done": run.next_row, "rows": run.row_count}),
                 )
             }
             Action::Undo { run, version } => {
+                bilibi_authz::authorize_key(client, scope, VIEW).await?;
                 let run = self.ready_undo(client, scope, *run, *version).await?;
                 Ok(json!({
                     "summary": format!("{} the undo of {}; only records it created and nobody changed are removed", if run.state == RunState::Undoing { "Resume" } else { "Start" }, run.file_name),
@@ -929,7 +1125,8 @@ impl BulkData {
             } => {
                 if let Some(id) = run {
                     let source = store::row(client, scope, *id, false).await?;
-                    Self::check_mapping_source(&source, record_type)?;
+                    self.check_mapping_source(client, scope, &source, record_type)
+                        .await?;
                 }
                 let (name, existing) = self
                     .saveable(client, scope, record_type, name, mapping, false)
@@ -1059,11 +1256,88 @@ impl BulkData {
                 })).await?;
                 self.run_reply(tx.sql(), scope, run).await?
             }
+            Action::Pause { run, version } => {
+                bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
+                let old = store::load(tx.sql(), scope, *run, true).await?;
+                Self::pausable(&old, *version)?;
+                let id = old.id;
+                let run = tx
+                    .mutate(move |sql| {
+                        Box::pin(async move {
+                            let row = sql
+                                .query_one(
+                                    &format!(
+                                        "UPDATE base_bulk_data_runs SET state='paused',version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}",
+                                        store::COLUMNS
+                                    ),
+                                    &[&tenant, &id],
+                                )
+                                .await?;
+                            let run = Run::from_row(&row)?;
+                            Ok((
+                                run.clone(),
+                                vec![Change {
+                                    kind: "base/bulk_data.run".into(),
+                                    id,
+                                    old: evidence(&old),
+                                    new: evidence(&run),
+                                }],
+                            ))
+                        })
+                    })
+                    .await?;
+                self.run_reply(tx.sql(), scope, run).await?
+            }
+            Action::Resume { run, version } => {
+                let old = store::load(tx.sql(), scope, *run, true).await?;
+                let pass = self.resumable(tx.sql(), scope, &old, *version).await?;
+                let job = self
+                    .queue
+                    .enqueue_for(
+                        tx,
+                        scope,
+                        WORKER,
+                        json!({"run": old.id, "pass": pass.as_str()}),
+                    )
+                    .await?;
+                let state = match pass {
+                    Pass::Preview => "previewing",
+                    Pass::Run => "running",
+                };
+                let id = old.id;
+                let run = tx
+                    .mutate(move |sql| {
+                        Box::pin(async move {
+                            let row = sql
+                                .query_one(
+                                    &format!(
+                                        "UPDATE base_bulk_data_runs SET state=$3,job_id=$4,finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}",
+                                        store::COLUMNS
+                                    ),
+                                    &[&tenant, &id, &state, &job.id()],
+                                )
+                                .await?;
+                            let run = Run::from_row(&row)?;
+                            Ok((
+                                run.clone(),
+                                vec![Change {
+                                    kind: "base/bulk_data.run".into(),
+                                    id,
+                                    old: evidence(&old),
+                                    new: evidence(&run),
+                                }],
+                            ))
+                        })
+                    })
+                    .await?;
+                self.run_reply(tx.sql(), scope, run).await?
+            }
             Action::Cancel { run, version } => {
+                bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
                 let old = store::load(tx.sql(), scope, *run, true).await?;
                 Self::cancellable(&old, *version)?;
                 // A cancelled check returns to mapping; a cancelled import ends.
-                let state = if old.state == RunState::Previewing {
+                let state = if old.pass == Some(Pass::Preview) {
                     "draft"
                 } else {
                     "cancelled"
@@ -1077,6 +1351,7 @@ impl BulkData {
                 self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Undo { run, version } => {
+                bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
                 let old = self.ready_undo(tx.sql(), scope, *run, *version).await?;
                 let resuming = old.state == RunState::Undoing;
                 let job = self
@@ -1101,7 +1376,8 @@ impl BulkData {
                 self.guard_import_copy(tx.sql(), scope, registered).await?;
                 if let Some(id) = run {
                     let source = store::lock(tx.sql(), scope, *id).await?;
-                    Self::check_mapping_source(&source, record_type)?;
+                    self.check_mapping_source(tx.sql(), scope, &source, record_type)
+                        .await?;
                 }
                 let (name, existing) = self
                     .saveable(tx.sql(), scope, record_type, name, mapping, true)
@@ -1155,6 +1431,7 @@ impl BulkData {
         version: i64,
         mapping: &Mapping,
     ) -> std::result::Result<(), WriteError> {
+        bilibi_authz::authorize_key(client, scope, VIEW).await?;
         if run.version != version {
             return Err(WriteError::Stale);
         }
@@ -1164,11 +1441,15 @@ impl BulkData {
                 "is not waiting to be mapped: it is being checked or imported, or it has ended",
             ));
         }
-        if run.source.is_none() {
+        if !self.source_available(client, scope, run).await? {
             return Err(refused("run_id", "has no stored file; upload it again"));
         }
         let registered = self.registered(&run.record_type)?;
+        let import = registered.import()?;
         registered.authorize_import(client, scope).await?;
+        if run.format == Format::Jsonl {
+            return mapping.check_structured(&run.header, import.duplicates.is_some());
+        }
         let (offered, restricted) = self.offered(client, scope, registered).await?;
         let restricted: Vec<&Field> = restricted.iter().collect();
         let mut errors = mapping
@@ -1176,7 +1457,7 @@ impl BulkData {
                 &offered,
                 &restricted,
                 Some(&run.header),
-                registered.import()?.duplicates.is_some(),
+                import.duplicates.is_some(),
             )
             .err()
             .unwrap_or_default();
@@ -1212,17 +1493,71 @@ impl BulkData {
             Err(WriteError::Invalid(errors))
         }
     }
+    fn pausable(run: &Run, version: i64) -> std::result::Result<(), WriteError> {
+        if run.version != version {
+            return Err(WriteError::Stale);
+        }
+        if !run.state.pausable() || run.stopped {
+            return Err(refused("run_id", "is not running or checking"));
+        }
+        Ok(())
+    }
+    async fn resumable(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run: &Run,
+        version: i64,
+    ) -> std::result::Result<Pass, WriteError> {
+        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        if run.version != version {
+            return Err(WriteError::Stale);
+        }
+        if run.erased || !self.source_available(client, scope, run).await? {
+            return Err(refused("run_id", "has no stored file; upload it again"));
+        }
+        let can_resume = run.state == RunState::Paused || (run.stopped && run.state.pausable());
+        if !can_resume {
+            return Err(refused("run_id", "is not paused or stopped"));
+        }
+        let pass = run
+            .pass
+            .ok_or_else(|| refused("run_id", "has no pass to continue"))?;
+        let registered = self.registered(&run.record_type)?;
+        let company = work_company(scope, "import")?;
+        let live = self
+            .authentication
+            .reprove_work_company(client, scope, company)
+            .await?;
+        registered.authorize_import(client, &live).await?;
+        Ok(pass)
+    }
     fn cancellable(run: &Run, version: i64) -> std::result::Result<(), WriteError> {
         if run.version != version {
             return Err(WriteError::Stale);
         }
-        if !matches!(run.state, RunState::Previewing | RunState::Running) {
-            return Err(refused("run_id", "is not being checked or imported"));
+        if !matches!(
+            run.state,
+            RunState::Previewing | RunState::Running | RunState::Paused
+        ) {
+            return Err(refused(
+                "run_id",
+                "is not being checked, imported or paused",
+            ));
         }
         Ok(())
     }
-    fn check_mapping_source(run: &Run, record_type: &str) -> std::result::Result<(), WriteError> {
-        if run.record_type != record_type || run.erased || run.source.is_none() || !run.state.open()
+    async fn check_mapping_source(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run: &Run,
+        record_type: &str,
+    ) -> std::result::Result<(), WriteError> {
+        if run.record_type != record_type
+            || run.erased
+            || !run.state.open()
+            || !self.source_available(client, scope, run).await?
         {
             return Err(WriteError::NotFound);
         }
@@ -1335,7 +1670,7 @@ pub(crate) use provenance;
 
 inventory::submit! { bilibi_module_registry::Module {
     id: "base/bulk_data", layer: bilibi_module_registry::Layer::Base,
-    dependencies: &["base/module_registry", "base/agent_api", "base/artifacts", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/grid", "base/locale", "base/menu", "base/notifications", "base/personal_data", "base/queue", "base/records", "base/schedule", "base/settings", "base/system", "base/tenancy", "base/ui"],
+    dependencies: &["base/module_registry", "base/agent_api", "base/artifacts", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/grid", "base/locale", "base/menu", "base/notifications", "base/personal_data", "base/picklists", "base/queue", "base/records", "base/schedule", "base/settings", "base/system", "base/tenancy", "base/ui"],
     migrations: &[
         ("base-bulk-data-001-imports", include_str!("../migrations/001-imports.sql")),
         ("base-bulk-data-002-exports", include_str!("../migrations/002-exports.sql")),
@@ -1345,20 +1680,24 @@ inventory::submit! { bilibi_module_registry::Module {
         ("base-bulk-data-006-import-erasure", include_str!("../migrations/006-import-erasure.sql")),
         ("base-bulk-data-007-import-undo", include_str!("../migrations/007-import-undo.sql")),
         ("base-bulk-data-008-preview-reservations", include_str!("../migrations/008-preview-reservations.sql")),
+        ("base-bulk-data-009-universal-ai-imports", include_str!("../migrations/009-universal-ai-imports.sql")),
     ],
     services: &[
         bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             let jobs = services.get::<JobContracts>(bilibi_agent_api::job::SERVICE)?;
+            let records = services.get::<bilibi_records::Records>(bilibi_records::SERVICE)?;
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
-            let types = record::register(&catalog, &jobs)?;
+            let types = record::register(&catalog, &jobs, &records)?;
             files::bind(services.get::<PartyProofs>("base/tenancy.parties")?)?;
             let bulk = Arc::new(BulkData {
                 boundary: services.get("base/database.mutations")?,
                 settings: services.get("base/settings.store")?,
                 custom_fields: services.get(bilibi_custom_fields::SERVICE)?,
+                picklists: services.get(bilibi_picklists::SERVICE)?,
                 artifacts: services.get("base/artifacts.store")?,
                 queue: services.get("base/queue.store")?,
                 jobs,
+                authentication: services.get("base/tenancy.authentication")?,
                 notifications: services.get("base/notifications.sink")?,
                 types,
                 changes: broadcast::channel(64).0,
@@ -1389,6 +1728,9 @@ inventory::submit! { bilibi_module_registry::Module {
         }},
         bilibi_module_registry::Service { id: web::FILES, factory: |services| {
             Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(files::FailedRows(services.get(SERVICE)?)))))
+        }},
+        bilibi_module_registry::Service { id: web::TEMPLATES, factory: |services| {
+            Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(files::TemplateFile(services.get(SERVICE)?)))))
         }},
         bilibi_module_registry::Service { id: web::EXPORT_FILES, factory: |services| {
             Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(files::ExportFile(services.get(SERVICE)?)))))

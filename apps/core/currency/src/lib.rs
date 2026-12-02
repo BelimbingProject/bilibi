@@ -84,7 +84,7 @@ macro_rules! provenance {
 inventory::submit! {
     Module {
         id: "core/currency", layer: Layer::Core,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/settings", "base/ui", "base/agent_api", "base/labels", "base/menu", "base/party_ids", "core/address", "core/company", "base/datetime", "base/locale"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/settings", "base/ui", "base/agent_api", "base/bulk_data", "base/labels", "base/menu", "base/party_ids", "core/address", "core/company", "base/datetime", "base/locale"],
         migrations: &[MIGRATION, MIGRATION_COMMON_NAMES, MIGRATION_USED],
         services: &[
             Service { id: SERVICE, factory: |services| {

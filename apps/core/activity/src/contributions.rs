@@ -194,6 +194,15 @@ bilibi_records::holder!(
     }
 );
 
+inventory::submit! { Contribution::new(bilibi_records::DELETION_GUARDS, "core/activity.related", provenance!(), &bilibi_records::DeletionGuard {
+    is_used: |client, scope, kind, ids| Box::pin(async move {
+        Ok(client.query_opt(
+            "SELECT 1 FROM core_activities WHERE tenant_id=$1 AND related_kind=$2 AND related_id=ANY($3) AND deleted_at IS NULL LIMIT 1",
+            &[&scope.tenant(), &kind, &ids],
+        ).await?.is_some())
+    }),
+}) }
+
 // Invitations: queued by Send invites, run as the person who sent them
 // (`invitations.rs`).
 

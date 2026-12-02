@@ -1,26 +1,25 @@
 //! A CSV target can use the operation and record declarations already mounted.
 use crate::record::{
-    field, field_with_kind, properties, required, Field, Import, Kind, RecordType, Registered,
-    Structure,
+    field, field_with_kind, properties, required, Field, ImportSpec, Kind, Registered, Structure,
 };
 use bilibi_agent_api::{job::JobContracts, Handler};
 use bilibi_authz::{Audience, Vocabulary};
-use bilibi_module_registry::Catalog;
-use bilibi_records::{RecordKind, KINDS};
+use bilibi_grid::Installed;
+use bilibi_records::Records;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn register(
-    catalog: &Catalog,
     jobs: &JobContracts,
+    records: &Records,
+    grid: &Installed,
     vocabulary: &Vocabulary,
+    results: &[bilibi_module_registry::Entry],
     types: &mut BTreeMap<&'static str, Registered>,
-) -> bilibi_module_registry::Result<()> {
-    let grid = bilibi_grid::installed()?;
-    let kinds = catalog.entries::<RecordKind>(KINDS)?;
+) {
     let mut explicit: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for record in types.values() {
-        if let Some(import) = &record.definition.import {
+        if let Some(import) = &record.import {
             explicit.entry(import.create).or_default().push(record.key);
         }
     }
@@ -29,48 +28,62 @@ pub(super) fn register(
         let Handler::SafeWrite(handler) = contract.handler else {
             continue;
         };
-        let Some(created) = handler.creates() else {
+        let Some(capability) = vocabulary.capabilities.get(contract.capability) else {
             continue;
         };
         if handler.prepares()
             || contract.key.len() > 200
-            || !vocabulary
-                .capabilities
-                .get(contract.capability)
-                .is_some_and(|capability| capability.definition.audience == Audience::Tenant)
+            || capability.definition.audience != Audience::Tenant
+            || types.contains_key(contract.key)
         {
             continue;
         }
-        // The record and contract must belong to the same owner. This gives
-        // the importer the right Grid field restrictions and result links.
-        let Some(entry) = kinds.iter().find(|entry| {
-            entry.provenance.module == operation.provenance.module && entry.id == created.kind
-        }) else {
-            continue;
+        let created = handler.creates();
+        let kind = match created {
+            Some(created) => records.kind(created.kind),
+            None => records.kind_of_operation(contract.key),
         };
-        let kind = entry.get::<RecordKind>()?;
-        let Some(table) = grid.table(kind.table) else {
+        let legacy_create = kind.is_some()
+            && contract.key.rsplit('.').next().is_some_and(|verb| {
+                verb == "create" || verb.starts_with("create_") || verb.ends_with("_create")
+            });
+        let reports_results = results.iter().any(|entry| {
+            entry.id == contract.key && entry.provenance.module == operation.provenance.module
+        });
+        if created.is_none() && !legacy_create && !reports_results {
             continue;
-        };
+        }
+        let table = kind.and_then(|kind| grid.table(kind.table)).or_else(|| {
+            let created = created?;
+            let mut matching = grid.tables().filter(|table| {
+                table.owner == operation.provenance.module
+                    && table.decl.record_types.contains(&created.kind)
+            });
+            let table = matching.next()?;
+            matching.next().is_none().then_some(table)
+        });
         let Some(properties) = properties(&operation.input) else {
             continue;
         };
         let mandatory = required(&operation.input);
         let enrichment = explicit.remove(contract.key).unwrap_or_default();
-        let mut bindings = enrichment.iter().filter_map(|key| types[key].custom);
-        let mut withheld_fields: BTreeSet<String> = bindings
-            .clone()
-            .map(|binding| binding.create_field.to_owned())
-            .collect();
-        let custom = bindings.next().filter(|first| {
-            bindings.all(|binding| {
-                binding.record_type == first.record_type
-                    && binding.create_field == first.create_field
-            })
-        });
+        let mut withheld_fields = BTreeSet::new();
         let mut fields = Vec::new();
         let mut nested_fields = BTreeMap::new();
+        let mut field_tables = BTreeMap::new();
         for (name, schema) in properties {
+            if let Some(vocabulary) = schema["x-bilibi-field"].as_str() {
+                let mut owners = grid.tables().filter_map(|candidate| {
+                    let field = candidate.field(name)?;
+                    (field.vocabulary?.vocabulary == vocabulary)
+                        .then_some((field.id, candidate.id()))
+                });
+                if let Some((field, owner)) = owners.next() {
+                    if owners.next().is_none() && table.is_none_or(|table| table.id() != owner) {
+                        field_tables.insert(field, owner);
+                    }
+                }
+            }
             let mut nested = BTreeSet::new();
             if !closed_input(schema, &mut nested) {
                 withheld_fields.insert(name.clone());
@@ -78,51 +91,59 @@ pub(super) fn register(
             if withheld_fields.contains(name) {
                 continue;
             }
-            let mandatory = mandatory.contains(&name.as_str());
-            if let Some(field) = csv_field(name, schema, mandatory) {
+            if let Some(field) = csv_field(name, schema, mandatory.contains(&name.as_str())) {
                 if !nested.is_empty() {
                     nested_fields.insert(name.clone(), nested);
                 }
                 fields.push(field);
             }
         }
-        if fields.is_empty()
-            || mandatory
-                .iter()
-                .any(|name| !fields.iter().any(|field| field.name == *name))
-        {
+        if fields.is_empty() || mandatory.iter().any(|key| withheld_fields.contains(*key)) {
             continue;
         }
+        let supports_csv = mandatory
+            .iter()
+            .all(|key| fields.iter().any(|field| field.name == *key));
         fields.sort_by(|a, b| b.required.cmp(&a.required).then(a.name.cmp(&b.name)));
+        let primary_create = contract.key.ends_with(".create")
+            && table.is_some_and(|table| table.owner == operation.provenance.module);
         types.insert(
             contract.key,
             Registered {
                 key: contract.key,
-                definition: RecordType {
-                    label: if created.id_pointer == "/id" {
-                        table.label()
-                    } else {
-                        contract.title
-                    },
-                    table: kind.table,
-                    path: kind.path,
-                    id: "id",
-                    import: Some(Import {
-                        capability: contract.capability,
-                        create: contract.key,
-                        duplicates: None,
-                        references: &[],
-                    }),
-                    export: None,
-                    bulk_update: None,
-                },
+                owner_module: operation.provenance.module,
+                label: match (primary_create, table) {
+                    (true, Some(table)) => table.label(),
+                    _ => contract.title,
+                }
+                .to_owned(),
+                table: table.map(|table| table.id()),
+                record_kind: created
+                    .map(|created| created.kind)
+                    .or_else(|| kind.map(|kind| kind.key)),
+                path: kind.and_then(|kind| kind.path),
+                id_pointer: created
+                    .map_or("/id", |created| created.id_pointer)
+                    .to_owned(),
+                company_scoped: table.map_or(capability.definition.company_scoped, |table| {
+                    table.source().company_scoped
+                }),
+                definition: None,
+                import: Some(ImportSpec {
+                    capability: contract.capability,
+                    create: contract.key,
+                    duplicates: None,
+                    references: &[],
+                }),
                 create_capability: None,
-                created_id: Some(created.id_pointer),
+                input_schema: operation.input.clone(),
+                supports_csv,
                 enrichment,
                 fields,
                 nested_fields,
+                field_tables,
                 withheld_fields,
-                custom,
+                custom: None,
                 results: None,
                 undo: None,
                 update_fields: Vec::new(),
@@ -132,7 +153,6 @@ pub(super) fn register(
             },
         );
     }
-    Ok(())
 }
 
 fn csv_field(name: &str, schema: &Value, required: bool) -> Option<Field> {

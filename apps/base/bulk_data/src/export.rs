@@ -23,7 +23,7 @@
 use crate::store::instant;
 use crate::{
     csv, files::FILES, record::Registered, refused, BulkData, WriteError, EXPORT_MAX_ROWS,
-    FILE_DAYS, VIEW,
+    EXPORT_VIEW, FILE_DAYS,
 };
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
@@ -259,9 +259,8 @@ impl BulkData {
     ) -> std::result::Result<(&Registered, &crate::Export), WriteError> {
         let registered = self.registered(key)?;
         let export = registered
-            .definition
-            .export
-            .as_ref()
+            .record_type()
+            .and_then(|record| record.export.as_ref())
             .ok_or_else(|| refused("record_type", "cannot be exported"))?;
         Ok((registered, export))
     }
@@ -278,7 +277,7 @@ impl BulkData {
             return Ok(false);
         };
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
-        Ok(held.contains(VIEW) && held.contains(export.capability))
+        Ok(held.contains(EXPORT_VIEW) && held.contains(export.capability))
     }
 
     /// Checks an export request before it starts: the capabilities, a
@@ -298,7 +297,7 @@ impl BulkData {
             columns,
         } = *request;
         let (registered, export) = self.exportable(record_type)?;
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
         bilibi_authz::authorize_key(client, scope, export.capability).await?;
         crate::work_company(scope, "export")?;
         if !except.is_empty() {
@@ -345,10 +344,13 @@ impl BulkData {
         let catalog = bilibi_grid::Catalog::for_scope(client, scope)
             .await
             .map_err(|_| refused("columns", "cannot be read by you"))?;
-        if catalog.table(registered.definition.table).is_none() {
+        let table = registered
+            .table
+            .ok_or_else(|| refused("record_type", "cannot be exported"))?;
+        if catalog.table(table).is_none() {
             return Err(refused("record_type", "is not a list you may read"));
         }
-        if let Err(spec) = shown(&catalog, registered.definition.table, columns) {
+        if let Err(spec) = shown(&catalog, table, columns) {
             return Err(refused(
                 "columns",
                 &format!("names {spec}, which is not a column of this list"),
@@ -553,7 +555,7 @@ impl BulkData {
         scope: &Scope,
         id: i64,
     ) -> Result<ExportRun> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
         let mut runs = [load(client, scope, id, false).await?];
         self.mark(client, scope, &mut runs).await?;
         let [run] = runs;
@@ -629,13 +631,13 @@ impl BulkData {
         let (registered, export) = self.exportable(&run.record_type).ok()?;
         let list = self.jobs.readable(export.list).ok()?.definition;
         let held = &seeing.held;
-        if !(held.contains(VIEW)
+        if !(held.contains(EXPORT_VIEW)
             && held.contains(export.capability)
             && held.contains(list.capability))
         {
             return None;
         }
-        let table = registered.definition.table;
+        let table = registered.table?;
         let shown = shown(&seeing.catalog, table, &run.columns).ok()?;
         let seen: String = shown
             .iter()
@@ -768,7 +770,7 @@ impl BulkData {
         let scope = execution.scope().ok_or(Error::Forbidden)?.clone();
         let initial = load(&**db.get().await?, &scope, id, false).await?;
         let company = OrganisationId::new(initial.company).map_err(|_| Error::Internal)?;
-        self.purge(db, &scope, company).await;
+        self.purge(db, &scope, company, EXPORTED).await;
         // The job's connection owns the session guard across reading and
         // publishing and is closed on every exit, including cancellation: a
         // session lock never goes back to the pool.
@@ -952,7 +954,9 @@ impl BulkData {
                 Err(failed) => return Ok(Err(failed)),
             },
         };
-        let table = registered.definition.table;
+        let Some(table) = registered.table else {
+            return Ok(Err(Failed("This record type cannot be exported.".into())));
+        };
         let Ok(shown) = shown(&seeing.catalog, table, &run.columns) else {
             return Ok(Err(Failed("A column of the list no longer exists.".into())));
         };
@@ -1060,7 +1064,7 @@ impl BulkData {
         started: std::time::Instant,
         access: Option<(&Scope, &ExportRun, &str)>,
     ) -> Result<std::result::Result<Listed, Failed>> {
-        let id_property = registered.definition.id;
+        let id_property = registered.id_property();
         // Records unticked after "Select all" are left out before the limit
         // counts, so what is left is what the limit judges.
         let left_out: std::collections::HashSet<&str> =
@@ -1208,34 +1212,60 @@ impl BulkData {
         scope: &Scope,
         limit: i64,
     ) -> Result<Vec<ExportRun>> {
+        self.export_history(client, scope, 0, limit)
+            .await
+            .map(|(runs, _)| runs)
+    }
+
+    pub(crate) async fn export_history(
+        &self,
+        client: &mut tokio_postgres::Client,
+        scope: &Scope,
+        offset: i64,
+        limit: i64,
+    ) -> Result<(Vec<ExportRun>, i64)> {
         let tx = client
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
             .start()
             .await?;
-        let runs = self.exports_in(&tx, scope, limit).await;
+        let runs = self.export_history_in(&tx, scope, offset, limit).await;
         end_read(tx, runs).await
     }
-    /// [`BulkData::exports`] on the caller's `REPEATABLE READ` transaction.
+
+    /// Recent exports on the caller's `REPEATABLE READ` transaction.
     pub(crate) async fn exports_in(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         limit: i64,
     ) -> Result<Vec<ExportRun>> {
-        bilibi_authz::authorize_key(tx, scope, VIEW).await?;
+        self.export_history_in(tx, scope, 0, limit)
+            .await
+            .map(|(runs, _)| runs)
+    }
+
+    async fn export_history_in(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        offset: i64,
+        limit: i64,
+    ) -> Result<(Vec<ExportRun>, i64)> {
+        bilibi_authz::authorize_key(tx, scope, EXPORT_VIEW).await?;
+        let tenant = scope.tenant();
+        let user = scope.user();
         let company = scope.current_company().ok_or(Error::Forbidden)?.get();
-        let mut runs = tx
-            .query(
-                &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4"),
-                &[&scope.tenant(), &scope.user(), &company, &limit.clamp(1, 100)],
-            )
-            .await?
-            .iter()
-            .map(ExportRun::from_row)
-            .collect::<Result<Vec<_>>>()?;
+        let total = tx.query_one(
+            "SELECT count(*) FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3",
+            &[&tenant, &user, &company],
+        ).await?.get(0);
+        let mut runs = tx.query(
+            &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4 OFFSET $5"),
+            &[&tenant, &user, &company, &limit.clamp(1,100), &offset.max(0)],
+        ).await?.iter().map(ExportRun::from_row).collect::<Result<Vec<_>>>()?;
         self.mark(tx, scope, &mut runs).await?;
-        Ok(runs)
+        Ok((runs, total))
     }
 }
 

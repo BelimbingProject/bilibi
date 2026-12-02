@@ -1,6 +1,6 @@
 //! Runs, row results and saved mappings as stored. Every statement carries
 //! the tenant, and a run is read only by the person who started it.
-use crate::mapping::Mapping;
+use crate::{mapping::Mapping, structured::Format};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -16,6 +16,8 @@ pub enum RunState {
     Previewing,
     Previewed,
     Running,
+    /// Paused by its person; rows already written stay and Continue picks up from `next_row`.
+    Paused,
     Completed,
     Undoing,
     Undone,
@@ -28,6 +30,7 @@ impl RunState {
             "previewing" => Self::Previewing,
             "previewed" => Self::Previewed,
             "running" => Self::Running,
+            "paused" => Self::Paused,
             "completed" => Self::Completed,
             "undoing" => Self::Undoing,
             "undone" => Self::Undone,
@@ -41,6 +44,7 @@ impl RunState {
             Self::Previewing => "previewing",
             Self::Previewed => "previewed",
             Self::Running => "running",
+            Self::Paused => "paused",
             Self::Completed => "completed",
             Self::Undoing => "undoing",
             Self::Undone => "undone",
@@ -54,6 +58,10 @@ impl RunState {
     /// Whether a job is working through the file.
     pub fn working(self) -> bool {
         matches!(self, Self::Previewing | Self::Running | Self::Undoing)
+    }
+    /// Whether the person can pause this run.
+    pub fn pausable(self) -> bool {
+        matches!(self, Self::Previewing | Self::Running)
     }
 }
 
@@ -172,6 +180,7 @@ pub struct Run {
     pub record_type: String,
     pub company: i64,
     pub file_name: String,
+    pub format: Format,
     pub header: Vec<String>,
     pub row_count: i32,
     pub mapping: Option<Mapping>,
@@ -203,7 +212,7 @@ pub struct Run {
 /// The only file name an erased import run exposes.
 pub(crate) const ERASED_FILE_NAME: &str = "[erased]";
 
-pub(crate) const COLUMNS: &str = "id,record_type,company_id,file_name,source_artifact,header,row_count,mapping,state,pass,next_row,undo_next_row,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM updated_at))::bigint AS updated,floor(extract(epoch FROM finished_at))::bigint AS finished,floor(extract(epoch FROM undo_started_at))::bigint AS undo_started,floor(extract(epoch FROM undo_finished_at))::bigint AS undo_finished,cardinality(erased_for)>0 AS erased";
+pub(crate) const COLUMNS: &str = "id,record_type,company_id,file_name,format,source_artifact,header,row_count,mapping,state,pass,next_row,undo_next_row,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM updated_at))::bigint AS updated,floor(extract(epoch FROM finished_at))::bigint AS finished,floor(extract(epoch FROM undo_started_at))::bigint AS undo_started,floor(extract(epoch FROM undo_finished_at))::bigint AS undo_finished,cardinality(erased_for)>0 AS erased";
 
 pub(crate) fn instant(seconds: i64) -> Timestamp {
     Timestamp::from_second(seconds).unwrap_or(Timestamp::UNIX_EPOCH)
@@ -234,6 +243,7 @@ impl Run {
             } else {
                 row.get("file_name")
             },
+            format: Format::parse(row.get("format")).ok_or(Error::Internal)?,
             header,
             row_count: row.get("row_count"),
             mapping,
@@ -278,9 +288,11 @@ impl Run {
             "record_type": self.record_type,
             "record_type_label": label,
             "file_name": self.file_name,
+            "format": self.format.as_str(),
             "columns": self.header,
             "rows": self.row_count,
             "state": if self.stopped { "stopped" } else { self.state.as_str() },
+            "path": format!("/imports/{}", self.id),
             "erased": self.erased,
             "pass": self.pass.map(Pass::as_str),
             "progress": self.next_row,
@@ -312,6 +324,8 @@ pub struct RowResult {
     pub(crate) record_version: Option<i64>,
     pub undo_outcome: Option<UndoOutcome>,
     pub undo_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -418,10 +432,37 @@ pub(crate) async fn count(
         .filter_map(|run| run.job_id)
         .collect();
     if !jobs.is_empty() {
+        let mut maybe_stopped: Vec<(i64, i64)> = Vec::new();
         for status in bilibi_queue::states(client, tenant, &jobs).await? {
             if status.state.terminal() {
-                for run in runs.iter_mut().filter(|run| run.job_id == Some(status.id)) {
-                    run.stopped = true;
+                for run in runs.iter().filter(|run| run.job_id == Some(status.id)) {
+                    maybe_stopped.push((run.id, status.id));
+                }
+            }
+        }
+        if !maybe_stopped.is_empty() {
+            // Re-read the run row before marking stopped: a slice handoff
+            // (`later`) or completion (`finish`) can commit between reading
+            // `runs` and reading `base_queue_jobs`, retiring the old job_id.
+            let check_ids: Vec<i64> = maybe_stopped.iter().map(|(id, _)| *id).collect();
+            for row in client
+                .query(
+                    "SELECT id,state,job_id FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=ANY($2)",
+                    &[&tenant, &check_ids],
+                )
+                .await?
+            {
+                let id: i64 = row.get(0);
+                let state = RunState::parse(row.get(1));
+                let job_id: Option<i64> = row.get(2);
+                if state.is_ok_and(RunState::working)
+                    && maybe_stopped
+                        .iter()
+                        .any(|(rid, jid)| *rid == id && Some(*jid) == job_id)
+                {
+                    if let Some(run) = runs.iter_mut().find(|run| run.id == id) {
+                        run.stopped = true;
+                    }
                 }
             }
         }
@@ -502,6 +543,7 @@ pub(crate) async fn rows(
     outcome: Option<Outcome>,
     undo: Option<&str>,
     page: (i64, i64),
+    newest_first: bool,
 ) -> Result<(Vec<RowResult>, i64)> {
     let (offset, limit) = page;
     let outcome = outcome.map(Outcome::as_str);
@@ -512,14 +554,29 @@ pub(crate) async fn rows(
         )
         .await?
         .get(0);
+    let order = if newest_first { "DESC" } else { "ASC" };
+    let sql = format!(
+        "SELECT row_number,outcome,record_id,source_key,message,links,record_version,undo_outcome,undo_message,row_data FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass=$3 AND ($4::text IS NULL OR outcome=$4) AND ($5::text IS NULL OR ($5='left' AND undo_outcome IN ('edited','error')) OR undo_outcome=$5) ORDER BY row_number {order} OFFSET $6 LIMIT $7"
+    );
     let rows = client
         .query(
-            "SELECT row_number,outcome,record_id,source_key,message,links,record_version,undo_outcome,undo_message FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass=$3 AND ($4::text IS NULL OR outcome=$4) AND ($5::text IS NULL OR ($5='left' AND undo_outcome IN ('edited','error')) OR undo_outcome=$5) ORDER BY row_number OFFSET $6 LIMIT $7",
-            &[&tenant, &run, &pass.as_str(), &outcome, &undo, &offset, &limit],
+            &sql,
+            &[
+                &tenant,
+                &run,
+                &pass.as_str(),
+                &outcome,
+                &undo,
+                &offset,
+                &limit,
+            ],
         )
         .await?
         .iter()
         .map(|row| {
+            let data = row
+                .get::<_, Option<Value>>(9)
+                .and_then(|value| value.as_object().cloned());
             Ok(RowResult {
                 row: row.get(0),
                 outcome: Outcome::parse(row.get(1)).ok_or(Error::Internal)?,
@@ -533,6 +590,7 @@ pub(crate) async fn rows(
                     .map(|value| UndoOutcome::parse(value).ok_or(Error::Internal))
                     .transpose()?,
                 undo_message: row.get(8),
+                data,
             })
         })
         .collect::<Result<Vec<_>>>()?;

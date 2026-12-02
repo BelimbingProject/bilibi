@@ -5,7 +5,7 @@
 //! locking `base_artifacts` rows.
 use crate::{
     bounded, evidence, storage, stored, Document, Error, Metadata, Operation, Owned, Owner,
-    Recovery, Reference, Result, Retention, COLUMNS,
+    Recovery, Reference, Result, Retention, Stored, COLUMNS,
 };
 use bilibi_database::{Change, Db, MutationTransaction};
 use serde_json::{json, Value};
@@ -31,6 +31,17 @@ fn sorted_refs(target: &Reference, source: Option<&Metadata>) -> Vec<Reference> 
     refs
 }
 
+impl crate::Artifacts {
+    pub async fn max_bytes(&self, client: &(impl GenericClient + Sync)) -> Result<u64> {
+        self.settings
+            .get_global(client, "artifacts.max_bytes")
+            .await?
+            .as_u64()
+            .ok_or(Error::Policy)
+            .map(|bytes| bytes.min(storage::MAX_BYTES as u64))
+    }
+}
+
 impl<O: Owner> Owned<'_, O> {
     async fn storage_policy(
         &self,
@@ -54,13 +65,7 @@ impl<O: Owner> Owned<'_, O> {
             .filter(|d| *d > 0 && *d <= 36500)
             .ok_or(Error::Policy)?;
         let days = expiry_days.map_or(days, |shorter| shorter.min(days));
-        let max = self
-            .store
-            .settings
-            .get_global(client, "artifacts.max_bytes")
-            .await?
-            .as_u64()
-            .ok_or(Error::Policy)?;
+        let max = self.store.max_bytes(client).await?;
         Ok((root, days, max))
     }
 
@@ -188,6 +193,10 @@ impl<O: Owner> Owned<'_, O> {
             loop {
                 let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
                 let mut tx = self.begin(client, "artifacts.reserve").await?;
+                if let Some(proof) = self.creation_proof {
+                    proof.verify(tx.sql()).await?;
+                }
+
                 let lock_refs = sorted_refs(&reference, source);
                 self.owner
                     .lock_for(&tx, self.scope, self.company, Operation::Create, &lock_refs)
@@ -262,6 +271,10 @@ impl<O: Owner> Owned<'_, O> {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let mut tx = self.begin(client, "artifacts.publish").await?;
             let step = async {
+                if let Some(proof) = self.creation_proof {
+                    proof.verify(tx.sql()).await?;
+                }
+
                 self.owner
                     .lock_for(&tx, self.scope, self.company, Operation::Create, &lock_refs)
                     .await?;
@@ -327,7 +340,7 @@ impl<O: Owner> Owned<'_, O> {
         let row = self.fetch(tx, &expected.id).await?;
         self.authorize(tx.sql(), Operation::Read, Some(&row.metadata.reference))
             .await?;
-        if !row.ready || row.deleted || row.expired || row.purged {
+        if !row.readable() {
             return Err(Error::NotFound);
         }
         if row.metadata.sha256 != expected.sha256
@@ -339,6 +352,29 @@ impl<O: Owner> Owned<'_, O> {
             return Err(Error::InvalidPdf);
         }
         Ok(())
+    }
+
+    pub async fn readable_ids(
+        &self,
+        client: &(impl GenericClient + Sync),
+        ids: &[String],
+    ) -> Result<Vec<String>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<Stored> = client.query(
+            &format!("SELECT {COLUMNS} FROM base_artifacts WHERE tenant_id=$1 AND company_id=$2 AND owner_id=$3 AND owner_adapter=$4 AND public_id=ANY($5)"),
+            &[&self.scope.tenant(), &self.company.get(), &self.owner.owner_id(), &type_name::<O>(), &ids],
+        ).await.map_err(Error::from)?.into_iter().map(stored).filter(Stored::readable).collect();
+        let references: Vec<Reference> = rows
+            .iter()
+            .map(|row| row.metadata.reference.clone())
+            .collect();
+        if !references.is_empty() {
+            self.authorize_all(client, Operation::Read, &references)
+                .await?;
+        }
+        Ok(rows.into_iter().map(|row| row.metadata.id).collect())
     }
 
     /// Authorize, read and verify byte count/digest outside the checkout, then
@@ -394,7 +430,11 @@ impl<O: Owner> Owned<'_, O> {
         let reference_hint = self.lookup_reference(db, id).await?;
         let (root, expected) = {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-            let tx = self.begin(client, "artifacts.read").await?;
+            let tx = self
+                .store
+                .boundary
+                .begin_audited_read(client, self.scope.mutation_context("artifacts.read"))
+                .await?;
             if repeatable {
                 tx.sql()
                     .batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -427,7 +467,7 @@ impl<O: Owner> Owned<'_, O> {
                 }
                 return Err(error);
             }
-            if !row.ready || row.deleted || row.expired || row.purged {
+            if !row.readable() {
                 tx.rollback().await?;
                 return Err(Error::NotFound);
             }
@@ -454,7 +494,7 @@ impl<O: Owner> Owned<'_, O> {
             Err(Error::Storage(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 let client = db.get().await.map_err(bilibi_database::Error::from)?;
                 let row = self.find(&**client, id, "").await?;
-                if !row.ready || row.deleted || row.purged || row.expired {
+                if !row.readable() {
                     return Err(Error::NotFound);
                 }
                 return Err(Error::Storage(error));
@@ -466,7 +506,11 @@ impl<O: Owner> Owned<'_, O> {
         // state/expiry/callback and commit read evidence before returning bytes.
         let metadata = {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-            let tx = self.begin(client, "artifacts.read").await?;
+            let tx = self
+                .store
+                .boundary
+                .begin_audited_read(client, self.scope.mutation_context("artifacts.read"))
+                .await?;
             if repeatable {
                 tx.sql()
                     .batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -496,7 +540,7 @@ impl<O: Owner> Owned<'_, O> {
                 }
                 return Err(error);
             }
-            if !row.ready || row.deleted || row.expired || row.purged {
+            if !row.readable() {
                 tx.rollback().await?;
                 return Err(Error::NotFound);
             }
@@ -527,9 +571,26 @@ impl<O: Owner> Owned<'_, O> {
         {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let mut tx = self.begin(client, "artifacts.delete").await?;
+            let candidate = self.find(tx.sql(), id, "").await?;
+            let expiring = candidate.expired && candidate.refusal().is_none();
+            if expiring {
+                self.authorize(
+                    tx.sql(),
+                    Operation::Delete,
+                    Some(&candidate.metadata.reference),
+                )
+                .await?;
+                self.owner
+                    .expire(&mut tx, self.company, &candidate.metadata)
+                    .await?;
+            }
             let row = self.fetch(&tx, id).await?;
             self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
                 .await?;
+            if expiring != (row.expired && row.refusal().is_none()) {
+                tx.rollback().await?;
+                return Err(row.refusal().unwrap_or(Error::Policy));
+            }
             if !row.deleted {
                 if let Some(refusal) = row.refusal() {
                     // The refusal itself is evidence: commit it, then refuse.

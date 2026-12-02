@@ -34,3 +34,7 @@
 {% call ui::section_heading(id="specimen-section-heading-location", title="Geographic Location", count=Some(4), class="mb-0", title_actions=section_title_actions, description="Country, division, postcode and locality depend on one another, so they are applied together.", actions=section_actions) %}{% endcall %}
 </div>
 {% endcall %}
+{% call ui::card(id="specimen-progress", title="Progress bar", inner_class="space-y-4 p-4") %}
+{% call ui::progress_bar(id="specimen-progress-running", label="Importing 640 of 1,000 rows", value=640, max=1000, caption="635 created · 5 errors", kind=bilibi_ui::StatusKind::Info) %}{% endcall %}
+{% call ui::progress_bar(id="specimen-progress-paused", label="Paused at 250 of 1,000 rows", value=250, max=1000, caption="Continue to pick up from row 251.", kind=bilibi_ui::StatusKind::Warning) %}{% endcall %}
+{% endcall %}

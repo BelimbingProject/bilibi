@@ -1,0 +1,236 @@
+//! Live materialized schemas and CSV templates for Bulk Data (ADR 39).
+//!
+//! `base.bulk_data.schema` gives AI Connect and humans the exact live schema
+//! for any importable target: restricted fields removed, tenant pick-list
+//! codes and labels resolved for `x-bilibi-picklist` properties, active tenant
+//! custom fields materialized, and live byte/row limits included.
+use crate::{record::Registered, BulkData, Field};
+use bilibi_database::{Error, Result};
+use bilibi_tenancy::Scope;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use tokio_postgres::GenericClient;
+
+/// Recursively collects every `x-bilibi-picklist` key referenced in a schema.
+fn collect_picklists(schema: &Value, keys: &mut HashSet<String>) {
+    match schema {
+        Value::Object(map) => {
+            if let Some(list) = map.get("x-bilibi-picklist").and_then(Value::as_str) {
+                keys.insert(list.to_owned());
+            }
+            for value in map.values() {
+                collect_picklists(value, keys);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_picklists(item, keys);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Remove names and required entries before reading any tenant choices.
+fn redact_schema(schema: &mut Value, restricted: &HashSet<String>) {
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        properties
+            .retain(|name, property| !restricted.contains(name) && property["writeOnly"] != true);
+        for property in properties.values_mut() {
+            redact_schema(property, restricted);
+        }
+    }
+    if let Some(items) = schema.get_mut("items") {
+        redact_schema(items, restricted);
+    }
+    let names: HashSet<String> = schema["properties"]
+        .as_object()
+        .into_iter()
+        .flat_map(|properties| properties.keys().cloned())
+        .collect();
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|value| value.as_str().is_some_and(|name| names.contains(name)));
+    }
+}
+
+fn materialize_picklists(schema: &mut Value, picklists: &BTreeMap<String, Value>) {
+    if let Some(object) = schema.as_object_mut() {
+        for value in object.values_mut() {
+            materialize_picklists(value, picklists);
+        }
+        if let Some(values) = object
+            .get("x-bilibi-picklist")
+            .and_then(Value::as_str)
+            .and_then(|key| picklists.get(key))
+        {
+            object.insert("x-bilibi-picklist-values".into(), values.clone());
+        }
+    } else if let Some(items) = schema.as_array_mut() {
+        for value in items {
+            materialize_picklists(value, picklists);
+        }
+    }
+}
+
+impl BulkData {
+    /// Returns the live materialized schema for one importable target.
+    pub async fn schema(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        key: &str,
+    ) -> Result<Value> {
+        bilibi_authz::authorize_key(client, scope, crate::VIEW).await?;
+        let registered = self.types.get(key).ok_or(Error::NotFound)?;
+        let import = registered.import()?;
+        registered.authorize_import(client, scope).await?;
+        let (offered_fields, restricted_fields) = self.offered(client, scope, registered).await?;
+        if restricted_fields.iter().any(|field| field.required) {
+            return Err(Error::Forbidden);
+        }
+        let mut restricted = registered.restrictions_for(client, scope).await?;
+        restricted.extend(registered.withheld_fields.iter().cloned());
+        let mut input_schema = registered.input_schema.clone();
+        redact_schema(&mut input_schema, &restricted);
+        let mut custom_fields_json = Vec::new();
+        if let Some(binding) = registered.custom {
+            for def in self
+                .custom_fields
+                .active(client, scope, binding.record_type)
+                .await?
+            {
+                let field = format!("cf_{}", def.key);
+                if !offered_fields.iter().any(|offered| offered.name == field) {
+                    continue;
+                }
+                let mut property = match def.kind {
+                    bilibi_custom_fields::Kind::Choices => {
+                        json!({"type":"array","items":{"type":"string"}})
+                    }
+                    _ => json!({"type":"string","nullable":true}),
+                };
+                property["title"] = json!(def.label);
+                if let Some(target) = def.target.as_deref() {
+                    property["x-bilibi-reference"] = json!(target);
+                }
+                if let Some(picklist) = def.picklist.as_deref() {
+                    property["x-bilibi-picklist"] = json!(picklist);
+                }
+                input_schema["properties"][&field] = property;
+                custom_fields_json.push(json!({
+                    "key": def.key, "csv_field": field, "label": def.label,
+                    "kind": def.kind.as_str(), "help":def.help, "picklist": def.picklist,
+                }));
+            }
+        }
+        let mut picklist_keys = HashSet::new();
+        collect_picklists(&input_schema, &mut picklist_keys);
+        let mut resolved_picklists = BTreeMap::new();
+        for list_key in picklist_keys {
+            let Ok(list) = self.picklists.list(&list_key) else {
+                continue;
+            };
+            let values = self
+                .picklists
+                .choices(client, scope, &list_key, None)
+                .await?;
+            let choices: Vec<Value> = values
+                .into_iter()
+                .map(|choice| json!({"code":choice.value,"label":choice.label}))
+                .collect();
+            let resolved = match list.parent {
+                Some(parent) => json!({"parent_list":parent,"choices":choices}),
+                None => json!(choices),
+            };
+            resolved_picklists.insert(list_key, resolved);
+        }
+        materialize_picklists(&mut input_schema, &resolved_picklists);
+        for field in &mut custom_fields_json {
+            if let Some(choices) = field["picklist"]
+                .as_str()
+                .and_then(|key| resolved_picklists.get(key))
+            {
+                field["choices"] = choices.clone();
+            }
+        }
+
+        let (max_bytes, max_rows) = self.limits(client).await?;
+        let formats = formats_for(registered);
+        let template_columns: Vec<&str> = offered_fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+
+        Ok(json!({
+            "key": registered.key,
+            "label": registered.label,
+            "operation": import.create,
+            "company_scoped": registered.company_scoped,
+            "formats": formats,
+            "recommended_ai_format": "tabular",
+            "input_schema": input_schema,
+            "csv_fields": offered_fields.iter().map(field_json).collect::<Vec<_>>(),
+            "csv_template_columns": if registered.supports_csv { json!(template_columns) } else { Value::Null },
+            "custom_fields": custom_fields_json,
+            "matches": import.duplicates.iter().flat_map(|d| d.fields).filter(|field| !restricted.contains(**field)).collect::<Vec<_>>(),
+            "undo": registered.undo.is_some(),
+            "limits": {
+                "max_bytes": max_bytes,
+                "max_rows": max_rows,
+            }
+        }))
+    }
+
+    /// Generates a downloadable CSV header template for a flat-compatible
+    /// importable record type.
+    pub async fn csv_template(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        key: &str,
+    ) -> Result<(String, Vec<u8>)> {
+        bilibi_authz::authorize_key(client, scope, crate::VIEW).await?;
+        let registered = self.types.get(key).ok_or(Error::NotFound)?;
+        registered.authorize_import(client, scope).await?;
+        if !registered.supports_csv {
+            return Err(Error::NotFound);
+        }
+        let (offered, _) = self.offered(client, scope, registered).await?;
+        let bytes = crate::csv::write(
+            offered.iter().map(|field| field.name.as_str()),
+            std::iter::empty::<Vec<String>>(),
+        );
+        let slug: String = registered
+            .key
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        Ok((format!("{slug}-template.csv"), bytes))
+    }
+}
+
+pub(crate) fn formats_for(registered: &Registered) -> Vec<&'static str> {
+    let mut formats = vec!["tabular", "jsonl"];
+    if registered.supports_csv {
+        formats.insert(0, "csv");
+    }
+    formats
+}
+
+pub(crate) fn field_json(field: &Field) -> Value {
+    json!({
+        "name": field.name,
+        "label": field.label,
+        "type": field.input_type(),
+        "required": field.required,
+        "choices": field.choices,
+        "parent": field.reference.and_then(|r| r.parent),
+        "lookup": field.reference.and_then(|r| r.lookup.as_ref()).map(|lookup| json!({"by": lookup.by, "noun": lookup.noun})),
+    })
+}

@@ -1,20 +1,20 @@
-//! `/imports/new`: choose what the rows are and the CSV file. Receiving the
-//! file opens its run and goes on to map it.
+//! `/imports/new`: choose any permitted record type and a CSV or JSONL file.
+//! Receiving the file opens its run and goes on to map or start it.
 use super::{dismiss, render, view, Pages, INDEX};
+use crate::{Format, UploadOptions};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    choices,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Uploads},
     params,
     upload::UploadSpec,
-    BackLink, Button, ButtonVariant, Card, Combobox, Form, Header, Html, StatusKind,
+    ActionLink, Alert, BackLink, Button, ButtonVariant, Card, Choice, Cluster, Combobox, Form,
+    Header, Html, StatusKind,
 };
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-pub(super) const DESCRIPTION: &str =
-    "Choose what to import, then map the CSV columns and check the rows before saving them.";
+pub(super) const DESCRIPTION: &str = "Upload a CSV or JSONL file to import records.";
 /// The file input's name: the key the page consumes by.
 const UPLOAD: &str = "csv";
 
@@ -31,7 +31,7 @@ impl Upload {
         Self {
             pages,
             uploads: Uploads::new([UploadSpec::new(UPLOAD, bilibi_ui::upload::MAX_FILE_SIZE)
-                .accept([".csv", "text/csv"])]),
+                .accept([".csv", "text/csv", ".jsonl", "application/x-ndjson"])]),
             record_type: String::new(),
             error: None,
             flash: None,
@@ -56,44 +56,77 @@ impl Upload {
             ..Header::default()
         })?;
         let body = if types.is_empty() {
-            Html::text("You cannot import any kind of record. Ask your administrator for the permission to import the records you need.")
+            Html::text("You cannot import any kind of record. Ask your administrator for the permission to create or import the records you need.")
         } else {
-            let options: Vec<(String, String)> = types
+            let options: Vec<Choice> = types
                 .iter()
-                .map(|info| (info.label.to_owned(), info.key.to_owned()))
+                .map(|info| {
+                    let detail = if info.supports_csv {
+                        info.key.to_owned()
+                    } else {
+                        format!("{} · JSONL", info.key)
+                    };
+                    Choice::new(info.label.clone(), info.key).detail(detail)
+                })
                 .collect();
+            let chosen = types.iter().find(|info| info.key == self.record_type);
             let mut fields = render(
                 Combobox::new("import-record-type", "import[record_type]")
                     .label("Records")
                     .placeholder("Find a record type")
-                    .options(choices(&options))
+                    .options(options)
                     .value(self.record_type.clone())
                     .errors(self.error.iter().cloned().collect()),
             )?;
+            if let Some(info) = chosen {
+                if info.supports_csv {
+                    let href = format!("/imports/template?record_type={}", info.key);
+                    fields.push(&render(ActionLink {
+                        id: "import-csv-template",
+                        icon: "arrow-down-tray",
+                        title: "Download a CSV header template",
+                        href: &href,
+                        method: "",
+                        body: Html::text("Download CSV template"),
+                    })?);
+                } else {
+                    fields.push(&render(Alert {
+                        kind: StatusKind::Info,
+                        id: "import-jsonl-note",
+                        class: "",
+                        body: Html::text(
+                            "This record type requires JSONL (one JSON object per line).",
+                        ),
+                    })?);
+                }
+            }
             fields.push(&render(
                 self.uploads
                     .input(UPLOAD, "import-file")
-                    .label("CSV file")
+                    .label("File (CSV or JSONL)")
                     .hint(format!(
-                        "UTF-8 text with a header row; at most {} and {max_rows} rows.",
+                        "UTF-8 CSV with headers, or JSONL. Max {} and {max_rows} rows.",
                         crate::size(max_bytes)
                     )),
             )?);
-            render(Form {
+            let form = Form {
                 id: "import-new-form",
-                event: "receive",
-                change: false,
+                event: "choose",
+                change: true,
                 class: "",
                 body: fields,
-                actions: render(Button {
-                    variant: ButtonVariant::Primary,
-                    id: "import-new-upload",
-                    button_type: "submit",
-                    working: "Uploading…",
-                    body: Html::text("Upload"),
-                    ..Button::default()
+                actions: render(Cluster {
+                    parts: vec![render(Button {
+                        variant: ButtonVariant::Primary,
+                        id: "import-new-upload",
+                        button_type: "submit",
+                        working: "Uploading…",
+                        body: Html::text("Upload"),
+                        ..Button::default()
+                    })?],
                 })?,
-            })?
+            };
+            form.submit_event("receive").map_err(|_| Error::Internal)?
         };
         let card = render(Card {
             id: "import-new-card",
@@ -101,6 +134,14 @@ impl Upload {
             ..Card::default()
         })?;
         view("import-new", &self.flash, vec![header, card])
+    }
+
+    fn choose(&mut self, value: &serde_json::Value) -> Result<()> {
+        let form = params::form_values_checked(value, "import", params::FIELD_LIMIT)
+            .map_err(Error::refused)?;
+        self.record_type = form.get("record_type").cloned().unwrap_or_default();
+        self.error = None;
+        Ok(())
     }
 
     /// Opens the run for the chosen file; `Some(path)` to go on to it.
@@ -116,20 +157,41 @@ impl Upload {
         self.error = None;
         self.flash = None;
         let Some(file) = self.uploads.consume(UPLOAD).into_iter().next() else {
-            self.flash = Some((StatusKind::Info, "Choose a CSV file first.".into()));
+            self.flash = Some((StatusKind::Info, "Choose a CSV or JSONL file first.".into()));
             return Ok(None);
         };
         if self.record_type.is_empty() {
             self.error = Some("Choose what the rows are.".into());
             return Ok(None);
         }
+        let format = if file.name.to_ascii_lowercase().ends_with(".jsonl")
+            || file.name.to_ascii_lowercase().ends_with(".ndjson")
+        {
+            Format::Jsonl
+        } else {
+            Format::Csv
+        };
         match self
             .pages
             .bulk
-            .upload(db, scope, &self.record_type, &file.name, &file.bytes)
+            .upload_raw(
+                db,
+                scope,
+                UploadOptions {
+                    record_type: &self.record_type,
+                    format,
+                    file_name: &file.name,
+                    start_immediately: false,
+                    dry_run: false,
+                    duplicates: None,
+                    source_key: None,
+                },
+                &file.bytes,
+                None,
+            )
             .await
         {
-            Ok(Ok(id)) => Ok(Some(format!("/imports/{id}"))),
+            Ok(Ok(run)) => Ok(Some(format!("/imports/{}", run.id))),
             Ok(Err(why)) => {
                 self.flash = Some((StatusKind::Error, why));
                 Ok(None)
@@ -159,6 +221,7 @@ impl LiveState<Scope, Error> for Upload {
                 LiveInput::Event(value) => {
                     let get = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
                     match get("type").ok_or(Error::Invalid)? {
+                        "choose" => self.choose(value)?,
                         "receive" => {
                             redirect = self.receive(request.db, request.scope, value).await?
                         }
@@ -168,12 +231,9 @@ impl LiveState<Scope, Error> for Upload {
                 }
             }
             let html = self.render(request.db, request.scope).await?;
-            let flash = redirect.as_ref().map(|_| {
-                (
-                    StatusKind::Success,
-                    "File received. Map its columns, then check it.".to_owned(),
-                )
-            });
+            let flash = redirect
+                .as_ref()
+                .map(|_| (StatusKind::Success, "File uploaded.".to_owned()));
             Ok(LiveBody {
                 html,
                 redirect,

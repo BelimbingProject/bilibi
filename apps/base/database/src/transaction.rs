@@ -184,7 +184,7 @@ impl MutationBoundary {
         context: Context,
     ) -> Result<MutationTransaction<'a>> {
         crate::page_write::check(&context.action)?;
-        self.begin_view_state(client, context).await
+        self.begin_captured(client, context).await
     }
     pub fn adopt<'a>(
         &self,
@@ -209,6 +209,22 @@ impl MutationBoundary {
     /// A person's own view state (list columns, layouts), not business data:
     /// a page may write it without an operation contract (`page_write`).
     pub async fn begin_view_state<'a>(
+        &self,
+        client: &'a mut Client,
+        context: Context,
+    ) -> Result<MutationTransaction<'a>> {
+        self.begin_captured(client, context).await
+    }
+    /// A read whose owner must commit audit evidence before returning data.
+    /// The transaction may record evidence but must leave business data alone.
+    pub async fn begin_audited_read<'a>(
+        &self,
+        client: &'a mut Client,
+        context: Context,
+    ) -> Result<MutationTransaction<'a>> {
+        self.begin_captured(client, context).await
+    }
+    async fn begin_captured<'a>(
         &self,
         client: &'a mut Client,
         context: Context,

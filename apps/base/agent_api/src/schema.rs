@@ -38,7 +38,7 @@ pub fn check(schema: &Value) -> Result<(), String> {
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         return Err("input must be an object schema".into());
     }
-    check_node(schema, 0)
+    check_node(schema, 0, false)
 }
 /// `{"true": {"label", "description"}, "false": {...}}` on a boolean: what
 /// each answer means, named for the person choosing it. Presentation only.
@@ -68,11 +68,16 @@ fn check_boolean_labels(kind: &str, labels: &Value) -> Result<(), String> {
     }
     Ok(())
 }
-fn check_node(node: &Value, depth: usize) -> Result<(), String> {
+fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String> {
     if depth > MAX_DEPTH {
         return Err("schema is too deeply nested".into());
     }
     let object = node.as_object().ok_or("schema must be an object")?;
+    if array_item && object.is_empty() {
+        // An empty schema `{}` inside an array (`items: {}`) accepts any JSON
+        // value, validated by the receiving contract (e.g. tabular cells).
+        return Ok(());
+    }
     let kind = node
         .get("type")
         .and_then(Value::as_str)
@@ -219,7 +224,7 @@ fn check_node(node: &Value, depth: usize) -> Result<(), String> {
                     return Err(format!("property {key} refers to field {}", field.id));
                 }
             }
-            check_node(child, depth + 1)?;
+            check_node(child, depth + 1, false)?;
         }
         if let Some(required) = node.get("required") {
             let required = required.as_array().ok_or("required must be an array")?;
@@ -233,7 +238,11 @@ fn check_node(node: &Value, depth: usize) -> Result<(), String> {
         }
     }
     if kind == "array" {
-        check_node(node.get("items").ok_or("array needs items")?, depth + 1)?;
+        check_node(
+            node.get("items").ok_or("array needs items")?,
+            depth + 1,
+            true,
+        )?;
     }
     if let Some(values) = node.get("enum") {
         let values = values.as_array().ok_or("enum must be an array")?;
@@ -300,7 +309,7 @@ pub(crate) fn validate_plan(
     references: &std::collections::BTreeSet<String>,
 ) -> Result<(), FieldErrors> {
     let mut errors = FieldErrors::new();
-    errors_at(schema, input, "", &mut errors, references);
+    errors_at(schema, input, "", &mut errors, references, false);
     if input
         .get("page_size")
         .and_then(Value::as_u64)
@@ -330,11 +339,15 @@ fn errors_at(
     path: &str,
     errors: &mut FieldErrors,
     references: &std::collections::BTreeSet<String>,
+    array_item: bool,
 ) {
     if references.contains(path) {
         if !matches!(schema["type"].as_str(), Some("integer" | "string")) {
             add(errors, path, "a record reference needs an ID field".into());
         }
+        return;
+    }
+    if array_item && schema.as_object().is_some_and(|map| map.is_empty()) {
         return;
     }
     let kind = schema["type"].as_str().unwrap_or("");
@@ -359,7 +372,7 @@ fn errors_at(
                     "is not a field of this operation".into(),
                 );
             } else {
-                errors_at(child, value, &child_path, errors, references);
+                errors_at(child, value, &child_path, errors, references, false);
             }
         }
         if let Some(required) = schema["required"].as_array() {
@@ -378,6 +391,7 @@ fn errors_at(
                 &join(path, &index.to_string()),
                 errors,
                 references,
+                true,
             );
         }
     }

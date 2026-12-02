@@ -266,6 +266,39 @@ pub async fn preview_with_code(
     code: Option<&str>,
     custom: &Custom,
 ) -> std::result::Result<CreatePreview, WriteError> {
+    let (input, code, custom) = validate_create_fields(client, scope, input, code, custom).await?;
+    let code = if let Some(code) = code {
+        if client
+            .query_opt(
+                "SELECT 1 FROM persons WHERE tenant_id=$1 AND code=$2",
+                &[&scope.tenant(), &code],
+            )
+            .await?
+            .is_some()
+        {
+            return Err(WriteError::Validation(vec![crate::model::error(
+                "code",
+                "has already been taken",
+            )]));
+        }
+        code
+    } else {
+        available_code(client, scope.tenant(), &input.name).await?
+    };
+    Ok(CreatePreview {
+        identity: input,
+        code,
+        custom,
+    })
+}
+
+pub(crate) async fn validate_create_fields(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    input: &PersonInput,
+    code: Option<&str>,
+    custom: &Custom,
+) -> std::result::Result<(PersonInput, Option<String>, Custom), WriteError> {
     bilibi_authz::authorize_proof(client, scope, CREATE).await?;
     let input = validate(input).map_err(WriteError::Validation)?;
     let masked = Restrictions {
@@ -276,46 +309,29 @@ pub async fn preview_with_code(
         ..Restrictions::default()
     };
     restricted_input(&input, &masked)?;
-    let code = match code.filter(|code| !code.trim().is_empty()) {
-        Some(code) => {
-            let code = code.trim();
-            if code.starts_with("erased-") {
-                return Err(WriteError::Validation(vec![crate::model::error(
-                    "code",
-                    "must not start with the reserved erased- prefix",
-                )]));
-            }
-            if code.chars().count() > 255 || code.contains('\0') {
-                return Err(WriteError::Validation(vec![crate::model::error(
-                    "code",
-                    "must contain at most 255 characters and no invalid characters",
-                )]));
-            }
-            if client
-                .query_opt(
-                    "SELECT 1 FROM persons WHERE tenant_id=$1 AND code=$2",
-                    &[&scope.tenant(), &code],
-                )
-                .await?
-                .is_some()
-            {
-                return Err(WriteError::Validation(vec![crate::model::error(
-                    "code",
-                    "has already been taken",
-                )]));
-            }
-            code.to_owned()
+    let code = code.map(str::trim).filter(|code| !code.is_empty());
+    if let Some(code) = code {
+        if code.starts_with("erased-") {
+            return Err(WriteError::Validation(vec![crate::model::error(
+                "code",
+                "must not start with the reserved erased- prefix",
+            )]));
         }
-        None => available_code(client, scope.tenant(), &input.name).await?,
-    };
+        if code.chars().count() > 255 || code.contains('\0') {
+            return Err(WriteError::Validation(vec![crate::model::error(
+                "code",
+                "must contain at most 255 characters and no invalid characters",
+            )]));
+        }
+    }
     let custom = crate::custom::check(client, None, scope, custom, &Custom::new())
         .await?
         .map_err(WriteError::CustomFields)?;
-    Ok(CreatePreview {
-        identity: input,
-        code,
-        custom: crate::custom::merge(&Custom::new(), &custom),
-    })
+    Ok((
+        input,
+        code.map(str::to_owned),
+        crate::custom::merge(&Custom::new(), &custom),
+    ))
 }
 fn restricted_input(input: &PersonInput, masked: &Restrictions) -> Result<()> {
     if (input.email.is_some() && masked.contains("email"))

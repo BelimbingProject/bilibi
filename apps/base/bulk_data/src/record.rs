@@ -9,6 +9,7 @@
 //! field that does not exist, and a list contract a job cannot page through.
 use bilibi_agent_api::{job::JobContracts, RegisteredOperation};
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError};
+use bilibi_records::Records;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -186,21 +187,39 @@ impl Field {
     }
 }
 
-/// A record type as boot accepted it.
+/// Unified import specification for both explicit `RecordType` contributions
+/// and auto-discovered `agent_api` create/load contracts (ADR 39).
+#[derive(Clone, Debug)]
+pub(crate) struct ImportSpec {
+    pub capability: &'static str,
+    pub create: &'static str,
+    pub duplicates: Option<&'static Duplicates>,
+    pub references: &'static [Reference],
+}
+
+/// A record type (explicit or auto-discovered) as boot accepted it.
 pub(crate) struct Registered {
     pub custom: Option<&'static crate::CustomImport>,
     pub key: &'static str,
-    pub definition: RecordType,
-    /// The write capability of the create contract, beside any import grant.
-    pub create_capability: Option<&'static str>,
-    /// JSON pointer to the returned ID for a discovered create contract.
-    pub created_id: Option<&'static str>,
-    /// Explicit configurations for the same create contract.
-    pub enrichment: Vec<&'static str>,
+    pub owner_module: &'static str,
+    pub label: String,
+    pub table: Option<&'static str>,
+    pub record_kind: Option<&'static str>,
+    pub path: Option<&'static str>,
+    /// JSON pointer to the created record's ID inside the create result (`"/id"`).
+    pub id_pointer: String,
+    pub company_scoped: bool,
+    pub definition: Option<&'static RecordType>,
+    pub import: Option<ImportSpec>,
     pub fields: Vec<Field>,
+    pub supports_csv: bool,
+    pub input_schema: Value,
+    /// The create grant remains required on enriched imports.
+    pub create_capability: Option<&'static str>,
+    pub enrichment: Vec<&'static str>,
     pub withheld_fields: std::collections::BTreeSet<String>,
-    /// Nested property names that can make a structured CSV field restricted.
     pub nested_fields: BTreeMap<String, std::collections::BTreeSet<String>>,
+    pub field_tables: BTreeMap<&'static str, &'static str>,
     pub results: Option<&'static crate::ImportResults>,
     pub undo: Option<&'static crate::ImportUndo>,
     /// The update contract's field properties.
@@ -214,6 +233,32 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
+    pub async fn restrictions_for(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        scope: &bilibi_tenancy::Scope,
+    ) -> bilibi_database::Result<std::collections::HashSet<String>> {
+        self.restrictions(&bilibi_authz::fields::restricted(client, scope).await?)
+    }
+
+    pub fn restrictions(
+        &self,
+        restricted: &BTreeMap<String, std::collections::HashSet<String>>,
+    ) -> bilibi_database::Result<std::collections::HashSet<String>> {
+        let mut fields = match self.table {
+            Some(table) => bilibi_authz::fields::for_table(table, restricted)?,
+            None => Default::default(),
+        };
+        for (&field, &table) in &self.field_tables {
+            if bilibi_authz::fields::for_table(table, restricted)?.contains(field) {
+                fields.insert(field.to_owned());
+            } else {
+                fields.remove(field);
+            }
+        }
+        Ok(fields)
+    }
+
     pub fn field_restricted(
         &self,
         field: &str,
@@ -230,11 +275,44 @@ impl Registered {
             })
     }
 
-    pub fn import(&self) -> bilibi_database::Result<&Import> {
+    pub fn source_key_restricted(
+        &self,
+        mapping: &crate::Mapping,
+        value: &str,
+        restrictions: &std::collections::HashSet<String>,
+    ) -> bool {
+        mapping.source_key.as_deref().is_some_and(|column| {
+            self.field_restricted(column, Some(value), restrictions)
+                || mapping.fields.iter().any(|entry| {
+                    entry.column.as_deref() == Some(column)
+                        && self.field_restricted(&entry.field, Some(value), restrictions)
+                })
+        })
+    }
+
+    pub fn value_restricted(
+        &self,
+        field: &str,
+        value: &Value,
+        restrictions: &std::collections::HashSet<String>,
+    ) -> bool {
+        self.withheld_fields.contains(field)
+            || restrictions.contains(field)
+            || self.nested_fields.get(field).is_some_and(|names| {
+                crate::mapping::contains_restricted(value, &|name| {
+                    names.contains(name) && restrictions.contains(name)
+                })
+            })
+    }
+
+    pub fn import(&self) -> bilibi_database::Result<&ImportSpec> {
+        self.import.as_ref().ok_or(bilibi_database::Error::NotFound)
+    }
+    pub fn record_type(&self) -> Option<&'static RecordType> {
         self.definition
-            .import
-            .as_ref()
-            .ok_or(bilibi_database::Error::NotFound)
+    }
+    pub fn id_property(&self) -> &'static str {
+        self.definition.map_or("id", |record| record.id)
     }
 
     pub async fn authorize_import(
@@ -393,10 +471,11 @@ fn kind(schema: &Value) -> Option<Kind> {
     }
 }
 
-/// Checks every contributed type against the contracts and vocabulary.
+/// Validate explicit contributions and discover the remaining job-callable imports.
 pub(crate) fn register(
     catalog: &Catalog,
     jobs: &JobContracts,
+    records: &Records,
 ) -> bilibi_module_registry::Result<BTreeMap<&'static str, Registered>> {
     let vocabulary = bilibi_authz::vocabulary::Vocabulary::from_catalog(catalog)?;
     let entries = catalog.entries::<RecordType>(RECORD_TYPES)?;
@@ -479,6 +558,7 @@ pub(crate) fn register(
         let mut create_capability = None;
         let mut update_fields = Vec::new();
         let mut limited = BTreeMap::new();
+        let mut input_schema = Value::Null;
         let mut take_limit = |operation: &RegisteredOperation| {
             let limit = properties(&operation.input).is_some_and(|p| p.contains_key("limit"));
             limited.insert(operation.definition.key, limit);
@@ -486,6 +566,7 @@ pub(crate) fn register(
         if let Some(import) = &record.import {
             let create = writable(import.create)?;
             own(create, "create contract")?;
+            input_schema = create.input.clone();
             create_capability = (create.definition.capability != import.capability)
                 .then_some(create.definition.capability);
             let create_properties = properties(&create.input).ok_or_else(|| {
@@ -668,18 +749,39 @@ pub(crate) fn register(
                 }
             }
         }
+        let record_kind = records
+            .kinds()
+            .find(|kind| kind.table == record.table)
+            .map(|kind| kind.key);
+        let import_spec = record.import.as_ref().map(|import| ImportSpec {
+            capability: import.capability,
+            create: import.create,
+            duplicates: import.duplicates.as_ref(),
+            references: import.references,
+        });
+        let supports_csv = import_spec.is_some();
         types.insert(
             entry.id,
             Registered {
                 custom: None,
                 key: entry.id,
-                definition: record.clone(),
-                create_capability,
-                created_id: None,
-                enrichment: Vec::new(),
+                owner_module: module,
+                label: record.label.to_owned(),
+                table: Some(record.table),
+                record_kind,
+                path: record.path,
+                id_pointer: format!("/{}", record.id),
+                company_scoped,
+                definition: Some(record),
+                import: import_spec,
                 fields,
+                supports_csv,
+                input_schema,
+                create_capability,
+                enrichment: Vec::new(),
                 withheld_fields: Default::default(),
                 nested_fields: BTreeMap::new(),
+                field_tables: BTreeMap::new(),
                 results: None,
                 undo: None,
                 update_fields,
@@ -689,31 +791,30 @@ pub(crate) fn register(
             },
         );
     }
-    for entry in catalog.entries::<crate::ImportResults>(crate::IMPORT_RESULTS)? {
+    let results = catalog.entries::<crate::ImportResults>(crate::IMPORT_RESULTS)?;
+    super::discovery::register(jobs, records, grid, &vocabulary, results, &mut types);
+    super::custom::register(catalog, jobs, &mut types)?;
+    for entry in results {
         let registered = types
             .get_mut(entry.id)
             .ok_or_else(|| crate::result::invalid(entry))?;
-        if catalog
-            .entries::<RecordType>(RECORD_TYPES)?
-            .iter()
-            .find(|record| record.id == entry.id)
-            .is_none_or(|record| record.provenance.module != entry.provenance.module)
-        {
+        if registered.import.is_none() || registered.owner_module != entry.provenance.module {
             return Err(crate::result::invalid(entry));
         }
         registered.results = Some(entry.get::<crate::ImportResults>()?);
     }
-    let record_entries = catalog.entries::<RecordType>(RECORD_TYPES)?;
     for entry in catalog.entries::<crate::ImportUndo>(crate::IMPORT_UNDO)? {
         let undo = crate::undo::check(entry)?;
         let registered = types
             .get_mut(entry.id)
             .ok_or_else(|| crate::undo::invalid(entry, "does not name an import record type"))?;
-        if record_entries
-            .iter()
-            .find(|record| record.id == entry.id)
-            .is_none_or(|record| record.provenance.module != entry.provenance.module)
-        {
+        if registered.import.is_none() {
+            return Err(crate::undo::invalid(
+                entry,
+                "names a record type that does not support import",
+            ));
+        }
+        if registered.owner_module != entry.provenance.module {
             return Err(crate::undo::invalid(
                 entry,
                 "must name a record type of the same module",
@@ -754,11 +855,8 @@ pub(crate) fn register(
         }
         registered.undo = Some(undo);
     }
-    super::custom::register(catalog, jobs, &mut types)?;
-    super::discovery::register(catalog, jobs, &vocabulary, &mut types)?;
     for registered in types.values() {
         for reference in registered
-            .definition
             .import
             .iter()
             .flat_map(|import| import.references)
@@ -766,7 +864,7 @@ pub(crate) fn register(
             if let Some(parent) = reference.parent {
                 if !types
                     .get(parent)
-                    .is_some_and(|parent| parent.definition.import.is_some())
+                    .is_some_and(|parent| parent.import.is_some())
                 {
                     return Err(RegistryError::Contribution(format!(
                         "import record type {} names parent {parent}, which is not an import record type",

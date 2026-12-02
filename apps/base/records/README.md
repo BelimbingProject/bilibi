@@ -67,6 +67,12 @@ An owner may override `RecordOwner::select` (and `select_many`) to refuse a new 
 - A refusal from `check` (`UnknownKind`, `MalformedId`, `NotFound`, `Forbidden`) is your field error: `refusal.message()`.
 - Your holder row is your own write through `MutationBoundary`, with a `Change` on your own kind. The owner is not written to.
 
+## Protect a referenced record from deletion
+
+A holder that needs to prevent deletion contributes a `DeletionGuard` under `DELETION_GUARDS`. The guard checks its stored references for the requested kind and the supplied IDs, including merged predecessors. Use the supplied scope and client and return only whether a reference exists. Activity related records and Document links use this contract.
+
+Use `Records::check_for_write` on the holder's transaction when storing a guarded reference. It takes the target lock and checks the selection again. An owner can call `check_deletion` in preview and must call `guard_deletion` in the deletion transaction to take the same lock and recheck the guards before removing the record.
+
 ## Filter by a surviving record
 
 Use `matching` when your own indexed count or list must include references stored before a merge. Canonicalizing the requested source with `check` and comparing its survivor with stored `record_id` by equality loses those earlier references.

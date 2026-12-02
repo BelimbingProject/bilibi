@@ -1,9 +1,7 @@
-//! The Imports pages (issue 133): `/imports` (the person's runs), `/imports/new`
-//! (choose what the rows are and the file) and `/imports/{id}` (map the
-//! columns, check, import, follow progress and read each row's result),
-//! `/exports/{id}` (one CSV export: its state and the download) and
-//! `/updates/{id}` (one bulk update: progress, Stop, each record's result).
-//! `/imports` lists the person's exports and bulk updates too. The list follows the Events page, and the run reads first like a record.
+//! Administration › Bulk data has three histories: `/imports`, `/exports`,
+//! and `/updates`. Upload and map files through `/imports/new` and
+//! `/imports/{id}`, then follow their progress and row results. Export and
+//! update results open at `/exports/{id}` and `/updates/{id}` respectively.
 //!
 //! Every write is a `base.bulk_data.*` contract (ADR 01), as agents call them,
 //! except receiving the file: Artifacts takes the bytes outside a contract,
@@ -36,8 +34,11 @@ use std::sync::Arc;
 
 pub(crate) const PAGES: &str = "base/bulk_data.pages";
 pub(crate) const FILES: &str = "base/bulk_data.files";
+pub(crate) const TEMPLATES: &str = "base/bulk_data.templates";
 pub(crate) const EXPORT_FILES: &str = "base/bulk_data.export-files";
 pub(crate) const INDEX: &str = "/imports";
+pub(crate) const EXPORTS: &str = "/exports";
+pub(crate) const UPDATES: &str = "/updates";
 const NEW: &str = "/imports/new";
 
 /// The module's page adapter; every field is shared by mounted states.
@@ -172,6 +173,7 @@ fn status(run: &Run) -> Result<Html> {
         (RunState::Previewing, _) => Badge::status(BadgeKind::Plain, "Checking"),
         (RunState::Previewed, _) => Badge::status(BadgeKind::Neutral, "Checked"),
         (RunState::Running, _) => Badge::status(BadgeKind::Plain, "Importing"),
+        (RunState::Paused, _) => Badge::status(BadgeKind::Warning, "Paused"),
         (RunState::Completed, _) => Badge::status(BadgeKind::Success, "Imported"),
         (RunState::Undoing, _) => Badge::status(BadgeKind::Plain, "Undoing"),
         (RunState::Undone, _) => Badge::status(BadgeKind::Neutral, "Undo finished"),
@@ -182,14 +184,18 @@ fn status(run: &Run) -> Result<Html> {
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         match operation {
-            "index" => Some(index::DESCRIPTION),
+            "index" | "exports" | "updates" => {
+                index::History::operation(operation).map(index::History::description)
+            }
             "new" => Some(new::DESCRIPTION),
             _ => None,
         }
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
-            "index" => Some("Imports"),
+            "index" | "exports" | "updates" => {
+                index::History::operation(operation).map(index::History::title)
+            }
             "new" => Some("New Import"),
             "detail" => Some("Import"),
             "export" => Some("Export"),
@@ -201,10 +207,15 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let (html, title) = match request.operation {
-                "index" => (
-                    index::Index::new(self.clone(), request.query, request.framed)?
-                        .render(request.db, scope)
-                        .await?,
+                operation @ ("index" | "exports" | "updates") => (
+                    index::Index::new(
+                        self.clone(),
+                        index::History::operation(operation).ok_or(Error::NotFound)?,
+                        request.query,
+                        request.framed,
+                    )?
+                    .render(request.db, scope)
+                    .await?,
                     None,
                 ),
                 "new" => (
@@ -243,11 +254,13 @@ impl Page<Scope, Error> for Pages {
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             Ok(Some(match request.operation {
-                "index" => Box::new(index::Index::new(
+                operation @ ("index" | "exports" | "updates") => Box::new(index::Index::new(
                     self.clone(),
+                    index::History::operation(operation).ok_or(Error::NotFound)?,
                     request.query,
                     request.framed,
-                )?) as Box<dyn bilibi_ui::page::LiveState<Scope, Error>>,
+                )?)
+                    as Box<dyn bilibi_ui::page::LiveState<Scope, Error>>,
                 "new" => Box::new(new::Upload::new(self.clone())),
                 "detail" => Box::new(detail::Detail::new(
                     self.clone(),
@@ -275,6 +288,14 @@ inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.index", provenanc
     method: Method::Get, path: INDEX, service: PAGES, operation: "index",
     access: Access::Capability(VIEW), framed: true,
 }) }
+inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.exports", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+    method: Method::Get, path: EXPORTS, service: PAGES, operation: "exports",
+    access: Access::Capability(crate::EXPORT_VIEW), framed: true,
+}) }
+inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.updates", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+    method: Method::Get, path: UPDATES, service: PAGES, operation: "updates",
+    access: Access::Capability(crate::UPDATE_VIEW), framed: true,
+}) }
 inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.new", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: NEW, service: PAGES, operation: "new",
     access: Access::Capability(CREATE), framed: true,
@@ -286,22 +307,27 @@ inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.detail", provenan
 inventory::submit! { Contribution::new(DOWNLOADS, "base/bulk_data.failed-rows", provenance!(), &Download {
     path: "/imports/{id}/failed-rows", service: FILES, operation: "failed-rows", access: Access::Capability(VIEW),
 }) }
+inventory::submit! { Contribution::new(DOWNLOADS, "base/bulk_data.template", provenance!(), &Download {
+    path: "/imports/template", service: TEMPLATES, operation: "template", access: Access::Capability(VIEW),
+}) }
 inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.export", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: "/exports/{id}", service: PAGES, operation: "export",
-    access: Access::Capability(VIEW), framed: true,
+    access: Access::Capability(crate::EXPORT_VIEW), framed: true,
 }) }
 inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.update", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: "/updates/{id}", service: PAGES, operation: "update",
-    access: Access::Capability(VIEW), framed: true,
+    access: Access::Capability(crate::UPDATE_VIEW), framed: true,
 }) }
 inventory::submit! { Contribution::new(DOWNLOADS, "base/bulk_data.export-file", provenance!(), &Download {
-    path: "/exports/{id}/file", service: EXPORT_FILES, operation: "export-file", access: Access::Capability(VIEW),
+    path: "/exports/{id}/file", service: EXPORT_FILES, operation: "export-file", access: Access::Capability(crate::EXPORT_VIEW),
 }) }
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
     service: PAGES,
     contracts: &[
         ("preview", "base.bulk_data.import.preview"),
         ("start", "base.bulk_data.import.start"),
+        ("pause", "base.bulk_data.import.pause"),
+        ("resume", "base.bulk_data.import.resume"),
         ("cancel", "base.bulk_data.import.cancel"),
         ("undo", "base.bulk_data.import.undo"),
         ("save_mapping", "base.bulk_data.mapping.save"),

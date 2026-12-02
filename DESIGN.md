@@ -67,7 +67,7 @@ Reuse the shared macros and typed models. Do not hand-write markup or copy class
 
 | Need | Use | Source |
 | --- | --- | --- |
-| Page, card, section, stack, cluster, narrowing, removable, button, badge, icon | `templates/components.html` and `src/components.rs` | `apps/base/ui` |
+| Page, card, section, stack, cluster, narrowing, removable, button, badge, icon, progress bar (`ProgressBar`) | `templates/components.html` and `src/components.rs` | `apps/base/ui` |
 | The brand at the top of the sidebar and on credential pages: the installation's own logo and name, or the Bilibi name beside its mark | `wordmark` over the host's `Brand`, sized by `WordmarkSize` | `apps/base/ui`, `apps/base/branding` |
 | The installation accent as a choice | `AccentPicker` (`accent_picker` in `templates/components.html`, `src/accent.rs`) | `apps/base/ui` |
 | Company mark or account picture with a fixed-size fallback | `IdentityImage` and `identity_image` | `apps/base/ui` |
@@ -256,7 +256,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 | Panel notice | Where a panel cannot reach the page flash |
 | Connection | One "Connection interrupted" banner announces a dropped socket that stays down longer than two seconds; a shorter drop resumes quietly. The page reconnects with backoff and remounts in place |
 | Error pages | One shell from `apps/web/src/errors.rs`. Debug detail only in debug builds |
-| Which Bilibi | Reviews and confirmations show the server label and canonical address, with the stored role when it differs from the label. Production shows this identity in plain text. Dev and Staging use the configured colour and explain what changes affect. Dev and Staging show the role and label in the status bar and a badge on sign-in. Staging also shows a top-bar badge. See [Server Instance](apps/base/system/README.md#instance-identity-srcinstancers) for role settings and access |
+| Which Bilibi | The status bar shows the configured server role and label. Staging also shows the top-bar badge. Sign-in shows the role. Reviews and confirmations on Staging and Production show the server label and canonical address, with the stored role when it differs from the label. Production uses plain text. See [Server Instance](apps/base/system/README.md#instance-identity-srcinstancers) for role settings and access |
 
 - A failure says what happened, what it cost, and what to do next.
 - Recover before reporting. Users are not an error channel.
