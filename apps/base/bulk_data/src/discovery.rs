@@ -58,9 +58,9 @@ pub(super) fn register(
         let mandatory = required(&operation.input);
         let enrichment = explicit.remove(contract.key).unwrap_or_default();
         let mut bindings = enrichment.iter().filter_map(|key| types[key].custom);
-        let custom_fields: BTreeSet<_> = bindings
+        let mut withheld_fields: BTreeSet<String> = bindings
             .clone()
-            .map(|binding| binding.create_field)
+            .map(|binding| binding.create_field.to_owned())
             .collect();
         let custom = bindings.next().filter(|first| {
             bindings.all(|binding| {
@@ -71,11 +71,15 @@ pub(super) fn register(
         let mut fields = Vec::new();
         let mut nested_fields = BTreeMap::new();
         for (name, schema) in properties {
-            if custom_fields.contains(name.as_str()) {
+            let mut nested = BTreeSet::new();
+            if !closed_input(schema, &mut nested) {
+                withheld_fields.insert(name.clone());
+            }
+            if withheld_fields.contains(name) {
                 continue;
             }
             let mandatory = mandatory.contains(&name.as_str());
-            if let Some((field, nested)) = csv_field(name, schema, mandatory) {
+            if let Some(field) = csv_field(name, schema, mandatory) {
                 if !nested.is_empty() {
                     nested_fields.insert(name.clone(), nested);
                 }
@@ -117,6 +121,7 @@ pub(super) fn register(
                 enrichment,
                 fields,
                 nested_fields,
+                withheld_fields,
                 custom,
                 results: None,
                 undo: None,
@@ -130,25 +135,24 @@ pub(super) fn register(
     Ok(())
 }
 
-fn csv_field(name: &str, schema: &Value, required: bool) -> Option<(Field, BTreeSet<String>)> {
-    let mut names = BTreeSet::new();
-    if !closed_input(schema, &mut names) {
-        return None;
-    }
+fn csv_field(name: &str, schema: &Value, required: bool) -> Option<Field> {
     let structure = match schema["type"].as_str() {
         Some("object") => Structure::Object,
         Some("array") => Structure::Array,
-        _ => return Some((field(name, schema, required)?, names)),
+        _ => return field(name, schema, required),
     };
     let mut field = field_with_kind(name, schema, required, Kind::Text);
     field.structure = Some(structure);
-    Some((field, names))
+    Some(field)
 }
 
 /// A CSV mapping or source file can outlive its first review. Only admit
 /// values whose schema lets us identify every nested field and excludes secrets.
 fn closed_input(schema: &Value, names: &mut BTreeSet<String>) -> bool {
-    if schema["writeOnly"] == true || schema["additionalProperties"] == true {
+    if schema["writeOnly"] == true
+        || schema["additionalProperties"] == true
+        || crate::custom::patch_schema(schema)
+    {
         return false;
     }
     if schema["type"] == "array" {

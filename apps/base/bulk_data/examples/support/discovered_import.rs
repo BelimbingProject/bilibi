@@ -1,6 +1,9 @@
 use super::{Failure, Person};
 use bilibi_database::Db;
+use bilibi_tenancy::Scope;
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio_postgres::Client;
 
 const PRODUCT: &str = "core.product.create";
@@ -360,6 +363,7 @@ pub(super) async fn structured(
         )
         .await?
         .get(0);
+    check_company_custom_patch(manager, administrator, db, sql, role).await?;
     manager
         .browser
         .app
@@ -406,5 +410,128 @@ pub(super) async fn structured(
         return Err("The Team import should create the team with its array of leads.".into());
     }
     println!("Structured CSV created an address and a team, refused a restricted property and a wrong JSON shape, and offered basic Contacts without the import enrichment grant.");
+    Ok(())
+}
+
+async fn check_company_custom_patch(
+    manager: &Person<'_>,
+    administrator: &Person<'_>,
+    db: &mut Db,
+    sql: &Client,
+    role: i64,
+) -> Result<(), Failure> {
+    const PRIVATE_NOTE: &str = "Legacy private company note";
+    administrator
+        .write(
+            db,
+            "base.custom_fields.define",
+            json!({"record_type":"company","key":"internal_note","label":"Internal note","kind":"text"}),
+        )
+        .await?;
+    let services = &manager.browser.app.services;
+    services
+        .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?
+        .put(
+            db,
+            &administrator.scope,
+            "companies",
+            "cf_internal_note",
+            &[role],
+        )
+        .await?;
+    let types = manager.read(db, TYPES, json!({})).await?;
+    let fields = types
+        .as_array()
+        .and_then(|types| types.iter().find(|entry| entry["key"] == COMPANY))
+        .and_then(|entry| entry["fields"].as_array())
+        .ok_or("Company import is unavailable")?;
+    if fields
+        .iter()
+        .any(|field| matches!(field["name"].as_str(), Some("custom" | "cf_internal_note")))
+    {
+        return Err("The Company import exposed a raw custom patch or restricted note.".into());
+    }
+    let id = manager.upload(db, COMPANY, "company-custom.csv",
+        b"Name,Custom\r\nCompany with a private note,\"[{\"\"key\"\":\"\"internal_note\"\",\"\"value\"\":\"\"CSV private note\"\"}]\"\r\n").await?;
+    let patch = json!([{"key":"internal_note","value":PRIVATE_NOTE}]).to_string();
+    let fixed =
+        json!({"fields":[{"field":"name","column":"Name"},{"field":"custom","value":patch}]});
+    let column =
+        json!({"fields":[{"field":"name","column":"Name"},{"field":"custom","column":"Custom"}]});
+    let version = manager.run(db, id).await.version;
+    for mapping in [&fixed, &column] {
+        for operation in [PREVIEW, START] {
+            let answer = manager
+                .write(
+                    db,
+                    operation,
+                    json!({"run_id":id,"version":version,"mapping":mapping}),
+                )
+                .await;
+            if !answer.is_err_and(|error| error.contains("fields.custom")) {
+                return Err("An import accepted a raw Company custom patch.".into());
+            }
+        }
+    }
+    let saved: i64 = sql.query_one(
+        "INSERT INTO base_bulk_data_mappings(tenant_id,company_id,record_type,name,columns,mapping,created_by) \
+         SELECT tenant_id,company_id,record_type,'Legacy company mapping','[\"Name\"]'::jsonb,$3,started_by \
+         FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=$2 RETURNING id",
+        &[&manager.scope.tenant(), &id, &fixed],
+    ).await?.get(0);
+    sql.execute(
+        "UPDATE base_bulk_data_runs SET mapping=$3 WHERE tenant_id=$1 AND id=$2",
+        &[&manager.scope.tenant(), &id, &fixed],
+    )
+    .await?;
+    let history = manager
+        .read(db, "base.bulk_data.import.get", json!({"run_id":id}))
+        .await?;
+    let mappings = manager
+        .read(
+            db,
+            "base.bulk_data.mapping.list",
+            json!({"record_type":COMPANY}),
+        )
+        .await?;
+    if history.to_string().contains(PRIVATE_NOTE)
+        || mappings
+            .as_array()
+            .is_none_or(|mappings| mappings.iter().any(|mapping| mapping["id"] == saved))
+    {
+        return Err(
+            "Company import history or saved mappings exposed a legacy custom patch.".into(),
+        );
+    }
+    let pages =
+        services.get::<PageService<Scope, bilibi_database::Error>>("base/bulk_data.pages")?;
+    let mut page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "detail",
+            scope: Some(&manager.scope),
+            path: &HashMap::from([("id".into(), id.to_string())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("Company import page did not mount")?;
+    let apply = json!({"type":"apply_mapping","saved[id]":saved.to_string()});
+    for input in [LiveInput::Refresh, LiveInput::Event(&apply)] {
+        let body = page
+            .update(LiveRequest {
+                db,
+                scope: &manager.scope,
+                credential: manager.browser.token,
+                input,
+            })
+            .await?;
+        if body.html.contains(PRIVATE_NOTE) || body.html.contains("Legacy company mapping") {
+            return Err("The Company import editor exposed a legacy custom patch.".into());
+        }
+    }
+    println!("Company custom patches were refused and legacy values stayed hidden.");
     Ok(())
 }

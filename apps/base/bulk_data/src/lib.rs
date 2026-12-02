@@ -356,7 +356,11 @@ impl BulkData {
             label: registered.definition.label,
             path: registered.definition.path,
             fields,
-            restricted: restricted.into_iter().map(|field| field.name).collect(),
+            restricted: restricted
+                .into_iter()
+                .map(|field| field.name)
+                .chain(registered.withheld_fields.iter().cloned())
+                .collect(),
             matches: registered
                 .import()?
                 .duplicates

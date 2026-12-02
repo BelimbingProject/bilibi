@@ -198,6 +198,7 @@ pub(crate) struct Registered {
     /// Explicit configurations for the same create contract.
     pub enrichment: Vec<&'static str>,
     pub fields: Vec<Field>,
+    pub withheld_fields: std::collections::BTreeSet<String>,
     /// Nested property names that can make a structured CSV field restricted.
     pub nested_fields: BTreeMap<String, std::collections::BTreeSet<String>>,
     pub results: Option<&'static crate::ImportResults>,
@@ -219,7 +220,8 @@ impl Registered {
         fixed: Option<&str>,
         restrictions: &std::collections::HashSet<String>,
     ) -> bool {
-        restrictions.contains(field)
+        self.withheld_fields.contains(field)
+            || restrictions.contains(field)
             || fixed.is_some_and(|fixed| {
                 self.nested_fields.get(field).is_some_and(|names| {
                     let blocked = names.iter().filter(|name| restrictions.contains(*name));
@@ -676,6 +678,7 @@ pub(crate) fn register(
                 created_id: None,
                 enrichment: Vec::new(),
                 fields,
+                withheld_fields: Default::default(),
                 nested_fields: BTreeMap::new(),
                 results: None,
                 undo: None,
