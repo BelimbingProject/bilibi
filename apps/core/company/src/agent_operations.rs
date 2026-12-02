@@ -382,14 +382,6 @@ impl WriteHandler for Create {
                 .map_err(invalid)?;
             let company = preview.company;
             if scope.channel() == Channel::Job {
-                let sql = client
-                    .transaction()
-                    .ok_or(bilibi_database::Error::Internal)?;
-                if let Some(error) =
-                    organisation::check_create_parent(sql, scope, company.parent_id, false).await?
-                {
-                    return Err(invalid(vec![error]));
-                }
                 let errors =
                     crate::duplicates::check_create(client, scope, &new, Some(&preview.matches))
                         .await?;

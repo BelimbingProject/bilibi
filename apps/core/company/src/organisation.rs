@@ -9,7 +9,7 @@ use crate::{
 use bilibi_authz::{authorize_key, authorize_proof, decide_proof, holds_proof, restrictions};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{OrganisationProvider, ProofClient, ProofFuture, ReadClient, Scope};
+use bilibi_tenancy::{Channel, OrganisationProvider, ProofClient, ProofFuture, ReadClient, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
@@ -668,8 +668,8 @@ pub async fn create_with_fields(
     Ok(CreateOutcome::Created(Box::new(created)))
 }
 
-pub(crate) async fn check_create_parent(
-    client: &(impl GenericClient + Sync),
+async fn check_create_parent(
+    client: &dyn ProofClient,
     scope: &Scope,
     parent: Option<i64>,
     lock: bool,
@@ -677,7 +677,9 @@ pub(crate) async fn check_create_parent(
     let Some(parent) = parent else {
         return Ok(None);
     };
-    authorize_target(client, scope, parent, CREATE).await?;
+    if !reaches(client, scope, parent).await? {
+        return Err(Error::Forbidden);
+    }
     match require_writable(client, scope, parent, lock).await {
         Ok(_) => Ok(None),
         Err(WriteError::Archived) => Ok(Some(FieldError::new(
@@ -755,6 +757,11 @@ pub async fn preview_create_with_fields(
     };
     if trimmed(&new.code).is_none() {
         company.code = available_code(client, scope.tenant(), &company.name).await?;
+    }
+    if scope.channel() == Channel::Job {
+        if let Some(error) = check_create_parent(client, scope, company.parent_id, false).await? {
+            return Ok(Err(vec![error]));
+        }
     }
     let mut errors = check_references(client, scope.tenant(), &company, None).await?;
     errors.extend(crate::hierarchy::check_parent(client, scope, None, company.parent_id).await?);
