@@ -15,7 +15,8 @@ import tempfile
 import time
 import tomllib
 
-RECIPE_VERSION = "2"
+RECIPE_VERSION = "3"
+RETENTION_SECONDS = 3 * 86400
 MAX_AGE_SECONDS = 86400
 UNIT_HASH = re.compile(r"-([0-9a-f]{16})(?=\.|$)")
 EXTERNAL = ("registry+", "git+")
@@ -23,7 +24,8 @@ DEV_COMMANDS = {"build", "clippy", "check", "run"}
 UNSUPPORTED = {
     "--all-features", "--no-default-features", "--features", "-F", "--release", "-r", "--profile",
     "--target", "--manifest-path", "--message-format", "--config",
-    "--help", "-h",
+    "--help", "-h", "--fix", "--artifact-dir", "--out-dir", "--lockfile-path",
+    "--build-plan", "--unit-graph",
 }
 
 
@@ -37,14 +39,15 @@ def eligible(args):
     for argument in args[1:]:
         if argument == "--":
             break
-        if argument.split("=", 1)[0] in UNSUPPORTED or argument.startswith(("-Z", "-F")):
+        if (argument.split("=", 1)[0] in UNSUPPORTED or argument.startswith(("-Z", "-F"))
+                or (re.fullmatch(r"-[qvrh]+", argument) and {"r", "h"}.intersection(argument))):
             return False
     return True
 
 
 def layer_directory():
     cache_home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return cache_home / "bilibi" / f"dev-dependencies-v{RECIPE_VERSION}"
+    return cache_home.absolute() / "bilibi" / f"dev-dependencies-v{RECIPE_VERSION}"
 
 
 def make_private_directory(path):
@@ -63,26 +66,14 @@ def layers_supported():
     return sys.platform.startswith("linux") and os.environ.get("GITHUB_ACTIONS") != "true"
 
 
-def recipe_identity(root):
-    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
-    parts = [str(cargo_home), (root / "rust-toolchain.toml").read_text()]
-    profiles = tomllib.loads((root / "Cargo.toml").read_text()).get("profile", {})
-    parts.append(profiles)
-    for parent in [*reversed(root.parents), root, cargo_home]:
-        config_dir = parent if parent == cargo_home else parent / ".cargo"
-        for candidate in (config_dir / "config", config_dir / "config.toml"):
-            if candidate.is_file():
-                config = tomllib.loads(candidate.read_text())
-                build = config.get("build", {})
-                for key in ("target-dir", "build-dir", "jobs"):
-                    build.pop(key, None)
-                if not build:
-                    config.pop("build", None)
-                if config:
-                    parts.append(config)
-    # Rustup adds its own variables to children of cargo-watch. Key by the
-    # resolved toolchain below so the launcher and direct builds share it.
-    compile_variables = {
+def cargo_config_files(root):
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    directories = [cargo_home, *(parent / ".cargo" for parent in [*reversed(root.parents), root])]
+    return [directory / name for directory in directories for name in ("config", "config.toml")]
+
+
+def compile_environment():
+    names = {
         "RUSTC", "RUSTFLAGS", "RUSTDOC", "RUSTDOCFLAGS", "CC", "CXX", "AR",
         "CARGO_INCREMENTAL", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
     }
@@ -90,61 +81,103 @@ def recipe_identity(root):
         "CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "RUSTC_", "RUSTDOC_",
         "CFLAGS", "CXXFLAGS", "CC_", "CXX_", "AR_", "PKG_CONFIG",
     )
-    private_variables = {
-        "CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR",
-    }
-    parts.append({key: value for key, value in os.environ.items()
-                  if (key in compile_variables or key.startswith(prefixes))
-                  and key not in private_variables})
-    parts.append({tool: shutil.which(tool) for tool in ("cargo", "rustc", "cc", "c++", "ar", "ld")})
-    parts.append((root / "Cargo.lock").read_text())
-    return parts
+    ignored = {"CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"}
+    return {key: value for key, value in os.environ.items()
+            if (key in names or key.startswith(prefixes)) and key not in ignored}
 
 
-def layer_key(recipe, mode):
-    lock = tomllib.loads(recipe[-1])
+def file_stamp(path):
+    try:
+        info = path.stat()
+        return [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size]
+    except FileNotFoundError:
+        return None
+
+
+def installed_stamp(sysroot):
+    return [file_stamp(Path(sysroot) / "bin" / tool) for tool in ("cargo", "rustc", "clippy-driver")]
+
+
+def input_stamp(root, environment):
+    rustup_home = Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup")
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    tools = [shutil.which(tool) for tool in ("cargo", "rustc")]
+    files = [root / name for name in ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "rust-toolchain")]
+    files.extend(cargo_config_files(root))
+    files.extend([rustup_home / "settings.toml", *(Path(tool) for tool in tools if tool)])
+    return digest([environment, str(cargo_home), str(rustup_home), os.environ.get("RUSTUP_TOOLCHAIN"),
+                   [(str(path), file_stamp(path)) for path in files], tools])
+
+
+def checkout_identity(lock_text, toolchain):
+    lock = tomllib.loads(lock_text)
     for package in lock.get("package", []):
         if "dependencies" in package:
             package["dependencies"].sort()
     if "package" in lock:
         lock["package"].sort(key=lambda package: (package["name"], package["version"], package.get("source", "")))
+    return digest([lock, tomllib.loads(toolchain)])
+
+
+def resolve_recipe(root, environment):
+    custom_compiler = {"RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC",
+                       "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"}
+    if custom_compiler.intersection(environment) or "CARGO_BUILD_TARGET" in environment:
+        return None
+    configs = []
+    for candidate in cargo_config_files(root):
+        if not candidate.is_file():
+            continue
+        config = tomllib.loads(candidate.read_text())
+        build = config.get("build", {})
+        if "include" in config or any(key in build for key in (
+            "rustc", "rustc-wrapper", "rustc-workspace-wrapper", "target", "build-dir"
+        )):
+            return None
+        for key in ("target-dir", "jobs"):
+            build.pop(key, None)
+        if not build:
+            config.pop("build", None)
+        if config:
+            configs.append(config)
+    baseline = checkout_identity((root / "Cargo.lock").read_text(), (root / "rust-toolchain.toml").read_text())
     cargo_version = subprocess.check_output(["cargo", "-V"], text=True).strip()
     rust_version = subprocess.check_output(["rustc", "-vV"], text=True).strip()
-    rust_sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
-    return digest([*recipe[:-1], lock, cargo_version, rust_version, rust_sysroot, mode])
+    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+    profiles = tomllib.loads((root / "Cargo.toml").read_text()).get("profile", {})
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
+    tools = {tool: shutil.which(tool) for tool in ("cargo", "rustc", "cc", "c++", "ar", "ld")}
+    recipe = digest([str(cargo_home), baseline, profiles, configs, environment, tools,
+                     cargo_version, rust_version, sysroot])
+    return recipe, baseline, sysroot
 
 
 def build_selection(args):
-    packages = set()
-    workspace = False
-    standard = args[0] != "run"
+    mode = "build" if args[0] == "run" else args[0]
     target_dir = None
+    command = [mode]
+    selection = [mode]
     options = iter(args[1:])
     for option in options:
         if option == "--":
+            if args[0] != "run":
+                trailing = [option, *options]
+                command.extend(trailing)
+                selection.extend(trailing)
             break
-        name, _, value = option.partition("=")
-        if name in {"-p", "--package"}:
-            packages.add(value or next(options, ""))
-        elif name.startswith("-p"):
-            packages.add(option[2:])
-        elif name in {"--workspace", "--all"}:
-            workspace = True
-        elif name == "--target-dir":
-            target_dir = value or next(options, "")
-        elif name in {"-j", "--jobs", "--color", "--exclude", "--bin", "--example", "--test", "--bench"}:
-            if not value:
-                next(options, None)
-            standard &= name in {"-j", "--jobs", "--color"}
-        elif (name not in {"--all-targets", "--bins", "--locked", "--offline", "--frozen",
-                           "--keep-going", "--timings", "--verbose", "--quiet", "-v", "-vv", "-q"}
+        name, equals, value = option.partition("=")
+        if name == "--target-dir":
+            target_dir = value if equals else next(options, "")
+            continue
+        command.append(option)
+        if name in {"-j", "--jobs", "--color"}:
+            if not equals:
+                command.append(next(options, ""))
+        elif (name not in {"--locked", "--offline", "--frozen", "--quiet", "--verbose",
+                           "--keep-going", "--timings", "-q", "-v", "-vv"}
               and not re.fullmatch(r"-j[0-9]+", name)):
-            standard = False
-    if "--bins" in args and (
-        args[0] != "build" or packages not in ({"bilibi-web"}, {"bilibi-web", "bilibi-walkthrough-fixture"})
-    ):
-        standard = False
-    return target_dir, standard, workspace, packages
+            selection.append(option)
+    return target_dir, command, digest(selection)
 
 
 def workspace_metadata(target_dir):
@@ -156,17 +189,43 @@ def workspace_metadata(target_dir):
         env=env, stderr=subprocess.DEVNULL))
 
 
-def publication_scope(metadata, standard, workspace, packages):
-    if not standard:
-        return 0
-    members = set(metadata["workspace_members"])
-    if not packages:
-        return 2 if workspace or members == set(metadata["workspace_default_members"]) else 0
-    if workspace:
-        return 0
-    if packages in ({"bilibi-web"}, {"bilibi-web", "bilibi-walkthrough-fixture"}):
-        return 1
-    return 0
+def write_json(path, value):
+    with tempfile.TemporaryDirectory(prefix="state-", dir=path.parent) as work:
+        staged = Path(work) / "state"
+        staged.write_text(json.dumps(value))
+        staged.replace(path)
+
+
+def private_state(root, target_dir):
+    overrides = {name: os.environ.get(name) for name in (
+        "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR")}
+    environment = compile_environment()
+    inputs = input_stamp(root, environment)
+    pool = layer_directory()
+    directory = root / ".local/dev/cargo-layer"
+    state_path = directory / (digest([RECIPE_VERSION, target_dir, overrides, environment, str(pool)]) + ".json")
+    with contextlib.suppress(FileNotFoundError, ValueError, KeyError):
+        state = json.loads(state_path.read_text())
+        if state["inputs"] == inputs and (
+            not state["recipe"] or state["installed"] == installed_stamp(state["sysroot"])
+        ):
+            return state
+    state = {"inputs": inputs, "recipe": None}
+    recipe = resolve_recipe(root, environment)
+    if recipe is not None and not overrides["CARGO_BUILD_BUILD_DIR"]:
+        metadata = workspace_metadata(target_dir)
+        target = Path(metadata["target_directory"])
+        if target == Path(metadata["build_directory"]) and not target.is_symlink():
+            make_private_directory(pool)
+            if can_reflink(target, pool):
+                key, baseline, sysroot = recipe
+                state.update(recipe=key, baseline=baseline, sysroot=sysroot,
+                             installed=installed_stamp(sysroot), target=str(target))
+    if inputs != input_stamp(root, environment):
+        return {"recipe": None}
+    directory.mkdir(parents=True, exist_ok=True)
+    write_json(state_path, state)
+    return state
 
 
 @contextlib.contextmanager
@@ -176,20 +235,11 @@ def layer_lock(directory, operation, name="lock"):
         yield
 
 
-def published(layer):
+def due(marker):
     try:
-        generation = layer.parent / layer.readlink()
-        scope = int(generation.name.split("-", 1)[0])
-        return scope, generation.stat().st_mtime
+        return time.time() - marker.stat().st_mtime >= MAX_AGE_SECONDS
     except FileNotFoundError:
-        return 0, 0
-
-
-def needs_publication(layer, scope):
-    previous_scope, refreshed_at = published(layer)
-    return scope > previous_scope or (
-        scope > 0 and scope == previous_scope and time.time() - refreshed_at >= MAX_AGE_SECONDS
-    )
+        return True
 
 
 def copy_paths(source, destination, paths):
@@ -228,6 +278,7 @@ def seed(target, layer):
             # A concurrent Cargo invocation can populate the target during copy.
             if empty_target(target):
                 stage.rename(target)
+                os.utime(layer.parent)
 
 
 def artifact_paths(target, messages):
@@ -264,120 +315,103 @@ def artifact_paths(target, messages):
     return sorted(paths)
 
 
-def artifact_snapshot(target, paths, finished_at):
-    snapshot = {}
-    pending = [target / path for path in paths]
-    while pending:
-        path = pending.pop()
-        info = path.lstat()
-        if info.st_ctime_ns > finished_at:
-            raise ValueError("Cargo artifacts changed after the build")
-        snapshot[path] = (info.st_dev, info.st_ino, info.st_ctime_ns)
-        if stat.S_ISDIR(info.st_mode):
-            pending.extend(path.iterdir())
-    return snapshot
-
-
 def discard_generations(layer):
     keep = layer.readlink().name if layer.is_symlink() else None
-    for generation in layer.parent.iterdir():
-        if generation.name != keep and re.fullmatch(r"[12]-[a-z0-9_]+", generation.name):
+    for generation in layer.parent.glob("generation-*"):
+        if generation.name != keep:
             shutil.rmtree(generation)
 
 
-def publish(target, layer, scope, messages, finished_at):
-    with layer_lock(layer.parent, fcntl.LOCK_EX, "refresh"):
-        if not needs_publication(layer, scope):
-            return
-        pool = layer.parent.parent
-        with layer_lock(pool, fcntl.LOCK_EX):
-            if layer.parent.name not in active_recipes(pool):
-                return
-        paths = artifact_paths(target, messages)
-        if not paths:
-            return
-        original = artifact_snapshot(target, paths, finished_at)
-        stage = Path(tempfile.mkdtemp(prefix=f"{scope}-", dir=layer.parent))
+def main_identity():
+    if not Path(".git").exists():
+        return None
+    for ref in ("refs/remotes/origin/main", "refs/heads/main"):
         try:
-            copy_paths(target, stage, paths)
-            if artifact_snapshot(target, paths, finished_at) != original:
-                return
-            os.utime(stage)
-            next_layer = stage / "next"
-            next_layer.symlink_to(stage.name)
-            with layer_lock(layer.parent, fcntl.LOCK_EX):
-                next_layer.replace(layer)
-        finally:
-            discard_generations(layer)
+            files = [subprocess.check_output(["git", "show", f"{ref}:{file}"], text=True,
+                                             stderr=subprocess.DEVNULL)
+                     for file in ("Cargo.lock", "rust-toolchain.toml")]
+            return checkout_identity(*files)
+        except (subprocess.CalledProcessError, ValueError):
+            continue
+    return None
 
 
-def register(pool, root, target, mode, key, lock_digest):
-    users = pool / "users"
-    record = users / digest([str(root), str(target), mode])
-    contents = json.dumps([str(root), key, lock_digest])
-    with contextlib.suppress(FileNotFoundError):
-        if record.read_text() == contents:
-            return False
-    with layer_lock(pool, fcntl.LOCK_EX):
-        users.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="user-", dir=pool) as work:
-            stage = Path(work) / "record"
-            stage.write_text(contents)
-            stage.replace(record)
-    return True
-
-
-def active_recipes(pool):
-    active = set()
-    for record in (pool / "users").iterdir():
-        root, key, lock_digest = json.loads(record.read_text())
-        try:
-            if digest((Path(root) / "Cargo.lock").read_text()) == lock_digest:
-                active.add(key)
-                continue
-        except FileNotFoundError:
-            pass
-        record.unlink()
-    return active
-
-
-def prune(pool):
-    with layer_lock(pool, fcntl.LOCK_EX):
-        active = active_recipes(pool)
+def prune(pool, used_layer, baseline):
+    main = main_identity()
     for key in pool.iterdir():
-        if key.name in active or not re.fullmatch(r"[0-9a-f]{64}", key.name):
+        if key == used_layer.parent or not re.fullmatch(r"[0-9a-f]{64}", key.name):
             continue
         layer = key / "current"
-        with layer_lock(key, fcntl.LOCK_EX, "refresh"):
-            with layer_lock(key, fcntl.LOCK_EX), layer_lock(pool, fcntl.LOCK_EX):
-                if key.name in active_recipes(pool):
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            with (layer_lock(key, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"),
+                  layer_lock(key, fcntl.LOCK_EX)):
+                expired = time.time() - key.stat().st_mtime >= RETENTION_SECONDS
+                obsolete = main and json.loads((layer / "coverage.json").read_text())["baseline"] not in {
+                    main, baseline,
+                }
+                if not expired and not obsolete:
                     continue
-                layer.unlink(missing_ok=True)
+                layer.unlink()
             discard_generations(layer)
 
 
-def trace_build(args):
+def trace_build(args, target):
     command = ["cargo", *args]
     options_end = command.index("--") if "--" in command else len(command)
-    command.insert(options_end, "--message-format=json-render-diagnostics")
+    command[options_end:options_end] = ["--target-dir", str(target), "--message-format=json-render-diagnostics"]
+    if not {"--locked", "--frozen"}.intersection(command[:options_end]):
+        command.insert(options_end, "--locked")
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, errors="replace") as process:
         messages = []
-        finished_at = 0
         for line in process.stdout:
             try:
                 entry = json.loads(line)
             except json.JSONDecodeError:
-                print(line, end="", flush=True)
                 continue
-            if not isinstance(entry, dict):
-                continue
-            reason = entry.get("reason")
-            if reason == "build-finished":
-                finished_at = time.time_ns()
-            if (reason in {"compiler-artifact", "build-script-executed"}
+            if (isinstance(entry, dict)
+                and entry.get("reason") in {"compiler-artifact", "build-script-executed"}
                 and entry.get("package_id", "").startswith(EXTERNAL)):
                 messages.append(entry)
-        return process.wait(), messages, finished_at
+        if process.wait():
+            return []
+        return messages
+
+
+def refresh(root, layer, state, args, selection, marker):
+    with layer_lock(layer.parent, fcntl.LOCK_EX, "refresh"):
+        manifest = {"paths": [], "selections": [], "baseline": state["baseline"]}
+        if layer.is_dir():
+            manifest = json.loads((layer / "coverage.json").read_text())
+            if selection in manifest["selections"] and not due(layer):
+                marker.touch()
+                os.utime(marker, ns=(layer.stat().st_mtime_ns,) * 2)
+                return
+        if input_stamp(root, compile_environment()) != state["inputs"]:
+            return
+        with tempfile.TemporaryDirectory(prefix=".bilibi-refresh-", dir=state["target"]) as work:
+            target = Path(work).resolve()
+            if layer.is_dir():
+                copy_paths(layer, target, ["debug"])
+            messages = trace_build(args, target)
+            if not messages or input_stamp(root, compile_environment()) != state["inputs"]:
+                return
+            if installed_stamp(state["sysroot"]) != state["installed"]:
+                return
+            paths = set(map(Path, manifest["paths"])) | set(artifact_paths(target, messages))
+            stage = Path(tempfile.mkdtemp(prefix="generation-", dir=layer.parent))
+            try:
+                copy_paths(target, stage, sorted(paths))
+                manifest["paths"] = sorted(map(str, paths))
+                manifest["selections"] = sorted(set(manifest["selections"]) | {selection})
+                (stage / "coverage.json").write_text(json.dumps(manifest))
+                next_layer = stage / "next"
+                next_layer.symlink_to(stage.name)
+                with layer_lock(layer.parent, fcntl.LOCK_EX):
+                    next_layer.replace(layer)
+                marker.touch()
+            finally:
+                discard_generations(layer)
+    prune(layer.parent.parent, layer, state["baseline"])
 
 
 def background(operation):
@@ -412,49 +446,39 @@ def execute(args):
     prepare_css(root)
     if not layers_supported() or os.environ.get("BILIBI_DEPENDENCY_LAYER") == "off":
         cargo(args)
-    mode = "build" if args[0] == "run" else args[0]
     try:
-        recipe = recipe_identity(root)
-        target_dir, *selection = build_selection(args)
-        metadata = workspace_metadata(target_dir)
-        target = Path(metadata["target_directory"])
-        if target != Path(metadata["build_directory"]):
+        target_dir, command, selection = build_selection(args)
+        state = private_state(root, target_dir)
+        if not state["recipe"]:
             cargo(args)
-        scope = publication_scope(metadata, *selection)
+        target = Path(state["target"])
+        if target.is_symlink():
+            cargo(args)
         pool = layer_directory()
-        make_private_directory(pool)
-        key = layer_key(recipe, mode)
-        key_dir = pool / key
-        make_private_directory(key_dir)
-        changed = register(pool, root, target, mode, key, digest(recipe[-1]))
-        layer = key_dir / "current"
+        key = digest([state["recipe"], command[0]])
+        layer = pool / key / "current"
+        marker = root / ".local/dev/cargo-layer" / digest([str(pool), key, selection])
         cold = empty_target(target)
-        available = layer.is_dir()
-        if cold and available:
-            with contextlib.suppress(OSError):
+        if cold and layer.is_dir():
+            with contextlib.suppress(OSError, subprocess.CalledProcessError):
+                make_private_directory(pool)
+                make_private_directory(layer.parent)
                 seed(target, layer)
-        collect = needs_publication(layer, scope) and (available or can_reflink(target, pool))
+        if args[0] == "run" or (not due(marker) and (not cold or layer.is_dir())):
+            cargo(args)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError):
         cargo(args)
-    if not collect:
-        if changed:
-            background(lambda: prune(pool))
-        cargo(args)
 
-    code, messages, finished_at = trace_build(args)
-
-    def publish_build():
-        with contextlib.suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
-            if finished_at and layer_key(recipe_identity(root), mode) == key:
-                publish(target, layer, scope, messages, finished_at)
-
+    code = subprocess.call(["cargo", *args])
     if code == 0:
-        if cold and not available:
-            publish_build()
-        else:
-            background(publish_build)
-    if changed:
-        background(lambda: prune(pool))
+        def maintain():
+            with contextlib.suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
+                os.nice(10)
+                make_private_directory(pool)
+                make_private_directory(layer.parent)
+                refresh(root, layer, state, command, selection, marker)
+
+        background(maintain)
     return code if code >= 0 else 128 - code
 
 
