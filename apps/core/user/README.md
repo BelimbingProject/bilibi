@@ -464,7 +464,7 @@ mailbox to follow the links.
 
 `cargo run -p bilibi-user --example memberships-walkthrough` (set `BILIBI_MEMBERSHIPS_DEMO=disposable`, `APP_ORIGIN` and `BILIBI_MAIL_DIR`) proves invitations and [A password ends every tenant's sessions](#a-password-ends-every-tenants-sessions): with sessions and AI Connect apps in tenants 1 and 2, holder change and mailbox reset end both, while refused holder changes end neither.
 
-## Saved database queries (C9; pages follow in C10)
+## Saved database queries
 
 Resolve `database_queries::QueryService` as `core/user.database_queries`. Use
 `list`, `get(QueryKey::Id|Slug)`, `create`, `update`, `delete`, `duplicate` and
@@ -472,13 +472,13 @@ Resolve `database_queries::QueryService` as `core/user.database_queries`. Use
 running editor SQL or writing `user_database_queries` directly. Each call
 revalidates the account and explicit platform-operator identity. Reading and
 executing require `admin.system.database-table.list`; saving, duplicating and
-deleting require both `admin.system.database-table.list` and `admin.system.database-table.edit`. Admin grants alone do not make a tenant the operator. The UI also checks access on routes and events (C10).
+deleting require both `admin.system.database-table.list` and `admin.system.database-table.edit`. Admin grants alone do not make a tenant the operator. The browser checks access again on live actions and refreshes.
 
-The query list and editor call the same reviewed create, update, duplicate and delete operations as AI Connect. Find your own query ID and version with `core.user.database_query.list` before editing, copying or deleting it. The list and editor use the saved version you saw. A delete confirmation keeps the saved label and version you reviewed. Find the live-permission and history checks in [the saved-query parity walkthrough](examples/saved-query-parity-walkthrough.rs).
+The browser and AI Connect call the same create, update, duplicate and delete operations. In AI Connect, find your query ID and version with `core.user.database_query.list` before preparing a change for review. An update replaces the saved label, SQL and description. Leaving out the description clears it. Use `describe` for the input schema of each operation. In the browser, a competing save leaves your draft in place. Delete confirmation keeps the saved label and version you reviewed. Find the live-permission and history checks in [the saved-query parity walkthrough](examples/saved-query-parity-walkthrough.rs).
 
-Saved records belong to `(tenant_id, user_id)` on every operation, including integer IDs; a foreign owner's record is never returned. `QueryInput` contains name (required, 150 characters), SQL (required, 100,000 characters), and optional description. Creation and duplication generate a unique readable slug under a per-owner lock. Updates preserve the slug and icon, and duplicates copy the source icon. Updates, deletes and reviewed copies require the returned `version`. A stale version returns `Error::Conflict`. All saved-query writes use the mutation boundary, so audit refusal rolls back the data. List search/sort/page are SQL operations; page sizes are bounded to 300.
+Saved records belong to `(tenant_id, user_id)` on every operation, including a lookup by integer ID. Creation and duplication generate a unique readable slug under a per-owner lock. Updates preserve the slug and icon, and duplicates copy the source icon. Updates, deletes and reviewed copies require the returned `version`. A stale version returns `Error::Conflict`. All saved-query writes use the mutation boundary, so audit refusal rolls back the data. The service handles list search, sorting and paging in SQL, with up to 300 records per page.
 
-Create, update and duplicate store labels, descriptions and SQL with LF line breaks. A CR or CRLF becomes LF even inside a quoted SQL value. The AI Connect review shows the saved form of the SQL in a read-only block. To change it, cancel the review and submit another, or edit it in the browser.
+Create, update and duplicate store labels, descriptions and SQL with LF line breaks. A CR or CRLF becomes LF even inside a quoted SQL value. The AI Connect preview shows the SQL with these line breaks in a read-only block. To change the SQL, cancel the review and submit another, or edit it in the browser.
 
 `execute` accepts `ConsoleRequest` (SQL, display name, page, per-page) and
 `ConsoleOptions` (named parameters, optional output-column sort and direction).
@@ -486,7 +486,7 @@ Use `extract_named_parameters` to build the editor's parameter fields. It skips
 quoted strings/identifiers, escaped strings, dollar quotes, casts and comments.
 Named `:value` parameters bind once by name in PostgreSQL's inferred text input
 format, so `:id::bigint`, `:active::boolean`, dates and text work without SQL
-interpolation. An absent/None parameter binds NULL. Parameter values never enter
+interpolation. An omitted parameter or a blank parameter field in the editor binds NULL. Parameter values never enter
 the audit payload. `ConsoleAnswer` has the outcome, optional result and durable
 action ID; a refused/failed command has no result. The editor passes unsaved SQL
 and retains its draft across result paging. Output sorting is accepted only for
@@ -513,9 +513,9 @@ ends (it fails otherwise); it is not a unit-test suite. It explicitly makes
 fixture tenant 1 the operator, grants fixture capabilities and installs private
 fixture functions/triggers. Never run it against normal data.
 
-The operator's saved-query screens live at `/admin/system/database-queries` (and `/{slug}`, with `/_new` for creation). They compose the shared list, form, confirmation and FlexTable components in `src/query_ui`; all storage and execution go through `database_queries::QueryService`. The list's column labels come from the detail's `query_ui::fields`; SQL text stays on the detail page. Both routes require explicit operator identity plus `admin.system.database-table.list`; saving, duplicating and deleting additionally require `admin.system.database-table.edit`. Every live action and refresh checks these requirements again. Queries remain private to their account, including for administrators.
+The operator's saved-query screens live at `/admin/system/database-queries` (and `/{slug}`, with `/_new` for creation). They compose the shared list, form, confirmation and FlexTable components in `src/query_ui`. The list's column labels come from the detail's `query_ui::fields`. In the browser, SQL text stays on the detail page.
 
-The editor keeps SQL, name, description and named parameter values in its mounted state. Run executes the current draft; result sorting, rows-per-page, Back and page navigation retain that draft. A full reload loads saved SQL. When SQL was saved through AI Connect, the editor shows who saved it and when, and waits for Run. The saved query records who supplied its SQL, how and when. Saving a label or description keeps that record when the SQL is unchanged. Duplicating the query carries it to the copy. Audit retention has no effect on when SQL runs. Parameters bind as PostgreSQL values (a blank input binds NULL). The result pager of a saved query reflects `page` and `page_size` in the URL; periodic refresh does not rerun SQL. Save uses the loaded version, so a competing save is refused without replacing the draft. Deletion names the saved query in a shared confirmation and checks that same saved version. Result values are escaped text; only column names from the returned projection may be used for sorting. Read-only execution and its success/refusal/failure audit remain C9's responsibility.
+The editor keeps SQL, name, description and named parameter values in its mounted state. Run executes the current draft. Result sorting, rows-per-page, Back and page navigation retain that draft. A full reload loads saved SQL. Each time you open a query whose SQL was saved through AI Connect, the editor shows the account, save time and client label when available, and waits for you to click **Run**. A metadata-only save keeps the SQL origin and a duplicate inherits it. The origin is stored with the query and survives audit log expiry. Saving changed SQL in the browser records the browser as the new origin, so opening the query again can run it automatically. The result pager of a saved query reflects `page` and `page_size` in the URL. Periodic refresh leaves SQL results as they are. Result values are escaped text.
 
 The query editor uses the shared page header for its title, description and Back link. Query name and description use shared form fields; Discard, Save and saved-query actions sit in the form action row. Migration `core-user-014-drop-query-prompt` removes the unused prompt column while preserving saved queries and their SQL.
 

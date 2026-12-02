@@ -385,7 +385,6 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
             "3",
         ))?,
         actions,
-        ..Default::default()
     })?);
     let dirty = if state.dirty {
         fragment(&Badge {

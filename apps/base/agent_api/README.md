@@ -281,14 +281,14 @@ The shared editor reads the operation's own input schema, including nested objec
 
 `WriteHandler::check_review_draft` can check each input before a review opens and tailor the review schema to the caller. The opener shares one mutable schema per operation key across its entries. The plan and commit still use the registered operation schema and enforce the owner’s checks. A review-only field annotated with `x-bilibi-review-requires-choice` names a sibling top-level enum field. The card enables the dependent field after an allowed choice and clears its previous value when the choice changes unless the same edit supplies a replacement.
 
-Owners may add these annotations to scalar schemas; boot validates their shape and they confer no authority:
+Owners can add the following annotations to input schemas. Boot validates their shape, and the annotations only affect the review card.
 
 | Annotation | Value | Editor control |
 | --- | --- | --- |
 | `x-bilibi-reference` | A record kind, such as `company` | Search by name through `read` of `base.records.search`; the selected ID retains the schema's string or integer type |
 | `x-bilibi-picklist` | An operator pick-list key | Choices from `read` of `base.picklists.values`; records store stable codes |
-| `x-bilibi-review-verbatim` | A list of field names on the input object | Read-only text with spacing and line breaks preserved in the card and preview |
-| `x-bilibi-review-textarea` | `true`, on a non-secret string | Textarea for editing multiline text |
+| `x-bilibi-review-verbatim` | A nonempty list of nonempty field names on the root input object | Matching input controls show read-only text. Matching preview fields also show text in a separate block that keeps spacing and displays line breaks. A name can match a preview field even when that field is absent from the input properties. |
+| `x-bilibi-review-textarea` | `true`, on a string without `writeOnly: true` | Textarea for multiline edits. Paste into this control edits that field. The operation validates text length. |
 | `x-bilibi-money` | `true`, on a string | Decimal keyboard without conversion through a floating-point number |
 | `x-bilibi-boolean-labels` | `{"true":{"label","description"},"false":{...}}`, on a boolean (label 1–40, description up to 300 characters) | Two spelled-out answers, always shown even when the draft omits the field (the owner's default from the check is preselected). The review and the receipt name the chosen answer in words, and mark it when it differs from what the review opened with (“Changed from Private”) or from what was approved |
 
