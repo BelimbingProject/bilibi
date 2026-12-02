@@ -8,7 +8,8 @@
 //! `failed` for a quarantine manager to rescan. Each job carries the file's
 //! scan generation, which a rescan raises: only the newest job may decide.
 use crate::{
-    quarantine::MANAGE, storage, stored, Error, Media, Result, Stored, ASSET_BY_ID, COLUMNS, EXTERNAL,
+    quarantine::MANAGE, storage, stored, Error, Media, Result, Stored, ASSET_BY_ID, COLUMNS,
+    EXTERNAL,
 };
 use bilibi_authz::SystemScope;
 use bilibi_database::Db;
@@ -271,8 +272,9 @@ impl Media {
             .ok_or(Error::NotFound)
     }
 
-    /// The one rule every read of stored bytes passes: streams, links,
-    /// derivatives and attachment downloads.
+    /// Shared scan check for readable inspection and access to stored bytes.
+    /// Defer the policy result so an invalid setting cannot override a clean
+    /// verdict or a refusal already determined by the file's state.
     pub(crate) async fn check_readability(
         state: ScanState,
         purge_requested: bool,

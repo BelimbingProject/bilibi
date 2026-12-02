@@ -733,13 +733,17 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
         media
             .inspect_attachment(&*client, &manager, &infected.public_id)
             .await,
-        Err(bilibi_media::Error::Database(bilibi_database::Error::Forbidden))
+        Err(bilibi_media::Error::Database(
+            bilibi_database::Error::Forbidden
+        ))
     ));
     assert!(matches!(
         media
             .inspect_readable_attachment(client, &manager, &clean.public_id)
             .await,
-        Err(bilibi_media::Error::Database(bilibi_database::Error::Forbidden))
+        Err(bilibi_media::Error::Database(
+            bilibi_database::Error::Forbidden
+        ))
     ));
     client
         .execute(

@@ -371,7 +371,9 @@ impl Settings {
         let definition = self.global_definition(key)?;
         let row = client
             .query_opt(
-                &format!("SELECT value,is_encrypted FROM base_settings WHERE key=$1 AND {GLOBAL_SCOPE}"),
+                &format!(
+                    "SELECT value,is_encrypted FROM base_settings WHERE key=$1 AND {GLOBAL_SCOPE}"
+                ),
                 &[&key],
             )
             .await?;
@@ -382,7 +384,8 @@ impl Settings {
     }
 
     /// Read a single-row SELECT and a non-secret global setting in one snapshot.
-    /// The SELECT is caller-owned SQL. Its arguments keep their original positions.
+    /// Pass a trusted, caller-owned SELECT and bind input through `params`.
+    /// These arguments keep their original positions.
     /// A setting value error is returned separately for rows that do not use it.
     pub async fn get_global_with_row(
         &self,

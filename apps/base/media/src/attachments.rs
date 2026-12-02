@@ -557,9 +557,9 @@ impl Media {
             .summary)
     }
 
-    /// Inspect attachment metadata after checking today's scan policy. Uses
-    /// the caller's connection or transaction and the owner's `Inspect`
-    /// permission. It opens no bytes and grants no download permission.
+    /// Inspect attachment metadata under the current scan policy. Requires the
+    /// owner's `Inspect` permission. It opens no bytes and grants no download
+    /// permission.
     pub async fn inspect_readable_attachment(
         &self,
         client: &(impl GenericClient + Sync),

@@ -297,10 +297,7 @@ impl Media {
         id: i64,
     ) -> Result<Stored> {
         client
-            .query_opt(
-                &format!("SELECT {COLUMNS} {ASSET_BY_ID}"),
-                &[&id, &tenant],
-            )
+            .query_opt(&format!("SELECT {COLUMNS} {ASSET_BY_ID}"), &[&id, &tenant])
             .await?
             .map(|row| stored(&row))
             .ok_or(Error::NotFound)

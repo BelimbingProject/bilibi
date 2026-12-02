@@ -96,9 +96,10 @@ Every stored file carries a scan state; only a readable one is ever served. Deci
 
 - `stream_url`, `display_url`, `read_signed_asset`, `open_signed_asset`, `put_derivative_bytes`, `register_derivative`, `download_attachment`, `open_attachment` and `disclosed_attachment` (as `File::Withheld`) refuse a file that is not readable: `ScanPending`, `Quarantined`, `ScanFailed` or `NotScanned`. `download_attachment` asks the owner first, so a refused reader learns nothing more.
 - The Web host answers those with `423 Locked` ("File not available").
+- When deciding whether an unscanned file is readable, Media checks the policy against the file state at the same point in time. A requested purge makes the file unreadable (`Quarantined`).
 - `Asset.scan_state` and `Attachment.scan_state` say where a file is; show "Checking file…" while `Pending`. `inspect_attachment(client, scope, public_id)` returns the current private attachment metadata and verdict after the subject owner allows `Inspect`, without opening bytes or granting a tenant-wide quarantine view. `Media::scanning()` says whether a scanner is bound.
-- When an operation needs a file that can be served, call `inspect_readable_attachment(client, scope, public_id)` on the caller's connection or transaction. It checks the owner's `Inspect` permission and applies the current download scan policy without opening bytes. A later download still checks `Download` permission and the policy in effect at that time.
-- A `pending` draft may be submitted and stays unreadable until clean; an `infected` draft cannot be submitted (`Quarantined`). Discard and draft cleanup work as before.
+- When an operation needs metadata for a file that can be served, call `inspect_readable_attachment(client, scope, public_id)` on the caller's connection or transaction. After the subject owner allows `Inspect`, Media reads the metadata in the same database snapshot used to check readability. Inspection applies the same scan refusals as a download without opening the file. A later download still checks `Download` permission and readability again.
+- A `pending` draft may be submitted and stays unreadable while it waits for a verdict. An `infected` draft cannot be submitted (`Quarantined`). Discard and draft cleanup work as before.
 - Linked (`external`) assets are never stored here, so they are never scanned.
 
 ### Quarantine
