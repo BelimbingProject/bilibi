@@ -2,7 +2,9 @@
 """Prepare the Platform stylesheet and a private Cargo target for development."""
 import contextlib
 import fcntl
+from fnmatch import fnmatchcase
 import hashlib
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
@@ -487,8 +489,69 @@ def background(operation):
             os._exit(0)
 
 
-def prepare_css(root):
+def selects_ui(args):
+    selected, excluded = [], []
+    workspace = False
+    include_dev = False
+    options = takewhile(lambda option: option != "--", args[1:])
+    for option in options:
+        flag, equals, value = option.partition("=")
+        if flag in {"--workspace", "--all"}:
+            workspace = True
+        elif flag in {"--package", "--exclude"}:
+            (selected if flag == "--package" else excluded).append(value if equals else next(options, ""))
+        elif match := re.fullmatch(r"-[qv]*p(.*)", option):
+            selected.append(match[1].removeprefix("=") if match[1] else next(options, ""))
+        elif flag in {"--all-targets", "--test", "--tests", "--example", "--examples", "--bench", "--benches"}:
+            include_dev = True
+
+    try:
+        metadata = workspace_metadata(None)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return True
+    packages = {package["id"]: package for package in metadata["packages"]}
+    by_path = {str(Path(package["manifest_path"]).parent): id_ for id_, package in packages.items()}
+
+    def matching(spec):
+        name, _, version = spec.replace(":", "@", 1).partition("@")
+        return {id_ for id_, package in packages.items()
+                if spec == id_ or (fnmatchcase(package["name"], name)
+                                   and (not version or package["version"] == version))}
+
+    roots = set(metadata["workspace_members"] if workspace else metadata["workspace_default_members"])
+    if selected and not workspace:
+        roots = set()
+        for spec in selected:
+            matches = matching(spec)
+            if not matches:
+                return True  # Leave other Cargo package ID forms to Cargo.
+            roots.update(matches)
+    for spec in excluded:
+        roots.difference_update(matching(spec))
+
+    pending = list(roots)
+    seen = set()
+    while pending:
+        id_ = pending.pop()
+        if id_ in seen:
+            continue
+        seen.add(id_)
+        package = packages[id_]
+        if package["name"] == "bilibi-ui":
+            return True
+        for dependency in package["dependencies"]:
+            path = dependency.get("path")
+            if path and (dependency["kind"] != "dev" or (include_dev and id_ in roots)):
+                if path not in by_path:
+                    return True
+                pending.append(by_path[path])
+    return False
+
+
+def prepare_css(root, args):
     if os.environ.get("BILIBI_DEV_CSS") or not shutil.which("npm"):
+        return
+    if not selects_ui(args):
         return
     stylesheet = root / ".local/dev/app.css"
     result = subprocess.run([root / "scripts/build-assets.sh", "--output", stylesheet])
@@ -500,7 +563,7 @@ def execute(args):
     if not eligible(args):
         cargo(args)
     root = Path.cwd()
-    prepare_css(root)
+    prepare_css(root, args)
     if not layers_supported() or os.environ.get("BILIBI_DEPENDENCY_LAYER") == "off":
         cargo(args)
     try:
@@ -524,7 +587,8 @@ def execute(args):
                 make_private_directory(generation)
                 make_private_directory(layer.parent)
                 seed(target, layer, marker)
-        if needs_refresh(layer):
+        # The canonical build includes the UI even when the caller's build does not.
+        if os.environ.get("BILIBI_DEV_CSS") and needs_refresh(layer):
             def maintain():
                 with contextlib.suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
                     os.setpriority(os.PRIO_PROCESS, 0, 19)
