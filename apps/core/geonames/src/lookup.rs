@@ -116,8 +116,7 @@ impl Geonames {
         country_summary(&**db.get().await?, &iso).await
     }
 
-    /// A bounded, searchable, sortable page of the Countries index. Invalid
-    /// query values normalise to the defaults.
+    /// A bounded, searchable, sortable page of the Countries index.
     pub async fn page_countries(&self, db: &Db, query: &IndexQuery) -> Result<Page<CountryIndex>> {
         let n = Normal::<CountrySort>::of(query)?;
         let pattern = n.search.as_deref().map(contains_pattern);

@@ -1285,6 +1285,11 @@ impl StepUp {
 /// native select this replaces. `cancel_event` is reported when Escape or
 /// leaving the field restores the last commit, for an inline editor, which
 /// may leave `name` empty when the hook's change event is its only output.
+///
+/// The local `combobox` macro can submit the selected
+/// name alongside its value with `choice_name_field` and `choice_name`. Use
+/// this when the owner needs to check that the choice still has the name the
+/// person saw.
 #[derive(Template, Clone, Debug, Default)]
 #[template(
     source = r#"{% import "forms.html" as forms %}{% call forms::combobox(combo=self) %}{% endcall %}"#,
